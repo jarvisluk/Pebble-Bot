@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { withProtocolQuery } from '../../lib/api';
+import {
+  RECONNECT_BACKOFF_MS,
+  STREAMING_RESET_BACKOFF_MS,
+  computeReconnectDelayMs,
+} from './desktopV2Protocol';
 
 export type GridTileState =
   | 'connecting'
@@ -59,9 +64,33 @@ export function useDesktopGridStream({
 
     let disposed = false;
     let reconnectTimer: number | null = null;
+    let backoffIndex = 0;
+    let connectedSinceMs: number | null = null;
     let subscribedWs: WebSocket | null = null;
     const decodingTiles = new Set<string>();
     const pendingTileFrames = new Map<string, Uint8Array<ArrayBuffer>>();
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || !activeRef.current || document.visibilityState === 'hidden') return;
+      clearReconnectTimer();
+      if (connectedSinceMs !== null && Date.now() - connectedSinceMs >= STREAMING_RESET_BACKOFF_MS) {
+        backoffIndex = 0;
+      }
+      connectedSinceMs = null;
+      const delay = computeReconnectDelayMs(backoffIndex);
+      backoffIndex = Math.min(RECONNECT_BACKOFF_MS.length - 1, backoffIndex + 1);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delay);
+    };
 
     const pumpTileDecode = (target: string) => {
       if (disposed || decodingTiles.has(target)) return;
@@ -112,10 +141,17 @@ export function useDesktopGridStream({
     };
 
     const connect = () => {
-      if (disposed) return;
+      if (disposed || !activeRef.current || document.visibilityState === 'hidden') return;
+      clearReconnectTimer();
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = withProtocolQuery(`${proto}//${location.host}/api/desktop/grid/ws`);
-      const ws = new WebSocket(url);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
       let subscribedTargets: string[] = [...targetsRef.current];
@@ -124,6 +160,7 @@ export function useDesktopGridStream({
           ws.close();
           return;
         }
+        connectedSinceMs = Date.now();
         sendSubscribe(ws);
       };
       ws.onmessage = (ev) => {
@@ -160,9 +197,7 @@ export function useDesktopGridStream({
       ws.onclose = () => {
         if (wsRef.current === ws) wsRef.current = null;
         if (subscribedWs === ws) subscribedWs = null;
-        if (!disposed && activeRef.current) {
-          reconnectTimer = window.setTimeout(connect, 1800);
-        }
+        scheduleReconnect();
       };
       ws.onerror = () => {
         try {
@@ -173,15 +208,24 @@ export function useDesktopGridStream({
 
     const onVisibility = () => {
       const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (document.visibilityState === 'hidden') {
-        ws.send(JSON.stringify({ type: 'pause' }));
-      } else if (activeRef.current) {
+        clearReconnectTimer();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pause' }));
+        }
+        return;
+      }
+      if (!activeRef.current) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
         if (subscribedWs !== ws) {
           sendSubscribe(ws);
         } else {
           ws.send(JSON.stringify({ type: 'resume' }));
         }
+      } else if (!ws || ws.readyState === WebSocket.CLOSED) {
+        clearReconnectTimer();
+        backoffIndex = 0;
+        connect();
       }
     };
 
@@ -192,7 +236,7 @@ export function useDesktopGridStream({
       pendingTileFrames.clear();
       decodingTiles.clear();
       document.removeEventListener('visibilitychange', onVisibility);
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      clearReconnectTimer();
       if (wsRef.current) {
         try {
           wsRef.current.onopen = null;
