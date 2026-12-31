@@ -9,10 +9,12 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -24,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h915dp-xxhdpi")
@@ -32,27 +35,36 @@ class AttachmentBottomSheetTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun newStore(): PebbleStore {
+    private fun newStore(lang: String = "en"): PebbleStore {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        return PebbleStore(ctx).apply { updateLangPref("en") }
+        return PebbleStore(ctx).apply { updateLangPref(lang) }
     }
 
     @Test
-    fun policyEnforcesNonBlockingPermissionAndSelectionCap() {
+    fun policyEnforcesNonBlockingPermissionCollapseEmptyAndSelectionCap() {
         assertFalse(AttachmentSheetPolicy.shouldAutoRequestPhotoPermissionOnOpen())
-        assertTrue(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.AUTHORIZED))
-        assertTrue(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.LIMITED))
-        assertFalse(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.NOT_GRANTED))
-        assertTrue(AttachmentSheetPolicy.shouldShowAccessPromptCard(PhotoReadAccessState.NOT_GRANTED))
-        assertFalse(AttachmentSheetPolicy.shouldShowAccessPromptCard(PhotoReadAccessState.LIMITED))
+        assertTrue(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.AUTHORIZED, photoCount = 3))
+        assertTrue(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.LIMITED, photoCount = 1))
+        assertFalse(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.AUTHORIZED, photoCount = 0))
+        assertFalse(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.LIMITED, photoCount = 0))
+        assertFalse(AttachmentSheetPolicy.shouldShowRecentPhotos(PhotoReadAccessState.NOT_GRANTED, photoCount = 5))
 
         assertEquals(
-            listOf(AttachActionKind.PASTE_CLIPBOARD, AttachActionKind.CHOOSE_FILE, AttachActionKind.SCHEDULE_WAKEUP),
-            AttachmentSheetPolicy.actionListOrder(hasClipboardAttachment = true, hasWakeup = true),
+            listOf(
+                AttachGridActionKind.PHOTOS,
+                AttachGridActionKind.CAMERA,
+                AttachGridActionKind.FILES,
+                AttachGridActionKind.SCHEDULE_WAKEUP,
+            ),
+            AttachmentSheetPolicy.gridActions(hasWakeup = true),
         )
         assertEquals(
-            listOf(AttachActionKind.CHOOSE_FILE, AttachActionKind.SCHEDULE_WAKEUP),
-            AttachmentSheetPolicy.actionListOrder(hasClipboardAttachment = false, hasWakeup = true),
+            listOf(
+                AttachGridActionKind.PHOTOS,
+                AttachGridActionKind.CAMERA,
+                AttachGridActionKind.FILES,
+            ),
+            AttachmentSheetPolicy.gridActions(hasWakeup = false),
         )
 
         var selected = emptyList<Uri>()
@@ -100,13 +112,15 @@ class AttachmentBottomSheetTest {
     }
 
     @Test
-    fun sheetWithoutPermissionShowsPhotosCameraAndPromptWithoutPasteRow() {
-        val store = newStore()
+    fun sheetWithoutPermissionCollapsesRecentStripAndShowsFourColumnGrid() {
+        val store = newStore("en")
         var pickedPhotos = false
         var tookPhoto = false
+        var pickedFiles = false
+        var scheduledWakeup = false
 
         composeRule.setContent {
-            PebbleTheme(dark = false) {
+            PebbleTheme(dark = true) {
                 val pal = LocalPalette.current.bot("bot-1", 0)
                 AttachmentBottomSheet(
                     store = store,
@@ -117,8 +131,8 @@ class AttachmentBottomSheetTest {
                     onTakePhoto = { tookPhoto = true },
                     onAddRecentPhotos = {},
                     onPasteClipboard = {},
-                    onPickFiles = {},
-                    onScheduleWakeup = {},
+                    onPickFiles = { pickedFiles = true },
+                    onScheduleWakeup = { scheduledWakeup = true },
                     initialAccessOverride = PhotoReadAccessState.NOT_GRANTED,
                     initialPhotosOverride = emptyList(),
                 )
@@ -126,28 +140,86 @@ class AttachmentBottomSheetTest {
         }
 
         composeRule.onNodeWithTag("chat.attach.sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat.attach.dragHandle").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat.attach.recentStrip").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat.attach.recentPermission").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat.attach.paste").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("chat.attach.grid").assertIsDisplayed()
         composeRule.onNodeWithTag("chat.attach.photos").assertIsDisplayed()
         composeRule.onNodeWithTag("chat.attach.camera").assertIsDisplayed()
-        composeRule.onNodeWithTag("chat.attach.recentPermission").assertIsDisplayed()
-        composeRule.onNodeWithTag("chat.attach.paste").assertDoesNotExist()
         composeRule.onNodeWithTag("chat.attach.files").assertIsDisplayed()
         composeRule.onNodeWithTag("chat.attach.wakeup").assertIsDisplayed()
-        composeRule.onNodeWithText("Documents, archives, code, or any file").assertIsDisplayed()
+
+        // Old verbose list subtitles must be completely gone.
+        composeRule.onNodeWithText("Documents, archives, code, or any file").assertDoesNotExist()
+        composeRule.onNodeWithText("Deferred / Dependency Wakeup...").assertDoesNotExist()
+
+        // Verify all 4 tiles align in a single horizontal row with equal widths.
+        val photosBounds = composeRule.onNodeWithTag("chat.attach.photos").getUnclippedBoundsInRoot()
+        val cameraBounds = composeRule.onNodeWithTag("chat.attach.camera").getUnclippedBoundsInRoot()
+        val filesBounds = composeRule.onNodeWithTag("chat.attach.files").getUnclippedBoundsInRoot()
+        val wakeupBounds = composeRule.onNodeWithTag("chat.attach.wakeup").getUnclippedBoundsInRoot()
+        assertTrue(abs((photosBounds.top - wakeupBounds.top).value) < 1f)
+        assertTrue(abs((cameraBounds.top - filesBounds.top).value) < 1f)
+        val photosW = (photosBounds.right - photosBounds.left).value
+        val wakeupW = (wakeupBounds.right - wakeupBounds.left).value
+        assertTrue("Expected equal 4-column tile widths, got $photosW vs $wakeupW", abs(photosW - wakeupW) <= 2f)
+        assertTrue(photosBounds.right < cameraBounds.left)
+        assertTrue(cameraBounds.right < filesBounds.left)
+        assertTrue(filesBounds.right < wakeupBounds.left)
 
         composeRule.onNodeWithTag("chat.attach.camera").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertTrue(tookPhoto)
         assertFalse(pickedPhotos)
+        assertFalse(pickedFiles)
+        assertFalse(scheduledWakeup)
     }
 
     @Test
-    fun sheetWithLimitedAccessSelectsRecentPhotosAndAddsInOrder() {
-        val store = newStore()
+    fun sheetWithAuthorizedEmptyGalleryAlsoCollapsesRecentStrip() {
+        val store = newStore("zh-CN")
+        composeRule.setContent {
+            PebbleTheme(dark = false) {
+                val pal = LocalPalette.current.bot("bot-1", 0)
+                AttachmentBottomSheet(
+                    store = store,
+                    pal = pal,
+                    canPasteClipboard = false,
+                    onDismiss = {},
+                    onPickPhotos = {},
+                    onTakePhoto = {},
+                    onAddRecentPhotos = {},
+                    onPasteClipboard = {},
+                    onPickFiles = {},
+                    onScheduleWakeup = {},
+                    initialAccessOverride = PhotoReadAccessState.AUTHORIZED,
+                    initialPhotosOverride = emptyList(),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.attach.recentStrip").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat.attach.grid").assertIsDisplayed()
+        composeRule.onNodeWithText("相册").assertIsDisplayed()
+        composeRule.onNodeWithText("拍照").assertIsDisplayed()
+        composeRule.onNodeWithText("文件").assertIsDisplayed()
+        composeRule.onNodeWithText("设定唤醒").assertIsDisplayed()
+    }
+
+    @Test
+    fun sheetWithRecentPhotosRendersPurePhotoStripAboveFourGridAndMultiSelectsInOrder() {
+        val store = newStore("en")
         val uri1 = Uri.parse("content://media/external/images/media/101")
         val uri2 = Uri.parse("content://media/external/images/media/102")
+        val uri3 = Uri.parse("content://media/external/images/media/103")
+        val uri4 = Uri.parse("content://media/external/images/media/104")
         val entries = listOf(
-            RecentPhotoEntry(id = 101L, uri = uri1, dateAddedSec = 200L),
-            RecentPhotoEntry(id = 102L, uri = uri2, dateAddedSec = 100L),
+            RecentPhotoEntry(id = 101L, uri = uri1, dateAddedSec = 400L),
+            RecentPhotoEntry(id = 102L, uri = uri2, dateAddedSec = 300L),
+            RecentPhotoEntry(id = 103L, uri = uri3, dateAddedSec = 200L),
+            RecentPhotoEntry(id = 104L, uri = uri4, dateAddedSec = 100L),
         )
         var addedUris: List<Uri> = emptyList()
         var pasted = false
@@ -172,9 +244,17 @@ class AttachmentBottomSheetTest {
             }
         }
 
-        composeRule.onNodeWithTag("chat.attach.recentPermission").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat.attach.recentStrip").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat.attach.grid").assertIsDisplayed()
         composeRule.onNodeWithTag("chat.attach.paste").assertIsDisplayed()
         composeRule.onNodeWithTag("chat.attach.addSelected").assertDoesNotExist()
+
+        // Photo strip sits cleanly above the 4-column action grid (no mixed-in Photos/Camera tiles).
+        val stripBounds = composeRule.onNodeWithTag("chat.attach.recentStrip").getUnclippedBoundsInRoot()
+        val gridBounds = composeRule.onNodeWithTag("chat.attach.grid").getUnclippedBoundsInRoot()
+        val photo1Bounds = composeRule.onNodeWithTag("chat.attach.recent.101").getUnclippedBoundsInRoot()
+        assertTrue(stripBounds.bottom < gridBounds.top)
+        assertTrue("First item in strip should start at left content padding", photo1Bounds.left < 24.dp)
 
         composeRule.onNodeWithTag("chat.attach.recent.102").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.onNodeWithTag("chat.attach.recent.101").performSemanticsAction(SemanticsActions.OnClick)

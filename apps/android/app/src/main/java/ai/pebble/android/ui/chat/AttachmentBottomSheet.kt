@@ -11,8 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Size
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -33,15 +31,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -64,11 +62,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -77,6 +78,7 @@ import ai.pebble.android.ui.theme.BotAccent
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -88,9 +90,10 @@ internal enum class PhotoReadAccessState {
     NOT_GRANTED,
 }
 
-internal enum class AttachActionKind {
-    PASTE_CLIPBOARD,
-    CHOOSE_FILE,
+internal enum class AttachGridActionKind {
+    PHOTOS,
+    CAMERA,
+    FILES,
     SCHEDULE_WAKEUP,
 }
 
@@ -99,19 +102,14 @@ internal object AttachmentSheetPolicy {
 
     fun shouldAutoRequestPhotoPermissionOnOpen(): Boolean = false
 
-    fun shouldShowRecentPhotos(access: PhotoReadAccessState): Boolean =
-        access == PhotoReadAccessState.AUTHORIZED || access == PhotoReadAccessState.LIMITED
+    fun shouldShowRecentPhotos(access: PhotoReadAccessState, photoCount: Int = 1): Boolean =
+        (access == PhotoReadAccessState.AUTHORIZED || access == PhotoReadAccessState.LIMITED) && photoCount > 0
 
-    fun shouldShowAccessPromptCard(access: PhotoReadAccessState): Boolean =
-        access == PhotoReadAccessState.NOT_GRANTED
-
-    fun actionListOrder(
-        hasClipboardAttachment: Boolean,
-        hasWakeup: Boolean = true,
-    ): List<AttachActionKind> = buildList {
-        if (hasClipboardAttachment) add(AttachActionKind.PASTE_CLIPBOARD)
-        add(AttachActionKind.CHOOSE_FILE)
-        if (hasWakeup) add(AttachActionKind.SCHEDULE_WAKEUP)
+    fun gridActions(hasWakeup: Boolean = true): List<AttachGridActionKind> = buildList {
+        add(AttachGridActionKind.PHOTOS)
+        add(AttachGridActionKind.CAMERA)
+        add(AttachGridActionKind.FILES)
+        if (hasWakeup) add(AttachGridActionKind.SCHEDULE_WAKEUP)
     }
 
     fun toggleSelection(
@@ -258,20 +256,14 @@ internal fun AttachmentBottomSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var accessState by remember(initialAccessOverride) {
-        mutableStateOf(initialAccessOverride ?: detectPhotoReadAccess(context))
+    val accessState = remember(initialAccessOverride, context) {
+        initialAccessOverride ?: detectPhotoReadAccess(context)
     }
     var recentPhotos by remember(initialPhotosOverride) {
         mutableStateOf(initialPhotosOverride.orEmpty())
     }
     var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var hitLimit by remember { mutableStateOf(false) }
-
-    val photoPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        accessState = detectPhotoReadAccess(context)
-    }
 
     LaunchedEffect(accessState, initialPhotosOverride) {
         if (initialPhotosOverride != null) {
@@ -285,66 +277,61 @@ internal fun AttachmentBottomSheet(
         }
     }
 
-    val actions = remember(canPasteClipboard) {
-        AttachmentSheetPolicy.actionListOrder(hasClipboardAttachment = canPasteClipboard, hasWakeup = true)
-    }
-    val tileShape = RoundedCornerShape(16.dp)
-    val tileSize = 96.dp
+    val showRecentStrip = AttachmentSheetPolicy.shouldShowRecentPhotos(accessState, recentPhotos.size)
+    val gridActions = remember { AttachmentSheetPolicy.gridActions(hasWakeup = true) }
+    val photoShape = RoundedCornerShape(12.dp)
+    val photoSize = 96.dp
+    val gridTileShape = RoundedCornerShape(16.dp)
+    val gridTileBg = if (p.dark) p.s1 else p.page
+    val handleColor = if (p.dark) p.s3 else p.mute.copy(alpha = 0.45f)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = p.page,
+        containerColor = p.sheet,
+        contentColor = p.text,
+        scrimColor = Color.Black.copy(alpha = if (p.dark) 0.56f else 0.32f),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 14.dp)
+                    .testTag("chat.attach.dragHandle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(handleColor),
+                )
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(top = 4.dp, bottom = 16.dp)
+                .padding(bottom = 18.dp)
                 .testTag("chat.attach.sheet"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item(key = "card-photos") {
-                    AttachQuickCard(
-                        iconRes = PebbleIcons.PhotoLibrary,
-                        label = store.t("attachPhotosCard"),
-                        tileShape = tileShape,
-                        tileSize = tileSize,
-                        testTag = "chat.attach.photos",
-                        onClick = {
-                            onDismiss()
-                            onPickPhotos()
-                        },
-                    )
-                }
-                item(key = "card-camera") {
-                    AttachQuickCard(
-                        iconRes = PebbleIcons.PhotoCamera,
-                        label = store.t("attachCameraCard"),
-                        tileShape = tileShape,
-                        tileSize = tileSize,
-                        testTag = "chat.attach.camera",
-                        onClick = {
-                            onDismiss()
-                            onTakePhoto()
-                        },
-                    )
-                }
-                if (AttachmentSheetPolicy.shouldShowRecentPhotos(accessState)) {
+            if (showRecentStrip) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat.attach.recentStrip"),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     items(recentPhotos, key = { it.id }) { entry ->
                         val isSelected = entry.uri in selectedUris
                         RecentPhotoCard(
                             entry = entry,
                             selected = isSelected,
-                            pal = pal,
-                            tileShape = tileShape,
-                            tileSize = tileSize,
+                            tileShape = photoShape,
+                            tileSize = photoSize,
                             contentDescription = store.t("attachRecentPhotoItem"),
                             onClick = {
                                 val (next, reachedLimit) = AttachmentSheetPolicy.toggleSelection(
@@ -357,45 +344,11 @@ internal fun AttachmentBottomSheet(
                             },
                         )
                     }
-                } else if (AttachmentSheetPolicy.shouldShowAccessPromptCard(accessState)) {
-                    item(key = "card-recent-permission") {
-                        Column(
-                            modifier = Modifier
-                                .width(112.dp)
-                                .heightIn(min = tileSize)
-                                .clip(tileShape)
-                                .background(p.s1)
-                                .border(1.dp, p.s2, tileShape)
-                                .clickable(role = Role.Button) {
-                                    photoPermLauncher.launch(photoReadPermissionsToRequest())
-                                }
-                                .padding(horizontal = 8.dp, vertical = 10.dp)
-                                .testTag("chat.attach.recentPermission"),
-                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Image),
-                                contentDescription = null,
-                                tint = p.text2,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Text(
-                                text = store.t("attachRecentPhotosHint"),
-                                color = p.text2,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                 }
             }
 
             AnimatedVisibility(
-                visible = selectedUris.isNotEmpty(),
+                visible = showRecentStrip && selectedUris.isNotEmpty(),
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -444,46 +397,58 @@ internal fun AttachmentBottomSheet(
                 }
             }
 
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(p.card),
+                    .testTag("chat.attach.grid"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                actions.forEachIndexed { idx, action ->
-                    if (idx > 0) {
-                        HorizontalDivider(
-                            color = p.s2,
-                            modifier = Modifier.padding(start = 52.dp),
-                        )
-                    }
+                gridActions.forEach { action ->
                     when (action) {
-                        AttachActionKind.PASTE_CLIPBOARD -> AttachActionRow(
-                            iconRes = PebbleIcons.ContentPaste,
-                            title = store.t("pasteClipboard"),
-                            subtitle = store.t("pasteClipboardDesc"),
-                            testTag = "chat.attach.paste",
+                        AttachGridActionKind.PHOTOS -> AttachGridTile(
+                            iconRes = PebbleIcons.PhotoLibrary,
+                            label = store.t("attachPhotosCard"),
+                            tileShape = gridTileShape,
+                            tileBg = gridTileBg,
+                            testTag = "chat.attach.photos",
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 onDismiss()
-                                onPasteClipboard()
+                                onPickPhotos()
                             },
                         )
-                        AttachActionKind.CHOOSE_FILE -> AttachActionRow(
-                            iconRes = PebbleIcons.Description,
-                            title = store.t("chooseFile"),
-                            subtitle = store.t("chooseFileDesc"),
+                        AttachGridActionKind.CAMERA -> AttachGridTile(
+                            iconRes = PebbleIcons.PhotoCamera,
+                            label = store.t("attachCameraCard"),
+                            tileShape = gridTileShape,
+                            tileBg = gridTileBg,
+                            testTag = "chat.attach.camera",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                onDismiss()
+                                onTakePhoto()
+                            },
+                        )
+                        AttachGridActionKind.FILES -> AttachGridTile(
+                            iconRes = PebbleIcons.Folder,
+                            label = store.t("stageFilesTab"),
+                            tileShape = gridTileShape,
+                            tileBg = gridTileBg,
                             testTag = "chat.attach.files",
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 onDismiss()
                                 onPickFiles()
                             },
                         )
-                        AttachActionKind.SCHEDULE_WAKEUP -> AttachActionRow(
+                        AttachGridActionKind.SCHEDULE_WAKEUP -> AttachGridTile(
                             iconRes = PebbleIcons.Schedule,
-                            title = store.t("wakeupMenuLabel"),
-                            subtitle = store.t("wakeupMenuDesc"),
+                            label = store.t("wakeupConfirm"),
+                            tileShape = gridTileShape,
+                            tileBg = gridTileBg,
                             testTag = "chat.attach.wakeup",
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 onDismiss()
                                 onScheduleWakeup()
@@ -492,36 +457,99 @@ internal fun AttachmentBottomSheet(
                     }
                 }
             }
+
+            if (canPasteClipboard) {
+                AttachClipboardBar(
+                    label = store.t("pasteClipboard"),
+                    tileShape = RoundedCornerShape(14.dp),
+                    tileBg = gridTileBg,
+                    onClick = {
+                        onDismiss()
+                        onPasteClipboard()
+                    },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AttachQuickCard(
+private fun AttachGridTile(
     iconRes: Int,
     label: String,
     tileShape: RoundedCornerShape,
-    tileSize: androidx.compose.ui.unit.Dp,
+    tileBg: Color,
     testTag: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val iconSize = scaledIconDp(22.dp, maxScale = 1.25f)
     Column(
-        modifier = Modifier
-            .size(tileSize)
+        modifier = modifier
+            .heightIn(min = 76.dp)
             .clip(tileShape)
-            .background(p.card)
+            .background(tileBg)
+            .border(0.5.dp, p.s2, tileShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(8.dp)
+            .padding(horizontal = 4.dp, vertical = 12.dp)
             .testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = null,
             tint = p.text,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(iconSize),
+        )
+        BasicText(
+            text = label,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            autoSize = TextAutoSize.StepBased(
+                minFontSize = PebbleFont.caption * 0.75f,
+                maxFontSize = PebbleFont.caption,
+                stepSize = PebbleFont.caption * 0.05f,
+            ),
+            style = TextStyle(
+                color = p.text2,
+                fontSize = PebbleFont.caption,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun AttachClipboardBar(
+    label: String,
+    tileShape: RoundedCornerShape,
+    tileBg: Color,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .heightIn(min = 48.dp)
+            .clip(tileShape)
+            .background(tileBg)
+            .border(0.5.dp, p.s2, tileShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("chat.attach.paste"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(
+            painter = painterResource(PebbleIcons.ContentPaste),
+            contentDescription = null,
+            tint = p.text2,
+            modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.25f)),
         )
         Text(
             text = label,
@@ -538,9 +566,8 @@ private fun AttachQuickCard(
 private fun RecentPhotoCard(
     entry: RecentPhotoEntry,
     selected: Boolean,
-    pal: BotAccent,
     tileShape: RoundedCornerShape,
-    tileSize: androidx.compose.ui.unit.Dp,
+    tileSize: Dp,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
@@ -555,18 +582,21 @@ private fun RecentPhotoCard(
             .clip(tileShape)
             .background(p.s1)
             .border(
-                width = if (selected) 2.5.dp else 0.5.dp,
-                color = if (selected) pal.accent else p.s2,
+                width = if (selected) 2.dp else 0.5.dp,
+                color = if (selected) p.photoSelect else p.s2,
                 shape = tileShape,
             )
-            .semantics { this.selected = selected }
+            .semantics {
+                this.selected = selected
+                this.contentDescription = contentDescription
+            }
             .clickable(role = Role.Checkbox, onClick = onClick)
             .testTag("chat.attach.recent.${entry.id}"),
     ) {
         if (thumb != null) {
             Image(
                 bitmap = thumb!!,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -575,12 +605,12 @@ private fun RecentPhotoCard(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(6.dp)
-                .size(24.dp)
+                .size(22.dp)
                 .clip(CircleShape)
-                .background(if (selected) pal.accent else Color.Black.copy(alpha = 0.34f))
+                .background(if (selected) p.photoSelect else Color.Black.copy(alpha = 0.28f))
                 .then(
                     if (!selected) {
-                        Modifier.border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+                        Modifier.border(1.5.dp, Color.White.copy(alpha = 0.92f), CircleShape)
                     } else {
                         Modifier
                     },
@@ -591,58 +621,8 @@ private fun RecentPhotoCard(
                 Icon(
                     painter = painterResource(PebbleIcons.Check),
                     contentDescription = null,
-                    tint = pal.onAccent,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AttachActionRow(
-    iconRes: Int,
-    title: String,
-    subtitle: String,
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    val p = LocalPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = p.text2,
-            modifier = Modifier.size(22.dp),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                color = p.text,
-                fontSize = PebbleFont.body,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    text = subtitle,
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    tint = p.onPhotoSelect,
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
