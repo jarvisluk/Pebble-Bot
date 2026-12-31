@@ -907,6 +907,14 @@ private struct StageTaskComposerDock: View {
     }
 }
 
+private struct StageTaskTimelineRenderState {
+    let subBotLiveIdx: Int
+    let lastAssistantIdx: Int
+    let lastUnrepliedNonSteeredUserIdx: Int
+    let visibleStamps: [String?]
+    let subBotStatusFlags: [Bool]
+}
+
 private struct StageTaskTimelineScrollView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -1013,12 +1021,82 @@ private struct StageTaskTimelineScrollView: View {
         return stamps
     }
 
+    private func makeRenderState(visibleItems: [TaskStreamItem], startIdx: Int) -> StageTaskTimelineRenderState {
+        let subBotLiveIdx: Int = running
+            ? findSubBotLiveInsertIndex(
+                count: items.count,
+                isUserAt: { if case .user = items[$0] { return true }; return false },
+                isRunContentAt: { if case .steps = items[$0] { return true }; return false },
+                isBarrierAt: {
+                    switch items[$0] {
+                    case .assistant, .error: return true
+                    case .user, .steps: return false
+                    }
+                }
+            )
+            : items.count
+        let lastAssistantIdx: Int = items.lastIndex(where: { if case .assistant = $0 { return true }; return false }) ?? -1
+        let lastUnrepliedNonSteeredUserIdx: Int = {
+            guard running else { return -1 }
+            for i in stride(from: items.count - 1, through: max(0, lastAssistantIdx + 1), by: -1) {
+                if case let .user(_, _, _, _, delegated, steered, _) = items[i], !delegated, !steered {
+                    return i
+                }
+            }
+            return -1
+        }()
+        let visibleStamps = visibleStampTexts(items: items, startIdx: startIdx)
+        let subBotStatusFlags = computeVisibleUserStatusFlags(count: visibleItems.count + outboxEntries.count) { combinedIdx in
+            if combinedIdx < visibleItems.count {
+                let idx = startIdx + combinedIdx
+                let hasSep = visibleStamps[combinedIdx] != nil || (running && idx == subBotLiveIdx)
+                switch visibleItems[combinedIdx] {
+                case let .user(_, _, _, _, delegated, steered, botReadAt):
+                    if delegated { return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep) }
+                    let st: UserMessageDeliveryStatus = {
+                        if lastAssistantIdx > idx { return .replied }
+                        if !botReadAt.isEmpty { return running ? .processing : .delivered }
+                        if running && !steered && idx == lastUnrepliedNonSteeredUserIdx { return .processing }
+                        return .delivered
+                    }()
+                    return UserStatusVisibilityItem(
+                        isUser: true,
+                        statusKey: resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: st),
+                        hasSeparatorBefore: hasSep
+                    )
+                case .steps, .assistant, .error:
+                    return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep)
+                }
+            } else {
+                let outIdx = combinedIdx - visibleItems.count
+                let entry = outboxEntries[outIdx]
+                let hasSep = outIdx == 0 && running && subBotLiveIdx >= items.count
+                if entry.status == .failed {
+                    return UserStatusVisibilityItem(isUser: true, alwaysShow: true, hasSeparatorBefore: hasSep)
+                }
+                return UserStatusVisibilityItem(
+                    isUser: true,
+                    statusKey: resolveUserMessageStatusGroupKey(sendStatus: entry.status, appliedMode: entry.appliedMode, durableStatus: nil),
+                    hasSeparatorBefore: hasSep
+                )
+            }
+        }
+        return StageTaskTimelineRenderState(
+            subBotLiveIdx: subBotLiveIdx,
+            lastAssistantIdx: lastAssistantIdx,
+            lastUnrepliedNonSteeredUserIdx: lastUnrepliedNonSteeredUserIdx,
+            visibleStamps: visibleStamps,
+            subBotStatusFlags: subBotStatusFlags
+        )
+    }
+
     var body: some View {
         let t = task
         ScrollViewReader { proxy in
             let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit)
             let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items
             let hasHiddenEarlier = startIdx > 0
+            let renderState = makeRenderState(visibleItems: visibleItems, startIdx: startIdx)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 16) {
                     if let clamp = permissionClamp {
@@ -1043,65 +1121,6 @@ private struct StageTaskTimelineScrollView: View {
                             if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = visibleItems.first?.id { expandEarlierItemsLegacy(totalCount: items.count, anchorId: firstId, proxy: proxy) }
                         }
                     }
-                    let subBotLiveIdx: Int = running
-                        ? findSubBotLiveInsertIndex(
-                            count: items.count,
-                            isUserAt: { if case .user = items[$0] { return true }; return false },
-                            isRunContentAt: { if case .steps = items[$0] { return true }; return false },
-                            isBarrierAt: {
-                                switch items[$0] {
-                                case .assistant, .error: return true
-                                case .user, .steps: return false
-                                }
-                            }
-                        )
-                        : items.count
-                    let lastAssistantIdx: Int = items.lastIndex(where: { if case .assistant = $0 { return true }; return false }) ?? -1
-                    let lastUnrepliedNonSteeredUserIdx: Int = {
-                        guard running else { return -1 }
-                        for i in stride(from: items.count - 1, through: max(0, lastAssistantIdx + 1), by: -1) {
-                            if case let .user(_, _, _, _, delegated, steered, _) = items[i], !delegated, !steered {
-                                return i
-                            }
-                        }
-                        return -1
-                    }()
-                    let visibleStamps = visibleStampTexts(items: items, startIdx: startIdx)
-                    let subBotStatusFlags = computeVisibleUserStatusFlags(count: visibleItems.count + outboxEntries.count) { combinedIdx in
-                        if combinedIdx < visibleItems.count {
-                            let idx = startIdx + combinedIdx
-                            let hasSep = visibleStamps[combinedIdx] != nil || (running && idx == subBotLiveIdx)
-                            switch visibleItems[combinedIdx] {
-                            case let .user(_, _, _, _, delegated, steered, botReadAt):
-                                if delegated { return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep) }
-                                let st: UserMessageDeliveryStatus = {
-                                    if lastAssistantIdx > idx { return .replied }
-                                    if !botReadAt.isEmpty { return running ? .processing : .delivered }
-                                    if running && !steered && idx == lastUnrepliedNonSteeredUserIdx { return .processing }
-                                    return .delivered
-                                }()
-                                return UserStatusVisibilityItem(
-                                    isUser: true,
-                                    statusKey: resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: st),
-                                    hasSeparatorBefore: hasSep
-                                )
-                            case .steps, .assistant, .error:
-                                return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep)
-                            }
-                        } else {
-                            let outIdx = combinedIdx - visibleItems.count
-                            let entry = outboxEntries[outIdx]
-                            let hasSep = outIdx == 0 && running && subBotLiveIdx >= items.count
-                            if entry.status == .failed {
-                                return UserStatusVisibilityItem(isUser: true, alwaysShow: true, hasSeparatorBefore: hasSep)
-                            }
-                            return UserStatusVisibilityItem(
-                                isUser: true,
-                                statusKey: resolveUserMessageStatusGroupKey(sendStatus: entry.status, appliedMode: entry.appliedMode, durableStatus: nil),
-                                hasSeparatorBefore: hasSep
-                            )
-                        }
-                    }
                     ForEach(Array(visibleItems.enumerated()), id: \.element.id) { offset, item in
                         let idx = startIdx + offset
                         StageTaskStreamItemRow(
@@ -1112,11 +1131,11 @@ private struct StageTaskTimelineScrollView: View {
                             item: item,
                             index: idx,
                             running: running,
-                            showLiveBefore: running && idx == subBotLiveIdx,
-                            stamp: visibleStamps[offset],
-                            showUserStatus: subBotStatusFlags[offset],
-                            lastAssistantIdx: lastAssistantIdx,
-                            lastUnrepliedNonSteeredUserIdx: lastUnrepliedNonSteeredUserIdx,
+                            showLiveBefore: running && idx == renderState.subBotLiveIdx,
+                            stamp: renderState.visibleStamps[offset],
+                            showUserStatus: renderState.subBotStatusFlags[offset],
+                            lastAssistantIdx: renderState.lastAssistantIdx,
+                            lastUnrepliedNonSteeredUserIdx: renderState.lastUnrepliedNonSteeredUserIdx,
                             avatarSeed: avatarSeed,
                             parentColorHex: parentColorHex,
                             scrollCtl: scrollCtl,
@@ -1126,7 +1145,7 @@ private struct StageTaskTimelineScrollView: View {
                             onPreviewMedia: onPreviewMedia
                         )
                     }
-                    if running && subBotLiveIdx >= items.count { SubBotLiveStatusView(taskId: taskId, avatarSeed: avatarSeed, parentColorHex: parentColorHex, scrollCtl: scrollCtl) }
+                    if running && renderState.subBotLiveIdx >= items.count { SubBotLiveStatusView(taskId: taskId, avatarSeed: avatarSeed, parentColorHex: parentColorHex, scrollCtl: scrollCtl) }
                     ForEach(Array(outboxEntries.enumerated()), id: \.element.id) { outIdx, outboxEntry in
                         StageTaskOutboxRowView(
                             botId: botId,
@@ -1136,7 +1155,7 @@ private struct StageTaskTimelineScrollView: View {
                             task: t,
                             subPal: subPal,
                             entry: outboxEntry,
-                            showStatus: subBotStatusFlags[visibleItems.count + outIdx],
+                            showStatus: renderState.subBotStatusFlags[visibleItems.count + outIdx],
                             feedbackCount: $feedbackCount,
                             err: $err,
                             fallbackTask: $fallbackTask,
@@ -1144,83 +1163,27 @@ private struct StageTaskTimelineScrollView: View {
                             onRefreshEvents: onRefreshEvents
                         )
                     }
-                    if let apr = matchingApproval { ApprovalCardView(approval: apr, pal: parentPal) }
-                    if let q = matchingQuestion { QuestionCardView(question: q, pal: parentPal) }
-                    if let sec = matchingSecret {
-                        HStack {
-                            SecretRequestCardView(request: sec, showTaskOrigin: false)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    if let to = matchingTakeover {
-                        StageTaskTakeoverCardView(botId: botId, task: t, takeover: to, feedbackCount: $feedbackCount)
-                    }
-                    if let t {
-                        StageTaskStatusBannersView(
-                            botId: botId,
-                            task: t,
-                            items: items,
-                            subPal: subPal,
-                            cancelling: cancelling,
-                            recoveryBusy: $recoveryBusy,
-                            err: $err,
-                            fallbackTask: $fallbackTask,
-                            onCancelTask: onCancelTask,
-                            onSwitchModel: {
-                                feedbackCount += 1
-                                openSettingsTrigger += 1
-                            }
-                        )
-                    }
-                    let rawTaskQueuedItems = t?.queuedItems ?? []
-                    let filteredTaskQueuedItems = filterUnpersistedTaskQueuedItems(rawTaskQueuedItems, events: hub.taskLiveChannel(taskId).events)
-                    let filteredTaskQueuedCount = rawTaskQueuedItems.isEmpty
-                        ? (t?.queued ?? 0)
-                        : visibleUserQueuedItems(filteredTaskQueuedItems).count
-                    QueuedTrayView(
-                        items: filteredTaskQueuedItems,
-                        queuedCount: filteredTaskQueuedCount,
-                        queueHeld: t?.queueHeld == true,
+                    StageTaskTimelineInteractiveFooterView(
+                        botId: botId,
+                        taskId: taskId,
+                        inWideStage: inWideStage,
+                        task: t,
                         running: running,
-                        supportsSteer: t?.supportsSteer == true,
-                        accent: subPal.accent,
-                        accentText: subPal.text,
-                        soft: subPal.soft,
-                        ink: subPal.ink,
-                        inSidebar: inWideStage,
-                        subBotStyle: true,
-                        wakeups: hub.pendingWakeups(targetKind: "task", targetId: taskId),
-                        outboxEntries: hub.taskOutbox[taskId] ?? [],
-                        onResume: {
-                            let updated = try await hub.resumeTaskQueue(taskId)
-                            fallbackTask = updated
-                            await onRefreshEvents()
-                        },
-                        onSteerItem: { itemId in
-                            let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
-                            fallbackTask = updated
-                            await onRefreshEvents()
-                            if let mode = updated.appliedMode, !mode.isEmpty { return mode }
-                            if let remaining = updated.queuedItems?.first(where: { $0.id == itemId }) {
-                                return remaining.mode
-                            }
-                            return nil
-                        },
-                        onEditItem: { itemId, text in
-                            let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
-                            fallbackTask = updated
-                        },
-                        onDeleteItem: { itemId in
-                            let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
-                            fallbackTask = updated
-                        },
-                        onFireWakeup: { id in
-                            _ = try await hub.fireWakeupNow(id: id, targetKind: "task", targetId: taskId)
-                        },
-                        onCancelWakeup: { id in
-                            try await hub.cancelWakeup(id: id, targetKind: "task", targetId: taskId)
-                        },
-                        errText: $err
+                        items: items,
+                        parentPal: parentPal,
+                        subPal: subPal,
+                        matchingApproval: matchingApproval,
+                        matchingQuestion: matchingQuestion,
+                        matchingSecret: matchingSecret,
+                        matchingTakeover: matchingTakeover,
+                        cancelling: cancelling,
+                        feedbackCount: $feedbackCount,
+                        recoveryBusy: $recoveryBusy,
+                        err: $err,
+                        fallbackTask: $fallbackTask,
+                        openSettingsTrigger: $openSettingsTrigger,
+                        onCancelTask: onCancelTask,
+                        onRefreshEvents: onRefreshEvents
                     )
                     Color.clear.frame(height: 1).id("__subchat_bottom__")
                 }
@@ -1326,6 +1289,117 @@ private struct StageTaskTimelineScrollView: View {
                     }
                 )
             }
+        }
+    }
+}
+
+private struct StageTaskTimelineInteractiveFooterView: View {
+    @Environment(HubStore.self) private var hub
+
+    let botId: String
+    let taskId: String
+    let inWideStage: Bool
+    let task: BotTask?
+    let running: Bool
+    let items: [TaskStreamItem]
+    let parentPal: BotPalette
+    let subPal: BotPalette
+    let matchingApproval: PendingApproval?
+    let matchingQuestion: PendingQuestion?
+    let matchingSecret: PendingSecretRequest?
+    let matchingTakeover: TakeoverRequest?
+    let cancelling: Bool
+
+    @Binding var feedbackCount: Int
+    @Binding var recoveryBusy: Bool
+    @Binding var err: String
+    @Binding var fallbackTask: BotTask?
+    @Binding var openSettingsTrigger: Int
+
+    let onCancelTask: () -> Void
+    let onRefreshEvents: () async -> Void
+
+    var body: some View {
+        let t = task
+        Group {
+            if let apr = matchingApproval { ApprovalCardView(approval: apr, pal: parentPal) }
+            if let q = matchingQuestion { QuestionCardView(question: q, pal: parentPal) }
+            if let sec = matchingSecret {
+                HStack {
+                    SecretRequestCardView(request: sec, showTaskOrigin: false)
+                    Spacer(minLength: 0)
+                }
+            }
+            if let to = matchingTakeover {
+                StageTaskTakeoverCardView(botId: botId, task: t, takeover: to, feedbackCount: $feedbackCount)
+            }
+            if let t {
+                StageTaskStatusBannersView(
+                    botId: botId,
+                    task: t,
+                    items: items,
+                    subPal: subPal,
+                    cancelling: cancelling,
+                    recoveryBusy: $recoveryBusy,
+                    err: $err,
+                    fallbackTask: $fallbackTask,
+                    onCancelTask: onCancelTask,
+                    onSwitchModel: {
+                        feedbackCount += 1
+                        openSettingsTrigger += 1
+                    }
+                )
+            }
+            let rawTaskQueuedItems = t?.queuedItems ?? []
+            let filteredTaskQueuedItems = filterUnpersistedTaskQueuedItems(rawTaskQueuedItems, events: hub.taskLiveChannel(taskId).events)
+            let filteredTaskQueuedCount = rawTaskQueuedItems.isEmpty
+                ? (t?.queued ?? 0)
+                : visibleUserQueuedItems(filteredTaskQueuedItems).count
+            QueuedTrayView(
+                items: filteredTaskQueuedItems,
+                queuedCount: filteredTaskQueuedCount,
+                queueHeld: t?.queueHeld == true,
+                running: running,
+                supportsSteer: t?.supportsSteer == true,
+                accent: subPal.accent,
+                accentText: subPal.text,
+                soft: subPal.soft,
+                ink: subPal.ink,
+                inSidebar: inWideStage,
+                subBotStyle: true,
+                wakeups: hub.pendingWakeups(targetKind: "task", targetId: taskId),
+                outboxEntries: hub.taskOutbox[taskId] ?? [],
+                onResume: {
+                    let updated = try await hub.resumeTaskQueue(taskId)
+                    fallbackTask = updated
+                    await onRefreshEvents()
+                },
+                onSteerItem: { itemId in
+                    let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
+                    fallbackTask = updated
+                    await onRefreshEvents()
+                    if let mode = updated.appliedMode, !mode.isEmpty { return mode }
+                    if let remaining = updated.queuedItems?.first(where: { $0.id == itemId }) {
+                        return remaining.mode
+                    }
+                    return nil
+                },
+                onEditItem: { itemId, text in
+                    let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
+                    fallbackTask = updated
+                },
+                onDeleteItem: { itemId in
+                    let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
+                    fallbackTask = updated
+                },
+                onFireWakeup: { id in
+                    _ = try await hub.fireWakeupNow(id: id, targetKind: "task", targetId: taskId)
+                },
+                onCancelWakeup: { id in
+                    try await hub.cancelWakeup(id: id, targetKind: "task", targetId: taskId)
+                },
+                errText: $err
+            )
         }
     }
 }

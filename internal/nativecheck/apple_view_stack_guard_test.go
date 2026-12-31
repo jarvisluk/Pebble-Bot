@@ -63,10 +63,7 @@ var legacyNonChatViewStackCeilings = map[string]appleViewStackBudget{
 		maxBodyLines: 260, maxTotalViewLines: 670, maxViewBranches: 65, maxViewModifiers: 40,
 	},
 	"apps/apple/Pebble/Stage/StageDesktopCanvas.swift::StageDesktopCanvas": {
-		maxBodyLines: 290, maxTotalViewLines: 1460, maxViewBranches: 150, maxViewModifiers: 72,
-	},
-	"apps/apple/Pebble/Stage/StageTaskView.swift::StageTaskView": {
-		maxBodyLines: 390, maxTotalViewLines: 790, maxViewBranches: 118, maxViewModifiers: 40,
+		maxBodyLines: 260, maxTotalViewLines: 1360, maxViewBranches: 125, maxViewModifiers: 50,
 	},
 }
 
@@ -75,11 +72,7 @@ var legacyNonChatViewStackCeilings = map[string]appleViewStackBudget{
 // of these legacy views can add more sheets. Chat main pipeline and core shell views have
 // zero exemptions (strictly <= 1 `.sheet(...)` per View struct).
 var legacyNonChatSheetCeilings = map[string]int{
-	"apps/apple/Pebble/Bots/RoutinesSection.swift::RoutinesSection":             3,
-	"apps/apple/Pebble/Settings/DevicesMatrixCard.swift::DevicesMatrixCard":     3,
 	"apps/apple/Pebble/Settings/SettingsRoutinesTab.swift::SettingsRoutinesTab": 2,
-	"apps/apple/Pebble/Stage/StageRippleView.swift::StageRippleView":            4,
-	"apps/apple/Pebble/Stage/StageTaskView.swift::StageTaskView":                4,
 }
 
 type swiftViewMember struct {
@@ -111,7 +104,7 @@ var (
 	reSwiftViewBranch     = regexp.MustCompile(`\b(?:if|switch|case)\b`)
 	reSwiftHeavyModifier  = regexp.MustCompile(`\.(?:onChange|onDisappear|onAppear|task|sheet|fullScreenCover|popover|overlay|background|modifier|toolbar|contextMenu|environment|sensoryFeedback|onReceive|onKeyPress|hubMessageBubbleContextMenu)\b`)
 	reSwiftSheetMod       = regexp.MustCompile(`\.sheet\s*\(`)
-	reSwiftOnDisappearMod = regexp.MustCompile(`\.onDisappear\s*(?:\{|\()`)
+	reSwiftOnDisappearMod = regexp.MustCompile(`\.onDisappear\s*(?:\{|\(\s*perform\s*:)`)
 	reSwiftOnChangeStart  = regexp.MustCompile(`\.onChange\s*\(\s*of\s*:`)
 	reSwiftContextMenuMod = regexp.MustCompile(`\.contextMenu\s*(?:\{|\()`)
 	reSwiftBubbleCtxCall  = regexp.MustCompile(`\.hubMessageBubbleContextMenu\s*\(`)
@@ -1658,6 +1651,35 @@ private struct CleanChild: View {
 `
 		if got := checkAppleNoDuplicateLifecycleObservers("apps/apple/Pebble/Chat/ChatComposerView.swift", clean); len(got) != 0 {
 			t.Fatalf("expected mutually exclusive helpers and sibling View structs to pass, got %v", got)
+		}
+		// `.onDisappear { handlers.onDisappear() }` invokes a closure property named `onDisappear`
+		// inside a single `.onDisappear` modifier and must not false-positive as 2 modifiers,
+		// whereas `.onDisappear(perform:)` + `.onDisappear { }` must still be caught.
+		closureForward := `
+import SwiftUI
+struct ObserverHost: View {
+    let handlers: Handlers
+    var body: some View {
+        Color.clear
+            .onDisappear { handlers.onDisappear() }
+    }
+}
+`
+		if got := checkAppleNoDuplicateLifecycleObservers("apps/apple/Pebble/ChatView.swift", closureForward); len(got) != 0 {
+			t.Fatalf("expected single .onDisappear forwarding to handlers.onDisappear() to pass, got %v", got)
+		}
+		dupPerform := `
+import SwiftUI
+struct DupPerformHost: View {
+    var body: some View {
+        Color.clear
+            .onDisappear(perform: cleanupA)
+            .onDisappear { cleanupB() }
+    }
+}
+`
+		if got := checkAppleNoDuplicateLifecycleObservers("apps/apple/Pebble/ChatView.swift", dupPerform); len(got) != 1 {
+			t.Fatalf("expected .onDisappear(perform:) + .onDisappear { } to be caught, got %v", got)
 		}
 	})
 
