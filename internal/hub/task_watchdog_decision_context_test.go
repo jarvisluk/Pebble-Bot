@@ -674,8 +674,8 @@ func TestRippleWatchdogReportsActualIdleDurationTriggerCountAndHostCongestion(t 
 		t.Fatalf("expected ripple watchdog notice #1, got posts=%+v", posts)
 	}
 	for _, want := range []string{
-		"Watchdog notice #1:",
-		"idle for 18m",
+		"Watchdog notice (#1) [total #1]:",
+		"stalled for 18m",
 		"threshold 5m",
 		"ripple elapsed 18m",
 		"same-host congestion: 1 other task(s) stalled/queued on host predator-a0c1 (1 queued)",
@@ -703,11 +703,11 @@ func TestRippleWatchdogReportsActualIdleDurationTriggerCountAndHostCongestion(t 
 	posts, _ = st.ListRipplePosts(rip.ID, state.RipplePostFilter{Limit: 20})
 	var notice2 string
 	for _, p := range posts {
-		if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "Watchdog notice #2:") {
+		if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "[total #2]:") {
 			notice2 = p.Body
 		}
 	}
-	if notice2 == "" || !strings.Contains(notice2, "idle for 12m") || !strings.Contains(notice2, "ripple elapsed 30m") {
-		t.Fatalf("expected ripple watchdog notice #2 with actual idle 12m and total elapsed 30m, got %q", notice2)
+	if notice2 == "" || !strings.Contains(notice2, "stalled for 12m") || !strings.Contains(notice2, "ripple elapsed 30m") {
+		t.Fatalf("expected ripple watchdog notice #2 with actual stall 12m and total elapsed 30m, got %q", notice2)
 	}
 }

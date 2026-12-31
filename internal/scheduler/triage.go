@@ -59,13 +59,21 @@ func formatAutoHealedRoutineReply(routineName, errText string) string {
 	return fmt.Sprintf("Auto-healed routine %q after error: %s", name, detail)
 }
 func buildRoutineTriagePrompt(sched config.ScheduleConfig, run state.RoutineRun, mode string) string {
+	return buildRoutineTriagePromptWithContext(sched, run, mode, nil)
+}
+func buildRoutineTriagePromptWithContext(sched config.ScheduleConfig, run state.RoutineRun, mode string, failCtx *hub.RoutineFailureContext) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Routine Failure %s: %s]\n", strings.ToUpper(mode), sched.Name)
 	fmt.Fprintf(&b, "Routine ID: %s\n", sched.EffectiveID())
 	if strings.TrimSpace(run.ID) != "" {
 		fmt.Fprintf(&b, "Failed Task/Run ID: %s\n", run.ID)
 	}
-	fmt.Fprintf(&b, "Error: %s\n\n", strings.TrimSpace(run.Error))
+	fmt.Fprintf(&b, "Error: %s\n", strings.TrimSpace(run.Error))
+	if ctxBlock := hub.FormatRoutineFailureContext(failCtx); ctxBlock != "" {
+		b.WriteString(ctxBlock)
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
 	b.WriteString("Instructions:\n")
 	if strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_") {
 		fmt.Fprintf(&b, "1. Call task_read(taskId=%q) first to inspect the failed run trace and events.\n", run.ID)
@@ -84,6 +92,9 @@ func buildRoutineTriagePrompt(sched config.ScheduleConfig, run state.RoutineRun,
 	return b.String()
 }
 func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string) bool {
+	return s.maybeStartRoutineTriageWithContext(botID, rid, sched, run, trigger, nil)
+}
+func (s *Scheduler) maybeStartRoutineTriageWithContext(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string, failCtx *hub.RoutineFailureContext) bool {
 	if s.hub == nil || s.hub.IsDraining() {
 		return false
 	}
@@ -100,7 +111,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 	}
 	permMode := sched.PermissionMode
 	zzSet(mode == config.RoutineOnErrorTriage, &permMode, config.PermissionModePlan)
-	prompt, title, errTaskID := buildRoutineTriagePrompt(sched, run, mode), fmt.Sprintf("Triage: %s", sched.Name), ""
+	prompt, title, errTaskID := buildRoutineTriagePromptWithContext(sched, run, mode, failCtx), fmt.Sprintf("Triage: %s", sched.Name), ""
 	zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &errTaskID, strings.TrimSpace(run.ID))
 	triageHarness := cmp.Or(strings.TrimSpace(run.Harness), strings.TrimSpace(sched.Harness))
 	triageModel := strings.TrimSpace(run.Model)
@@ -113,7 +124,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: triageHarness, Model: triageModel, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), RuntimeSetupCommand: strings.TrimSpace(sched.SetupCommand), ManagedDelivery: true})
 		if err != nil {
 			log.Printf("[scheduler] routine triage spawn failed %s/%s: %v", botID, rid, err)
-			s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
+			s.hub.AppendRoutineErrorWithContext(botID, sched.Name, run.Error, errTaskID, failCtx)
 			return
 		}
 		finishedTask, waitErr := s.hub.WaitTask(triageCtx, task.ID)
@@ -124,7 +135,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 			} else if finishedTask != nil {
 				log.Printf("[scheduler] routine triage ended with status=%s %s/%s: %s", finishedTask.Status, botID, rid, finishedTask.Error)
 			}
-			s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
+			s.hub.AppendRoutineErrorWithContext(botID, sched.Name, run.Error, errTaskID, failCtx)
 			return
 		}
 		reply, resolved := strings.TrimSpace(finishedTask.Output), false
@@ -138,7 +149,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 			if resolved {
 				reply = formatAutoHealedRoutineReply(cmp.Or(strings.TrimSpace(sched.Name), strings.TrimSpace(rid)), run.Error)
 			} else {
-				s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
+				s.hub.AppendRoutineErrorWithContext(botID, sched.Name, run.Error, errTaskID, failCtx)
 				return
 			}
 		}

@@ -194,17 +194,20 @@ type frozenTaskSysPrompt struct {
 }
 
 type taskRuntimeState struct {
-	run               *activeTaskRun
-	frozenSysPrompt   *frozenTaskSysPrompt
-	outboundSent      int
-	cardSent          int
-	queueHeld         bool
-	waiters           []chan struct{}
-	remoteBridge      *remoteTaskBridge
-	op                string
-	opDone            chan struct{}
-	clientMsgInFlight map[string]chan struct{}
-	emittedNotices    map[string]struct{}
+	run                 *activeTaskRun
+	frozenSysPrompt     *frozenTaskSysPrompt
+	outboundSent        int
+	cardSent            int
+	autoRetryCount      int
+	crashRecoveryCount  int
+	interactionReqCount int
+	queueHeld           bool
+	waiters             []chan struct{}
+	remoteBridge        *remoteTaskBridge
+	op                  string
+	opDone              chan struct{}
+	clientMsgInFlight   map[string]chan struct{}
+	emittedNotices      map[string]struct{}
 }
 
 func (s *taskRuntimeState) isEmpty() bool {
@@ -212,6 +215,9 @@ func (s *taskRuntimeState) isEmpty() bool {
 		s.frozenSysPrompt == nil &&
 		s.outboundSent == 0 &&
 		s.cardSent == 0 &&
+		s.autoRetryCount == 0 &&
+		s.crashRecoveryCount == 0 &&
+		s.interactionReqCount == 0 &&
 		!s.queueHeld &&
 		len(s.waiters) == 0 &&
 		s.remoteBridge == nil &&
@@ -3815,6 +3821,9 @@ func (f *taskTurnFence) exitCancelled(res taskFenceCheckResult, opts taskCancelE
 }
 
 func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt string, req TaskSpawnRequest, isFollowUp bool, startFromMailbox bool, firstClaimLimit int) {
+	if req.RecoveryCount > 0 {
+		h.seedTaskCrashRecovery(task.ID, req.RecoveryCount)
+	}
 	var postCleanup []func()
 	defer func() {
 		for _, fn := range postCleanup {
@@ -4218,6 +4227,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 					}
 				}
 			}
+			if kind := ClassifyModelFailureKind(err, false); kind != "" {
+				h.RecordModelHarnessFailure(executedHarness, executedModel, kind, task.BotID, task.ID)
+			}
 			errMsg := err.Error()
 			if preserved > 0 {
 				errMsg = fmt.Sprintf("%s (%d queued follow-up message(s) preserved)", errMsg, preserved)
@@ -4470,6 +4482,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		completedPayload["stallCardReason"] = state.CardResolveReasonCompleted
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, completedPayload)
+	h.resetBotConsecutiveErrors(task.BotID)
 	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
@@ -4595,8 +4608,13 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		"error":   firstLineSummary(errMsg, 160),
 	}})
 	pausedTask := *task
+	modelCtx := h.FormatModelHarnessFailureContext(pausedTask.Harness, pausedTask.Model, pausedTask.ID, errors.New(errMsg), false)
 	return func() {
-		_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias)})
+		body := fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias)
+		if modelCtx != "" {
+			body += "\n" + modelCtx
+		}
+		_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: body})
 	}
 }
 func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *activeTaskRun, req TaskSpawnRequest, hop int, dispatchSeq int64, preservedFollowUps int) bool {
@@ -4790,6 +4808,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				delay, classified := h.retryBackoffDuration(remoteTransientRetries), harness.ClassifyError(remoteErr, "")
 				log.Printf("[tasks] transient remote error on task=%s bot=%s device=%s (attempt %d/%d, kind=%s): %v; retrying in %s", task.ID, bot.ID, brainNodeID, remoteTransientRetries+1, maxTransientTurnRetries+1, classified.Kind, remoteErr, delay)
 				remoteTransientRetries++
+				h.RecordTaskAutoRetry(task.ID)
+				if kind := ClassifyModelFailureKind(remoteErr, false); kind != "" {
+					h.RecordModelHarnessFailure(bot.Harness, bot.Model, kind, bot.ID, task.ID)
+				}
 				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
 					remoteErr = sleepErr
 					break
@@ -5363,7 +5385,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				} else {
 					req.RecoveryCount++
 				}
-				req.OverridePrompt = buildCrashRecoveryPrompt(prompt, tools, "")
+				crashCnt := h.RecordTaskCrashRecovery(task.ID, req.RecoveryCount)
+				h.RecordModelHarnessFailure(bot.Harness, bot.Model, ModelFailureKindCrash, bot.ID, task.ID)
+				req.OverridePrompt = buildCrashRecoveryPromptWithCount(prompt, tools, "", crashCnt)
 				req.InFlightRunID = runID
 				continue
 			}
@@ -5401,6 +5425,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			delay, classified := h.retryBackoffDuration(transientRetries), harness.ClassifyError(err, "")
 			log.Printf("[tasks] transient error on task=%s bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s", task.ID, bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
 			transientRetries++
+			h.RecordTaskAutoRetry(task.ID)
+			if kind := ClassifyModelFailureKind(err, false); kind != "" {
+				h.RecordModelHarnessFailure(bot.Harness, bot.Model, kind, bot.ID, task.ID)
+			}
 			if sleepErr := sleepWithContext(turnCtx, delay); sleepErr != nil {
 				err = sleepErr
 				break
@@ -6065,6 +6093,9 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			summary = buildTaskCancelledWakeSummary(task, "", false)
 		default:
 			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
+			if modelCtx := h.FormatModelHarnessFailureContext(task.Harness, task.Model, task.ID, errors.New(task.Error), false); modelCtx != "" {
+				summary += "\n" + modelCtx
+			}
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nOutput:\n" + body
 			}

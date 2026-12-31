@@ -22,6 +22,215 @@ import (
 
 const maxRipplePingPongHop, defaultWatchdogTick, defaultRippleCoordWakeCoalesceWindow = 12, 15 * time.Second, 150 * time.Millisecond
 
+type rippleWakeFailureState struct {
+	TaskID       string
+	Alias        string
+	FailCount    int
+	LastError    string
+	LastFailedAt time.Time
+	Active       bool
+}
+
+type rippleStallTracker struct {
+	ProgressSeq      int64
+	ProgressAt       time.Time
+	AlertCount       int
+	LastAlertAt      time.Time
+	LastAlertPostSeq int64
+}
+
+func formatCompactDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", max(1, int(d.Round(time.Second).Seconds())))
+	}
+	totalMins := int(d.Round(time.Minute).Minutes())
+	if totalMins < 60 {
+		return fmt.Sprintf("%dm", totalMins)
+	}
+	hours := totalMins / 60
+	mins := totalMins % 60
+	if mins == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh %dm", hours, mins)
+}
+
+func (h *Hub) recordRippleWakeFailure(rippleID, memberKey, alias string, err error) int {
+	if h == nil || strings.TrimSpace(rippleID) == "" || strings.TrimSpace(memberKey) == "" {
+		return 1
+	}
+	errStr := ""
+	if err != nil {
+		errStr = firstLineSummary(err.Error(), 200)
+	}
+	errStr = cmp.Or(errStr, "wake failed")
+	now := h.now().UTC()
+	h.rippleMu.Lock()
+	defer h.rippleMu.Unlock()
+	if h.rippleWakeFailures == nil {
+		h.rippleWakeFailures = make(map[string]map[string]*rippleWakeFailureState)
+	}
+	byMember := h.rippleWakeFailures[rippleID]
+	if byMember == nil {
+		byMember = make(map[string]*rippleWakeFailureState)
+		h.rippleWakeFailures[rippleID] = byMember
+	}
+	st := byMember[memberKey]
+	if st == nil {
+		st = &rippleWakeFailureState{TaskID: memberKey, Alias: alias}
+		byMember[memberKey] = st
+	}
+	if strings.TrimSpace(alias) != "" {
+		st.Alias = strings.TrimSpace(alias)
+	}
+	st.FailCount++
+	st.LastError = errStr
+	st.LastFailedAt = now
+	st.Active = true
+	return st.FailCount
+}
+
+func (h *Hub) clearRippleWakeFailureActive(rippleID, memberKey string) {
+	if h == nil || strings.TrimSpace(rippleID) == "" || strings.TrimSpace(memberKey) == "" {
+		return
+	}
+	h.rippleMu.Lock()
+	if byMember := h.rippleWakeFailures[rippleID]; byMember != nil {
+		if st := byMember[memberKey]; st != nil {
+			st.Active = false
+			st.LastError = ""
+		}
+	}
+	h.rippleMu.Unlock()
+}
+
+func (h *Hub) clearRippleTracking(rippleID string) {
+	if h == nil || strings.TrimSpace(rippleID) == "" {
+		return
+	}
+	h.rippleMu.Lock()
+	delete(h.rippleStallNotified, rippleID)
+	delete(h.rippleStallNoticeCount, rippleID)
+	delete(h.rippleStallState, rippleID)
+	delete(h.rippleWakeFailures, rippleID)
+	h.rippleMu.Unlock()
+}
+
+func (h *Hub) snapshotRippleWakeFailures(rippleID string) map[string]rippleWakeFailureState {
+	if h == nil || strings.TrimSpace(rippleID) == "" {
+		return nil
+	}
+	h.rippleMu.Lock()
+	defer h.rippleMu.Unlock()
+	src := h.rippleWakeFailures[rippleID]
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]rippleWakeFailureState, len(src))
+	for k, v := range src {
+		if v != nil {
+			out[k] = *v
+		}
+	}
+	return out
+}
+
+func (h *Hub) appendRippleWakeFailureChatAlert(r state.Ripple, targetAlias, taskID string, failCount int, reason string) {
+	if h == nil || strings.TrimSpace(r.BotID) == "" {
+		return
+	}
+	if _, ok := h.GetBot(r.BotID); !ok {
+		return
+	}
+	sessID, turn := h.currentMessageTurnContext(r.BotID)
+	var text string
+	if targetAlias == "coordinator" {
+		text = fmt.Sprintf("Ripple %q (%s): failed to wake @coordinator (attempt #%d): %s", r.Title, r.ID, failCount, reason)
+	} else {
+		text = fmt.Sprintf("Ripple %q (%s): failed to wake @%s (task=%s, attempt #%d): %s", r.Title, r.ID, targetAlias, taskID, failCount, reason)
+	}
+	h.appendMessage(state.ChatMessage{
+		BotID:     r.BotID,
+		SessionID: sessID,
+		Turn:      turn,
+		Role:      "system",
+		From:      "error",
+		Text:      text,
+		TaskID:    strings.TrimSpace(taskID),
+		Stage:     &state.StageRef{Kind: "ripple", RippleID: r.ID, Title: r.Title},
+	})
+}
+
+func (h *Hub) alertRippleMemberWakeFailure(r state.Ripple, m state.BotTask, wakeErr error, postAuthorKind string) {
+	alias := cmp.Or(strings.TrimSpace(m.Alias), m.ID)
+	reason := "wake failed"
+	if wakeErr != nil {
+		reason = firstLineSummary(wakeErr.Error(), 200)
+	}
+	failCount := h.recordRippleWakeFailure(r.ID, m.ID, alias, wakeErr)
+	h.LogDiag("error", "ripple", fmt.Sprintf("Failed to wake Ripple member @%s (attempt #%d): %s", alias, failCount, reason), map[string]string{
+		"rippleId":  r.ID,
+		"botId":     r.BotID,
+		"taskId":    m.ID,
+		"alias":     alias,
+		"failCount": fmt.Sprintf("%d", failCount),
+		"err":       reason,
+	})
+	h.broadcast(Event{Type: "ripple_wake_failed", BotID: r.BotID, Payload: map[string]any{
+		"rippleId":  r.ID,
+		"target":    alias,
+		"taskId":    m.ID,
+		"failCount": failCount,
+		"error":     reason,
+	}})
+	if postAuthorKind != state.RippleAuthorSystem {
+		_, _ = h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{
+			AuthorKind:           state.RippleAuthorSystem,
+			AuthorID:             "system",
+			AuthorAlias:          "system",
+			Kind:                 state.RipplePostKindSystem,
+			Mentions:             []string{"coordinator"},
+			ExplicitMentionsOnly: true,
+			SuppressWake:         true,
+			Body:                 fmt.Sprintf("@coordinator Could not wake @%s (attempt #%d): %s", alias, failCount, reason),
+		})
+	}
+	if strings.TrimSpace(r.BotID) == "" || h.isClosed() || h.IsDraining() {
+		return
+	}
+	alertPrompt := fmt.Sprintf("[Ripple Wake Failure Alert: %s (id=%s)]\nFailed to wake member @%s (task=%s, cumulative wake failures: #%d).\nReason: %s\n\nAction required: Inspect member/device health (`pebble ripple status --id %s`), switch model/harness (`pebble ripple model --id %s --alias %s ...`), retry (`pebble task send --id %s ...`), or retire the member (`pebble ripple retire --id %s --alias %s`) so this Ripple does not stall.",
+		r.Title, r.ID, alias, m.ID, failCount, reason, r.ID, r.ID, alias, m.ID, r.ID, alias)
+	if _, sendErr := h.SendAsync(r.BotID, alertPrompt, SendOptions{Source: "ripple:" + r.ID, TaskID: m.ID}); sendErr != nil {
+		log.Printf("[ripple] immediate wake alert to coordinator bot=%s for member @%s failed: %v", r.BotID, alias, sendErr)
+		coordFailCount := h.recordRippleWakeFailure(r.ID, "coordinator", "coordinator", sendErr)
+		h.appendRippleWakeFailureChatAlert(r, alias, m.ID, failCount, fmt.Sprintf("%s (coordinator wake also failed #%d: %s)", reason, coordFailCount, firstLineSummary(sendErr.Error(), 120)))
+	}
+}
+
+func (h *Hub) alertRippleCoordinatorWakeFailure(r state.Ripple, wakeErr error) {
+	reason := "coordinator wake failed"
+	if wakeErr != nil {
+		reason = firstLineSummary(wakeErr.Error(), 200)
+	}
+	failCount := h.recordRippleWakeFailure(r.ID, "coordinator", "coordinator", wakeErr)
+	h.LogDiag("error", "ripple", fmt.Sprintf("Failed to wake Ripple coordinator bot=%s (attempt #%d): %s", r.BotID, failCount, reason), map[string]string{
+		"rippleId":  r.ID,
+		"botId":     r.BotID,
+		"failCount": fmt.Sprintf("%d", failCount),
+		"err":       reason,
+	})
+	h.broadcast(Event{Type: "ripple_wake_failed", BotID: r.BotID, Payload: map[string]any{
+		"rippleId":  r.ID,
+		"target":    "coordinator",
+		"failCount": failCount,
+		"error":     reason,
+	}})
+	h.appendRippleWakeFailureChatAlert(r, "coordinator", "", failCount, reason)
+}
+
 var ErrUnlandedWorktreeChanges = errors.New("worktree has unlanded changes")
 
 type UnlandedWorktreeChangesError struct {
@@ -851,6 +1060,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 	}
 	if doCleanup := req.CleanupWorktrees || req.ForceCleanupWorktrees; closing {
 		h.cancelRippleCoordWake(r.ID)
+		h.clearRippleTracking(r.ID)
 		members, _ := h.store.ListRippleMembers(r.ID)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		for _, m := range members {
@@ -2086,21 +2296,15 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		if wokenTaskIDs[m.ID] = true; m.Status == state.TaskStatusPausedQuota {
 			if _, err := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: m.ID, Source: "ripple:" + r.ID, BoardSeq: post.Seq, PayloadJSON: "{}"}); err != nil {
 				log.Printf("[ripple] enqueue paused member @%s (task=%s) failed: %v", m.Alias, m.ID, err)
+				h.alertRippleMemberWakeFailure(r, m, err, post.AuthorKind)
 			}
 			continue
 		}
 		if err := h.enqueueRippleTaskDeliveryAndWake(ctx, m.ID, r.ID, post.Seq); err != nil {
 			log.Printf("[ripple] wake member @%s (task=%s) failed: %v", m.Alias, m.ID, err)
-			if post.AuthorKind != state.RippleAuthorSystem {
-				_, _ = h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{
-					AuthorKind:   state.RippleAuthorSystem,
-					AuthorID:     "system",
-					AuthorAlias:  "system",
-					Kind:         state.RipplePostKindSystem,
-					SuppressWake: true,
-					Body:         fmt.Sprintf("Could not wake @%s: %s", m.Alias, firstLineSummary(err.Error(), 200)),
-				})
-			}
+			h.alertRippleMemberWakeFailure(r, m, err, post.AuthorKind)
+		} else {
+			h.clearRippleWakeFailureActive(r.ID, m.ID)
 		}
 	}
 	if wakeCoord && post.AuthorKind != state.RippleAuthorCoordinator {
@@ -2412,8 +2616,10 @@ func (h *Hub) flushRippleCoordinatorWake(r state.Ripple, latestSeq int64) {
 	coordinatorPrompt := fmt.Sprintf("%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review the progress and changed files above. For changes touching core capabilities, shared contracts, security/data layers, or overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). When verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and ensure verified changes merge directly to `main` (start with `--land-to-main`, or merge the integration branch into `main` before closing) unless explicitly held for review, then give the user a concise update in plain language (reply with ONLY `NO_REPLY` to stay silent while waiting on parallel workers; plain text is delivered automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls — if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered). For blockers or decisions needing user input, escalate via `send_card`, `request_secret`, or `request_takeover`.]", digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
+		h.alertRippleCoordinatorWakeFailure(r, err)
 		return
 	}
+	h.clearRippleWakeFailureActive(r.ID, "coordinator")
 	if deliveredSeq > 0 {
 		if cur, ok, err := h.store.GetRipple(r.ID); err == nil && ok {
 			if deliveredSeq > cur.CoordinatorReadSeq {
@@ -2855,7 +3061,11 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 	return strings.Join(out, "\n")
 }
 func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
-	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: fmt.Sprintf("@coordinator Member @%s failed: %s", task.Alias, firstLineSummary(errMsg, 200))})
+	body := fmt.Sprintf("@coordinator Member @%s failed: %s", task.Alias, firstLineSummary(errMsg, 200))
+	if modelCtx := h.FormatModelHarnessFailureContext(task.Harness, task.Model, task.ID, errors.New(errMsg), false); modelCtx != "" {
+		body += "\n" + modelCtx
+	}
+	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: body})
 }
 func (h *Hub) notifyRippleWorkerCancelled(task state.BotTask, reason string) bool {
 	if h == nil || strings.TrimSpace(task.RippleID) == "" {
@@ -2937,6 +3147,65 @@ func (h *Hub) startRippleWatchdog() {
 		}
 	}()
 }
+func rippleStallNextEscalationInterval(alertCount int, baseTimeout time.Duration) time.Duration {
+	switch alertCount {
+	case 1:
+		return max(15*time.Minute, baseTimeout)
+	case 2:
+		return max(30*time.Minute, 2*baseTimeout)
+	default:
+		return max(60*time.Minute, 4*baseTimeout)
+	}
+}
+
+func (h *Hub) buildRippleAnomalousMemberLines(r state.Ripple, members []state.BotTask, wakeFailures map[string]rippleWakeFailureState) (lines []string, hasActiveWakeFailure bool) {
+	seenKeys := make(map[string]bool, len(members)+1)
+	for _, m := range members {
+		alias := cmp.Or(strings.TrimSpace(m.Alias), m.ID)
+		wf, hasWF := wakeFailures[m.ID]
+		if hasWF && wf.Active {
+			hasActiveWakeFailure = true
+		}
+		isPaused := m.Status == state.TaskStatusPausedQuota
+		isFailed := m.Status == state.TaskStatusFailed
+		if !isPaused && !isFailed && (!hasWF || wf.FailCount == 0) {
+			continue
+		}
+		seenKeys[m.ID] = true
+		var tags []string
+		tags = append(tags, m.Status)
+		if hasWF && wf.FailCount > 0 {
+			if wf.Active {
+				tags = append(tags, fmt.Sprintf("wake_failed x%d", wf.FailCount))
+			} else {
+				tags = append(tags, fmt.Sprintf("prior_wake_failures=%d", wf.FailCount))
+			}
+		}
+		reason := ""
+		if hasWF && strings.TrimSpace(wf.LastError) != "" {
+			reason = wf.LastError
+		} else if strings.TrimSpace(m.Error) != "" {
+			reason = firstLineSummary(m.Error, 160)
+		}
+		if reason != "" {
+			lines = append(lines, fmt.Sprintf("- @%s (%s): %s", alias, strings.Join(tags, ", "), reason))
+		} else {
+			lines = append(lines, fmt.Sprintf("- @%s (%s)", alias, strings.Join(tags, ", ")))
+		}
+	}
+	if cwf, ok := wakeFailures["coordinator"]; ok && cwf.FailCount > 0 {
+		if cwf.Active {
+			hasActiveWakeFailure = true
+		}
+		detail := fmt.Sprintf("- @coordinator (wake_failed x%d)", cwf.FailCount)
+		if strings.TrimSpace(cwf.LastError) != "" {
+			detail += ": " + cwf.LastError
+		}
+		lines = append(lines, detail)
+	}
+	return lines, hasActiveWakeFailure
+}
+
 func (h *Hub) checkStalledRipples() { h.checkStalledRipplesAt(h.now().UTC()) }
 func (h *Hub) checkStalledRipplesAt(now time.Time) {
 	if h.isClosed() || h.store == nil || h.IsDraining() {
@@ -2951,60 +3220,125 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		if _, botExists := h.GetBot(r.BotID); !botExists {
 			cancelled := state.RippleStatusCancelled
 			_, _ = h.UpdateRipple(context.Background(), r.ID, RippleUpdateRequest{Status: &cancelled, Summary: "Ripple cancelled automatically because owning bot no longer exists.", CleanupWorktrees: true})
-			h.rippleMu.Lock()
-			delete(h.rippleStallNotified, r.ID)
-			delete(h.rippleStallNoticeCount, r.ID)
-			h.rippleMu.Unlock()
+			h.clearRippleTracking(r.ID)
 			continue
 		}
 		timeoutSec := r.StallTimeoutSec
 		zzSet(timeoutSec <= 0, &timeoutSec, state.DefaultRippleStallTimeoutSec)
-		hydrated := h.hydrateRipple(r, false)
-		if hydrated.ActiveCount > 0 || hydrated.WaitingDepsCount > 0 || (hydrated.WaitingCount == 0 && hydrated.PausedCount == 0) {
+		baseTimeout := time.Duration(timeoutSec) * time.Second
+		hydrated := h.hydrateRipple(r, true)
+		if hydrated.ActiveCount > 0 || hydrated.WaitingDepsCount > 0 {
+			h.rippleMu.Lock()
+			if st := h.rippleStallState[r.ID]; st != nil && st.AlertCount > 0 {
+				delete(h.rippleStallState, r.ID)
+				delete(h.rippleStallNotified, r.ID)
+			}
+			h.rippleMu.Unlock()
+			continue
+		}
+		wakeFailures := h.snapshotRippleWakeFailures(r.ID)
+		anomalousLines, hasActiveWakeFailure := h.buildRippleAnomalousMemberLines(r, hydrated.Members, wakeFailures)
+		if hydrated.WaitingCount == 0 && hydrated.PausedCount == 0 && !hasActiveWakeFailure {
 			continue
 		}
 		if hydrated.LatestPost == nil {
 			continue
 		}
 		lastSeq := hydrated.LatestPost.Seq
-		h.rippleMu.Lock()
-		alreadyNotified := h.rippleStallNotified[r.ID] >= lastSeq
-		h.rippleMu.Unlock()
-		if alreadyNotified {
-			continue
-		}
 		lastTime, err := time.Parse(time.RFC3339Nano, hydrated.LatestPost.CreatedAt)
 		if err != nil {
 			continue
 		}
-		if now.Sub(lastTime) < time.Duration(timeoutSec)*time.Second {
-			continue
-		}
+
 		if h.isBotLaneBusy(r.BotID) {
 			continue
 		}
+
+		var (
+			shouldFire     bool
+			alertNum       int
+			totalNoticeNum int
+			stalledFor     time.Duration
+		)
+		isNonProgressSysPost := hydrated.LatestPost.AuthorKind == state.RippleAuthorSystem &&
+			(strings.Contains(hydrated.LatestPost.Body, "Watchdog notice") || strings.Contains(hydrated.LatestPost.Body, "Could not wake @"))
 		h.rippleMu.Lock()
-		if h.rippleStallNotified[r.ID] >= lastSeq {
-			h.rippleMu.Unlock()
+		if h.rippleStallState == nil {
+			h.rippleStallState = make(map[string]*rippleStallTracker)
+		}
+		st := h.rippleStallState[r.ID]
+		if st == nil || (!isNonProgressSysPost && lastSeq > st.LastAlertPostSeq && lastSeq > st.ProgressSeq) {
+			// Real progress occurred (or first observation): anchor ProgressAt and reset stall alert episode.
+			st = &rippleStallTracker{
+				ProgressSeq: lastSeq,
+				ProgressAt:  lastTime,
+			}
+			h.rippleStallState[r.ID] = st
+			delete(h.rippleStallNotified, r.ID)
+			if byMember := h.rippleWakeFailures[r.ID]; byMember != nil {
+				for mk, wf := range byMember {
+					if wf != nil && !wf.Active {
+						delete(byMember, mk)
+					}
+				}
+				if len(byMember) == 0 {
+					delete(h.rippleWakeFailures, r.ID)
+				}
+			}
+		}
+		stalledFor = now.Sub(st.ProgressAt)
+		if st.AlertCount == 0 {
+			if stalledFor >= baseTimeout {
+				shouldFire = true
+			}
+		} else {
+			nextInterval := rippleStallNextEscalationInterval(st.AlertCount, baseTimeout)
+			if now.Sub(st.LastAlertAt) >= nextInterval {
+				shouldFire = true
+			}
+		}
+		if shouldFire {
+			st.AlertCount++
+			st.LastAlertAt = now
+			alertNum = st.AlertCount
+			if h.rippleStallNoticeCount == nil {
+				h.rippleStallNoticeCount = make(map[string]int)
+			}
+			h.rippleStallNoticeCount[r.ID]++
+			totalNoticeNum = h.rippleStallNoticeCount[r.ID]
+			h.rippleStallNotified[r.ID] = lastSeq
+		}
+		h.rippleMu.Unlock()
+		if !shouldFire {
 			continue
 		}
-		h.rippleStallNotified[r.ID] = lastSeq
-		if h.rippleStallNoticeCount == nil {
-			h.rippleStallNoticeCount = make(map[string]int)
-		}
-		h.rippleStallNoticeCount[r.ID]++
-		noticeNum := h.rippleStallNoticeCount[r.ID]
-		h.rippleMu.Unlock()
-		idleDur := now.Sub(lastTime)
 		var elapsedPart string
 		if createdAt, ok := parseTimestamp(r.CreatedAt); ok && !now.Before(createdAt) {
-			elapsedPart = fmt.Sprintf(", ripple elapsed %s", formatCompactSilentDuration(now.Sub(createdAt)))
+			elapsedPart = fmt.Sprintf(", ripple elapsed %s", formatCompactDuration(now.Sub(createdAt)))
 		}
 		hostCong := h.computeHostCongestionForDevice(now, r.DeviceID, "")
 		congPart := fmt.Sprintf("; same-host congestion: %s", hostCong.FormatDetail())
-		body := fmt.Sprintf("@coordinator Watchdog notice #%d: all %d active member(s) in Ripple **%s** have been idle for %s (threshold %s%s; %d waiting, %d paused%s). Inspect member status before nudging; if repeatedly stalled or host is congested, stop/retire stuck members, pause new dispatches to this host, or close the Ripple.", noticeNum, hydrated.WaitingCount+hydrated.PausedCount, r.Title, formatCompactSilentDuration(idleDur), formatCompactSilentDuration(time.Duration(timeoutSec)*time.Second), elapsedPart, hydrated.WaitingCount, hydrated.PausedCount, congPart)
-		if post, perr := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, Body: body}); perr == nil && post != nil {
+		var body strings.Builder
+		fmt.Fprintf(&body, "@coordinator Watchdog notice (#%d) [total #%d]: Ripple **%s** has been stalled for %s (idle since last progress; threshold %s%s; %d waiting, %d paused%s).",
+			alertNum, totalNoticeNum, r.Title, formatCompactDuration(stalledFor), formatCompactDuration(baseTimeout), elapsedPart, hydrated.WaitingCount, hydrated.PausedCount, congPart)
+		if len(anomalousLines) > 0 {
+			body.WriteString("\nAnomalous members:\n")
+			body.WriteString(strings.Join(anomalousLines, "\n"))
+		}
+		body.WriteString("\nInspect member status before nudging; if repeatedly stalled or host is congested, recover/switch or stop/retire stuck members, pause new dispatches to this host, assign next steps, or close the Ripple.")
+		if post, perr := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{
+			AuthorKind:           state.RippleAuthorSystem,
+			AuthorID:             "system",
+			AuthorAlias:          "system",
+			Kind:                 state.RipplePostKindSystem,
+			Mentions:             []string{"coordinator"},
+			ExplicitMentionsOnly: true,
+			Body:                 body.String(),
+		}); perr == nil && post != nil {
 			h.rippleMu.Lock()
+			if cur := h.rippleStallState[r.ID]; cur != nil && post.Seq > cur.LastAlertPostSeq {
+				cur.LastAlertPostSeq = post.Seq
+			}
 			if post.Seq > h.rippleStallNotified[r.ID] {
 				h.rippleStallNotified[r.ID] = post.Seq
 			}
@@ -3029,10 +3363,7 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 				}
 			}
 			h.cancelRippleCoordWake(r.ID)
-			h.rippleMu.Lock()
-			delete(h.rippleStallNotified, r.ID)
-			delete(h.rippleStallNoticeCount, r.ID)
-			h.rippleMu.Unlock()
+			h.clearRippleTracking(r.ID)
 		}
 	}
 	for _, st := range []string{state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaiting, state.TaskStatusPausedQuota, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover} {
