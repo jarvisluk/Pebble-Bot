@@ -3078,7 +3078,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         recomputeHeight(async: true)
     }
     func recomputeHeight(async: Bool = false) {
-        let strLen = textView.textStorage.length; let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width; let curFont = textView.font
+        let strLen = textView.textStorage.length; let width = bounds.width > 1 ? bounds.width : (window?.bounds.width ?? UIScreen.main.bounds.width); let curFont = textView.font
         let sameGeometry = abs(width - lastMeasuredWidth) <= 0.5 && curFont == lastMeasuredFont
         if lastHeight > 0 && sameGeometry {
             if textView.isScrollEnabled && lastHeight >= maxHeight - 0.5 && (strLen >= lastMeasuredLen || strLen > 600) {

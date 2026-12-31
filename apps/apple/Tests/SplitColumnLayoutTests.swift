@@ -106,6 +106,98 @@ enum SplitColumnLayoutTests {
         store.clearWidth(for: stage)
         expectEqual(store.loadWidth(for: stage), nil, "cleared_width_returns_nil")
 
+        // 8. AdaptiveWidthLayoutPolicy across folded iPhone, iPhone Duo unfolded portrait/landscape, iPad, macOS.
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: true, verticalCompact: false, availableWidth: 393), false, "folded_iphone_stage_no_side_by_side")
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 626), false, "duo_unfolded_portrait_626_stage_no_side_by_side")
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 669), false, "duo_unfolded_portrait_669_stage_no_side_by_side")
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 759), false, "width_759_stage_no_side_by_side")
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 760), true, "width_760_stage_side_by_side")
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 860), true, "duo_unfolded_landscape_860_stage_side_by_side")
+        expectEqual(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: true, availableWidth: 852), false, "iphone_landscape_stage_no_side_by_side")
+
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldShowBotInfoInnerRail(compact: true, detailWidth: 393), false, "compact_botinfo_no_inner_rail")
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldShowBotInfoInnerRail(compact: false, detailWidth: 380), false, "duo_portrait_split_detail_380_no_inner_rail")
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldShowBotInfoInnerRail(compact: false, detailWidth: 669), false, "duo_portrait_full_669_no_inner_rail")
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldShowBotInfoInnerRail(compact: false, detailWidth: 676), true, "detail_676_shows_inner_rail")
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldShowBotInfoInnerRail(compact: false, detailWidth: 920), true, "ipad_mac_detail_920_shows_inner_rail")
+
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: false, containerWidth: 650), true, "duo_portrait_650_botinfo_collapses_outer_sidebar")
+        expectEqual(AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: false, containerWidth: 860), false, "duo_landscape_860_botinfo_keeps_outer_sidebar")
+
+        // Stage columnVisibility reconciliation: narrow width forces detailOnly and NEVER auto-presents chat sheet.
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(canShowSideBySide: false, isDetailOnly: false, isFullscreen: false),
+            StageColumnVisibilityReconciliation(forceDetailOnly: true, shouldAutoPresentChatSheet: false, shouldSaveWidePreference: false),
+            "stage_narrow_all_forces_detail_only_without_auto_sheet"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(canShowSideBySide: false, isDetailOnly: true, isFullscreen: false),
+            StageColumnVisibilityReconciliation(forceDetailOnly: false, shouldAutoPresentChatSheet: false, shouldSaveWidePreference: false),
+            "stage_narrow_detail_only_never_auto_sheets"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(canShowSideBySide: true, isDetailOnly: false, isFullscreen: false),
+            StageColumnVisibilityReconciliation(forceDetailOnly: false, shouldAutoPresentChatSheet: false, shouldSaveWidePreference: true),
+            "stage_wide_saves_visibility_preference"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(canShowSideBySide: true, isDetailOnly: true, isFullscreen: true),
+            StageColumnVisibilityReconciliation(forceDetailOnly: false, shouldAutoPresentChatSheet: false, shouldSaveWidePreference: false),
+            "stage_wide_fullscreen_does_not_overwrite_preference"
+        )
+
+        // Inspector presentation: iOS/iPadOS (< 980pt) uses native sheet; >= 980pt keeps 3 columns; macOS keeps auto-collapse in 720..<980.
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: true, containerWidth: 393, preferSheetBelowThreeColumn: true), .sheet, "compact_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 626, preferSheetBelowThreeColumn: true), .sheet, "duo_portrait_626_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 669, preferSheetBelowThreeColumn: true), .sheet, "duo_portrait_669_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 834, preferSheetBelowThreeColumn: true), .sheet, "ipad_portrait_834_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 860, preferSheetBelowThreeColumn: true), .sheet, "duo_landscape_860_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 951, preferSheetBelowThreeColumn: true), .sheet, "duo_landscape_951_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 979, preferSheetBelowThreeColumn: true), .sheet, "touch_979_inspector_uses_sheet")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 980, preferSheetBelowThreeColumn: true), .columnKeepSidebar, "touch_980_inspector_keeps_3_columns")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 1194, preferSheetBelowThreeColumn: true), .columnKeepSidebar, "ipad_landscape_1194_inspector_keeps_3_columns")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 834, preferSheetBelowThreeColumn: false), .columnAutoCollapseSidebar, "mac_834_inspector_auto_collapses_sidebar")
+        expectEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 1220, preferSheetBelowThreeColumn: false), .columnKeepSidebar, "mac_1220_inspector_keeps_3_columns")
+
+        // Settings sidebar transition: < 760pt direct settings tab stays/collapses to detailOnly; >= 760pt expands.
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 669, hasSpecificTab: true, currentIsDetailOnly: true),
+            .unchanged,
+            "duo_portrait_669_settings_keeps_detail_only"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 669, hasSpecificTab: true, currentIsDetailOnly: false),
+            .collapseToDetailOnly,
+            "duo_portrait_669_settings_collapses_overlay_sidebar"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 669, hasSpecificTab: false, currentIsDetailOnly: true),
+            .unchanged,
+            "duo_portrait_669_settings_no_tab_does_not_force_expand"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 760, hasSpecificTab: true, currentIsDetailOnly: true),
+            .expandToAll,
+            "width_760_settings_expands_sidebar"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 951, hasSpecificTab: true, currentIsDetailOnly: true),
+            .expandToAll,
+            "duo_landscape_951_settings_expands_sidebar"
+        )
+        expectEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 1220, hasSpecificTab: true, currentIsDetailOnly: false),
+            .unchanged,
+            "mac_1220_settings_already_all_unchanged"
+        )
+
+        // 9. CompactTransitionPolicy fold/unfold route continuity.
+        expectEqual(CompactTransitionPolicy.reconcileBotInfoCompactSection(wasCompact: false, isCompact: true, activeBotInfoId: "b1", currentSection: "model", currentCompactSection: nil), "model", "fold_preserves_botinfo_section")
+        expectEqual(CompactTransitionPolicy.reconcileSettingsTab(wasCompact: false, isCompact: true, inSettings: true, currentTab: Optional<String>.none, defaultTab: "local"), "local", "fold_preserves_default_settings_tab")
+        expectEqual(CompactTransitionPolicy.reconcileSettingsTab(wasCompact: false, isCompact: true, inSettings: true, currentTab: "memory", defaultTab: "local"), "memory", "fold_preserves_active_settings_tab")
+        expectEqual(CompactTransitionPolicy.shouldKeepDetailColumnOnFold(wasCompact: false, isCompact: true, selectedBotId: "b1", inSettings: false, botInfoBotId: nil), true, "fold_keeps_active_bot_chat_pushed")
+        expectEqual(CompactTransitionPolicy.shouldKeepDetailColumnOnFold(wasCompact: false, isCompact: true, selectedBotId: nil, inSettings: true, botInfoBotId: nil), false, "fold_in_settings_does_not_force_chat_detail")
+
         if failed > 0 {
             fputs("SplitColumnLayoutTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

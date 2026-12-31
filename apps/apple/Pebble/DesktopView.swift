@@ -7,7 +7,7 @@ struct DesktopView: View {
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vsc
     #endif
-    var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
+    var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var wideUserPreferredVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
     @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var desktopReconnectSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var fileFullscreen = false; @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
@@ -19,7 +19,15 @@ struct DesktopView: View {
         return false
         #endif
     }
-    private var isWide: Bool { !compact && !isPhoneLandscape }; private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }
+    private var isWide: Bool { !compact && !isPhoneLandscape }
+    private var canShowStageSideBySide: Bool {
+        AdaptiveWidthLayoutPolicy.canShowStageSideBySide(
+            compact: compact,
+            verticalCompact: isPhoneLandscape,
+            availableWidth: stageSafeSize.width
+        )
+    }
+    private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly || !canShowStageSideBySide }
     private var hasBotSwitcher: Bool {
         let rid = resolvedBotId
         return !rid.isEmpty && hub.botIndex(for: rid) != nil
@@ -75,7 +83,12 @@ struct DesktopView: View {
         let wasFullscreen = fsState.mode != .none; let transition = DesktopFullscreenReducer.reduce(state: fsState, action: action, supportsDisplay: platformSupportsDisplayFullscreen, windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen, inCompactLandscape: isCompactLandscape); let nowFullscreen = transition.next.mode != .none
         fsState = transition.next
         let updateVisibility = {
-            if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility }
+            if !wasFullscreen && nowFullscreen {
+                savedColumnVisibility = canShowStageSideBySide ? columnVisibility : wideUserPreferredVisibility
+                columnVisibility = .detailOnly
+            } else if wasFullscreen && !nowFullscreen {
+                columnVisibility = canShowStageSideBySide ? savedColumnVisibility : .detailOnly
+            }
         }
         if animated {
             PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion, updateVisibility)
@@ -89,7 +102,12 @@ struct DesktopView: View {
         guard wasFullscreen != next else { return }
         fileFullscreen = next
         let updateVisibility = {
-            if !wasFullscreen && next { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !next { columnVisibility = savedColumnVisibility }
+            if !wasFullscreen && next {
+                savedColumnVisibility = canShowStageSideBySide ? columnVisibility : wideUserPreferredVisibility
+                columnVisibility = .detailOnly
+            } else if wasFullscreen && !next {
+                columnVisibility = canShowStageSideBySide ? savedColumnVisibility : .detailOnly
+            }
         }
         if animated {
             PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion, updateVisibility)
@@ -112,11 +130,23 @@ struct DesktopView: View {
         targets.filter { $0.id != target && !hub.isSelfControlDesktopTarget($0.id) }
     }
     private func setChatSidebar(_ open: Bool) {
+        if !canShowStageSideBySide {
+            if open {
+                if columnVisibility != .detailOnly { columnVisibility = .detailOnly }
+                showChatSheet = true
+            } else {
+                showChatSheet = false
+                if columnVisibility != .detailOnly { columnVisibility = .detailOnly }
+            }
+            return
+        }
+        let nextVis: NavigationSplitViewVisibility = open ? .all : .detailOnly
+        wideUserPreferredVisibility = nextVis
         PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
-            columnVisibility = open ? .all : .detailOnly
+            columnVisibility = nextVis
         }
     }
-    private var showInlineToolbarTabs: Bool { platformStageWideUsesInlineToolbarTabs || isSidebarCollapsed }; private var hideWideDetailNavBar: Bool { !platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed }
+    private var showInlineToolbarTabs: Bool { platformStageWideUsesInlineToolbarTabs || (isSidebarCollapsed && canShowStageSideBySide) }; private var hideWideDetailNavBar: Bool { !platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed }
     private var toolbarTabMaxWidth: CGFloat {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
@@ -173,10 +203,11 @@ struct DesktopView: View {
             onApplyFullscreen: { action, animated in applyFullscreen(action, animated: animated) },
             onOpenStandaloneDesktopWindow: { openStandaloneDesktopWindow() },
             onSetFileFullscreen: { next in setFileFullscreen(next) },
-            onOpenChatSidebar: { if isWide { setChatSidebar(true) } else { showChatSheet = true } }
+            onOpenChatSidebar: { if canShowStageSideBySide { setChatSidebar(true) } else { showChatSheet = true } }
         )
     }
-    var body: some View {
+    @ViewBuilder
+    private var shellWithPresentations: some View {
         let desktopFullscreen = isDesktopFullscreen
         let fileFs = isFileFullscreen
         let chromeHidden = desktopFullscreen || fileFs
@@ -223,6 +254,7 @@ struct DesktopView: View {
                         stageState: stageState,
                         activeTab: activeTab,
                         hasBotSwitcher: hasBotSwitcher,
+                        canShowStageSideBySide: canShowStageSideBySide,
                         isDesktopFullscreen: desktopFullscreen,
                         fileFs: fileFs,
                         chromeHidden: chromeHidden,
@@ -275,7 +307,7 @@ struct DesktopView: View {
                 closable: true,
                 onSelectBot: { switchBot($0) },
                 onCloseSidebar: {
-                    if isWide { setChatSidebar(false) } else { showChatSheet = false }
+                    showChatSheet = false
                 }
             )
             .hubCompactMediumDetents(compact)
@@ -307,12 +339,44 @@ struct DesktopView: View {
             )
         }
         #endif
-        .onChange(of: compact) { _, nowCompact in
-            if !nowCompact { showChatSheet = false }
-        }.tint(p.accent)
+        .onChange(of: canShowStageSideBySide) { _, canSplit in
+            guard !standalone else { return }
+            if canSplit {
+                if showChatSheet { showChatSheet = false }
+                if !isDesktopFullscreen && !isFileFullscreen && columnVisibility != wideUserPreferredVisibility {
+                    columnVisibility = wideUserPreferredVisibility
+                }
+            } else {
+                if columnVisibility != .detailOnly {
+                    columnVisibility = .detailOnly
+                }
+            }
+        }
+        .onChange(of: columnVisibility) { _, nextVisibility in
+            guard !standalone, isWide else { return }
+            let decision = AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(
+                canShowSideBySide: canShowStageSideBySide,
+                isDetailOnly: nextVisibility == .detailOnly,
+                isFullscreen: isDesktopFullscreen || isFileFullscreen
+            )
+            if decision.forceDetailOnly {
+                columnVisibility = .detailOnly
+            }
+            if decision.shouldSaveWidePreference {
+                wideUserPreferredVisibility = nextVisibility
+            }
+        }
+        .tint(p.accent)
+    }
+
+    var body: some View {
+        shellWithPresentations
         .task { _ = try? await hub.refreshDesktopTargets() }
         .onAppear {
             guard !standalone else { return }
+            if !canShowStageSideBySide && columnVisibility != .detailOnly {
+                columnVisibility = .detailOnly
+            }
             router.ensureStageTab(botId: resolvedBotId, newTabTitle: hub.t("stageNewTab"))
             if let t = activeTab.target, !t.isEmpty { target = t }
             router.clearUnreadLatestStage(botId: resolvedBotId)
@@ -537,6 +601,7 @@ private struct DesktopWideShell: View {
     let stageState: BotStageState
     let activeTab: StageTab
     let hasBotSwitcher: Bool
+    let canShowStageSideBySide: Bool
     let isDesktopFullscreen: Bool
     let fileFs: Bool
     let chromeHidden: Bool
@@ -558,7 +623,7 @@ private struct DesktopWideShell: View {
     let onApplyFullscreen: (DesktopFullscreenAction) -> Void
     let onSetFileFullscreen: (Bool) -> Void
 
-    private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }
+    private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly || !canShowStageSideBySide }
 
     var body: some View {
         if platformStageWideUsesElasticSplit {
@@ -719,22 +784,26 @@ private struct DesktopWideShell: View {
     private var detailStageToolbar: some ToolbarContent {
         if !isDesktopFullscreen {
             if isSidebarCollapsed || platformStageWideUsesElasticSplit {
+                let sidebarToggleIcon = canShowStageSideBySide ? "sidebar.leading" : "bubble.left.and.bubble.right"
+                let sidebarToggleLabel = hub.t(canShowStageSideBySide ? "stageToggleSidebar" : "deskChatSidebar")
                 if hasBotSwitcher {
                     HubSplitLeadingToolbar {
                         Button { onCloseStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
                     } second: {
                         StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in onSwitchBot(nextId) }
                     } third: {
-                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
+                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(sidebarToggleLabel, systemImage: sidebarToggleIcon).labelStyle(.iconOnly) }.help(sidebarToggleLabel).accessibilityLabel(sidebarToggleLabel).accessibilityIdentifier("stage.chatSidebarToggle")
                     }
                 } else {
                     HubSplitLeadingToolbar {
                         Button { onCloseStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
                     } second: {
-                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
+                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(sidebarToggleLabel, systemImage: sidebarToggleIcon).labelStyle(.iconOnly) }.help(sidebarToggleLabel).accessibilityLabel(sidebarToggleLabel).accessibilityIdentifier("stage.chatSidebarToggle")
                     }
                 }
-                HubLeadingToolbarSpacer()
+                if showInlineToolbarTabs {
+                    HubLeadingToolbarSpacer()
+                }
             }
             if showInlineToolbarTabs {
                 ToolbarItem(placement: .hubStageTabs) {

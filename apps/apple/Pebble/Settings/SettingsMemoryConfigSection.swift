@@ -48,10 +48,10 @@ extension SettingsMemoryTab {
                         .foregroundStyle(.secondary)
                 }
             }
-            Toggle(hub.t("memDreamEnabled"), isOn: cfgBinding($cfgDreamEnabled)).tint(p.sageInk)
+            Toggle(hub.t("memDreamEnabled"), isOn: cfgBinding(\.cfgDreamEnabled)).tint(p.sageInk)
             if cfgDreamEnabled {
                 HubInlineField(label: hub.t("memDreamDailyAt")) {
-                    TextField(hub.t("memDreamDailyAt"), text: cfgBinding($cfgDreamDailyAt), prompt: Text(hub.t("memDreamDailyAtPh"))).monoInput()
+                    TextField(hub.t("memDreamDailyAt"), text: cfgBinding(\.cfgDreamDailyAt), prompt: Text(hub.t("memDreamDailyAtPh"))).monoInput()
                 }
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -70,15 +70,15 @@ extension SettingsMemoryTab {
                     .buttonStyle(.bordered).controlSize(platformControlSize)
                 }
                 HubInlineField(label: hub.t("memDreamMinMsgs")) {
-                    TextField(hub.t("memDreamMinMsgs"), text: cfgBinding($cfgDreamMinMsgs), prompt: Text(hub.t("memDreamMinMsgsPh"))).monoInput().numberPadKeyboard()
+                    TextField(hub.t("memDreamMinMsgs"), text: cfgBinding(\.cfgDreamMinMsgs), prompt: Text(hub.t("memDreamMinMsgsPh"))).monoInput().numberPadKeyboard()
                 }
             }
-            DisclosureGroup(hub.t("memEmbeddingTitle"), isExpanded: $embedExpanded) {
+            DisclosureGroup(hub.t("memEmbeddingTitle"), isExpanded: Binding(get: { memDraft.embedExpanded }, set: { memDraft.embedExpanded = $0 })) {
                 let existingEmbed = (hub.settings?.memory ?? memStatus?.config)?.embedding
                 let hasSavedEmbedKey = (existingEmbed?.hasApiKey == true) || !(existingEmbed?.apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(alignment: .leading, spacing: 10) {
                     HubSegmentedPicker(
-                        selection: cfgBinding($cfgEmbedMode),
+                        selection: cfgBinding(\.cfgEmbedMode),
                         options: [
                             ("off", hub.t("memEmbedModeOff")),
                             ("local", hub.t("memEmbedModeLocal")),
@@ -114,7 +114,7 @@ extension SettingsMemoryTab {
                         VStack(alignment: .leading, spacing: 8) {
                             HubMenuPicker(
                                 title: hub.t("modelHostRunLocationLabel"),
-                                selection: cfgBinding($cfgEmbedPreferredHost),
+                                selection: cfgBinding(\.cfgEmbedPreferredHost),
                                 options: embedHostOpts
                             )
                             Text(hub.t("memSharedVectorsReusedHint"))
@@ -148,7 +148,7 @@ extension SettingsMemoryTab {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         HubFormField(label: hub.t("memEmbeddingBaseUrl")) {
-                            TextField(hub.t("memEmbeddingBaseUrl"), text: cfgBinding($cfgEmbedBaseUrl), prompt: Text(hub.t("memEmbeddingBaseUrlPh"))).monoInput().urlKeyboard()
+                            TextField(hub.t("memEmbeddingBaseUrl"), text: cfgBinding(\.cfgEmbedBaseUrl), prompt: Text(hub.t("memEmbeddingBaseUrlPh"))).monoInput().urlKeyboard()
                         }
                         Rectangle().fill(p.s2).frame(height: 0.5)
                         HubFormField(label: hub.t("memEmbeddingApiKey")) {
@@ -175,14 +175,14 @@ extension SettingsMemoryTab {
                         }
                         Rectangle().fill(p.s2).frame(height: 0.5)
                         HubFormField(label: hub.t("memEmbeddingModel")) {
-                            TextField(hub.t("memEmbeddingModel"), text: cfgBinding($cfgEmbedModel), prompt: Text(hub.t("memEmbeddingModelPh"))).monoInput()
+                            TextField(hub.t("memEmbeddingModel"), text: cfgBinding(\.cfgEmbedModel), prompt: Text(hub.t("memEmbeddingModelPh"))).monoInput()
                         }
                     }
                 }.padding(.top, 8)
             }
-            DisclosureGroup(hub.t("memAdvSection"), isExpanded: $advExpanded) {
+            DisclosureGroup(hub.t("memAdvSection"), isExpanded: Binding(get: { memDraft.advExpanded }, set: { memDraft.advExpanded = $0 })) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle(hub.t("memDisableClaudeAuto"), isOn: cfgBinding($cfgDisableClaudeAuto)).tint(p.sageInk)
+                    Toggle(hub.t("memDisableClaudeAuto"), isOn: cfgBinding(\.cfgDisableClaudeAuto)).tint(p.sageInk)
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(
                             hub.t("memDedupExternal"),
@@ -273,6 +273,19 @@ extension SettingsMemoryTab {
                 guard $0 != binding.wrappedValue else { return }
                 binding.wrappedValue = $0
                 cfgTouched = true
+                saved = ""
+            }
+        )
+    }
+
+    func cfgBinding<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<SettingsMemoryDraft, T>) -> Binding<T> {
+        let target = memDraft
+        return Binding(
+            get: { target[keyPath: keyPath] },
+            set: {
+                guard $0 != target[keyPath: keyPath] else { return }
+                target[keyPath: keyPath] = $0
+                target.cfgTouched = true
                 saved = ""
             }
         )

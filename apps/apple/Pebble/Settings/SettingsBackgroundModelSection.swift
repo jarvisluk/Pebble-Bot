@@ -200,8 +200,8 @@ extension SettingsModelsTab {
                 HubFormField(label: hub.t("bgModelModel")) {
                     HarnessModelFieldRow(
                         title: hub.t("bgModelModel"),
-                        harness: $bgHarness,
-                        model: $bgModel,
+                        harness: modelsBinding(\.bgHarness),
+                        model: modelsBinding(\.bgModel),
                         placeholder: hub.t("bgModelModelPh"),
                         allowFollowParent: true,
                         followParentLabel: hub.t("bgModelHarnessAuto"),
@@ -456,8 +456,8 @@ extension SettingsModelsTab {
                     HubFormField(label: hub.t("bgModelModel")) {
                         HarnessModelFieldRow(
                             title: hub.t("bgModelModel"),
-                            harness: $vpHarness,
-                            model: $vpModel,
+                            harness: modelsBinding(\.vpHarness),
+                            model: modelsBinding(\.vpModel),
                             placeholder: hub.t("bgModelModelPh"),
                             allowFollowParent: true,
                             followParentLabel: hub.t("bgModelHarnessAuto"),

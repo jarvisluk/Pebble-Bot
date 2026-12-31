@@ -115,6 +115,194 @@ enum HubSplitColumnLayout {
     static let botInfoNavWidth: CGFloat = 216
 }
 
+enum MainInspectorPresentation: Equatable, Sendable {
+    case sheet
+    case columnAutoCollapseSidebar
+    case columnKeepSidebar
+}
+
+struct StageColumnVisibilityReconciliation: Equatable, Sendable {
+    let forceDetailOnly: Bool
+    let shouldAutoPresentChatSheet: Bool
+    let shouldSaveWidePreference: Bool
+}
+
+enum SettingsSidebarTransition: Equatable, Sendable {
+    case expandToAll
+    case collapseToDetailOnly
+    case unchanged
+}
+
+/// Width-driven adaptive layout thresholds for medium viewports (e.g. unfolded portrait
+/// foldables ~626–669pt and iPad Split View windows) without hardcoding device idioms.
+enum AdaptiveWidthLayoutPolicy {
+    /// Minimum container width required for side-by-side Stage (chat sidebar >= 340pt + Stage >= 400pt).
+    static let stageSideBySideMinWidth: CGFloat = 760
+
+    /// Minimum readable form width inside BotInfoSheet when the 216pt inner rail is visible.
+    static let botInfoFormMinWidth: CGFloat = 460
+    static let botInfoInnerRailMinDetailWidth: CGFloat = HubSplitColumnLayout.botInfoNavWidth + botInfoFormMinWidth
+
+    /// Outer sidebar auto-collapses when entering BotInfoSheet below this total window width
+    /// so the form gets full unfolded-portrait width (~626–669pt) instead of 360–405pt.
+    static let botInfoKeepOuterSidebarMinWidth: CGFloat = 760
+
+    /// Minimum container width required for side-by-side Settings sidebar + detail without
+    /// the sidebar floating as an overlay on top of the detail pane.
+    static let settingsKeepSidebarMinWidth: CGFloat = 760
+
+    /// Below 720pt (chat 400pt + inspector 320pt), present Inspector as a sheet overlay so chat is never crushed.
+    static let mainInspectorSheetMaxWidth: CGFloat = 720
+
+    /// Below 980pt (sidebar 264pt + chat 400pt + inspector 320pt), auto-collapse left sidebar on macOS
+    /// or present Inspector as a native sheet on touch viewports (iOS/iPadOS) to avoid 3-column overflow.
+    static let mainThreeColumnMinWidth: CGFloat = 980
+
+    /// Minimum width for two-column remote desktop grid tiles.
+    static let desktopGridTwoColumnMinWidth: CGFloat = 560
+
+    static func canShowStageSideBySide(
+        compact: Bool,
+        verticalCompact: Bool,
+        availableWidth: CGFloat
+    ) -> Bool {
+        guard !compact, !verticalCompact else { return false }
+        guard availableWidth.isFinite, availableWidth > 0 else { return true }
+        return availableWidth >= stageSideBySideMinWidth
+    }
+
+    static func reconcileStageColumnVisibilityChange(
+        canShowSideBySide: Bool,
+        isDetailOnly: Bool,
+        isFullscreen: Bool
+    ) -> StageColumnVisibilityReconciliation {
+        if !canShowSideBySide {
+            return StageColumnVisibilityReconciliation(
+                forceDetailOnly: !isDetailOnly,
+                shouldAutoPresentChatSheet: false,
+                shouldSaveWidePreference: false
+            )
+        }
+        return StageColumnVisibilityReconciliation(
+            forceDetailOnly: false,
+            shouldAutoPresentChatSheet: false,
+            shouldSaveWidePreference: !isFullscreen
+        )
+    }
+
+    static func shouldShowBotInfoInnerRail(
+        compact: Bool,
+        detailWidth: CGFloat
+    ) -> Bool {
+        guard !compact else { return false }
+        guard detailWidth.isFinite, detailWidth > 0 else { return true }
+        return detailWidth >= botInfoInnerRailMinDetailWidth
+    }
+
+    static func shouldAutoCollapseMainSidebarForBotInfo(
+        compact: Bool,
+        containerWidth: CGFloat
+    ) -> Bool {
+        guard !compact else { return false }
+        guard containerWidth.isFinite, containerWidth > 0 else { return false }
+        return containerWidth < botInfoKeepOuterSidebarMinWidth
+    }
+
+    static func settingsSidebarTransition(
+        compact: Bool,
+        containerWidth: CGFloat,
+        hasSpecificTab: Bool,
+        currentIsDetailOnly: Bool
+    ) -> SettingsSidebarTransition {
+        guard !compact else { return .unchanged }
+        let knownWidth = containerWidth.isFinite && containerWidth > 0
+        if knownWidth && containerWidth < settingsKeepSidebarMinWidth {
+            return hasSpecificTab && !currentIsDetailOnly ? .collapseToDetailOnly : .unchanged
+        }
+        return currentIsDetailOnly ? .expandToAll : .unchanged
+    }
+
+    static func mainInspectorPresentation(
+        compact: Bool,
+        containerWidth: CGFloat,
+        preferSheetBelowThreeColumn: Bool = true
+    ) -> MainInspectorPresentation {
+        if compact { return .sheet }
+        guard containerWidth.isFinite, containerWidth > 0 else { return .columnKeepSidebar }
+        if preferSheetBelowThreeColumn {
+            return containerWidth < mainThreeColumnMinWidth ? .sheet : .columnKeepSidebar
+        }
+        if containerWidth < mainInspectorSheetMaxWidth {
+            return .sheet
+        }
+        if containerWidth < mainThreeColumnMinWidth {
+            return .columnAutoCollapseSidebar
+        }
+        return .columnKeepSidebar
+    }
+
+    static func shouldShowDesktopGridTwoColumns(
+        compact: Bool,
+        availableWidth: CGFloat
+    ) -> Bool {
+        guard !compact else { return false }
+        guard availableWidth.isFinite, availableWidth > 0 else { return true }
+        return availableWidth >= desktopGridTwoColumnMinWidth
+    }
+}
+
+enum CompactTransitionPolicy {
+    /// When folding from regular (`!compact`) to compact (`compact`) while viewing BotInfo,
+    /// preserve the active section in `botInfoCompactSection` instead of dropping back to the section list.
+    static func reconcileBotInfoCompactSection<Section: Equatable>(
+        wasCompact: Bool,
+        isCompact: Bool,
+        activeBotInfoId: String?,
+        currentSection: Section,
+        currentCompactSection: Section?
+    ) -> Section? {
+        guard activeBotInfoId != nil else { return nil }
+        if !wasCompact && isCompact {
+            return currentCompactSection ?? currentSection
+        }
+        return currentCompactSection
+    }
+
+    /// When folding from regular to compact (or unfolding) while viewing Settings, keep the active tab open
+    /// (falling back to `defaultTab` just like the wide split view does when `settingsTab == nil`).
+    static func reconcileSettingsTab<Tab: Equatable>(
+        wasCompact: Bool,
+        isCompact: Bool,
+        inSettings: Bool,
+        currentTab: Tab?,
+        defaultTab: Tab
+    ) -> Tab? {
+        guard inSettings else { return currentTab }
+        if !wasCompact && isCompact {
+            return currentTab ?? defaultTab
+        }
+        if wasCompact && !isCompact {
+            return currentTab ?? defaultTab
+        }
+        return currentTab
+    }
+
+    /// When folding from regular to compact while actively viewing a Bot chat or BotInfo,
+    /// keep the detail column pushed on the compact NavigationStack instead of popping back to the Bot list.
+    static func shouldKeepDetailColumnOnFold(
+        wasCompact: Bool,
+        isCompact: Bool,
+        selectedBotId: String?,
+        inSettings: Bool,
+        botInfoBotId: String?
+    ) -> Bool {
+        guard !wasCompact && isCompact else { return false }
+        if botInfoBotId != nil { return true }
+        if !inSettings, let selectedBotId, !selectedBotId.isEmpty { return true }
+        return false
+    }
+}
+
 final class SplitColumnWidthStore: @unchecked Sendable {
     static let shared = SplitColumnWidthStore()
 

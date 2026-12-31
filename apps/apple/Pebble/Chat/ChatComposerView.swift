@@ -9,15 +9,35 @@ struct ChatComposerView: View {
     var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
-    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var previewingPendingAttachment: PendingAttachment? = nil; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var inFlightUploads: [String: Task<InboundAttachmentResponse, Error>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
+    @State private var acDismissed = false; @State private var previewingPendingAttachment: PendingAttachment? = nil; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
-    @State private var voiceController = VoiceInputController()
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
     @AppStorage("pebble.composerPredBgHintDismissed") private var bgModelHintDismissed = false
-    @State private var voicePolishAnchor: VoiceDraftPolishAnchor? = nil
+    private var composerSession: HubComposerSession { hub.composerSession(for: resolvedDraftKey) }
+    private var pendingAttachments: [PendingAttachment] {
+        get { composerSession.pendingAttachments }
+        nonmutating set { composerSession.pendingAttachments = newValue }
+    }
+    private var loadTasks: [String: Task<Void, Never>] {
+        get { composerSession.loadTasks }
+        nonmutating set { composerSession.loadTasks = newValue }
+    }
+    private var uploadTasks: [String: Task<Void, Never>] {
+        get { composerSession.uploadTasks }
+        nonmutating set { composerSession.uploadTasks = newValue }
+    }
+    private var inFlightUploads: [String: Task<InboundAttachmentResponse, Error>] {
+        get { composerSession.inFlightUploads }
+        nonmutating set { composerSession.inFlightUploads = newValue }
+    }
+    private var voiceController: VoiceInputController { composerSession.voiceController }
+    private var voicePolishAnchor: VoiceDraftPolishAnchor? {
+        get { composerSession.voicePolishAnchor }
+        nonmutating set { composerSession.voicePolishAnchor = newValue }
+    }
     init(
         botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: BotPalette, commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
@@ -381,10 +401,16 @@ struct ChatComposerView: View {
             stopGuardTask = nil; if stopGuardActive { stopGuardActive = false }; if pendingCursorOffset != nil { pendingCursorOffset = nil }; if composerDropTargeted { composerDropTargeted = false }
             if !hydratedDraftKey.isEmpty, hydratedDraftKey != resolvedDraftKey {
                 hub.setChatDraft(input, for: hydratedDraftKey)
-                hub.setChatDraftAttachments(pendingAttachments, for: hydratedDraftKey)
+                let prevSession = hub.composerSession(for: hydratedDraftKey)
+                hub.setChatDraftAttachments(prevSession.pendingAttachments, for: hydratedDraftKey)
             }
-            cancelAllUploadTasks()
-            let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }; let nextAttachments = hub.chatDraftAttachments(for: key); if !pendingAttachments.isEmpty || !nextAttachments.isEmpty { pendingAttachments = nextAttachments }; hydratedDraftKey = key; reconcileRestoredPendingAttachments(); if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
+            let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }
+            let session = hub.composerSession(for: key)
+            if session.pendingAttachments.isEmpty {
+                let storedAttachments = hub.chatDraftAttachments(for: key)
+                if !storedAttachments.isEmpty { session.pendingAttachments = storedAttachments }
+            }
+            hydratedDraftKey = key; reconcileRestoredPendingAttachments(); if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
             if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
             if showChatSettings { showChatSettings = false }
             if previewingPendingAttachment != nil { previewingPendingAttachment = nil }
@@ -413,7 +439,6 @@ struct ChatComposerView: View {
                 hub.setChatDraft(input, for: resolvedDraftKey)
                 hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
             }
-            cancelAllUploadTasks()
         }.onChange(of: openSettingsTrigger) { _, n in
             if n > 0 { acDismissed = true; showChatSettings = true }
         }.onChange(of: hub.pendingChatInsert?.seq, initial: true) { _, seq in
@@ -436,9 +461,6 @@ struct ChatComposerView: View {
         .onDisappear {
             stopGuardTask?.cancel()
             voiceHoldActive = false
-            if voiceController.isBusy {
-                Task { await voiceController.cancel() }
-            }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
         .sheet(item: $previewingPendingAttachment) { att in
@@ -1002,30 +1024,34 @@ struct ChatComposerView: View {
         HubAttachmentUploadSnapshot(uploading: att.uploading, hasMedia: att.media != nil, hasUploadData: att.uploadData != nil, hasError: att.error != nil)
     }
     @MainActor private func reconcileRestoredPendingAttachments() {
+        let session = composerSession
         var didMutate = false
         var toResume: [(localId: String, data: Data, filename: String, mimeType: String)] = []
-        for idx in pendingAttachments.indices {
-            let att = pendingAttachments[idx]
+        for idx in session.pendingAttachments.indices {
+            let att = session.pendingAttachments[idx]
+            if session.hasActivePipeline(for: att.id) {
+                continue
+            }
             switch HubComposerAttachmentUploadGate.reconcileRestored(attachmentUploadSnapshot(att)) {
             case .keepAsIs:
                 break
             case .markReady:
-                pendingAttachments[idx].uploading = false
-                pendingAttachments[idx].progress = 100
-                pendingAttachments[idx].error = nil
+                session.pendingAttachments[idx].uploading = false
+                session.pendingAttachments[idx].progress = 100
+                session.pendingAttachments[idx].error = nil
                 didMutate = true
             case .resumeUpload:
                 if let data = att.uploadData {
-                    pendingAttachments[idx].uploading = true
-                    pendingAttachments[idx].progress = 0
-                    pendingAttachments[idx].error = nil
+                    session.pendingAttachments[idx].uploading = true
+                    session.pendingAttachments[idx].progress = 0
+                    session.pendingAttachments[idx].error = nil
                     didMutate = true
                     toResume.append((att.id, data, att.name, att.mimeType))
                 }
             case .markFailed:
-                pendingAttachments[idx].uploading = false
-                pendingAttachments[idx].progress = nil
-                pendingAttachments[idx].error = hub.t("uploadFailed")
+                session.pendingAttachments[idx].uploading = false
+                session.pendingAttachments[idx].progress = nil
+                session.pendingAttachments[idx].error = hub.t("uploadFailed")
                 didMutate = true
             }
         }
@@ -1065,50 +1091,53 @@ struct ChatComposerView: View {
         startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType)
     }
     @MainActor private func startUploadTask(localId: String, data: Data, filename: String, mimeType: String) {
-        uploadTasks[localId]?.cancel()
-        inFlightUploads[localId]?.cancel()
+        let session = composerSession
+        let draftKey = resolvedDraftKey
+        let store = hub
+        session.uploadTasks[localId]?.cancel()
+        session.inFlightUploads[localId]?.cancel()
         let targetBot = botId
         let uploadTask = Task<InboundAttachmentResponse, Error> {
-            try await hub.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
+            try await store.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
                 Task { @MainActor in
-                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        let prev = pendingAttachments[idx].progress ?? -10
-                        if abs(pct - prev) >= 2.0 || pct >= 99.0 { pendingAttachments[idx].progress = pct }
+                    if let idx = session.pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        let prev = session.pendingAttachments[idx].progress ?? -10
+                        if abs(pct - prev) >= 2.0 || pct >= 99.0 { session.pendingAttachments[idx].progress = pct }
                     }
                 }
             }
         }
-        inFlightUploads[localId] = uploadTask
+        session.inFlightUploads[localId] = uploadTask
         let task = Task {
             do {
                 let res = try await uploadTask.value
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    uploadTasks.removeValue(forKey: localId)
-                    inFlightUploads.removeValue(forKey: localId)
-                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        pendingAttachments[idx].media = res.media
-                        pendingAttachments[idx].uploading = false
-                        pendingAttachments[idx].progress = 100
-                        pendingAttachments[idx].error = nil
-                        syncDraftAttachments()
+                    session.uploadTasks.removeValue(forKey: localId)
+                    session.inFlightUploads.removeValue(forKey: localId)
+                    if let idx = session.pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        session.pendingAttachments[idx].media = res.media
+                        session.pendingAttachments[idx].uploading = false
+                        session.pendingAttachments[idx].progress = 100
+                        session.pendingAttachments[idx].error = nil
+                        if !draftKey.isEmpty { store.setChatDraftAttachments(session.pendingAttachments, for: draftKey) }
                     }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    uploadTasks.removeValue(forKey: localId)
-                    inFlightUploads.removeValue(forKey: localId)
-                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        pendingAttachments[idx].uploading = false
-                        pendingAttachments[idx].progress = nil
-                        pendingAttachments[idx].error = errText(error, hub.t("uploadFailed"))
-                        syncDraftAttachments()
+                    session.uploadTasks.removeValue(forKey: localId)
+                    session.inFlightUploads.removeValue(forKey: localId)
+                    if let idx = session.pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        session.pendingAttachments[idx].uploading = false
+                        session.pendingAttachments[idx].progress = nil
+                        session.pendingAttachments[idx].error = errText(error, store.t("uploadFailed"))
+                        if !draftKey.isEmpty { store.setChatDraftAttachments(session.pendingAttachments, for: draftKey) }
                     }
                 }
             }
         }
-        uploadTasks[localId] = task
+        session.uploadTasks[localId] = task
     }
     @MainActor private func beginPickedPhotoPlaceholders(_ placeholders: [HubPickedPhotoPlaceholder]) {
         guard !placeholders.isEmpty else { return }; let startImgIndex = pendingAttachments.filter(\.isImage).count + 1
@@ -1283,28 +1312,37 @@ struct ChatComposerView: View {
             )
             return try await hub.polishVoiceTranscript(text: text, language: language, hotwords: effectiveHotwords).text
         }
+        let draftKey = resolvedDraftKey
+        let store = hub
+        let session = composerSession
         await voiceController.stopAndCommitStreaming(
             onRawReady: { rawText in
-                let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false)
+                let baseInput = input.isEmpty ? store.chatDraft(for: draftKey) : input
+                let needsSpace = !baseInput.isEmpty && !(baseInput.last?.isWhitespace ?? false)
                 let prefix = needsSpace ? " " : ""
-                let insertOffset = ((input + prefix) as NSString).length
-                input += prefix + rawText
-                voicePolishAnchor = VoiceDraftPolishAnchor(insertionStartOffset: insertOffset, rawText: rawText)
-                if VoiceSettings.shared.autoSendAfterDictate && !pendingAttachments.contains(where: \.uploading) {
+                let insertOffset = ((baseInput + prefix) as NSString).length
+                let updated = baseInput + prefix + rawText
+                input = updated
+                if !draftKey.isEmpty { store.setChatDraft(updated, for: draftKey, external: true) }
+                session.voicePolishAnchor = VoiceDraftPolishAnchor(insertionStartOffset: insertOffset, rawText: rawText)
+                if VoiceSettings.shared.autoSendAfterDictate && !session.pendingAttachments.contains(where: \.uploading) {
                     submit()
                 } else if !platformIsTouch {
                     focusRequestSeq += 1
                 }
             },
             onPolished: { rawText, polishedText in
-                guard let anchor = voicePolishAnchor, anchor.rawText == rawText else { return }
+                guard let anchor = session.voicePolishAnchor, anchor.rawText == rawText else { return }
+                let currentDraft = !draftKey.isEmpty ? store.chatDraft(for: draftKey) : input
+                let targetDraft = currentDraft.isEmpty ? input : currentDraft
                 if let updated = VoiceDraftPolishAnchor.applyReplacement(
-                    draft: input,
+                    draft: targetDraft,
                     anchor: anchor,
                     polishedText: polishedText
                 ) {
                     input = updated
-                    voicePolishAnchor = nil
+                    if !draftKey.isEmpty { store.setChatDraft(updated, for: draftKey, external: true) }
+                    session.voicePolishAnchor = nil
                 }
             }
         )
@@ -1456,8 +1494,10 @@ private struct ComposerVoiceButton: View {
             .onDisappear {
                 holdTimerTask?.cancel()
                 holdTimerTask = nil
-                let action = gestureMachine.handleGestureInterrupted()
-                handleGestureAction(action)
+                if gestureMachine.isPressingOrHolding && voiceController.recordingMode != .lockedTap {
+                    let action = gestureMachine.handleGestureInterrupted()
+                    handleGestureAction(action)
+                }
             }
     }
 

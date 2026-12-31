@@ -114,6 +114,7 @@ final class HubStore {
     @ObservationIgnored var chatDrafts: [String: String] = [:]
     @ObservationIgnored var chatDraftAttachments: [String: [PendingAttachment]] = [:]
     @ObservationIgnored var chatDraftPendingForwards: [String: PendingForward] = [:]
+    @ObservationIgnored var composerSessions: [String: HubComposerSession] = [:]
     @ObservationIgnored var botLiveChannels: [String: BotLiveChannel] = [:]
     @ObservationIgnored var taskLiveChannels: [String: TaskLiveChannel] = [:]
     @ObservationIgnored var botTaskSummaryChannels: [String: BotTaskSummaryChannel] = [:]
