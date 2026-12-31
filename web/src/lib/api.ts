@@ -1180,4 +1180,13 @@ export async function getTaskContextReceipt(taskId: string): Promise<ContextRece
   return res ?? null;
 }
 
+export async function clearBotComposerPrediction(
+  botId: string,
+): Promise<{ ok?: boolean; botId?: string; epoch?: number }> {
+  return api<{ ok?: boolean; botId?: string; epoch?: number }>(
+    `/api/bots/${encodeURIComponent(botId)}/composer-prediction/clear`,
+    { method: 'POST' },
+  );
+}
+
 

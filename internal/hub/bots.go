@@ -752,14 +752,15 @@ func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount i
 	// are already owned deep clones produced by snapshotLaneLocked.
 	var composerPred *ComposerPrediction
 	if !snap.busy && !snap.compacting && snap.queued == 0 {
-		activeSessID, lastMsgID := "", ""
+		activeSessID, lastMsgID, lastMsgRole := "", "", ""
 		if sessPtr != nil {
 			activeSessID = sessPtr.ID
 		}
 		if lastMsgPtr != nil {
 			lastMsgID = lastMsgPtr.ID
+			lastMsgRole = lastMsgPtr.Role
 		}
-		composerPred = h.getBotComposerPrediction(snap.bot.ID, activeSessID, lastMsgID)
+		composerPred = h.getBotComposerPrediction(snap.bot.ID, activeSessID, lastMsgID, lastMsgRole)
 	}
 	var unreadSum state.BotUnreadSummary
 	if h.store != nil {
@@ -777,6 +778,9 @@ func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount i
 			st.QueueHeld = remote.QueueHeld
 			st.QueuedItems = remote.QueuedItems
 			st.LiveTurn = remote.LiveTurn
+			if remote.IsActive() {
+				st.ComposerPrediction = nil
+			}
 			if remote.Session != nil {
 				cp := *remote.Session
 				if cp.ContextWindowTokens <= 0 {

@@ -1294,6 +1294,23 @@ func (s *HTTPServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"interrupted": ok})
 }
+func (s *HTTPServer) handleClearComposerPrediction(w http.ResponseWriter, r *http.Request) {
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped token cannot clear another bot's composer prediction"})
+		return
+	}
+	epoch, err := s.hub.DismissComposerPrediction(botID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "botId": botID, "epoch": epoch})
+}
 func (s *HTTPServer) ensureBotQueueAccess(w http.ResponseWriter, r *http.Request, botID string) bool {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped token cannot manage another bot's queue"})

@@ -1,6 +1,12 @@
 import Foundation
 
 enum ComposerPredictionLogic {
+    static func isBackgroundModelConfigured(_ cfg: BackgroundModelConfig?) -> Bool {
+        guard let cfg else { return false }
+        if cfg.configured == true { return true }
+        return !(cfg.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static func findLatestVisibleMessage(_ messages: [ChatMessage]?) -> ChatMessage? {
         guard let messages, !messages.isEmpty else { return nil }
         for msg in messages.reversed() {
@@ -53,14 +59,98 @@ enum ComposerPredictionLogic {
         return text
     }
 
+    static func shouldShowBackgroundModelHint(
+        allowComposerPrediction: Bool,
+        settings: SettingsData?,
+        bot: BotStatus?,
+        draft: String,
+        attachmentCount: Int,
+        isBusy: Bool,
+        queuedCount: Int,
+        voiceBusy: Bool,
+        pendingForward: Bool,
+        latestVisibleMessage: ChatMessage?,
+        dismissed: Bool
+    ) -> Bool {
+        guard allowComposerPrediction,
+              !dismissed,
+              !pendingForward,
+              let settings,
+              (settings.composerPredictionsEnabled ?? true),
+              !isBackgroundModelConfigured(settings.backgroundModel),
+              draft.isEmpty,
+              attachmentCount == 0,
+              !voiceBusy,
+              let bot,
+              !isBusy,
+              !bot.isBusy,
+              !bot.isCompacting,
+              queuedCount == 0,
+              (bot.queued ?? 0) == 0
+        else { return false }
+        let existing = (bot.composerPrediction?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard existing.isEmpty else { return false }
+        return latestVisibleMessage?.role == "assistant"
+    }
+
+    static func recordEpoch(botId: String, epoch: Int64, epochs: inout [String: Int64]) {
+        let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bid.isEmpty, epoch > 0 else { return }
+        if epoch > (epochs[bid] ?? 0) {
+            epochs[bid] = epoch
+        }
+    }
+
+    static func reconcileBotStatus(_ st: BotStatus, epochs: inout [String: Int64]) -> BotStatus {
+        let bid = st.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bid.isEmpty, let pred = st.composerPrediction else { return st }
+        let tracked = epochs[bid] ?? 0
+        let predEpoch = pred.epoch ?? 0
+        if predEpoch > 0 && tracked > 0 && predEpoch < tracked {
+            var copy = st
+            copy.composerPrediction = nil
+            return copy
+        }
+        if predEpoch > tracked {
+            epochs[bid] = predEpoch
+        }
+        return st
+    }
+
+    static func reconcileBotList(_ list: [BotStatus], epochs: inout [String: Int64]) -> [BotStatus] {
+        list.map { reconcileBotStatus($0, epochs: &epochs) }
+    }
+
+    @discardableResult
+    static func optimisticClear(botId: String, in bots: inout [BotStatus], epochs: inout [String: Int64]) -> Bool {
+        let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bid.isEmpty, let idx = bots.firstIndex(where: { $0.id == bid }) else { return false }
+        let curEpoch = max(bots[idx].composerPrediction?.epoch ?? 0, epochs[bid] ?? 0)
+        if curEpoch > 0 {
+            epochs[bid] = curEpoch + 1
+        }
+        guard bots[idx].composerPrediction != nil else { return false }
+        bots[idx].composerPrediction = nil
+        return true
+    }
+
     @discardableResult
     static func applyEvent(_ pred: ComposerPrediction, to bots: inout [BotStatus]) -> Bool {
+        var ignored: [String: Int64] = [:]
+        return applyEvent(pred, to: &bots, epochs: &ignored)
+    }
+
+    @discardableResult
+    static func applyEvent(_ pred: ComposerPrediction, to bots: inout [BotStatus], epochs: inout [String: Int64]) -> Bool {
         let bid = pred.botId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty, let idx = bots.firstIndex(where: { $0.id == bid }) else { return false }
-        let curEpoch = bots[idx].composerPrediction?.epoch ?? 0
+        let curEpoch = max(bots[idx].composerPrediction?.epoch ?? 0, epochs[bid] ?? 0)
         let nextEpoch = pred.epoch ?? 0
         if nextEpoch > 0 && curEpoch > 0 && nextEpoch < curEpoch {
             return false
+        }
+        if nextEpoch > curEpoch {
+            epochs[bid] = nextEpoch
         }
         let trimmed = pred.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextPred: ComposerPrediction? = trimmed.isEmpty

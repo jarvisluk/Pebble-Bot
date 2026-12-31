@@ -567,6 +567,10 @@ type Hub struct {
 	meshBotReadSyncCursor                                        eventlog.HLC
 	meshBotReadSyncLog                                           *eventlog.Log
 	meshBotReadSyncInit                                          bool
+	meshComposerPredSyncMu                                       sync.Mutex
+	meshComposerPredSyncCursor                                   eventlog.HLC
+	meshComposerPredSyncLog                                      *eventlog.Log
+	meshComposerPredSyncInit                                     bool
 	presenceMu                                                   sync.Mutex
 	localPresences                                               map[string]presenceEntry
 	remotePresences                                              map[string]map[string]presenceEntry

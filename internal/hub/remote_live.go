@@ -619,7 +619,8 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"questions",
 		"approvals",
 		"takeover",
-		"wakeup_stopped":
+		"wakeup_stopped",
+		"composer_prediction":
 		return true
 	default:
 		return false
@@ -904,6 +905,10 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 	}
 	h.remoteLiveMu.Unlock()
 
+	if incoming.IsActive() {
+		h.clearLocalComposerPredictionForRemoteBusy(botID)
+	}
+
 	if shouldBroadcast {
 		if st, err := h.statusOne(botID); err == nil {
 			h.BroadcastLocalSSE("bot_status", botID, st)
@@ -1098,6 +1103,34 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 		}
 		h.touchRemoteBotLiveTTL(bid, origin)
 		h.BroadcastLocalSSE(eventType, bid, rawPayload)
+
+	case "composer_prediction":
+		var pred ComposerPrediction
+		if err := json.Unmarshal(rawPayload, &pred); err != nil {
+			return
+		}
+		bid := strings.TrimSpace(pred.BotID)
+		if bid == "" {
+			bid = strings.TrimSpace(botID)
+		}
+		if bid == "" {
+			return
+		}
+		nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
+		updatedAt := pred.CreatedAt
+		if strings.TrimSpace(updatedAt) == "" {
+			updatedAt = nowTS
+		}
+		h.ApplyRemoteComposerPrediction(origin, state.ComposerPredictionRecord{
+			BotID:      bid,
+			SessionID:  pred.SessionID,
+			MessageID:  pred.MessageID,
+			Text:       pred.Text,
+			Epoch:      pred.Epoch,
+			CreatedAt:  pred.CreatedAt,
+			UpdatedAt:  updatedAt,
+			OriginHost: origin,
+		})
 
 	case "task_created", "task_updated", "task_completed":
 		var task state.BotTask

@@ -301,6 +301,14 @@ func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent 
 			}
 		}
 	}
+	if ev.Type == "composer_prediction" && ev.BotID != "" {
+		for i := len(dst) - 1; i >= 0; i-- {
+			if dst[i].Type == ev.Type && dst[i].BotID == ev.BotID {
+				dst[i] = ev
+				return dst
+			}
+		}
+	}
 	if ev.Type == "bot_status" && ev.BotID != "" {
 		nextActive := ev.active
 		nextOK := ev.hasActive

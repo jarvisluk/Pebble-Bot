@@ -467,9 +467,10 @@ extension HubStore {
         }
     }
     private func upsertBot(_ st: BotStatus) {
-        if let i = botIndex(for: st.id) {
-            if bots[i] != st { bots[i] = st }
-        } else { bots.append(st) }
+        let reconciled = ComposerPredictionLogic.reconcileBotStatus(st, epochs: &composerPredEpochs)
+        if let i = botIndex(for: reconciled.id) {
+            if bots[i] != reconciled { bots[i] = reconciled }
+        } else { bots.append(reconciled) }
     }
     func startStream(_ url: String, _ tok: String) {
         let seq = connSeq; sseGen += 1; invalidateSyncedMessages()
@@ -741,7 +742,7 @@ extension HubStore {
                 }
             }
         case let .composerPrediction(pred):
-            _ = ComposerPredictionLogic.applyEvent(pred, to: &bots)
+            _ = ComposerPredictionLogic.applyEvent(pred, to: &bots, epochs: &composerPredEpochs)
         case let .botStatus(st):
             flushPendingTurnChunks(for: st.id)
             let prevQueued = bot(for: st.id)?.queuedItems

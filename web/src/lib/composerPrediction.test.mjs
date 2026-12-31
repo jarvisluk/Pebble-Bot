@@ -4,8 +4,13 @@ import {
   applyComposerPredictionEvent,
   clearStaleComposerPredictionOnMessage,
   findLatestVisibleMessage,
+  isBackgroundModelConfigured,
+  optimisticClearComposerPrediction,
+  reconcileBotComposerPrediction,
   resolveActiveComposerPrediction,
   shouldAcceptPredictionOnTab,
+  shouldDismissPredictionOnEscape,
+  shouldShowComposerPredictionBgModelHint,
 } from './composerPrediction.ts';
 
 test('resolveActiveComposerPrediction shows ghost text only when empty, enabled, idle, and matching latest assistant message', () => {
@@ -239,4 +244,105 @@ test('applyComposerPredictionEvent enforces epoch ordering and clearStaleCompose
     { id: 'm2', botId: 'alpha', role: 'context_rotation', text: '', createdAt: '' },
   ]);
   assert.equal(latest?.id, 'm1');
+});
+
+test('missing background model hint, Escape dismiss, and post-clear stale epoch protection', () => {
+  assert.equal(isBackgroundModelConfigured(null), false);
+  assert.equal(isBackgroundModelConfigured({ configured: false, effectiveLabel: '' }), false);
+  assert.equal(isBackgroundModelConfigured({ configured: true }), true);
+  assert.equal(isBackgroundModelConfigured({ configured: false, effectiveLabel: 'OpenAI API · gpt-4o-mini' }), true);
+
+  const bot = { id: 'alpha', name: 'Alpha', busy: false, queued: 0 };
+  assert.equal(
+    shouldShowComposerPredictionBgModelHint({
+      allowComposerPrediction: true,
+      settings: { composerPredictionsEnabled: true, backgroundModel: { configured: false } },
+      activeBot: bot,
+      draft: '',
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: { id: 'm1', role: 'assistant' },
+      dismissed: false,
+    }),
+    true,
+  );
+  // Hidden when bg model configured, disabled, dismissed, typing, or latest message is user.
+  assert.equal(
+    shouldShowComposerPredictionBgModelHint({
+      allowComposerPrediction: true,
+      settings: { composerPredictionsEnabled: true, backgroundModel: { configured: true } },
+      activeBot: bot,
+      draft: '',
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: { id: 'm1', role: 'assistant' },
+      dismissed: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowComposerPredictionBgModelHint({
+      allowComposerPrediction: true,
+      settings: { composerPredictionsEnabled: true, backgroundModel: { configured: false } },
+      activeBot: bot,
+      draft: '',
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: { id: 'm1', role: 'assistant' },
+      dismissed: true,
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldDismissPredictionOnEscape({
+      key: 'Escape',
+      isComposing: false,
+      acOpen: false,
+      hasReplyOrForward: false,
+      draft: '',
+      ghostPrediction: 'Deploy now',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDismissPredictionOnEscape({
+      key: 'Escape',
+      isComposing: false,
+      acOpen: false,
+      hasReplyOrForward: true,
+      draft: '',
+      ghostPrediction: 'Deploy now',
+    }),
+    false,
+  );
+
+  // Optimistic manual clear blocks stale bot_status & stale SSE resurrection via epochMap.
+  const epochs = new Map();
+  const initial = [{ id: 'alpha', name: 'Alpha' }];
+  const withPred = applyComposerPredictionEvent(
+    initial,
+    { botId: 'alpha', sessionId: 'ses_1', messageId: 'msg_2', text: '继续推进', epoch: 500 },
+    undefined,
+    epochs,
+  );
+  const dismissed = optimisticClearComposerPrediction(withPred, 'alpha', epochs);
+  assert.equal(dismissed[0].composerPrediction, undefined);
+
+  // Stale bot_status with old epoch 500 cannot resurrect after optimistic clear (epoch 501).
+  const staleStatus = reconcileBotComposerPrediction(
+    { id: 'alpha', name: 'Alpha', composerPrediction: { botId: 'alpha', text: '继续推进', epoch: 500 } },
+    epochs,
+  );
+  assert.equal(staleStatus.composerPrediction, undefined);
+
+  // Server tombstone clear at epoch 505 applies cleanly, and older SSE 502 stays ignored.
+  const serverCleared = applyComposerPredictionEvent(dismissed, { botId: 'alpha', text: '', epoch: 505 }, undefined, epochs);
+  assert.equal(serverCleared[0].composerPrediction, undefined);
+  const lateStale = applyComposerPredictionEvent(serverCleared, { botId: 'alpha', text: 'stale', epoch: 502 }, undefined, epochs);
+  assert.equal(lateStale[0].composerPrediction, undefined);
+
+  // Fresh prediction at epoch 510 applies cleanly.
+  const fresh = applyComposerPredictionEvent(serverCleared, { botId: 'alpha', text: 'Fresh next step', epoch: 510 }, undefined, epochs);
+  assert.equal(fresh[0].composerPrediction?.text, 'Fresh next step');
 });

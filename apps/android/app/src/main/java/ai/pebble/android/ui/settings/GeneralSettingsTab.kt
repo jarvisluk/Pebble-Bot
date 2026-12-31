@@ -31,7 +31,7 @@ private suspend fun PebbleStore.savePushCategories(cats: PushCategoriesDto): Pus
     )
 
 @Composable
-fun GeneralSettingsTab(store: PebbleStore) {
+fun GeneralSettingsTab(store: PebbleStore, router: ai.pebble.android.ui.nav.PebbleRouter? = null) {
     val p = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -271,6 +271,28 @@ fun GeneralSettingsTab(store: PebbleStore) {
                             scope.launch { runCatching { store.setComposerPredictionsEnabled(next) } }
                         },
                     )
+                }
+                if (predictionsOn && !ai.pebble.android.data.isBackgroundModelConfigured(store.settings?.backgroundModel)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("composerPredictionBgModelMissing"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (router != null) {
+                            OutlinedButton(onClick = {
+                                router.modelsSubTab = ModelsSubTab.ROUTING
+                                router.requestSelectSettingsTab(SettingsTab.MODELS)
+                            }) {
+                                Text(store.t("bgModelOpenModelsSettings"), fontSize = PebbleFont.secondary)
+                            }
+                        }
+                    }
                 }
                 if (store.bots.isNotEmpty()) {
                     CardDivider()
