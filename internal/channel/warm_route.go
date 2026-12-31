@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -110,6 +111,30 @@ const (
 	warmForwardSuccess
 	warmForwardAmbiguous
 )
+
+func isStaleKeepAliveConnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "connection reset by peer") || strings.Contains(msg, "broken pipe")
+}
+
+func newWarmRouteTrace(wroteReq, reused *atomic.Bool) *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			reused.Store(info.Reused)
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				wroteReq.Store(true)
+			}
+		},
+	}
+}
 
 func isPeerDrainingResponse(status int, body []byte) bool {
 	if status != http.StatusServiceUnavailable || len(body) == 0 {
@@ -332,7 +357,7 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		return warmForwardNotSent
 	}
 
-	doAttempt := func(parentCtx context.Context, timeout time.Duration, bounded bool) (status int, raw []byte, sent bool, callErr error) {
+	doAttempt := func(parentCtx context.Context, timeout time.Duration, bounded bool) (status int, raw []byte, sent, reused bool, callErr error) {
 		var (
 			callCtx context.Context
 			cancel  context.CancelFunc
@@ -346,22 +371,16 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 
 		cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, timeout)
 		if derr != nil {
-			return 0, nil, false, derr
+			return 0, nil, false, false, derr
 		}
 		defer cleanup()
 
-		var wroteReq atomic.Bool
-		trace := &httptrace.ClientTrace{
-			WroteRequest: func(info httptrace.WroteRequestInfo) {
-				if info.Err == nil {
-					wroteReq.Store(true)
-				}
-			},
-		}
+		var wroteReq, connReused atomic.Bool
+		trace := newWarmRouteTrace(&wroteReq, &connReused)
 		endpoint := base + "/api/bots/" + url.PathEscape(botID) + "/message"
 		httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 		if rerr != nil {
-			return 0, nil, false, rerr
+			return 0, nil, false, false, rerr
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set(headerPeerForwarded, "1")
@@ -374,14 +393,14 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 
 		resp, herr := cli.Do(httpReq)
 		if herr != nil {
-			return 0, nil, wroteReq.Load(), herr
+			return 0, nil, wroteReq.Load(), connReused.Load(), herr
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, warmRouteMaxRespBodyBytes))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return resp.StatusCode, nil, true, readErr
+			return resp.StatusCode, nil, true, connReused.Load(), readErr
 		}
-		return resp.StatusCode, body, true, nil
+		return resp.StatusCode, body, true, connReused.Load(), nil
 	}
 
 	writeSuccess := func(status int, raw []byte) warmForwardOutcome {
@@ -444,7 +463,7 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 			if r.Context().Err() != nil {
 				return warmForwardAmbiguous, false
 			}
-			rStatus, rRaw, _, rErr := doAttempt(r.Context(), s.warmConfirmTimeout(), true)
+			rStatus, rRaw, _, _, rErr := doAttempt(r.Context(), s.warmConfirmTimeout(), true)
 			if rErr == nil && rStatus < 500 && rStatus != http.StatusNotFound && !isUpstreamAuthStatus(rStatus) {
 				log.Printf("[warm-route] idempotent confirm succeeded bot=%s target=%s clientMsgId=%s attempt=%d status=%d", botID, peer.ID, cid, attempt+1, rStatus)
 				return writeSuccess(rStatus, rRaw), true
@@ -472,7 +491,12 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 	if fwdReq.Async {
 		timeout = s.warmAsyncTimeout()
 	}
-	status, raw, sent, err := doAttempt(r.Context(), timeout, fwdReq.Async)
+	status, raw, sent, reused, err := doAttempt(r.Context(), timeout, fwdReq.Async)
+	if err != nil && sent && reused && isStaleKeepAliveConnErr(err) && r.Context().Err() == nil {
+		log.Printf("[warm-route] stale keep-alive conn closed before response for bot=%s target=%s reason=%s; retrying once on fresh conn: %v", botID, peer.ID, reason, err)
+		s.evictPeerHTTP(peer)
+		status, raw, sent, _, err = doAttempt(r.Context(), timeout, fwdReq.Async)
+	}
 	if err != nil {
 		if !sent {
 			log.Printf("[warm-route] forward failed before transmit for bot=%s target=%s reason=%s: %v", botID, peer.ID, reason, err)
@@ -522,7 +546,7 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 	idemKey := requestIdempotencyKey(r)
 	canConfirm := idempotent || idemKey != "" || isNaturallyIdempotentHTTPMethod(method)
 
-	doAttempt := func(parentCtx context.Context, timeout time.Duration, bounded bool) (status int, raw []byte, sent bool, callErr error) {
+	doAttempt := func(parentCtx context.Context, timeout time.Duration, bounded bool) (status int, raw []byte, sent, reused bool, callErr error) {
 		var (
 			callCtx context.Context
 			cancel  context.CancelFunc
@@ -536,7 +560,7 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 
 		cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, timeout)
 		if derr != nil {
-			return 0, nil, false, derr
+			return 0, nil, false, false, derr
 		}
 		defer cleanup()
 
@@ -544,17 +568,11 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 		if bodyBytes != nil {
 			reader = bytes.NewReader(bodyBytes)
 		}
-		var wroteReq atomic.Bool
-		trace := &httptrace.ClientTrace{
-			WroteRequest: func(info httptrace.WroteRequestInfo) {
-				if info.Err == nil {
-					wroteReq.Store(true)
-				}
-			},
-		}
+		var wroteReq, connReused atomic.Bool
+		trace := newWarmRouteTrace(&wroteReq, &connReused)
 		httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, base+endpointPath, reader)
 		if rerr != nil {
-			return 0, nil, false, rerr
+			return 0, nil, false, false, rerr
 		}
 		if bodyBytes != nil {
 			httpReq.Header.Set("Content-Type", "application/json")
@@ -569,14 +587,14 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 
 		resp, herr := cli.Do(httpReq)
 		if herr != nil {
-			return 0, nil, wroteReq.Load(), herr
+			return 0, nil, wroteReq.Load(), connReused.Load(), herr
 		}
 		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, warmRouteMaxRespBodyBytes))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return resp.StatusCode, nil, true, readErr
+			return resp.StatusCode, nil, true, connReused.Load(), readErr
 		}
-		return resp.StatusCode, respBody, true, nil
+		return resp.StatusCode, respBody, true, connReused.Load(), nil
 	}
 
 	writeSuccess := func(status int, raw []byte) warmForwardOutcome {
@@ -605,7 +623,7 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 			if r.Context().Err() != nil {
 				return warmForwardAmbiguous, false
 			}
-			rStatus, rRaw, _, rErr := doAttempt(r.Context(), s.warmConfirmTimeout(), true)
+			rStatus, rRaw, _, _, rErr := doAttempt(r.Context(), s.warmConfirmTimeout(), true)
 			if rErr == nil && rStatus < 500 && rStatus != http.StatusNotFound && !isUpstreamAuthStatus(rStatus) {
 				log.Printf("[warm-route] idempotent confirm succeeded bot=%s target=%s %s %s attempt=%d status=%d", botID, peer.ID, method, endpointPath, attempt+1, rStatus)
 				return writeSuccess(rStatus, rRaw), true
@@ -630,7 +648,12 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 	if async {
 		timeout = s.warmAsyncTimeout()
 	}
-	status, raw, sent, err := doAttempt(r.Context(), timeout, async)
+	status, raw, sent, reused, err := doAttempt(r.Context(), timeout, async)
+	if err != nil && sent && reused && isStaleKeepAliveConnErr(err) && r.Context().Err() == nil {
+		log.Printf("[warm-route] stale keep-alive conn closed before response for bot=%s target=%s %s %s reason=%s; retrying once on fresh conn: %v", botID, peer.ID, method, endpointPath, reason, err)
+		s.evictPeerHTTP(peer)
+		status, raw, sent, _, err = doAttempt(r.Context(), timeout, async)
+	}
 	if err != nil {
 		if !sent {
 			log.Printf("[warm-route] forward failed before transmit for bot=%s target=%s %s %s reason=%s: %v", botID, peer.ID, method, endpointPath, reason, err)
@@ -905,13 +928,13 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 	idemKey := requestIdempotencyKey(r)
 	canConfirm := isIdempotentRemoteControlEndpoint(method, endpointPath, r)
 
-	doAttempt := func(timeout time.Duration) (status int, raw []byte, sent bool, callErr error) {
+	doAttempt := func(timeout time.Duration) (status int, raw []byte, sent, reused bool, callErr error) {
 		callCtx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 
 		cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, timeout)
 		if derr != nil {
-			return 0, nil, false, derr
+			return 0, nil, false, false, derr
 		}
 		defer cleanup()
 
@@ -919,17 +942,11 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 		if bodyBytes != nil {
 			reader = bytes.NewReader(bodyBytes)
 		}
-		var wroteReq atomic.Bool
-		trace := &httptrace.ClientTrace{
-			WroteRequest: func(info httptrace.WroteRequestInfo) {
-				if info.Err == nil {
-					wroteReq.Store(true)
-				}
-			},
-		}
+		var wroteReq, connReused atomic.Bool
+		trace := newWarmRouteTrace(&wroteReq, &connReused)
 		httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, base+endpointPath, reader)
 		if rerr != nil {
-			return 0, nil, false, rerr
+			return 0, nil, false, false, rerr
 		}
 		httpReq.Header.Set(headerPeerForwarded, "1")
 		if bodyBytes != nil {
@@ -944,14 +961,14 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 
 		resp, herr := cli.Do(httpReq)
 		if herr != nil {
-			return 0, nil, wroteReq.Load(), herr
+			return 0, nil, wroteReq.Load(), connReused.Load(), herr
 		}
 		respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		if rerr != nil {
-			return resp.StatusCode, nil, true, rerr
+			return resp.StatusCode, nil, true, connReused.Load(), rerr
 		}
-		return resp.StatusCode, respBody, true, nil
+		return resp.StatusCode, respBody, true, connReused.Load(), nil
 	}
 
 	writeSuccess := func(status int, raw []byte) bool {
@@ -979,7 +996,7 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 			if r.Context().Err() != nil {
 				return false
 			}
-			rStatus, rRaw, _, rErr := doAttempt(s.warmConfirmTimeout())
+			rStatus, rRaw, _, _, rErr := doAttempt(s.warmConfirmTimeout())
 			if rErr == nil && rStatus < 500 && !isUpstreamAuthStatus(rStatus) {
 				log.Printf("[warm-route] control idempotent confirm succeeded bot=%s target=%s %s %s attempt=%d status=%d", botID, peer.ID, method, endpointPath, attempt+1, rStatus)
 				return writeSuccess(rStatus, rRaw)
@@ -991,7 +1008,12 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 		return false
 	}
 
-	status, raw, sent, err := doAttempt(s.warmControlTimeout())
+	status, raw, sent, reused, err := doAttempt(s.warmControlTimeout())
+	if err != nil && sent && reused && isStaleKeepAliveConnErr(err) && r.Context().Err() == nil {
+		log.Printf("[warm-route] control stale keep-alive conn closed before response bot=%s target=%s %s %s; retrying once on fresh conn: %v", botID, peer.ID, method, endpointPath, err)
+		s.evictPeerHTTP(peer)
+		status, raw, sent, _, err = doAttempt(s.warmControlTimeout())
+	}
 	if err != nil {
 		log.Printf("[warm-route] control request failed bot=%s target=%s %s %s sent=%v: %v", botID, peer.ID, method, endpointPath, sent, err)
 		if !sent {

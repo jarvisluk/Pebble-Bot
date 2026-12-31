@@ -7,13 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -526,5 +529,128 @@ func TestWarmRouteAmbiguousPostTransmitDoesNotFallbackLocally(t *testing.T) {
 	}
 	if calls, _ := hLocal.snapshotCalls(); len(calls) != 1 {
 		t.Fatalf("expected 1 local turn on peer hub_draining fallback, got %d", len(calls))
+	}
+}
+
+func TestIsStaleKeepAliveConnErr(t *testing.T) {
+	t.Parallel()
+	if isStaleKeepAliveConnErr(nil) {
+		t.Fatal("nil must not match")
+	}
+	if !isStaleKeepAliveConnErr(io.EOF) {
+		t.Fatal("io.EOF should match")
+	}
+	if !isStaleKeepAliveConnErr(fmt.Errorf("wrapped: %w", syscall.ECONNRESET)) {
+		t.Fatal("wrapped ECONNRESET should match")
+	}
+	if !isStaleKeepAliveConnErr(fmt.Errorf("wrapped: %w", syscall.EPIPE)) {
+		t.Fatal("wrapped EPIPE should match")
+	}
+	if !isStaleKeepAliveConnErr(errors.New("read tcp: connection reset by peer")) {
+		t.Fatal("connection reset message should match")
+	}
+	if isStaleKeepAliveConnErr(context.DeadlineExceeded) {
+		t.Fatal("context.DeadlineExceeded must not match")
+	}
+}
+
+func TestWarmRouteStaleKeepAliveConnRetryAndFallback(t *testing.T) {
+	t.Parallel()
+
+	var (
+		hits     atomic.Int32
+		dropNext atomic.Bool
+	)
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/bots/pebble/message" {
+			http.NotFound(w, r)
+			return
+		}
+		n := hits.Add(1)
+		if n == 2 && dropNext.CompareAndSwap(true, false) {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"reply":"from-peer"}`))
+	}))
+	defer peerSrv.Close()
+
+	hLocal := &recordingWarmHarness{kind: "agy", host: "host-local"}
+	rawLocal := fmt.Sprintf(`{
+  "primaryBotId": "pebble",
+  "bots": [
+    {"id": "pebble", "name": "Pebble", "workspace": "./workspaces/pebble", "harness": "agy", "model": "gemini-4-neon-medium"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "host-peer", "label": "Peer", "url": %q, "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`, peerSrv.URL)
+	hubLocal, _, tsLocal := setupLiveSyncNode(t, "host-local", rawLocal, hLocal)
+	if _, err := hubLocal.Store().ImportSessions([]state.SyncSessionRow{{
+		ID:           "ses_warm_stale_ka",
+		BotID:        "pebble",
+		Status:       "active",
+		Harness:      "agy",
+		OwnerHost:    "host-peer",
+		TurnCount:    1,
+		CreatedAt:    time.Now().UTC().Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+		LastActiveAt: time.Now().UTC().Add(-10 * time.Second).Format(state.FixedWidthUTCFormat),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	postMsg := func(msg string) *http.Response {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"message": msg, "source": "mobile", "async": false})
+		req, err := http.NewRequest(http.MethodPost, tsLocal.URL+"/api/bots/pebble/message", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer sync-tok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp
+	}
+
+	// 1. Prime keep-alive pool connection.
+	resp1 := postMsg("prime")
+	if resp1.StatusCode != http.StatusOK || resp1.Header.Get(headerWarmRoutedHost) != "host-peer" {
+		t.Fatalf("prime failed: status=%d routed=%q", resp1.StatusCode, resp1.Header.Get(headerWarmRoutedHost))
+	}
+
+	// 2. Peer drops reused keep-alive socket before response -> retries once on fresh conn to SAME peer.
+	dropNext.Store(true)
+	resp2 := postMsg("after-stale-ka")
+	if resp2.StatusCode != http.StatusOK || resp2.Header.Get(headerWarmRoutedHost) != "host-peer" {
+		t.Fatalf("expected same-peer recovery after stale keep-alive EOF, got status=%d routed=%q", resp2.StatusCode, resp2.Header.Get(headerWarmRoutedHost))
+	}
+	if calls, _ := hLocal.snapshotCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 local turns after same-peer stale keep-alive retry, got %d", len(calls))
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("expected 3 total peer hits (prime, dropped reused, fresh retry), got %d", hits.Load())
+	}
+
+	// 3. Peer closes completely -> fresh retry fails pre-connect and falls back locally (no 502).
+	peerSrv.Close()
+	resp3 := postMsg("after-peer-close")
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("expected local fallback 200 after peer close, got status=%d", resp3.StatusCode)
+	}
+	if calls, _ := hLocal.snapshotCalls(); len(calls) != 1 {
+		t.Fatalf("expected 1 local turn after peer close fallback, got %d", len(calls))
 	}
 }
