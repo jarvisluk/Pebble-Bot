@@ -505,7 +505,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				res.Skipped++
 				continue
 			}
-			_, _, existingFM, _, loadErr := s.loadItemByID(ctx, targetID)
+			_, _, existingFM, existingBody, loadErr := s.loadItemByID(ctx, targetID)
 			if loadErr != nil {
 				res.Skipped++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("UPDATE %s skipped: %v", targetID, loadErr))
@@ -520,6 +520,27 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				res.Blocked++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked UPDATE %s: item is pinned", targetID))
 				continue
+			}
+			titleChanged := strings.TrimSpace(op.Title) != ""
+			textChanged := strings.TrimSpace(op.Text) != ""
+			if titleChanged || textChanged {
+				checkText := existingBody
+				if v := strings.TrimSpace(op.Text); v != "" {
+					checkText = v
+				}
+				checkTitle := existingFM.Title
+				if v := strings.TrimSpace(op.Title); v != "" {
+					checkTitle = DeriveTitle(v, checkText)
+				}
+				ownerID := existingFM.BotID
+				if existingFM.Scope == ScopeProject {
+					ownerID = existingFM.ProjectID
+				}
+				if s.IsDismissed(ctx, existingFM.Scope, ownerID, checkTitle, checkText) {
+					res.Blocked++
+					res.Warnings = append(res.Warnings, fmt.Sprintf("blocked UPDATE %s: resulting item matches dismissed memory", targetID))
+					continue
+				}
 			}
 			patch := PatchReq{}
 			if strings.TrimSpace(op.Title) != "" {
