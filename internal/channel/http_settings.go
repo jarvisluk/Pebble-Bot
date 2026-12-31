@@ -1359,26 +1359,66 @@ func (s *HTTPServer) handleTestVoiceASR(w http.ResponseWriter, r *http.Request) 
 	var patch *hub.VoiceASRConfigPatch
 	if r.Body != nil && r.ContentLength != 0 {
 		var body hub.VoiceASRConfigPatch
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 			return
 		}
-		zzSet(body.Provider != nil || body.LocalModel != nil || body.PreferredHost != nil || body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.ClearAPIKey != nil, &patch, &body)
+		zzSet(body.Provider != nil || body.LocalModel != nil || body.PreferredHost != nil || body.OwnerHostID != nil || body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.APIKeyVaultRef != nil || body.ClearAPIKey != nil, &patch, &body)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if patch == nil && !isPeerForwardedRequest(r) {
-		if _, cands, needsMesh := s.hub.ResolveVoiceASRCandidates(ctx); needsMesh {
+	if !isPeerForwardedRequest(r) {
+		_, cands, needsMesh, err := s.hub.ResolveVoiceASRCandidatesWithPatch(ctx, patch)
+		if err != nil {
+			writeJSON(w, http.StatusOK, hub.VoiceASRTestResult{OK: false, Error: err.Error()})
+			return
+		}
+		if needsMesh {
 			if len(cands) == 0 {
 				writeJSON(w, http.StatusOK, hub.VoiceASRTestResult{OK: false, Error: hub.ErrVoiceASRHostOffline.Error()})
 				return
 			}
-			if !cands[0].IsLocal {
-				if res, err := s.forwardVoiceASRTestToPeer(ctx, cands[0].PeerID); err == nil && res != nil {
-					writeJSON(w, http.StatusOK, res)
+			fwdPatch := sanitizeVoiceASRPatchForPeerForward(patch)
+			var (
+				lastRes *hub.VoiceASRTestResult
+				lastErr error
+			)
+			for _, cand := range cands {
+				if ctx.Err() != nil {
+					writeJSON(w, http.StatusOK, hub.VoiceASRTestResult{OK: false, Error: ctx.Err().Error()})
 					return
 				}
+				if cand.IsLocal {
+					res := s.hub.TestVoiceASR(ctx, patch)
+					if res.OK {
+						writeJSON(w, http.StatusOK, res)
+						return
+					}
+					rCopy := res
+					lastRes = &rCopy
+					continue
+				}
+				res, fwdErr := s.forwardVoiceASRTestToPeer(ctx, cand.PeerID, fwdPatch)
+				if fwdErr == nil && res != nil {
+					if res.OK {
+						writeJSON(w, http.StatusOK, res)
+						return
+					}
+					lastRes = res
+					continue
+				}
+				lastErr = fwdErr
 			}
+			if lastRes != nil {
+				writeJSON(w, http.StatusOK, lastRes)
+				return
+			}
+			if lastErr != nil {
+				writeJSON(w, http.StatusOK, hub.VoiceASRTestResult{OK: false, Error: lastErr.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, hub.VoiceASRTestResult{OK: false, Error: hub.ErrVoiceASRHostOffline.Error()})
+			return
 		}
 	}
 	res := s.hub.TestVoiceASR(ctx, patch)
