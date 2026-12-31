@@ -1479,7 +1479,10 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 		stage:        TaskStageRef(task),
 		hop:          nextHop,
 	}
-	if h.store != nil {
+	persistPendingTaskWake := func() {
+		if h.store == nil {
+			return
+		}
 		stageJSON := ""
 		if entry.stage != nil {
 			if raw, err := json.Marshal(entry.stage); err == nil {
@@ -1500,9 +1503,11 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 		}
 	}
 	if h.IsDraining() {
+		persistPendingTaskWake()
 		return
 	}
 	if h.bgCtx == nil {
+		persistPendingTaskWake()
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
 		return
 	}
@@ -1514,17 +1519,22 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 	}
 	if delay < 0 {
 		reg.mu.Unlock()
+		persistPendingTaskWake()
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
 		return
 	}
 	if existing, ok := reg.pending[task.BotID]; ok {
 		existing.entries = append(existing.entries, entry)
 		reg.mu.Unlock()
+		persistPendingTaskWake()
 		return
 	}
 	batch := &pendingTaskWakeBatch{botID: task.BotID, entries: []pendingTaskWakeEntry{entry}, cancelCh: make(chan struct{})}
 	reg.pending[task.BotID] = batch
 	reg.mu.Unlock()
+	// Persist after registering batch in reg.pending so startup recoverPendingTaskWakes
+	// sees the active coalesced batch and never double-delivers the first entry.
+	persistPendingTaskWake()
 	if !h.GoBackground(func() {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
