@@ -163,6 +163,54 @@ struct TravelTimezoneBanner: View {
     }
 }
 
+struct PrimaryHostOfflineBanner: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    var embeddedInCard: Bool = false
+
+    var body: some View {
+        let alerts = hub.effectiveOfflinePrimaryHosts
+        if !alerts.isEmpty {
+            let names = alerts.map {
+                let n = $0.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return n.isEmpty ? $0.hostId : n
+            }
+            let message: String = alerts.count == 1
+                ? hub.t("primaryHostOfflineBannerSingle", ["host": names[0]])
+                : hub.t("primaryHostOfflineBannerMulti", ["hosts": names.prefix(2).joined(separator: ", "), "n": alerts.count])
+            let content = HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.busyInk)
+                    .accessibilityHidden(true)
+                Text(message)
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(hub.t("primaryHostOfflineBannerAction")) {
+                    router.openSettings(compact: compact)
+                    router.selectSettingsTab(.devices)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+            }
+            if embeddedInCard {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                content
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.card)
+            }
+        }
+    }
+}
+
 private struct RoutineTemplateCardButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
     var selected: Bool

@@ -83,6 +83,7 @@ type (
 	BorrowedWindow           = kitdesktop.BorrowedWindow
 	CodecConfigV2            = kitdesktop.CodecConfigV2
 	Coordinator              = kitdesktop.Coordinator
+	CurtainRecoveryState     = kitdesktop.CurtainRecoveryState
 	DisplayInfo              = kitdesktop.DisplayInfo
 	DisplayMetrics           = kitdesktop.DisplayMetrics
 	Engine                   = kitdesktop.Engine
@@ -177,6 +178,7 @@ var (
 	DecodeFrameBytes                   = kitdesktop.DecodeFrameBytes
 	DecodeV2AudioFrame                 = kitdesktop.DecodeV2AudioFrame
 	DecodeVideoPacketV2Wire            = kitdesktop.DecodeVideoPacketV2Wire
+	DefaultCurtainStatePath            = kitdesktop.DefaultCurtainStatePath
 	DesktopDaemonArgs                  = kitdesktop.DesktopDaemonArgs
 	DialRustDesktop                    = kitdesktop.DialRustDesktop
 	DialRustDesktopWithToken           = kitdesktop.DialRustDesktopWithToken
@@ -237,6 +239,8 @@ var (
 	PresetBitrateBoundsForTransport    = kitdesktop.PresetBitrateBoundsForTransport
 	PresetRank                         = kitdesktop.PresetRank
 	PrewarmNativeCapture               = kitdesktop.PrewarmNativeCapture
+	RecoverStaleCurtain                = kitdesktop.RecoverStaleCurtain
+	RecoverStaleCurtainAt              = kitdesktop.RecoverStaleCurtainAt
 	RequestSystemPermission            = kitdesktop.RequestSystemPermission
 	RequestSystemPermissionWithOptions = kitdesktop.RequestSystemPermissionWithOptions
 	ResolveBotHost                     = kitdesktop.ResolveBotHost

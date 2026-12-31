@@ -3,6 +3,7 @@ import { ownerAuthHeaders, type OwnerAuthRequestOptions } from './ownerAuth.ts';
 import type {
   VaultBrowserImportRequest,
   VaultBrowserImportResult,
+  VaultConflictsListResponse,
   VaultCreateItemRequest,
   VaultCreateItemResponse,
   VaultDedupIgnorePayload,
@@ -22,8 +23,11 @@ import type {
   VaultOTPRequest,
   VaultOTPResult,
   VaultPreWriteCheckResult,
+  VaultResolveConflictRequest,
+  VaultResolveConflictResponse,
   VaultRevealedItem,
   VaultStatus,
+  VaultSyncConflict,
   VaultUpsertInput,
 } from '../types';
 
@@ -194,4 +198,37 @@ export async function checkVaultDuplicate(
     method: 'POST',
     body: input,
   });
+}
+
+export async function listVaultConflicts(reveal = false): Promise<VaultConflictsListResponse> {
+  const qs = reveal ? '?reveal=1' : '';
+  const data = await api<{ conflicts?: VaultSyncConflict[]; pendingConflictCount?: number }>(
+    `/api/vault/conflicts${qs}`
+  );
+  const conflicts = data.conflicts || [];
+  return {
+    conflicts,
+    pendingConflictCount: typeof data.pendingConflictCount === 'number' ? data.pendingConflictCount : conflicts.length,
+  };
+}
+
+export async function getVaultConflict(conflictId: string, reveal = false): Promise<VaultSyncConflict> {
+  const qs = reveal ? '?reveal=1' : '';
+  const data = await api<{ conflict: VaultSyncConflict }>(
+    `/api/vault/conflicts/${encodeURIComponent(conflictId)}${qs}`
+  );
+  return data.conflict;
+}
+
+export async function resolveVaultConflict(
+  conflictId: string,
+  req: VaultResolveConflictRequest
+): Promise<VaultResolveConflictResponse> {
+  return api<VaultResolveConflictResponse>(
+    `/api/vault/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+    {
+      method: 'POST',
+      body: req,
+    }
+  );
 }

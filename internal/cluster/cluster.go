@@ -86,14 +86,16 @@ func (h *HostIdentity) Sign(payload []byte) string {
 }
 
 type ManifestHost struct {
-	HostID    string   `json:"hostId"`
-	Name      string   `json:"name"`
-	OS        string   `json:"os,omitempty"`
-	Arch      string   `json:"arch,omitempty"`
-	Priority  int      `json:"priority"`
-	URL       string   `json:"url,omitempty"`
-	Addresses []string `json:"addresses,omitempty"`
-	PubKey    string   `json:"pubKey,omitempty"`
+	HostID       string   `json:"hostId"`
+	Name         string   `json:"name"`
+	OS           string   `json:"os,omitempty"`
+	Arch         string   `json:"arch,omitempty"`
+	Priority     int      `json:"priority"`
+	PriorityTier string   `json:"priorityTier,omitempty"`
+	AlwaysOn     *bool    `json:"alwaysOn,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	Addresses    []string `json:"addresses,omitempty"`
+	PubKey       string   `json:"pubKey,omitempty"`
 }
 type ClusterManifest struct {
 	ClusterID      string         `json:"clusterId"`
@@ -250,6 +252,7 @@ type PeerObservation struct {
 	AllowPeerIntranet   *bool           `json:"allowPeerIntranet,omitempty"`
 	PriorityTier        string          `json:"priorityTier,omitempty"`
 	PriorityWeight      int             `json:"priorityWeight,omitempty"`
+	AlwaysOn            *bool           `json:"alwaysOn,omitempty"`
 	OnBattery           bool            `json:"onBattery,omitempty"`
 	ActiveTaskCount     int             `json:"activeTaskCount,omitempty"`
 	Harnesses           []string        `json:"harnesses,omitempty"`

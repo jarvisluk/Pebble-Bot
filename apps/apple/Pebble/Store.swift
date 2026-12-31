@@ -95,13 +95,14 @@ final class HubStore {
             }
         }
     }
-    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var liveOfflinePrimaryHosts: [PrimaryHostOfflineAlert]? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var effectiveOfflinePrimaryHosts: [PrimaryHostOfflineAlert] { liveOfflinePrimaryHosts ?? clusterStatus?.offlinePrimaryHosts ?? [] }
     var contextStats: ContextStatsSummary?
     var models: [String: [String]] = [:] { didSet { groupedModelsCache.removeAll(keepingCapacity: true); compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelNames: [String: [String: String]] = [:] { didSet { compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelsGeneration = 0; var nodes: [NodeInfo] = [] { didSet { nodesRevision &+= 1 } }; var terminalsById: [String: TerminalSession] = [:]; var terminalTargets: [TerminalTarget] = []; var activeIntranetForwards: [IntranetForwardView] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; var projects: [ProjectItem] = []; var projectStatuses: [String: ProjectStatus] = [:]; var projectsLoading = false; var projectsSyncingIds: Set<String> = []; var projectsSyncingAll = false
     var vaultStatus: VaultStatus?
-    var vaultItems: [VaultItemSummary] = []; var vaultProtectedItemIds: [String: String] = [:]; var vaultBoundRefCounts: [String: Int] = [:]; var vaultLoading = false; var vaultRefreshSeq: Int = 0
+    var vaultItems: [VaultItemSummary] = []; var vaultSyncConflicts: [VaultSyncConflict] = []; var vaultProtectedItemIds: [String: String] = [:]; var vaultBoundRefCounts: [String: Int] = [:]; var vaultLoading = false; var vaultRefreshSeq: Int = 0
     var tailcat: TailcatStatus?; var mobileTailscale: MobileTailscaleStatus?; var hostTailscale: HostTailscaleStatus?
     var tsBinding = false
     @ObservationIgnored var tsAuthBrowser = TailscaleAuthBrowserCoordinator()

@@ -151,7 +151,7 @@ internal fun formatVaultEnvText(env: Map<String, String>?): String {
 }
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class) @Composable
 fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
-    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; val otpAnchors = remember { mutableStateMapOf<String, VaultOTPCountdownAnchor>() }; var otpNowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }; val refreshingOtpIds = remember { mutableStateMapOf<String, Boolean>() }; var advancingOtpId by remember { mutableStateOf<String?>(null) }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var showDedupWizard by remember { mutableStateOf(false) }; var selectMode by remember { mutableStateOf(false) }; var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }; var showManualMerge by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
+    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; val otpAnchors = remember { mutableStateMapOf<String, VaultOTPCountdownAnchor>() }; var otpNowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }; val refreshingOtpIds = remember { mutableStateMapOf<String, Boolean>() }; var advancingOtpId by remember { mutableStateOf<String?>(null) }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var showSyncConflicts by remember { mutableStateOf(false) }; var showDedupWizard by remember { mutableStateOf(false) }; var selectMode by remember { mutableStateOf(false) }; var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }; var showManualMerge by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
     fun storeRevealedItem(rev: VaultRevealedItem, nowMs: Long = SystemClock.elapsedRealtime()) {
         revealedMap[rev.item.id] = rev
         if (rev.isTimeBasedOtp()) {
@@ -407,6 +407,38 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         SectionCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Text(text = store.t("vaultTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold); Spacer(Modifier.weight(1f)); Text(text = store.t("vaultCount", mapOf("n" to store.vaultItems.size)), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) }
+                val pendingSyncConflictCount = maxOf(store.vaultSyncConflicts.size, store.vaultStatus?.pendingConflictCount ?: 0)
+                if (pendingSyncConflictCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PebbleDimens.rowShape)
+                            .background(p.s1)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = store.t("vaultSyncConflictsBannerTitle", mapOf("n" to pendingSyncConflictCount)),
+                                color = p.busyInk,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = store.t("vaultSyncConflictsBannerDesc"),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                        Button(
+                            onClick = { showSyncConflicts = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        ) {
+                            Text(store.t("vaultSyncConflictsReviewBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
@@ -713,6 +745,14 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                     }
                 }
             },
+        )
+    }
+    if (showSyncConflicts) {
+        VaultSyncConflictsSheet(
+            store = store,
+            initialConflicts = store.vaultSyncConflicts,
+            onDismiss = { showSyncConflicts = false },
+            onResolvedToast = { msg -> onError(""); onSaved(msg) },
         )
     }
     if (showDedupWizard) {

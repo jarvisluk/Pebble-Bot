@@ -90,6 +90,7 @@ func (h *Hub) NotePeerHostOnline(hostID string) {
 	h.peerOfflineMu.Lock()
 	delete(h.peerOfflineNotified, key)
 	h.peerOfflineMu.Unlock()
+	h.ObservePrimaryHostPeer(hostID, "", "", nil, true)
 }
 
 func (h *Hub) claimPeerOfflineNotification(hostID string) bool {
@@ -357,6 +358,7 @@ func (h *Hub) HandlePeerHostOffline(hostID string) PeerOfflineFailoverResult {
 	}
 
 	hostDisplayName := h.resolveDeviceDisplayName(res.HostID)
+	h.notePrimaryHostOfflineFromFailover(res.HostID, hostDisplayName)
 	clearedBots, clearedTasks, frozenTaskText := h.clearRemoteLiveHostWithTaskText(res.HostID)
 	res.ClearedBots = clearedBots
 	res.ClearedTasks = clearedTasks

@@ -197,6 +197,8 @@ type Manager struct {
 	timerCh                                                                            chan func()
 	stopCh                                                                             chan struct{}
 	stopOnce                                                                           sync.Once
+	workerStarted                                                                      bool
+	closed                                                                             bool
 	ctx                                                                                context.Context
 	cancel                                                                             context.CancelFunc
 	wg                                                                                 sync.WaitGroup
@@ -250,10 +252,45 @@ func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]*activeTakeoverEntry), recentlyEndedTakeovers: make(map[string]time.Time), pendingTakeoverTimers: make(map[string]*syncedPushTimerEntry), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
+		m.workerStarted = true
 		m.wg.Add(1)
 		go m.worker()
 	}
 	return m
+}
+
+func (m *Manager) activeSender() Sender {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	s := m.sender
+	m.mu.Unlock()
+	return s
+}
+
+// SetSender hot-swaps the underlying push sender (e.g. when APNs credentials
+// are synced via encrypted Vault to a surviving always-on primary host) and
+// lazily starts the push event worker if it was not yet running.
+func (m *Manager) SetSender(sender Sender) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.sender = sender
+	startWorker := sender != nil && !m.workerStarted
+	if startWorker {
+		m.workerStarted = true
+		m.wg.Add(1)
+	}
+	m.mu.Unlock()
+	if startWorker {
+		go m.worker()
+	}
 }
 func (m *Manager) SetBotLookup(fn BotLookupFunc) {
 	if m == nil {
@@ -374,7 +411,7 @@ func (m *Manager) emitDiag(level, category, msg string, fields map[string]string
 	}
 }
 func (m *Manager) IsConfigured() bool {
-	return m != nil && m.sender != nil
+	return m.activeSender() != nil
 }
 func (m *Manager) SetCategories(cats config.PushCategoriesConfig) {
 	if m == nil {
@@ -485,6 +522,7 @@ func (m *Manager) Close() {
 	}
 	m.stopOnce.Do(func() {
 		m.mu.Lock()
+		m.closed = true
 		m.cancelStartTimerLocked()
 		m.cancelToolFlushLocked()
 		m.cancelEndTimerLocked()
@@ -550,8 +588,8 @@ func (m *Manager) cancelSyncedTimersLocked() {
 }
 func (m *Manager) Status() Status {
 	mode, configured := "disabled", false
-	if m != nil && m.sender != nil {
-		mode = m.sender.Mode()
+	if sender := m.activeSender(); sender != nil {
+		mode = sender.Mode()
 		configured = true
 	}
 	count := 0
@@ -564,7 +602,7 @@ func (m *Manager) Status() Status {
 }
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert":
 		return true
 	default:
 		return false
@@ -572,14 +610,14 @@ func isPushRelevantEvent(evtType string) bool {
 }
 func isAlertBearingEvent(evtType string) bool {
 	switch evtType {
-	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed":
+	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert":
 		return true
 	default:
 		return false
 	}
 }
 func (m *Manager) enqueueRawEvent(evt rawEvent) {
-	if m == nil || m.sender == nil || !isPushRelevantEvent(evt.Type) {
+	if m == nil || m.activeSender() == nil || !isPushRelevantEvent(evt.Type) {
 		return
 	}
 	select {
@@ -668,7 +706,83 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleMeshJoinRequest(evt.Payload)
 	case "remote_host_offline":
 		m.handleRemoteHostOffline(evt.Payload)
+	case "primary_host_offline_alert":
+		m.handlePrimaryHostOfflineAlert(evt.Payload)
 	}
+}
+
+type primaryHostOfflineAlertPayload struct {
+	HostID       string    `json:"hostId"`
+	HostName     string    `json:"hostName"`
+	OfflineSince time.Time `json:"offlineSince"`
+}
+
+// NotifyPrimaryHostOfflineAlert dispatches a single human-friendly, cross-host
+// deduplicated phone notification when an always-on primary host has been
+// unreachable for longer than the offline alert threshold (>2m).
+func (m *Manager) NotifyPrimaryHostOfflineAlert(hostID, hostName string, offlineSince time.Time) {
+	if m == nil || m.activeSender() == nil {
+		return
+	}
+	m.enqueueRawEvent(rawEvent{
+		Type: "primary_host_offline_alert",
+		Payload: primaryHostOfflineAlertPayload{
+			HostID:       strings.TrimSpace(hostID),
+			HostName:     strings.TrimSpace(hostName),
+			OfflineSince: offlineSince.UTC(),
+		},
+	})
+}
+
+func (m *Manager) handlePrimaryHostOfflineAlert(payload any) {
+	var p primaryHostOfflineAlertPayload
+	switch v := payload.(type) {
+	case primaryHostOfflineAlertPayload:
+		p = v
+	case *primaryHostOfflineAlertPayload:
+		if v != nil {
+			p = *v
+		}
+	default:
+		if !decodePayload(payload, &p) {
+			return
+		}
+	}
+	canonicalHostID := strings.ToLower(strings.TrimSpace(p.HostID))
+	if canonicalHostID == "" {
+		return
+	}
+	displayHost := strings.TrimSpace(p.HostName)
+	if displayHost == "" {
+		displayHost = strings.TrimSpace(p.HostID)
+	}
+	if displayHost == "" {
+		displayHost = "Primary host"
+	}
+	// Sanitize displayHost to never expose internal task/ripple IDs or RPC error codes.
+	displayHost = compactPreview(displayHost, 48)
+	ts := p.OfflineSince
+	if ts.IsZero() {
+		ts = m.now().UTC()
+	}
+	bucket := ts.UTC().Truncate(5 * time.Minute).Unix()
+	dedupKey := fmt.Sprintf("primary_host_offline:%s:%d", canonicalHostID, bucket)
+	collapseID := "primary-host-offline-" + canonicalHostID
+	alert := APSAlert{
+		Title: displayHost + " is offline",
+		Body:  displayHost + " has been unreachable for over 2 minutes. Active tasks were paused safely on online hosts.",
+	}
+	m.pushAlertWithOptions(
+		alert,
+		"time-sensitive",
+		collapseID,
+		"pebble://settings/remote",
+		"",
+		canonicalHostID,
+		"system_primary_host_offline",
+		dedupKey,
+		30*time.Minute,
+	)
 }
 func isActiveCloneStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {

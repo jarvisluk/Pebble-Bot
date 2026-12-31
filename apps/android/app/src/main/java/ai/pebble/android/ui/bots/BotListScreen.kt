@@ -332,6 +332,15 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                 }
             }
         }
+        if (compact && store.effectiveOfflinePrimaryHosts.isNotEmpty()) {
+            item(key = "primary_host_offline_notice", contentType = "banner") {
+                Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Box(modifier = Modifier.padding(12.dp)) {
+                        PrimaryHostOfflineBanner(store = store, embeddedInCard = true, onOpenDevices = onOpenSettings)
+                    }
+                }
+            }
+        }
         if (compact && store.activeTravelTimezoneChange != null) {
             item(key = "travel_timezone_notice", contentType = "banner") {
                 Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {

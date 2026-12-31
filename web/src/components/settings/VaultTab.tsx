@@ -12,13 +12,15 @@ import type {
   VaultItemSummary,
   VaultOTPType,
   VaultRevealedItem,
+  VaultSyncConflict,
   VaultUpsertInput,
 } from '../../types';
-import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, revealVaultItem, updateVaultItem } from '../../lib/apiVault';
+import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, listVaultConflicts, revealVaultItem, updateVaultItem } from '../../lib/apiVault';
 import { executeWithOwnerAuth, formatOwnerAuthError, isRemoteWebContext } from '../../lib/ownerAuth';
 import { translate } from '../../lib/i18n';
 import { canSelectForManualMerge, formatVaultFieldLabel, formatVaultMatchReason, parseVaultDuplicateError } from '../../lib/vaultDedup';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
+import { VaultConflictModal } from './VaultConflictModal';
 import { VaultDedupWizardModal } from './VaultDedupWizardModal';
 import { VaultImportModal } from './VaultImportModal';
 import { VaultMergeCompareDialog } from './VaultMergeCompareDialog';
@@ -147,6 +149,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [protectedItemIds, setProtectedItemIds] = useState<Record<string, string>>({});
   const [boundRefCounts, setBoundRefCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState<VaultSyncConflict[]>([]);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [dedupWizardOpen, setDedupWizardOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -202,10 +206,14 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const listRes = await fetchVaultItemsWithMeta();
+        const [listRes, conflictsRes] = await Promise.all([
+          fetchVaultItemsWithMeta(),
+          listVaultConflicts(false).catch(() => ({ conflicts: [] as VaultSyncConflict[], pendingConflictCount: 0 })),
+        ]);
         setItems(listRes.items);
         setProtectedItemIds(listRes.protectedItemIds);
         setBoundRefCounts(listRes.boundRefCounts);
+        setSyncConflicts(conflictsRes.conflicts);
         setSelectedIds((prev) => {
           if (prev.length === 0) return prev;
           const valid = new Set(listRes.items.map((it) => it.id));
@@ -775,6 +783,24 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 </button>
               </div>
             </div>
+
+            {syncConflicts.length > 0 ? (
+              <div className="vlt-conflict-banner" role="status" data-testid="vault-sync-conflicts-banner">
+                <div className="vlt-conflict-banner-copy">
+                  <div className="vlt-conflict-banner-title">
+                    {t('vaultSyncConflictsBannerTitle', { n: syncConflicts.length })}
+                  </div>
+                  <div className="vlt-conflict-banner-desc">{t('vaultSyncConflictsBannerDesc')}</div>
+                </div>
+                <button
+                  type="button"
+                  className="mp go"
+                  onClick={() => setConflictModalOpen(true)}
+                >
+                  {t('vaultSyncConflictsReviewBtn')}
+                </button>
+              </div>
+            ) : null}
 
             {selectMode ? (
               <div className="vlt-select-bar">
@@ -1819,6 +1845,15 @@ export const VaultTab: React.FC<VaultTabProps> = ({
             document.body
           )
         : null}
+      {conflictModalOpen ? (
+        <VaultConflictModal
+          lang={lang}
+          initialConflicts={syncConflicts}
+          onClose={() => setConflictModalOpen(false)}
+          onToast={onToast}
+          onResolved={() => reloadVault(true)}
+        />
+      ) : null}
       {dedupWizardOpen ? (
         <VaultDedupWizardModal
           items={items}

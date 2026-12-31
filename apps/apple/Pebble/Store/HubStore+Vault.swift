@@ -16,10 +16,14 @@ extension HubStore {
         do {
             async let stTask = performAPI { try await $0.fetchVaultStatus() }
             async let listTask = performAPI { try await $0.listVaultItemsWithMeta() }
-            let (st, listResp) = try await (stTask, listTask)
+            async let conflictsTask: [VaultSyncConflict] = {
+                (try? await self.performAPI { try await $0.listVaultConflicts(reveal: false) }.conflicts) ?? []
+            }()
+            let (st, listResp, conflictsList) = try await (stTask, listTask, conflictsTask)
             guard seq == connSeq else { return nil }
             vaultStatus = st
             vaultItems = listResp.items ?? []
+            vaultSyncConflicts = conflictsList
             vaultProtectedItemIds = listResp.protectedItemIds ?? [:]
             vaultBoundRefCounts = listResp.boundRefCounts ?? [:]
             return nil
@@ -71,6 +75,17 @@ extension HubStore {
     @discardableResult func mergeVaultItems(_ request: VaultDedupMergeRequest) async throws -> VaultDedupMergeResponse { let res = try await performAPI { try await $0.mergeVaultItems(request) }; await refreshVault(quiet: true); return res }
     @discardableResult func ignoreVaultDuplicateGroup(itemIds: [String], matchKeyDigest: String? = nil) async throws -> VaultDedupIgnoreResponse { try await performAPI { try await $0.ignoreVaultDuplicateGroup(VaultDedupIgnoreRequest(itemIds: itemIds, matchKeyDigest: matchKeyDigest)) } }
     @discardableResult func unignoreVaultDuplicatePair(itemIdA: String, itemIdB: String) async throws -> VaultDedupUnignoreResponse { try await performAPI { try await $0.unignoreVaultDuplicatePair(VaultDedupUnignoreRequest(itemIdA: itemIdA, itemIdB: itemIdB)) } }
+    func listVaultConflicts(reveal: Bool = false) async throws -> [VaultSyncConflict] {
+        let resp = try await performAPI { try await $0.listVaultConflicts(reveal: reveal) }
+        let list = resp.conflicts ?? []
+        if !reveal { vaultSyncConflicts = list }
+        return list
+    }
+    @discardableResult func resolveVaultConflict(id: String, _ req: VaultResolveConflictRequest) async throws -> VaultResolveConflictResponse {
+        let resp = try await performAPI { try await $0.resolveVaultConflict(id: id, req) }
+        await refreshVault(quiet: true)
+        return resp
+    }
 }
 
 extension VaultDedupHelpers {

@@ -545,6 +545,7 @@ type NodeConfig struct {
 	Name               string                `json:"name,omitempty"`
 	PriorityTier       string                `json:"priorityTier,omitempty"`
 	PriorityWeight     int                   `json:"priorityWeight,omitempty"`
+	AlwaysOn           *bool                 `json:"alwaysOn,omitempty"`
 	Permissions        []string              `json:"permissions,omitzero"`
 	Workspaces         []NodeWorkspaceConfig `json:"workspaces,omitempty"`
 	RestrictWorkspaces bool                  `json:"restrictWorkspaces,omitempty"`
@@ -562,6 +563,12 @@ func (n *NodeConfig) EffectivePriorityWeight() int {
 		return protocol.DefaultWeightStandard
 	}
 	return protocol.EffectivePriorityWeight(n.PriorityTier, n.PriorityWeight)
+}
+func (n *NodeConfig) IsAlwaysOnPrimary() bool {
+	if n == nil {
+		return false
+	}
+	return protocol.IsAlwaysOnPrimaryHost(n.PriorityTier, n.AlwaysOn)
 }
 
 type HTTPConfig struct {
@@ -744,6 +751,8 @@ type SyncPeerConfig struct {
 	URL                 string `json:"url"`
 	Token               string `json:"token,omitempty"`
 	Priority            int    `json:"priority,omitempty"`
+	PriorityTier        string `json:"priorityTier,omitempty"`
+	AlwaysOn            *bool  `json:"alwaysOn,omitempty"`
 	ProtocolVersion     int    `json:"protocolVersion,omitempty"`
 	MinSupportedVersion string `json:"minSupportedVersion,omitempty"`
 }

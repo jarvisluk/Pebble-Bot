@@ -4,6 +4,7 @@ private enum VaultSheetRoute: Identifiable {
     case edit(VaultItemSummary)
     case importItems
     case exportItems
+    case syncConflicts
     case dedupWizard
     case manualMerge([VaultItemSummary])
     var id: String {
@@ -12,6 +13,7 @@ private enum VaultSheetRoute: Identifiable {
         case let .edit(item): return "edit-\(item.id)"
         case .importItems: return "import"
         case .exportItems: return "export"
+        case .syncConflicts: return "sync-conflicts"
         case .dedupWizard: return "dedup-wizard"
         case let .manualMerge(items): return "manual-merge-\(items.map(\.id).joined(separator: ","))"
         }
@@ -78,7 +80,7 @@ struct SettingsVaultTab: View {
             } else {
                 overviewSection
                 itemsSection
-                movedHintsSection
+                VaultMovedHintsSectionView(biometricAuthError: biometricAuthError)
             }
         }
         .onAppear {
@@ -239,56 +241,11 @@ struct SettingsVaultTab: View {
         }
     }
 
-    private var movedHintsSection: some View {
-        Section {
-            Button {
-                router.selectSettingsTab(.local)
-            } label: {
-                HStack(spacing: 8) {
-                    Text(hub.t("vaultBiometricMovedHint"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            Button {
-                let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                router.openDeviceHost(selfId.isEmpty ? "self" : selfId, subTab: .maintenance)
-            } label: {
-                HStack(spacing: 8) {
-                    Text(hub.t("vaultBridgeMovedHint"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-        } footer: {
-            if !biometricAuthError.isEmpty {
-                Text(biometricAuthError).foregroundStyle(p.danger)
-            }
-        }
-    }
-
     private var overviewSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { Text(hub.t("vaultTitle")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Spacer(); Text(hub.t("vaultCount", ["n": hub.vaultItems.count])).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute) }
+                VaultSyncConflictsBannerView { activeSheet = .syncConflicts }
                 FlowLayout(spacing: 8) {
                     Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .passkey: .passkey; case .personal_info: .personal_info; case .all, .website_login: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
                     .controlSize(platformControlSize)
@@ -700,6 +657,17 @@ struct SettingsVaultTab: View {
                 onClose: { activeSheet = nil }
             )
             .hubSheetFrame(width: 480, height: 420)
+        case .syncConflicts:
+            VaultSyncConflictsSheet(
+                initialConflicts: hub.vaultSyncConflicts,
+                onClose: { activeSheet = nil },
+                onResolved: { msg in
+                    activeSheet = nil
+                    error = ""
+                    saved = msg
+                }
+            )
+            .hubSheetFrame(width: 600, height: 640)
         case .dedupWizard:
             VaultDedupWizardSheet(
                 onClose: { activeSheet = nil },

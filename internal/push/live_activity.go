@@ -130,7 +130,7 @@ func (m *Manager) OnActivityTokenRegistered(deviceID, activityKey, token string)
 	}
 	key, devID, tok := strings.TrimSpace(activityKey), strings.TrimSpace(deviceID), strings.TrimSpace(token)
 	if strings.HasPrefix(key, "desktop:") {
-		if devID == "" || tok == "" || m.sender == nil || m.store == nil {
+		if devID == "" || tok == "" || m.activeSender() == nil || m.store == nil {
 			return
 		}
 		now := m.now()
@@ -442,7 +442,8 @@ func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateV
 }
 func (m *Manager) deliverUnifiedBotActivityWithSeq(attrs LiveActivityAttributes, stateVal LiveActivityContentState, snapSeq uint64, allowStart bool) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -459,7 +460,7 @@ func (m *Manager) deliverUnifiedBotActivityWithSeq(attrs LiveActivityAttributes,
 		if parentCtx.Err() != nil {
 			return
 		}
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		if actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey]); actToken != "" {
@@ -500,7 +501,8 @@ func (m *Manager) deliverUnifiedBotActivityWithSeq(attrs LiveActivityAttributes,
 }
 func (m *Manager) deliverUnifiedBotActivityToDevice(deviceID string) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || strings.TrimSpace(deviceID) == "" {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil || strings.TrimSpace(deviceID) == "" {
 		return
 	}
 	attrs, stateVal, activeCount, snapSeq := m.buildUnifiedBotActivitySnapshotWithSeq()
@@ -508,7 +510,7 @@ func (m *Manager) deliverUnifiedBotActivityToDevice(deviceID string) {
 		return
 	}
 	d, ok, err := m.store.GetPushDevice(deviceID)
-	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 		return
 	}
 	actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey])
@@ -545,7 +547,8 @@ func (m *Manager) clearStartCooldownLocked() {
 }
 func (m *Manager) sendUnifiedBotCompletedUpdate(attrs LiveActivityAttributes, stateVal LiveActivityContentState) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -557,7 +560,7 @@ func (m *Manager) sendUnifiedBotCompletedUpdate(attrs LiveActivityAttributes, st
 		if parentCtx.Err() != nil {
 			return
 		}
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey])
@@ -569,7 +572,8 @@ func (m *Manager) sendUnifiedBotCompletedUpdate(attrs LiveActivityAttributes, st
 }
 func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveActivityContentState, immediateDismiss bool) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -584,7 +588,7 @@ func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveA
 		if parentCtx.Err() != nil {
 			return
 		}
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey])
@@ -609,7 +613,8 @@ func (m *Manager) flushPendingBotActivityStart(gen uint64) {
 		return
 	}
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -622,7 +627,7 @@ func (m *Manager) flushPendingBotActivityStart(gen uint64) {
 		if parentCtx.Err() != nil {
 			return
 		}
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		if strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey]) != "" {
@@ -775,7 +780,7 @@ type remoteHostOfflinePayload struct {
 // update is pushed, otherwise any lingering Live Activity is ended immediately
 // (including across hosts via synced APNs activity tokens).
 func (m *Manager) HandleRemoteHostOffline(offlineHostID string, clearedBotIDs, clearedTaskIDs []string) {
-	if m == nil || m.sender == nil {
+	if m == nil || m.activeSender() == nil {
 		return
 	}
 	m.enqueueRawEvent(rawEvent{
