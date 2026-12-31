@@ -9,24 +9,38 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 const (
-	maxForwardNoteRunes = 4000
-	maxForwardNameRunes = 80
+	maxForwardNoteRunes      = 4000
+	maxForwardNameRunes      = 80
+	maxMergedForwardMessages = 50
 )
 
 var (
-	ErrMessageNotFound            = errors.New("message not found")
-	ErrMessageNotForwardable      = errors.New("message cannot be forwarded")
-	ErrForwardSameBot             = errors.New("cannot forward message to the same bot")
-	ErrForwardAttachmentNotFound  = errors.New("forwarded attachment unavailable")
+	ErrMessageNotFound           = errors.New("message not found")
+	ErrMessageNotForwardable     = errors.New("message cannot be forwarded")
+	ErrForwardSameBot            = errors.New("cannot forward message to the same bot")
+	ErrForwardAttachmentNotFound = errors.New("forwarded attachment unavailable")
+	ErrMergedForwardLimit        = errors.New("too many messages selected for forwarding")
 )
 
 type ForwardMessageRequest struct {
 	SourceBotID string
 	MessageID   string
+	TargetBotID string
+	Note        string
+	MediaIDs    []string
+	Source      string
+	Mode        string
+	ClientMsgID string
+}
+
+type ForwardMessagesRequest struct {
+	SourceBotID string
+	MessageIDs  []string
 	TargetBotID string
 	Note        string
 	MediaIDs    []string
@@ -131,6 +145,20 @@ func cloneForwardedFrom(in *state.MessageForwardedFrom) *state.MessageForwardedF
 	} else {
 		cp.MediaIDs = nil
 	}
+	if len(in.Items) > 0 {
+		cp.Items = make([]state.ForwardedMessageItem, len(in.Items))
+		for i, item := range in.Items {
+			cpItem := item
+			if len(item.MediaIDs) > 0 {
+				cpItem.MediaIDs = append([]string(nil), item.MediaIDs...)
+			} else {
+				cpItem.MediaIDs = nil
+			}
+			cp.Items[i] = cpItem
+		}
+	} else {
+		cp.Items = nil
+	}
 	return &cp
 }
 
@@ -140,6 +168,40 @@ func sanitizeForwardedFrom(raw *state.MessageForwardedFrom) *state.MessageForwar
 	}
 	botID := truncateRunes(strings.TrimSpace(raw.BotID), 128)
 	msgID := truncateRunes(strings.TrimSpace(raw.MessageID), 128)
+	var items []state.ForwardedMessageItem
+	if len(raw.Items) > 0 {
+		limit := len(raw.Items)
+		if limit > maxMergedForwardMessages {
+			limit = maxMergedForwardMessages
+		}
+		items = make([]state.ForwardedMessageItem, 0, limit)
+		for _, it := range raw.Items[:limit] {
+			itID := truncateRunes(strings.TrimSpace(it.MessageID), 128)
+			itRole := truncateRunes(strings.TrimSpace(it.Role), 32)
+			itSender := truncateRunes(strings.TrimSpace(it.SenderName), maxForwardNameRunes)
+			itCreated := truncateRunes(strings.TrimSpace(it.CreatedAt), 64)
+			itText := strings.TrimSpace(it.Text)
+			itMedia := normalizeDistinctMediaIDs(it.MediaIDs)
+			if itText == "" && len(itMedia) == 0 && itID == "" {
+				continue
+			}
+			items = append(items, state.ForwardedMessageItem{
+				MessageID:  itID,
+				Role:       itRole,
+				SenderName: itSender,
+				CreatedAt:  itCreated,
+				Text:       itText,
+				MediaIDs:   itMedia,
+			})
+		}
+	}
+	merged := raw.Merged && len(items) > 0
+	if !merged && len(items) > 0 {
+		merged = true
+	}
+	if msgID == "" && len(items) > 0 {
+		msgID = items[0].MessageID
+	}
 	if botID == "" && msgID == "" {
 		return nil
 	}
@@ -158,7 +220,48 @@ func sanitizeForwardedFrom(raw *state.MessageForwardedFrom) *state.MessageForwar
 		MediaIDs:   normalizeDistinctMediaIDs(raw.MediaIDs),
 		Comment:    comment,
 		HasPayload: raw.HasPayload,
+		Merged:     merged,
+		Items:      items,
 	}
+}
+
+func formatMergedForwardItemSpeaker(item state.ForwardedMessageItem, fallbackBotLabel string) string {
+	if strings.EqualFold(strings.TrimSpace(item.Role), "user") {
+		return "User"
+	}
+	if s := strings.TrimSpace(item.SenderName); s != "" && !strings.EqualFold(s, "user") {
+		return s
+	}
+	return cmp.Or(fallbackBotLabel, "Bot")
+}
+
+func buildMergedForwardTranscript(items []state.ForwardedMessageItem, botLabel string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, item := range items {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		speaker := formatMergedForwardItemSpeaker(item, botLabel)
+		text := strings.TrimSpace(item.Text)
+		if text == "" && len(item.MediaIDs) > 0 {
+			text = fmt.Sprintf("[%d attachment(s)]", len(item.MediaIDs))
+		}
+		b.WriteString(speaker)
+		if strings.Contains(text, "\n") {
+			b.WriteString(":\n")
+			b.WriteString(text)
+		} else {
+			b.WriteString(": ")
+			b.WriteString(text)
+		}
+		if text != "" && len(item.MediaIDs) > 0 && !strings.HasPrefix(text, "[") {
+			b.WriteString(fmt.Sprintf("\n[%d attachment(s)]", len(item.MediaIDs)))
+		}
+	}
+	return b.String()
 }
 
 func formatPromptWithForwardedFrom(prompt string, fwd *state.MessageForwardedFrom) string {
@@ -173,6 +276,47 @@ func formatPromptWithForwardedFrom(prompt string, fwd *state.MessageForwardedFro
 	botLabel := strings.TrimSpace(fwd.BotName)
 	if botLabel == "" {
 		botLabel = bid
+	}
+	if fwd.IsMerged() && len(fwd.Items) > 0 {
+		var b strings.Builder
+		b.Grow(len(prompt) + len(fwd.Comment) + len(fwd.Items)*128 + 256)
+		b.WriteString("[Forwarded chat history from bot \"")
+		b.WriteString(botLabel)
+		b.WriteByte('"')
+		if bid != "" && bid != botLabel {
+			b.WriteString(" (id: ")
+			b.WriteString(bid)
+			b.WriteByte(')')
+		}
+		b.WriteString(fmt.Sprintf(", %d message(s)]", len(fwd.Items)))
+		b.WriteString("\n\nForwarded chat history:\n")
+		for i, item := range fwd.Items {
+			if i > 0 {
+				b.WriteString("\n\n")
+			}
+			speaker := formatMergedForwardItemSpeaker(item, botLabel)
+			b.WriteString(fmt.Sprintf("%d. [%s", i+1, speaker))
+			if ts := strings.TrimSpace(item.CreatedAt); ts != "" {
+				b.WriteString(", ")
+				b.WriteString(ts)
+			}
+			b.WriteString("]:\n")
+			txt := strings.TrimSpace(item.Text)
+			if txt != "" {
+				b.WriteString(txt)
+			}
+			if len(item.MediaIDs) > 0 {
+				if txt != "" {
+					b.WriteByte('\n')
+				}
+				b.WriteString(fmt.Sprintf("[Attachments: %d]", len(item.MediaIDs)))
+			}
+		}
+		if fwdComment := strings.TrimSpace(fwd.Comment); fwdComment != "" {
+			b.WriteString("\n\nUser comment:\n")
+			b.WriteString(fwdComment)
+		}
+		return b.String()
 	}
 	roleLabel := cmp.Or(strings.TrimSpace(fwd.Role), "chat")
 	ts := strings.TrimSpace(fwd.CreatedAt)
@@ -390,7 +534,7 @@ func (h *Hub) PrepareForwardMessage(ctx context.Context, req ForwardMessageReque
 	if !found {
 		return nil, ErrMessageNotFound
 	}
-	if !isForwardableMessageRole(srcMsg.Role) {
+	if !isForwardableMessageRole(srcMsg.Role) || srcMsg.ForwardedFrom.IsMerged() {
 		return nil, ErrMessageNotForwardable
 	}
 	sourceText := strings.TrimSpace(srcMsg.Text)
@@ -535,6 +679,220 @@ func (h *Hub) ForwardMessageAsync(ctx context.Context, req ForwardMessageRequest
 		return nil, nil, SendReceipt{}, false, err
 	}
 	return prep, res, receipt, accepted, nil
+}
+
+func (h *Hub) findMessagesForBotChronological(botID string, msgIDs []string) ([]state.ChatMessage, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" || len(msgIDs) == 0 {
+		return nil, ErrMessageNotFound
+	}
+	if h.store != nil {
+		msgs, err := h.store.GetMessagesByUIDs(botID, msgIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(msgs) != len(msgIDs) {
+			return nil, ErrMessageNotFound
+		}
+		return msgs, nil
+	}
+	if h.messages != nil {
+		type indexedMsg struct {
+			idx int
+			ts  string
+			msg state.ChatMessage
+		}
+		found := make([]indexedMsg, 0, len(msgIDs))
+		for i, id := range msgIDs {
+			m, ok := h.messages.FindByID(botID, id)
+			if !ok {
+				return nil, ErrMessageNotFound
+			}
+			found = append(found, indexedMsg{idx: i, ts: state.NormalizeTimestampUTC(m.CreatedAt), msg: m})
+		}
+		slices.SortFunc(found, func(a, b indexedMsg) int {
+			if c := cmp.Compare(a.ts, b.ts); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+		out := make([]state.ChatMessage, len(found))
+		for i := range found {
+			out[i] = found[i].msg
+		}
+		return out, nil
+	}
+	return nil, ErrMessageNotFound
+}
+
+func (h *Hub) PrepareMergedForwardMessage(ctx context.Context, req ForwardMessagesRequest) (*PreparedForwardMessage, error) {
+	sourceBotID := strings.TrimSpace(req.SourceBotID)
+	targetBotID := strings.TrimSpace(req.TargetBotID)
+	messageIDs := normalizeDistinctMediaIDs(req.MessageIDs)
+	if sourceBotID == "" || targetBotID == "" || len(messageIDs) == 0 {
+		return nil, errors.New("sourceBotId, targetBotId, and messageIds are required")
+	}
+	if len(messageIDs) > maxMergedForwardMessages {
+		return nil, fmt.Errorf("%w: max %d messages", ErrMergedForwardLimit, maxMergedForwardMessages)
+	}
+	if sourceBotID == targetBotID {
+		return nil, ErrForwardSameBot
+	}
+	sourceBot, ok := h.GetBot(sourceBotID)
+	if !ok {
+		return nil, fmt.Errorf("source bot %q not found: %w", sourceBotID, ErrBotNotFound)
+	}
+	if _, ok := h.GetBot(targetBotID); !ok {
+		return nil, fmt.Errorf("target bot %q not found: %w", targetBotID, ErrBotNotFound)
+	}
+	srcMsgs, err := h.findMessagesForBotChronological(sourceBotID, messageIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range srcMsgs {
+		if !isForwardableMessageRole(m.Role) || m.ForwardedFrom.IsMerged() {
+			return nil, ErrMessageNotForwardable
+		}
+		if strings.TrimSpace(m.Text) == "" && len(m.Media) == 0 {
+			return nil, ErrMessageNotForwardable
+		}
+	}
+	note := strings.TrimSpace(req.Note)
+	if note != "" {
+		note = truncateRunes(note, maxForwardNoteRunes)
+	}
+	clientMsgID, err := NormalizeClientMsgID(req.ClientMsgID)
+	if err != nil {
+		return nil, err
+	}
+	commentMediaIDs := normalizeDistinctMediaIDs(req.MediaIDs)
+	if len(commentMediaIDs) > 0 {
+		if h.store != nil {
+			var forbiddenIDs []string
+			for _, id := range commentMediaIDs {
+				if rec, found, gerr := h.store.GetAttachment(id); gerr == nil && found && rec.BotID != "" && rec.BotID != targetBotID {
+					forbiddenIDs = append(forbiddenIDs, id)
+				}
+			}
+			if len(forbiddenIDs) > 0 {
+				return nil, &AttachmentExpiredError{MissingIDs: forbiddenIDs}
+			}
+		}
+		if _, _, err := h.resolveInboundAttachments(commentMediaIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	botName := cmp.Or(strings.TrimSpace(sourceBot.Name), sourceBotID)
+	items := make([]state.ForwardedMessageItem, 0, len(srcMsgs))
+	var forwardedMediaIDs []string
+	cleanupCopied := func() {
+		for _, id := range forwardedMediaIDs {
+			_ = h.DeleteStagedAttachment(targetBotID, id)
+		}
+	}
+	for _, m := range srcMsgs {
+		itemMediaIDs, copyErr := h.copyMediaForForward(ctx, targetBotID, m.Media)
+		if copyErr != nil {
+			cleanupCopied()
+			return nil, copyErr
+		}
+		if len(itemMediaIDs) > 0 {
+			forwardedMediaIDs = append(forwardedMediaIDs, itemMediaIDs...)
+		}
+		senderName := botName
+		if strings.EqualFold(m.Role, "user") {
+			senderName = "user"
+		}
+		items = append(items, state.ForwardedMessageItem{
+			MessageID:  m.ID,
+			Role:       m.Role,
+			SenderName: senderName,
+			CreatedAt:  m.CreatedAt,
+			Text:       strings.TrimSpace(m.Text),
+			MediaIDs:   itemMediaIDs,
+		})
+	}
+
+	var allMediaIDs []string
+	totalMedia := len(forwardedMediaIDs) + len(commentMediaIDs)
+	if totalMedia > 0 {
+		allMediaIDs = make([]string, 0, totalMedia)
+		allMediaIDs = append(allMediaIDs, forwardedMediaIDs...)
+		if len(commentMediaIDs) > 0 {
+			seen := make(map[string]struct{}, len(forwardedMediaIDs))
+			for _, id := range forwardedMediaIDs {
+				seen[id] = struct{}{}
+			}
+			for _, id := range commentMediaIDs {
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				allMediaIDs = append(allMediaIDs, id)
+			}
+		}
+	}
+
+	transcript := buildMergedForwardTranscript(items, botName)
+	fwdMeta := sanitizeForwardedFrom(&state.MessageForwardedFrom{
+		BotID:      sourceBotID,
+		BotName:    botName,
+		MessageID:  items[0].MessageID,
+		Role:       "merged",
+		SenderName: botName,
+		CreatedAt:  items[0].CreatedAt,
+		Text:       transcript,
+		MediaIDs:   forwardedMediaIDs,
+		Comment:    note,
+		HasPayload: true,
+		Merged:     true,
+		Items:      items,
+	})
+	var displayText string
+	switch {
+	case note != "" && transcript != "":
+		displayText = note + "\n\n" + transcript
+	case note != "":
+		displayText = note
+	default:
+		displayText = transcript
+	}
+	src := cmp.Or(strings.TrimSpace(req.Source), "web")
+	return &PreparedForwardMessage{
+		TargetBotID:    targetBotID,
+		Prompt:         displayText,
+		DisplayText:    displayText,
+		MediaIDs:       allMediaIDs,
+		copiedMediaIDs: append([]string(nil), forwardedMediaIDs...),
+		ForwardedFrom:  fwdMeta,
+		Source:         src,
+		Mode:           req.Mode,
+		ClientMsgID:    clientMsgID,
+	}, nil
+}
+
+func (h *Hub) ForwardMessagesAsync(ctx context.Context, req ForwardMessagesRequest) (*PreparedForwardMessage, *harness.TurnResult, SendReceipt, bool, error) {
+	prep, err := h.PrepareMergedForwardMessage(ctx, req)
+	if err != nil {
+		return nil, nil, SendReceipt{}, false, err
+	}
+	res, receipt, accepted, err := h.ExecutePreparedForwardAsync(prep)
+	if err != nil {
+		return nil, nil, SendReceipt{}, false, err
+	}
+	return prep, res, receipt, accepted, nil
+}
+
+func (h *Hub) ForwardMessages(ctx context.Context, req ForwardMessagesRequest) (*PreparedForwardMessage, *harness.TurnResult, error) {
+	prep, err := h.PrepareMergedForwardMessage(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := h.ExecutePreparedForward(ctx, prep)
+	if err != nil {
+		return nil, nil, err
+	}
+	return prep, res, nil
 }
 
 func (h *Hub) ForwardMessage(ctx context.Context, req ForwardMessageRequest) (*PreparedForwardMessage, *harness.TurnResult, error) {

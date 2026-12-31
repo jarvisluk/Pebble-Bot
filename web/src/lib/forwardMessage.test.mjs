@@ -2,11 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildForwardPreviewSnippet,
+  buildMergedPendingForward,
   buildPendingForward,
+  formatSelectedMessagesForCopy,
   resolveForwardedMessageParts,
+  toggleMultiSelectRange,
 } from './forwardMessage.ts';
 import { ChatDraftStore } from './chatDrafts.ts';
-import { outboxItemToChatMessage } from './chatOutbox.ts';
+import {
+  getMessageContextMenuActions,
+  isForwardableChatMessage,
+  outboxItemToChatMessage,
+} from './chatOutbox.ts';
 
 test('buildForwardPreviewSnippet collapses whitespace and truncates', () => {
   assert.equal(buildForwardPreviewSnippet('  line 1 \n\n  line 2  '), 'line 1 line 2');
@@ -143,4 +150,94 @@ test('outboxItemToChatMessage projects structured v2 forwarded message with merg
   assert.equal(parts.commentText, 'Check section 2');
   assert.deepEqual(parts.forwardedMedia.map((m) => m.id), ['med_src_1']);
   assert.deepEqual(parts.commentMedia.map((m) => m.id), ['med_comment_1']);
+});
+
+test('buildMergedPendingForward, outboxItemToChatMessage, and resolveForwardedMessageParts handle merged forwards with per-item media', () => {
+  const pending = buildMergedPendingForward(
+    'alpha',
+    'Alpha',
+    [
+      {
+        id: 'm1',
+        role: 'user',
+        text: 'First question',
+        media: [{ id: 'med_1', kind: 'image', url: '/api/media/med_1', name: 'img.png' }],
+        createdAt: '2026-12-30T10:00:00Z',
+      },
+      {
+        id: 'm2',
+        role: 'assistant',
+        text: 'Detailed answer',
+        createdAt: '2026-12-30T10:01:00Z',
+      },
+    ],
+    'You',
+    '[Attachment]',
+  );
+  assert.equal(pending.merged, true);
+  assert.deepEqual(pending.messageIds, ['m1', 'm2']);
+  assert.equal(pending.items?.length, 2);
+  assert.equal(pending.media?.length, 1);
+
+  const projected = outboxItemToChatMessage({
+    clientMsgId: 'cli_merged_1',
+    id: 'local_cli_merged_1',
+    botId: 'beta',
+    text: 'Please review these two',
+    mediaIds: ['med_comment'],
+    attachments: [{ mediaId: 'med_comment', name: 'note.txt', kind: 'file', url: '/api/media/med_comment' }],
+    forward: pending,
+    createdAt: '2026-12-30T10:05:00Z',
+    sendStatus: 'sending',
+  });
+  assert.equal(projected.forwardedFrom?.merged, true);
+  assert.equal(projected.forwardedFrom?.items?.length, 2);
+  assert.equal(projected.media?.length, 2);
+
+  const parts = resolveForwardedMessageParts(projected);
+  assert.equal(parts.isStructured, true);
+  assert.equal(parts.isMerged, true);
+  assert.equal(parts.mergedItems.length, 2);
+  assert.deepEqual(parts.mergedItems[0].media.map((m) => m.id), ['med_1']);
+  assert.deepEqual(parts.mergedItems[1].media.map((m) => m.id), []);
+  assert.deepEqual(parts.forwardedMedia.map((m) => m.id), ['med_1']);
+  assert.deepEqual(parts.commentMedia.map((m) => m.id), ['med_comment']);
+  assert.equal(parts.commentText, 'Please review these two');
+
+  // Merged-forward cards MUST NOT be forwardable or selectable (no nested re-forwarding)
+  const settledMerged = { ...projected, sendStatus: undefined };
+  assert.equal(isForwardableChatMessage(settledMerged), false);
+  const ctxActions = getMessageContextMenuActions(settledMerged, '', { canForward: true, canSelect: true });
+  assert.equal(ctxActions.includes('forward'), false);
+  assert.equal(ctxActions.includes('select'), false);
+});
+
+test('formatSelectedMessagesForCopy formats chronological speaker-labeled transcript', () => {
+  const text = formatSelectedMessagesForCopy(
+    [
+      { role: 'user', text: 'Single line question' },
+      { role: 'assistant', text: 'Line 1\nLine 2' },
+      { role: 'user', text: '', media: [{ id: 'm1', url: '/api/media/m1', name: 'report.pdf' }] },
+    ],
+    'Alpha',
+    'You',
+    '[Attachment]',
+  );
+  assert.equal(text, 'You: Single line question\n\nAlpha:\nLine 1\nLine 2\n\nYou: [report.pdf]');
+});
+
+test('toggleMultiSelectRange supports toggle, Shift+Click range select, and maxCount cap', () => {
+  const ids = ['m1', 'm2', 'm3', 'm4', 'm5'];
+  let sel = new Set(['m2']);
+  const r1 = toggleMultiSelectRange(ids, sel, 'm4', 'm2', true, 50);
+  assert.deepEqual([...r1.next].sort(), ['m2', 'm3', 'm4']);
+  assert.equal(r1.anchorId, 'm4');
+  assert.equal(r1.hitLimit, false);
+
+  const r2 = toggleMultiSelectRange(ids, r1.next, 'm3', r1.anchorId, false, 50);
+  assert.deepEqual([...r2.next].sort(), ['m2', 'm4']);
+
+  const r3 = toggleMultiSelectRange(ids, new Set(['m1', 'm2']), 'm5', 'm2', true, 3);
+  assert.equal(r3.next.size, 3);
+  assert.equal(r3.hitLimit, true);
 });

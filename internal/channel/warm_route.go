@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -326,7 +327,19 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 	fwdReq := req
 	fwdReq.TargetHostID = ""
 	if len(req.MediaIDs) > 0 {
-		needIDMap := req.ForwardedFrom != nil && len(req.ForwardedFrom.MediaIDs) > 0
+		needIDMap := false
+		if req.ForwardedFrom != nil {
+			if len(req.ForwardedFrom.MediaIDs) > 0 {
+				needIDMap = true
+			} else {
+				for _, item := range req.ForwardedFrom.Items {
+					if len(item.MediaIDs) > 0 {
+						needIDMap = true
+						break
+					}
+				}
+			}
+		}
 		remoteIDs, idMap, err := s.forwardAttachmentsToPeer(r.Context(), peer, botID, req.MediaIDs, needIDMap)
 		if err != nil {
 			log.Printf("[warm-route] attachment forward failed for bot=%s target=%s: %v", botID, peer.ID, err)
@@ -334,20 +347,35 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		}
 		fwdReq.MediaIDs = remoteIDs
 		if needIDMap {
-			cp := *req.ForwardedFrom
-			remapped := make([]string, 0, len(cp.MediaIDs))
-			for _, rawID := range cp.MediaIDs {
-				id := strings.TrimSpace(rawID)
-				if id == "" {
-					continue
+			remapIDs := func(src []string) []string {
+				if len(src) == 0 {
+					return nil
 				}
-				if mapped, ok := idMap[id]; ok && mapped != "" {
-					remapped = append(remapped, mapped)
-				} else {
-					remapped = append(remapped, id)
+				remapped := make([]string, 0, len(src))
+				for _, rawID := range src {
+					id := strings.TrimSpace(rawID)
+					if id == "" {
+						continue
+					}
+					if mapped, ok := idMap[id]; ok && mapped != "" {
+						remapped = append(remapped, mapped)
+					} else {
+						remapped = append(remapped, id)
+					}
+				}
+				if len(remapped) == 0 {
+					return nil
+				}
+				return remapped
+			}
+			cp := *req.ForwardedFrom
+			cp.MediaIDs = remapIDs(cp.MediaIDs)
+			if len(cp.Items) > 0 {
+				cp.Items = append([]state.ForwardedMessageItem(nil), cp.Items...)
+				for i := range cp.Items {
+					cp.Items[i].MediaIDs = remapIDs(cp.Items[i].MediaIDs)
 				}
 			}
-			cp.MediaIDs = remapped
 			fwdReq.ForwardedFrom = &cp
 		}
 	}

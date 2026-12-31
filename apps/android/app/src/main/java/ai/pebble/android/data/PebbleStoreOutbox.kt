@@ -619,15 +619,28 @@ private suspend fun PebbleStore.executeBotOutboxSend(
         suspend fun dispatch(mediaIds: List<String>): TextResp {
             val fwd = entry.forward
             if (fwd != null) {
-                val fwdResp = forwardMessageImpl(
-                    sourceBotId = fwd.sourceBotId,
-                    messageId = fwd.messageId,
-                    targetBotId = botId,
-                    note = entry.text.takeIf { it.isNotBlank() },
-                    mediaIds = mediaIds,
-                    mode = entry.mode,
-                    clientMsgId = entry.clientMsgId,
-                )
+                val fwdResp = if (fwd.isMerged || !fwd.messageIds.isNullOrEmpty()) {
+                    val ids = fwd.messageIds?.takeIf { it.isNotEmpty() } ?: listOf(fwd.messageId)
+                    forwardMessagesImpl(
+                        sourceBotId = fwd.sourceBotId,
+                        messageIds = ids,
+                        targetBotId = botId,
+                        note = entry.text.takeIf { it.isNotBlank() },
+                        mediaIds = mediaIds,
+                        mode = entry.mode,
+                        clientMsgId = entry.clientMsgId,
+                    )
+                } else {
+                    forwardMessageImpl(
+                        sourceBotId = fwd.sourceBotId,
+                        messageId = fwd.messageId,
+                        targetBotId = botId,
+                        note = entry.text.takeIf { it.isNotBlank() },
+                        mediaIds = mediaIds,
+                        mode = entry.mode,
+                        clientMsgId = entry.clientMsgId,
+                    )
+                }
                 return TextResp(
                     accepted = fwdResp.accepted,
                     messageId = fwdResp.messageId,

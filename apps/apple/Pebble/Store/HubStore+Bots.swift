@@ -392,6 +392,39 @@ extension HubStore {
         let path = "/api/bots/\(enc(sourceBotId))/messages/\(enc(messageId))/forward"
         return try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
     }
+    @discardableResult func forwardMessages(
+        sourceBotId: String,
+        messageIds: [String],
+        targetBotId: String,
+        note: String? = nil,
+        mediaIds: [String] = [],
+        mode: String? = nil,
+        clientMsgId: String? = nil
+    ) async throws -> ForwardMessageResp {
+        await waitForSilentReconnectIfNeeded()
+        guard isConnected && !baseURL.isEmpty else { throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed")) }
+        let effectiveClientMsgId = (clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? clientMsgId!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "cmsg_\(UUID().uuidString.lowercased())"
+        var body: [String: Any] = [
+            "messageIds": messageIds,
+            "targetBotId": targetBotId,
+            "source": "mobile",
+            "async": true,
+            "clientMsgId": effectiveClientMsgId,
+        ]
+        if let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanNote.isEmpty {
+            body["note"] = cleanNote
+        }
+        if !mediaIds.isEmpty {
+            body["mediaIds"] = mediaIds
+        }
+        if let mode, !mode.isEmpty {
+            body["mode"] = mode
+        }
+        let path = "/api/bots/\(enc(sourceBotId))/messages/forward"
+        return try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
+    }
     func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
         let deletedCid = bot(for: botId)?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")

@@ -390,3 +390,128 @@ func TestForwardMessageAttachmentOnlySecondaryAndSlashText(t *testing.T) {
 	})
 	tbFailIf(t, legacyOut != "[Forwarded from bot \"Alpha Analyst\" (id: alpha), original assistant message msg_legacy_1, at 2026-12-20T00:00:00Z]\n\nLegacy note\n\nLegacy body", "unexpected legacy v1 formatted prompt:\n%s", legacyOut)
 }
+
+func TestForwardMergedMessagesChronologicalAttachmentsAndPrompt(t *testing.T) {
+	t.Parallel()
+	runner := &forwardCaptureHarness{}
+	h, st := newForwardTestHub(t, runner)
+
+	att1, err := h.SaveInboundAttachment("alpha", "metrics.csv", []byte("q4,18%"))
+	tbMust(t, err)
+	const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	outImg, err := h.SaveOutboundImage(filepath.Join(h.cfg.ProjectRoot, "workspaces", "alpha"), OutboundImage{
+		DataBase64: png1x1,
+		Filename:   "trend.png",
+	})
+	tbMust(t, err)
+
+	m1, err := st.AppendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		Role:      "user",
+		Text:      "First: check Q4 metrics",
+		Media:     []state.MessageMedia{att1.Media},
+		CreatedAt: "2026-12-30T10:00:00Z",
+	})
+	tbMust(t, err)
+	m2, err := st.AppendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		Role:      "assistant",
+		Text:      "Second: revenue grew 18% YoY.",
+		Media:     []state.MessageMedia{outImg},
+		CreatedAt: "2026-12-30T10:01:00Z",
+	})
+	tbMust(t, err)
+	m3, err := st.AppendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		Role:      "user",
+		Text:      "Third: draft the summary.",
+		CreatedAt: "2026-12-30T10:02:00Z",
+	})
+	tbMust(t, err)
+
+	commentAtt, err := h.SaveInboundAttachment("beta", "template.md", []byte("# Template"))
+	tbMust(t, err)
+
+	// Pass IDs deliberately out of chronological order and with a duplicate; backend must dedupe and sort chronologically.
+	prep, _, err := h.ForwardMessages(context.Background(), ForwardMessagesRequest{
+		SourceBotID: "alpha",
+		MessageIDs:  []string{m3.ID, m1.ID, m2.ID, m1.ID},
+		TargetBotID: "beta",
+		Note:        "Synthesize all 3 messages with the template.",
+		MediaIDs:    []string{commentAtt.Media.ID},
+		Source:      "web",
+	})
+	tbMust(t, err)
+	tbFailIf(t, prep.ForwardedFrom == nil || !prep.ForwardedFrom.Merged || !prep.ForwardedFrom.HasPayload || len(prep.ForwardedFrom.Items) != 3, "unexpected merged forwardedFrom: %+v", prep.ForwardedFrom)
+	tbFailIf(t, prep.ForwardedFrom.Items[0].MessageID != m1.ID || prep.ForwardedFrom.Items[1].MessageID != m2.ID || prep.ForwardedFrom.Items[2].MessageID != m3.ID, "merged items not sorted chronologically: %+v", prep.ForwardedFrom.Items)
+	tbFailIf(t, len(prep.ForwardedFrom.Items[0].MediaIDs) != 1 || len(prep.ForwardedFrom.Items[1].MediaIDs) != 1 || len(prep.ForwardedFrom.Items[2].MediaIDs) != 0, "unexpected per-item mediaIds: %+v", prep.ForwardedFrom.Items)
+	tbFailIf(t, len(prep.ForwardedFrom.MediaIDs) != 2 || len(prep.MediaIDs) != 3, "expected 2 forwarded media + 1 comment media = 3 total, got fwd=%v all=%v", prep.ForwardedFrom.MediaIDs, prep.MediaIDs)
+
+	prompts, attsList := runner.snapshot()
+	tbFailIf(t, len(prompts) != 1 || len(attsList) != 1 || len(attsList[0]) != 3, "expected strictly 1 turn with 3 attachments, got prompts=%d atts=%+v", len(prompts), attsList)
+	p0 := prompts[0]
+	idx1 := strings.Index(p0, "First: check Q4 metrics")
+	idx2 := strings.Index(p0, "Second: revenue grew 18% YoY.")
+	idx3 := strings.Index(p0, "Third: draft the summary.")
+	idxNote := strings.Index(p0, "Synthesize all 3 messages with the template.")
+	tbFailIf(t, idx1 < 0 || idx2 < 0 || idx3 < 0 || idxNote < 0 || !(idx1 < idx2 && idx2 < idx3 && idx3 < idxNote), "merged prompt missing or out-of-order sections:\n%s", p0)
+	tbFailIf(t, !strings.Contains(p0, `[Forwarded chat history from bot "Alpha Analyst" (id: alpha), 3 message(s)]`), "missing merged header:\n%s", p0)
+
+	// Verify persisted message on beta
+	betaMsgs, err := st.ListMessages("beta", 10)
+	tbMust(t, err)
+	var persisted *state.ChatMessage
+	for i := range betaMsgs {
+		if betaMsgs[i].Role == "user" {
+			persisted = &betaMsgs[i]
+			break
+		}
+	}
+	tbFailIf(t, persisted == nil || persisted.ForwardedFrom == nil || !persisted.ForwardedFrom.IsMerged() || len(persisted.ForwardedFrom.Items) != 3 || len(persisted.Media) != 3, "unexpected persisted merged forward: %+v", persisted)
+
+	// Verify nested re-forwarding of merged forward card is strictly rejected by BOTH single and merged endpoints!
+	_, err = h.PrepareForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "beta",
+		MessageID:   persisted.ID,
+		TargetBotID: "gamma",
+	})
+	tbFailIf(t, !errors.Is(err, ErrMessageNotForwardable), "expected ErrMessageNotForwardable when single-forwarding a merged card, got %v", err)
+
+	_, err = h.PrepareMergedForwardMessage(context.Background(), ForwardMessagesRequest{
+		SourceBotID: "beta",
+		MessageIDs:  []string{persisted.ID},
+		TargetBotID: "gamma",
+	})
+	tbFailIf(t, !errors.Is(err, ErrMessageNotForwardable), "expected ErrMessageNotForwardable when merged-forwarding a merged card, got %v", err)
+}
+
+func TestForwardMergedMessagesValidationAndCleanup(t *testing.T) {
+	t.Parallel()
+	runner := &forwardCaptureHarness{}
+	h, st := newForwardTestHub(t, runner)
+
+	m1, err := st.AppendMessage(state.ChatMessage{BotID: "alpha", Role: "user", Text: "hello"})
+	tbMust(t, err)
+	sysMsg, err := st.AppendMessage(state.ChatMessage{BotID: "alpha", Role: "system", Text: "sys"})
+	tbMust(t, err)
+
+	// Same bot
+	_, err = h.PrepareMergedForwardMessage(context.Background(), ForwardMessagesRequest{SourceBotID: "alpha", MessageIDs: []string{m1.ID}, TargetBotID: "alpha"})
+	tbFailIf(t, !errors.Is(err, ErrForwardSameBot), "expected ErrForwardSameBot, got %v", err)
+
+	// Non-forwardable system message in batch
+	_, err = h.PrepareMergedForwardMessage(context.Background(), ForwardMessagesRequest{SourceBotID: "alpha", MessageIDs: []string{m1.ID, sysMsg.ID}, TargetBotID: "beta"})
+	tbFailIf(t, !errors.Is(err, ErrMessageNotForwardable), "expected ErrMessageNotForwardable, got %v", err)
+
+	// Exceeding limit (> maxMergedForwardMessages)
+	tooMany := make([]string, maxMergedForwardMessages+1)
+	for i := range tooMany {
+		tooMany[i] = "msg_limit_" + strings.Repeat("x", 1) + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+	}
+	_, err = h.PrepareMergedForwardMessage(context.Background(), ForwardMessagesRequest{SourceBotID: "alpha", MessageIDs: tooMany, TargetBotID: "beta"})
+	tbFailIf(t, !errors.Is(err, ErrMergedForwardLimit), "expected ErrMergedForwardLimit, got %v", err)
+
+	// Missing message in batch
+	_, err = h.PrepareMergedForwardMessage(context.Background(), ForwardMessagesRequest{SourceBotID: "alpha", MessageIDs: []string{m1.ID, "msg_does_not_exist"}, TargetBotID: "beta"})
+	tbFailIf(t, !errors.Is(err, ErrMessageNotFound), "expected ErrMessageNotFound, got %v", err)
+}

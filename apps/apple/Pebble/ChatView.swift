@@ -2,7 +2,7 @@ import SwiftUI
 struct ChatView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var inDesktopSidebar = false; var showSidebarHeader = false; var onSelectBot: ((String) -> Void)? = nil; var onCloseSidebar: (() -> Void)? = nil; @State private var sendErr = ""
     @State private var previewMedia: MessageMedia?
-    @State private var replyingTo: MessageReplyTo? = nil; @State private var selectTextMessage: ChatMessage? = nil; @State private var forwardMessage: ChatMessage? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
+    @State private var replyingTo: MessageReplyTo? = nil; @State private var selectTextMessage: ChatMessage? = nil; @State private var forwardTargetRequest: ForwardSheetRequest? = nil; @State private var mergedDetailMessage: ChatMessage? = nil; @State private var multiSelectMode: Bool = false; @State private var selectedMessageIds: Set<String> = []; @State private var selectAnchorId: String? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
     @State private var pendingDrop: (seq: Int, urls: [URL])?
     @State private var chatDropTargeted = false; @State private var userSendSeq = 0; @State private var scrollCtl = HubChatScrollController(); @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var searchQuery = ""; @State private var searchPresented = false; @State private var searchFocusSeq = 0; @State private var searchHits: [ChatHistoryHit] = []; @State private var searchPhase: ChatSearchPhase = .idle; @State private var searchCurrent = -1; @State private var searchResultsVisible = true
     @State private var searchJump: SearchJump?
@@ -121,7 +121,7 @@ struct ChatView: View {
                 resetDetachedWindowIfNeeded(for: oldBotId)
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
                 hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner), inSidebar: inDesktopSidebar)
-                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardMessage != nil { forwardMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if !expandedCollabIds.isEmpty { expandedCollabIds.removeAll() }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
+                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardTargetRequest != nil { forwardTargetRequest = nil }; if mergedDetailMessage != nil { mergedDetailMessage = nil }; if multiSelectMode { multiSelectMode = false; selectedMessageIds.removeAll(); selectAnchorId = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if !expandedCollabIds.isEmpty { expandedCollabIds.removeAll() }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
                 resetSearch()
                 cancelJumpToLatest()
                 if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
@@ -181,18 +181,37 @@ struct ChatView: View {
                 MessageSelectTextSheet(message: msg, botName: name, onQuote: { selected in replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected) }, onDismiss: { selectTextMessage = nil })
                 .hubSheetFrame(width: 480, height: 380)
             }
-            .sheet(item: $forwardMessage) { msg in
+            .sheet(item: $forwardTargetRequest) { req in
                 MessageForwardSheet(
                     sourceBotId: botId,
-                    message: msg,
-                    onDismiss: { forwardMessage = nil },
+                    sourceBotName: name,
+                    messages: req.messages,
+                    merged: req.merged,
+                    onDismiss: { forwardTargetRequest = nil },
                     onSelectTarget: { targetBot in
-                        let pending = MessageForwardLogic.buildPendingForward(
-                            sourceBotId: botId,
-                            sourceBotName: name,
-                            message: msg
-                        )
-                        forwardMessage = nil
+                        let pending: PendingForward
+                        if req.merged {
+                            pending = MessageForwardLogic.buildMergedPendingForward(
+                                sourceBotId: botId,
+                                sourceBotName: name,
+                                messages: req.messages,
+                                youLabel: hub.t("msgSenderYou"),
+                                attachmentFallback: hub.t("msgForwardAttachmentOnly")
+                            )
+                        } else if let first = req.messages.first {
+                            pending = MessageForwardLogic.buildPendingForward(
+                                sourceBotId: botId,
+                                sourceBotName: name,
+                                message: first
+                            )
+                        } else {
+                            forwardTargetRequest = nil
+                            return
+                        }
+                        forwardTargetRequest = nil
+                        multiSelectMode = false
+                        selectedMessageIds.removeAll()
+                        selectAnchorId = nil
                         let targetDraftKey = HubStore.botDraftKey(targetBot.id)
                         hub.setChatDraftPendingForward(pending, for: targetDraftKey)
                         if let onSelectBot {
@@ -203,6 +222,31 @@ struct ChatView: View {
                     }
                 )
                 .hubSheetFrame(width: 440, height: 460)
+            }
+            .sheet(item: $mergedDetailMessage) { msg in
+                MergedForwardDetailSheet(
+                    message: msg,
+                    botId: botId,
+                    onPreviewMedia: { media in
+                        if media.isImage {
+                            openImageGallery(for: media)
+                        } else if media.isPreviewableTextAttachment {
+                            previewMedia = media
+                        }
+                    },
+                    onDismiss: { mergedDetailMessage = nil }
+                )
+                .environment(\.palette, p)
+                .environment(\.colorScheme, p.dark ? .dark : .light)
+                .environment(\.hubCompact, compact)
+                .hubSheetFrame(width: 560, height: 560)
+            }
+            .onKeyPress(.escape) {
+                guard multiSelectMode, forwardTargetRequest == nil, mergedDetailMessage == nil else { return .ignored }
+                multiSelectMode = false
+                selectedMessageIds.removeAll()
+                selectAnchorId = nil
+                return .handled
             }
             .onChange(of: router.pendingChatJump) { _, _ in
                 _ = applyPendingChatJumpIfNeeded()
@@ -395,7 +439,44 @@ struct ChatView: View {
             scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
             userSendSeq += 1
         }
-        return ChatComposerDockView(
+        let selectedChronological: [ChatMessage] = multiSelectMode
+            ? orderMessagesForDisplay(list).filter { selectedMessageIds.contains($0.id) && $0.isForwardable }
+            : []
+        if multiSelectMode {
+            return AnyView(
+                ChatMultiSelectActionBar(
+                    selectedCount: selectedChronological.count,
+                    canForward: hub.bots.count > 1,
+                    accentColor: pal.accent,
+                    inDesktopSidebar: inDesktopSidebar,
+                    onCancel: {
+                        multiSelectMode = false
+                        selectedMessageIds.removeAll()
+                        selectAnchorId = nil
+                    },
+                    onCopy: {
+                        guard !selectedChronological.isEmpty else { return }
+                        let copiedText = MessageForwardLogic.formatSelectedMessagesForCopy(
+                            messages: selectedChronological,
+                            botName: name,
+                            youLabel: hub.t("msgSenderYou"),
+                            attachmentFallback: hub.t("msgForwardAttachmentOnly")
+                        )
+                        guard !copiedText.isEmpty else { return }
+                        copyToClipboard(copiedText)
+                        hub.showToast(hub.t("msgMultiCopied", ["count": "\(selectedChronological.count)"]))
+                        multiSelectMode = false
+                        selectedMessageIds.removeAll()
+                        selectAnchorId = nil
+                    },
+                    onForward: {
+                        guard !selectedChronological.isEmpty, hub.bots.count > 1 else { return }
+                        forwardTargetRequest = ForwardSheetRequest(messages: selectedChronological, merged: true)
+                    }
+                )
+            )
+        }
+        return AnyView(ChatComposerDockView(
             botId: botId,
             name: name,
             isBusy: bot?.isBusy ?? false,
@@ -407,7 +488,7 @@ struct ChatView: View {
             sendErr: $sendErr,
             replyTo: $replyingTo,
             actions: rowActions
-        )
+        ))
         .equatable()
     }
     @ViewBuilder private func thread(_ pal: BotPalette) -> some View {
@@ -468,7 +549,36 @@ struct ChatView: View {
             }
         }
         rowActions.onReply = { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }
-        rowActions.onForward = hub.bots.count > 1 ? { target in forwardMessage = target } : nil
+        rowActions.onForward = hub.bots.count > 1 ? { target in
+            guard target.isForwardable else { return }
+            forwardTargetRequest = ForwardSheetRequest(messages: [target], merged: false)
+        } : nil
+        rowActions.onStartMultiSelect = { target in
+            guard target.isForwardable else { return }
+            multiSelectMode = true
+            selectedMessageIds = [target.id]
+            selectAnchorId = target.id
+        }
+        rowActions.onOpenMergedForward = { target in
+            mergedDetailMessage = target
+        }
+        rowActions.onToggleSelect = { target in
+            guard target.isForwardable else { return }
+            let selectableIds = orderMessagesForDisplay(list).filter(\.isForwardable).map(\.id)
+            let res = MessageForwardLogic.toggleMultiSelectRange(
+                selectableIds: selectableIds,
+                selectedIds: selectedMessageIds,
+                clickedId: target.id,
+                anchorId: selectAnchorId,
+                shiftPressed: platformIsShiftModifierPressed(),
+                maxCount: MessageForwardLogic.maxMultiSelectMessages
+            )
+            selectedMessageIds = res.next
+            selectAnchorId = res.anchorId
+            if res.hitLimit {
+                hub.showToast(hub.t("msgMultiSelectLimit", ["max": "\(MessageForwardLogic.maxMultiSelectMessages)"]))
+            }
+        }
         rowActions.onSelectText = { target in selectTextMessage = target }
         rowActions.onJumpToMessage = { targetId in jumpToMessageById(targetId) }
         rowActions.onToggleExpand = { msgId in
@@ -935,6 +1045,8 @@ struct ChatView: View {
             uiMode: uiMode,
             showCtxStats: showCtxStats,
             canForward: hub.bots.count > 1,
+            multiSelectMode: multiSelectMode,
+            isSelected: multiSelectMode && selectedMessageIds.contains(row.entry.id),
             actions: rowActions
         )
         .equatable()
@@ -1466,8 +1578,8 @@ struct ChatView: View {
         let ordered = orderMessagesForDisplay(list)
         let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
         let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
-            if let found = ordered.first(where: { $0.id == msgId }) {
-                forwardMessage = found
+            if let found = ordered.first(where: { $0.id == msgId }), found.isForwardable {
+                forwardTargetRequest = ForwardSheetRequest(messages: [found], merged: false)
             }
         } : nil
         if let idx = ImageGalleryBuilder.index(in: gallery, for: media) {
@@ -1486,8 +1598,8 @@ struct ChatView: View {
         let ordered = orderMessagesForDisplay(list)
         let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
         let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
-            if let found = ordered.first(where: { $0.id == msgId }) {
-                forwardMessage = found
+            if let found = ordered.first(where: { $0.id == msgId }), found.isForwardable {
+                forwardTargetRequest = ForwardSheetRequest(messages: [found], merged: false)
             }
         } : nil
         if let idx = ImageGalleryBuilder.index(in: gallery, forURL: urlString) {
@@ -1512,11 +1624,20 @@ struct ChatView: View {
         }
     }
 }
+private struct ForwardSheetRequest: Identifiable {
+    let id = UUID()
+    let messages: [ChatMessage]
+    let merged: Bool
+}
+
 @MainActor
 internal final class ChatRowActions {
     var onPreviewMedia: ((MessageMedia) -> Void)?
     var onReply: ((ChatMessage, String?) -> Void)?
     var onForward: ((ChatMessage) -> Void)?
+    var onStartMultiSelect: ((ChatMessage) -> Void)?
+    var onOpenMergedForward: ((ChatMessage) -> Void)?
+    var onToggleSelect: ((ChatMessage) -> Void)?
     var onSelectText: ((ChatMessage) -> Void)?
     var onJumpToMessage: ((String) -> Void)?
     var onToggleExpand: ((String) -> Void)?
@@ -1609,6 +1730,8 @@ internal struct EquatableTimelineRow: View, Equatable {
     let uiMode: ResolvedUIMode
     let showCtxStats: Bool
     var canForward: Bool = false
+    var multiSelectMode: Bool = false
+    var isSelected: Bool = false
     let actions: ChatRowActions
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1634,6 +1757,8 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.uiMode == rhs.uiMode
             && lhs.showCtxStats == rhs.showCtxStats
             && lhs.canForward == rhs.canForward
+            && lhs.multiSelectMode == rhs.multiSelectMode
+            && lhs.isSelected == rhs.isSelected
             && lhs.actions === rhs.actions
     }
 
@@ -1678,6 +1803,11 @@ internal struct EquatableTimelineRow: View, Equatable {
                         onPreviewMedia: { actions.onPreviewMedia?($0) },
                         onReply: { target, quote in actions.onReply?(target, quote) },
                         onForward: canForward ? { target in actions.onForward?(target) } : nil,
+                        onStartMultiSelect: { target in actions.onStartMultiSelect?(target) },
+                        onOpenMergedForward: { target in actions.onOpenMergedForward?(target) },
+                        multiSelectMode: multiSelectMode,
+                        isSelected: isSelected,
+                        onToggleSelect: { target in actions.onToggleSelect?(target) },
                         onSelectText: { target in actions.onSelectText?(target) },
                         onJumpToMessage: { targetId in actions.onJumpToMessage?(targetId) },
                         onToggleExpand: { actions.onToggleExpand?(row.entry.id) },

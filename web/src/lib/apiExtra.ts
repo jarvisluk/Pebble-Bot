@@ -77,6 +77,45 @@ export async function forwardBotMessage(
   }
 }
 
+export async function forwardBotMessages(
+  sourceBotId: string,
+  messageIds: string[],
+  req: ForwardBotMessageRequest,
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<ForwardBotMessageResponse> {
+  const effectiveClientMsgId = req.clientMsgId?.trim() || generateClientMsgId();
+  const body: Record<string, unknown> = {
+    messageIds,
+    targetBotId: req.targetBotId,
+    source: req.source ?? 'web',
+    async: req.async ?? true,
+    clientMsgId: effectiveClientMsgId,
+  };
+  if (req.note && req.note.trim()) body.note = req.note.trim();
+  if (req.mediaIds && req.mediaIds.length > 0) body.mediaIds = req.mediaIds;
+  if (req.mode) body.mode = req.mode;
+  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
+  const attempt = createAttemptSignal(opts.signal, timeoutMs);
+  try {
+    return await api<ForwardBotMessageResponse>(
+      `/api/bots/${encodeURIComponent(sourceBotId)}/messages/forward`,
+      {
+        method: 'POST',
+        body,
+        idempotencyKey: effectiveClientMsgId,
+        signal: attempt.signal,
+      },
+    );
+  } catch (err) {
+    if (attempt.timedOut()) {
+      throw new APIError('Request timed out', 408, 'send_timeout');
+    }
+    throw err;
+  } finally {
+    attempt.cleanup();
+  }
+}
+
 export async function fetchCacheWindows(): Promise<CacheWindowsResponse> { return api<CacheWindowsResponse>('/api/cache-windows'); }
 
 export async function startCacheProbe(req: { harness: string; provider?: string; model: string; botId?: string; }): Promise<CacheProbeJob> { return api<CacheProbeJob>('/api/cache-windows/probe', { method: 'POST', body: req }); }

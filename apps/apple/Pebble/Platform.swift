@@ -5329,6 +5329,15 @@ extension View {
     }
 }
 
+@MainActor
+func platformIsShiftModifierPressed() -> Bool {
+    #if os(macOS)
+    return NSEvent.modifierFlags.contains(.shift)
+    #else
+    return false
+    #endif
+}
+
 
 
 

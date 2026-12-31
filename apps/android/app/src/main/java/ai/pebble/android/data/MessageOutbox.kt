@@ -333,20 +333,57 @@ data class OutboxBotEntry(
                 commentText.isNotEmpty() -> commentText
                 else -> fwdText
             }
-            val fwdMedia = fwd.media.orEmpty()
-            resolvedMedia = (fwdMedia + commentMedia.orEmpty()).takeIf { it.isNotEmpty() }
-            resolvedForwardedFrom = MessageForwardedFrom(
-                botId = fwd.sourceBotId,
-                botName = fwd.sourceBotName,
-                messageId = fwd.messageId,
-                role = fwd.role,
-                senderName = fwd.senderName,
-                createdAt = fwd.createdAt,
-                text = fwdText,
-                mediaIds = fwdMedia.mapNotNull { it.id.takeIf(String::isNotBlank) },
-                comment = commentText,
-                hasPayload = true,
-            )
+            if (fwd.isMerged && !fwd.items.isNullOrEmpty()) {
+                val allFwdMedia = ArrayList<MessageMedia>()
+                val seenMedia = HashSet<String>()
+                val projectedItems = fwd.items.map { it ->
+                    val itemMediaIds = ArrayList<String>()
+                    it.media.orEmpty().forEach { m ->
+                        if (m.id.isNotBlank()) {
+                            itemMediaIds.add(m.id)
+                            if (seenMedia.add(m.id)) allFwdMedia.add(m)
+                        }
+                    }
+                    ForwardedMessageItem(
+                        messageId = it.messageId,
+                        role = it.role,
+                        senderName = it.senderName,
+                        createdAt = it.createdAt,
+                        text = it.text.trim(),
+                        mediaIds = itemMediaIds.takeIf { ids -> ids.isNotEmpty() },
+                    )
+                }
+                resolvedMedia = (allFwdMedia + commentMedia.orEmpty()).takeIf { it.isNotEmpty() }
+                resolvedForwardedFrom = MessageForwardedFrom(
+                    botId = fwd.sourceBotId,
+                    botName = fwd.sourceBotName,
+                    messageId = fwd.messageId.ifBlank { projectedItems.firstOrNull()?.messageId.orEmpty() },
+                    role = "merged",
+                    senderName = fwd.sourceBotName,
+                    createdAt = fwd.createdAt ?: projectedItems.firstOrNull()?.createdAt,
+                    text = fwdText,
+                    mediaIds = allFwdMedia.mapNotNull { it.id.takeIf(String::isNotBlank) },
+                    comment = commentText,
+                    hasPayload = true,
+                    merged = true,
+                    items = projectedItems,
+                )
+            } else {
+                val fwdMedia = fwd.media.orEmpty()
+                resolvedMedia = (fwdMedia + commentMedia.orEmpty()).takeIf { it.isNotEmpty() }
+                resolvedForwardedFrom = MessageForwardedFrom(
+                    botId = fwd.sourceBotId,
+                    botName = fwd.sourceBotName,
+                    messageId = fwd.messageId,
+                    role = fwd.role,
+                    senderName = fwd.senderName,
+                    createdAt = fwd.createdAt,
+                    text = fwdText,
+                    mediaIds = fwdMedia.mapNotNull { it.id.takeIf(String::isNotBlank) },
+                    comment = commentText,
+                    hasPayload = true,
+                )
+            }
             resolvedReplyTo = null
         } else {
             resolvedText = text

@@ -21,6 +21,7 @@ interface MessageContextMenuProps {
   subtaskOrigin?: SubtaskMessageOrigin | null;
   onReply?: (msg: ChatMessage, quote?: string) => void;
   onForward?: (msg: ChatMessage) => void;
+  onSelectMessage?: (msg: ChatMessage) => void;
   onRetryFailed?: (msg: ChatMessage) => void;
   onDeleteFailed?: (msg: ChatMessage) => void;
   onViewSubsession?: (origin: SubtaskMessageOrigin) => void;
@@ -34,6 +35,7 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   subtaskOrigin,
   onReply,
   onForward,
+  onSelectMessage,
   onRetryFailed,
   onDeleteFailed,
   onViewSubsession,
@@ -88,6 +90,7 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   const canViewSubsession = Boolean(subtaskOrigin && onViewSubsession);
   const actions = getMessageContextMenuActions(menu.msg, menu.selectedText, {
     canForward: Boolean(onForward) && isForwardableChatMessage(menu.msg),
+    canSelect: Boolean(onSelectMessage) && isForwardableChatMessage(menu.msg),
     canViewSubsession,
   });
   if (actions.length === 0) return null;
@@ -169,6 +172,24 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
             <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
           </svg>
           <span>{t('msgForward')}</span>
+        </button>
+      )}
+      {actions.includes('select') && onSelectMessage && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item"
+          data-testid="chat.ctx.multiSelect"
+          onClick={() => {
+            onSelectMessage(menu.msg);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>{t('msgMultiSelect')}</span>
         </button>
       )}
       {actions.includes('copy') && (

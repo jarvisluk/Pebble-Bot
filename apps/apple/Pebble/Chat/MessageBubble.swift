@@ -199,7 +199,7 @@ struct SubtaskMessageOrigin: Equatable {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var showDeliveryStatus: Bool = true; var isExpanded: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var showDeliveryStatus: Bool = true; var isExpanded: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onStartMultiSelect: ((ChatMessage) -> Void)? = nil; var onOpenMergedForward: ((ChatMessage) -> Void)? = nil; var multiSelectMode: Bool = false; var isSelected: Bool = false; var onToggleSelect: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     static func resolveSubtaskOrigin(msg: ChatMessage, liveTask: BotTask? = nil) -> SubtaskMessageOrigin? {
         guard msg.role == "assistant",
@@ -226,6 +226,7 @@ struct MessageBubble: View {
         hasBody: Bool? = nil,
         onReply: ((ChatMessage, String?) -> Void)? = nil,
         onForward: ((ChatMessage) -> Void)? = nil,
+        onStartMultiSelect: ((ChatMessage) -> Void)? = nil,
         onSelectText: ((ChatMessage) -> Void)? = nil,
         onRetryFailed: ((ChatMessage) -> Void)? = nil,
         onDeleteFailed: ((ChatMessage) -> Void)? = nil,
@@ -290,15 +291,17 @@ struct MessageBubble: View {
         }
         let canReply = onReply != nil
         let canForward = onForward != nil && msg.isForwardable
+        let canStartMultiSelect = onStartMultiSelect != nil && msg.isForwardable
         let canSelect = onSelectText != nil && nonEmpty
         let subCb: (() -> Void)? = msg.role == "assistant" ? onViewSubsession : nil
         let subTitle: String? = subCb != nil ? viewSubsessionSubtitle : nil
-        guard canReply || canForward || copyBlock != nil || canSelect || subCb != nil else { return nil }
+        guard canReply || canForward || canStartMultiSelect || copyBlock != nil || canSelect || subCb != nil else { return nil }
         return MessageActionCallbacks(
             messageId: msg.id,
             onReply: canReply ? { onReply?(msg, nil) } : nil,
             onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil,
             onForward: canForward ? { onForward?(msg) } : nil,
+            onStartMultiSelect: canStartMultiSelect ? { onStartMultiSelect?(msg) } : nil,
             onCopy: copyBlock,
             onSelectText: canSelect ? { onSelectText?(msg) } : nil,
             onViewSubsession: subCb,
@@ -306,6 +309,7 @@ struct MessageBubble: View {
         )
     }
     private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil, onViewSubsession: (() -> Void)? = nil, viewSubsessionSubtitle: String? = nil) -> MessageActionCallbacks? {
+        if multiSelectMode { return nil }
         let resolvedSteerLabel = steerQueuedLabel ?? ((isBotBusy && hub.bot(for: botId)?.supportsSteer != true) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"))
         return Self.buildActionCallbacks(
             msg: msg,
@@ -313,6 +317,7 @@ struct MessageBubble: View {
             hasBody: hasBody,
             onReply: onReply,
             onForward: onForward,
+            onStartMultiSelect: onStartMultiSelect,
             onSelectText: onSelectText,
             onRetryFailed: onRetryFailed,
             onDeleteFailed: onDeleteFailed,
@@ -337,14 +342,46 @@ struct MessageBubble: View {
         .help(hub.t("msgRetrySend"))
         .accessibilityIdentifier("chat.message.retryBtn")
     }
+    @ViewBuilder
+    private func wrapSelectable<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if multiSelectMode && msg.isForwardable {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(AppFont.font(.title))
+                    .foregroundStyle(isSelected ? resolvedAccentColor : p.s3)
+                    .padding(.top, 8)
+                    .accessibilityHidden(true)
+                content()
+                    .allowsHitTesting(false)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? p.sel : Color.clear)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onToggleSelect?(msg)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(hub.t("msgMultiSelectToggle"))
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+            .accessibilityIdentifier("chat.select.row.\(msg.id)")
+        } else {
+            content()
+        }
+    }
+
     var body: some View {
         let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
         case "user":
             let fwdParts = MessageForwardLogic.resolveForwardedMessageParts(msg)
             let isStructuredFwd = fwdParts.isStructured
+            let isMergedFwd = fwdParts.isMerged
             let (fwdImages, fwdFiles): ([MessageMedia], [MessageMedia]) = {
-                guard isStructuredFwd, !fwdParts.forwardedMedia.isEmpty else { return ([], []) }
+                guard isStructuredFwd, !isMergedFwd, !fwdParts.forwardedMedia.isEmpty else { return ([], []) }
                 var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
                 imgs.reserveCapacity(fwdParts.forwardedMedia.count)
                 for m in fwdParts.forwardedMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
@@ -365,15 +402,18 @@ struct MessageBubble: View {
                 return (imgs, files)
             }()
             // resolveForwardedMessageParts already trims forwardedText and commentText.
-            let hasFwdText = isStructuredFwd && !fwdParts.forwardedText.isEmpty
+            let hasFwdText = isStructuredFwd && !isMergedFwd && !fwdParts.forwardedText.isEmpty
             let hasCommentText = isStructuredFwd && !fwdParts.commentText.isEmpty
             let hasStructuredComment = isStructuredFwd && (hasCommentText || !fwdParts.commentMedia.isEmpty)
             let hasBody = isStructuredFwd ? (hasFwdText || hasCommentText) : !fastTrimWhitespace(msg.body).isEmpty
-            let showBubble = isStructuredFwd
-                ? (hasStructuredComment || hasFwdText || !fwdFiles.isEmpty || msg.replyTo != nil)
-                : (hasBody || !legacyFiles.isEmpty || msg.replyTo != nil)
-            let topImages = isStructuredFwd ? (hasStructuredComment ? commentImages : fwdImages) : legacyImages
+            let showBubble = isMergedFwd
+                ? true
+                : isStructuredFwd
+                    ? (hasStructuredComment || hasFwdText || !fwdFiles.isEmpty || msg.replyTo != nil)
+                    : (hasBody || !legacyFiles.isEmpty || msg.replyTo != nil)
+            let topImages = isMergedFwd ? commentImages : (isStructuredFwd ? (hasStructuredComment ? commentImages : fwdImages) : legacyImages)
             let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed; let isAcceptedQueued = msg.sendStatus == .acceptedQueued; let isAcceptedDurablePending = msg.sendStatus == .acceptedDurablePending
+            wrapSelectable {
             VStack(alignment: .trailing, spacing: 6) {
                 if !showBubble, let fwd = msg.forwardedFrom {
                     MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true)
@@ -387,7 +427,7 @@ struct MessageBubble: View {
                                 .opacity(isSending ? 0.78 : 1.0)
                         }
                     }
-                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
+                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                 }
                 if showBubble {
                     let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
@@ -401,7 +441,30 @@ struct MessageBubble: View {
                         router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact)
                     }
                     let bubbleBody = VStack(alignment: .leading, spacing: 6) {
-                        if isStructuredFwd, hasStructuredComment, let fwd = msg.forwardedFrom {
+                        if isMergedFwd, let fwd = msg.forwardedFrom {
+                            MergedForwardCardView(
+                                forwardedFrom: fwd,
+                                parts: fwdParts,
+                                accentColor: resolvedAccentColor,
+                                onOpen: onOpenMergedForward != nil ? { onOpenMergedForward?(msg) } : nil
+                            )
+                            if hasCommentText {
+                                Group {
+                                    if !commentImages.isEmpty {
+                                        let linkIdx = hub.botIndex(for: botId) ?? 0
+                                        let linkBot = hub.bot(for: botId)
+                                        let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                        UserMessageInlineText(text: fwdParts.commentText, images: commentImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
+                                    } else {
+                                        HubSelectablePlainText(text: fwdParts.commentText, color: resolvedUserText)
+                                    }
+                                }
+                                .accessibilityIdentifier("chat.message.forwardedComment")
+                            }
+                            if !commentFiles.isEmpty {
+                                MessageMediaGrid(media: commentFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: openMediaAction)
+                            }
+                        } else if isStructuredFwd, hasStructuredComment, let fwd = msg.forwardedFrom {
                             let onDarkUserBubble = p.dark
                             let cardFill = onDarkUserBubble ? Color.black.opacity(0.22) : Color.black.opacity(0.06)
                             let cardBar = onDarkUserBubble ? Color.white.opacity(0.85) : resolvedAccentColor
@@ -520,7 +583,7 @@ struct MessageBubble: View {
                                     .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(soft))
                             }
                         }
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                         .accessibilityIdentifier("chat.message.user")
                     } else if isAcceptedQueued {
                         ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
@@ -533,14 +596,14 @@ struct MessageBubble: View {
                                         .stroke(resolvedAccentColor.opacity(0.60), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                                 )
                         }
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                         .accessibilityIdentifier("chat.message.user")
                     } else {
                         ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                             bubbleBody
                         }
                         .opacity(isSending ? 0.78 : 1.0)
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                         .accessibilityIdentifier("chat.message.user")
                     }
                 }
@@ -614,6 +677,7 @@ struct MessageBubble: View {
                     }
                 }
             }
+            }
         case "assistant":
             let (assistantImages, assistantFiles) = partitionMessageMedia(msg.media)
             let hasImages = !assistantImages.isEmpty
@@ -647,6 +711,7 @@ struct MessageBubble: View {
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }
             let actions = makeActionCallbacks(onViewSubsession: viewSubsessionCb, viewSubsessionSubtitle: subtaskOrigin?.subtitle)
             let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || subtaskOrigin != nil))
+            wrapSelectable {
             VStack(alignment: .leading, spacing: 6) {
                 if showBubble {
                     ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
@@ -675,12 +740,12 @@ struct MessageBubble: View {
                                 )
                             }
                         }.environment(\.messageActionCallbacks, actions)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle).accessibilityIdentifier("chat.message.assistant")
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle).accessibilityIdentifier("chat.message.assistant")
                 }
                 if hasImages {
                     ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                         MessageMediaGrid(media: assistantImages, standalone: true, onPreviewMedia: onPreviewMedia)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle)
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle)
                     if !meta.isEmpty || subtaskOrigin != nil {
                         AssistantMetaFooterText(
                             metaText: meta.joined(separator: " · "),
@@ -697,6 +762,7 @@ struct MessageBubble: View {
                         NextStepCardView(card: nextSteps, botId: targetBotId, messageId: msg.id, inSidebar: inSidebar, hasLaterTurn: hasLaterTurn, isBotBusy: isBotBusy)
                     }
                 }
+            }
             }
         case "agent_reply":
             let hasTools = (msg.tools ?? []).contains { !fastTrimWhitespace($0).isEmpty }

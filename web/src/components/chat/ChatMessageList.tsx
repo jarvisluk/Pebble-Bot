@@ -134,6 +134,11 @@ interface ChatMessageListProps {
   onPreviewTextAttachment?: (media: import('../../types').MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
   onForwardMessage?: (msg: ChatMessage) => void;
+  onStartMultiSelect?: (msg: ChatMessage) => void;
+  onOpenMergedForward?: (msg: ChatMessage) => void;
+  multiSelectMode?: boolean;
+  selectedMessageIds?: ReadonlySet<string>;
+  onToggleSelectMessage?: (msg: ChatMessage, shiftKey: boolean) => void;
   onRetryFailedMessage?: (msg: ChatMessage) => void;
   onDeleteFailedMessage?: (msg: ChatMessage) => void;
   onJumpToMessage?: (messageId: string) => void;
@@ -276,6 +281,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onPreviewTextAttachment,
   onReplyMessage,
   onForwardMessage,
+  onStartMultiSelect,
+  onOpenMergedForward,
+  multiSelectMode = false,
+  selectedMessageIds,
+  onToggleSelectMessage,
   onRetryFailedMessage,
   onDeleteFailedMessage,
   onJumpToMessage,
@@ -1355,7 +1365,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const handleThreadContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!onReplyMessage && !onForwardMessage && !onRetryFailedMessage && !onDeleteFailedMessage && !onInspectTask && !onOpenStageRef) return;
+      if (multiSelectMode) return;
+      if (!onReplyMessage && !onForwardMessage && !onStartMultiSelect && !onRetryFailedMessage && !onDeleteFailedMessage && !onInspectTask && !onOpenStageRef) return;
       const target = e.target as HTMLElement | null;
       if (!target || target.closest('a, input, textarea, button, pre, code')) return;
       const rowEl = target.closest('[data-mid]') as HTMLElement | null;
@@ -1376,7 +1387,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       e.preventDefault();
       setCtxMenu({ msg, x: e.clientX, y: e.clientY, selectedText });
     },
-    [msgById, onDeleteFailedMessage, onForwardMessage, onInspectTask, onOpenStageRef, onReplyMessage, onRetryFailedMessage]
+    [msgById, multiSelectMode, onDeleteFailedMessage, onForwardMessage, onInspectTask, onOpenStageRef, onReplyMessage, onRetryFailedMessage, onStartMultiSelect]
   );
 
   const handleCloseCtxMenu = useCallback(() => setCtxMenu(null), []);
@@ -1602,6 +1613,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onPreviewTextAttachment={onPreviewTextAttachment}
                       onReplyMessage={onReplyMessage}
                       onForwardMessage={onForwardMessage}
+                      onStartMultiSelect={onStartMultiSelect}
+                      onOpenMergedForward={onOpenMergedForward}
+                      multiSelectMode={multiSelectMode}
+                      isSelected={Boolean(multiSelectMode && selectedMessageIds?.has(m.id))}
+                      onToggleSelect={onToggleSelectMessage}
                       onRetryFailedMessage={onRetryFailedMessage}
                       onJumpToMessage={onJumpToMessage}
                       onOpenStageRef={onOpenStageRef}
@@ -1674,7 +1690,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           </>
         )}
       </div>
-      {(onReplyMessage || onForwardMessage || onRetryFailedMessage || onDeleteFailedMessage || onInspectTask || onOpenStageRef) && ctxMenu && (
+      {(onReplyMessage || onForwardMessage || onStartMultiSelect || onRetryFailedMessage || onDeleteFailedMessage || onInspectTask || onOpenStageRef) && ctxMenu && (
         <Suspense fallback={null}>
           <MessageContextMenu
             menu={ctxMenu}
@@ -1682,6 +1698,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             subtaskOrigin={ctxMenuSubtaskOrigin}
             onReply={onReplyMessage}
             onForward={onForwardMessage}
+            onSelectMessage={onStartMultiSelect}
             onRetryFailed={onRetryFailedMessage}
             onDeleteFailed={onDeleteFailedMessage}
             onViewSubsession={onInspectTask || onOpenStageRef ? handleViewSubsession : undefined}

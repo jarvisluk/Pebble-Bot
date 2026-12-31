@@ -170,4 +170,59 @@ class ForwardMessageLogicTest {
         assertEquals(1, decoded.bots.size)
         assertEquals(pending, decoded.bots[0].forward)
     }
+
+    @Test
+    fun mergedForward_pendingOutboxPartsCopyAndNoNestedForward() {
+        val img = MessageMedia(id = "med_1", kind = "image", url = "/api/media/med_1", name = "chart.png")
+        val m1 = ChatMessage(id = "m1", role = "user", text = "First question", media = listOf(img), createdAt = "2026-12-30T10:00:00Z")
+        val m2 = ChatMessage(id = "m2", role = "assistant", text = "Line 1\nLine 2", createdAt = "2026-12-30T10:01:00Z")
+
+        val pending = buildMergedPendingForward("alpha", "Alpha", listOf(m1, m2), youLabel = "You", attachmentFallback = "[Attachment]")
+        assertTrue(pending.isMerged)
+        assertEquals(listOf("m1", "m2"), pending.messageIds)
+        assertEquals(2, pending.items?.size)
+        assertEquals(listOf(img), pending.media)
+
+        val noteAtt = OutboxAttachment(mediaId = "med_note", name = "note.txt", mimeType = "text/plain", isImage = false, url = "/api/media/med_note")
+        val entry = OutboxBotEntry(
+            scope = "profile:local",
+            botId = "beta",
+            clientMsgId = "cmsg_merged_1",
+            text = "Please review",
+            forward = pending,
+            attachments = listOf(noteAtt),
+            createdAt = "2026-12-30T10:05:00Z",
+            status = MessageSendStatus.SENDING,
+        )
+        val projected = entry.toChatMessage()
+        assertEquals(true, projected.forwardedFrom?.isMerged)
+        assertEquals(2, projected.forwardedFrom?.items?.size)
+        val parts = resolveForwardedMessageParts(projected)
+        assertTrue(parts.isMerged)
+        assertEquals(2, parts.mergedItems.size)
+        assertEquals(listOf(img), parts.mergedItems[0].media)
+        assertEquals("med_note", parts.commentMedia.single().id)
+        assertEquals("Please review", parts.commentText)
+
+        // Settled merged forward card must NOT be forwardable (no nested re-forwarding)
+        val settled = projected.copy(id = "msg_settled", sendStatus = null)
+        assertFalse(settled.isForwardable)
+
+        // Copy formatting
+        assertEquals(
+            "You: First question\n\nAlpha:\nLine 1\nLine 2",
+            formatSelectedMessagesForCopy(listOf(m1, m2), botName = "Alpha", youLabel = "You"),
+        )
+
+        // Multi-select toggle and cap
+        val (s1, lim1) = toggleMultiSelectItem(setOf("m1"), "m2", maxCount = 2)
+        assertEquals(setOf("m1", "m2"), s1)
+        assertFalse(lim1)
+        val (s2, lim2) = toggleMultiSelectItem(s1, "m3", maxCount = 2)
+        assertEquals(setOf("m1", "m2"), s2)
+        assertTrue(lim2)
+        val (s3, lim3) = toggleMultiSelectItem(s2, "m1", maxCount = 2)
+        assertEquals(setOf("m2"), s3)
+        assertFalse(lim3)
+    }
 }
