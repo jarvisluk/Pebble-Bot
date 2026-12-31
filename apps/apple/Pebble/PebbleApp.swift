@@ -940,10 +940,10 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     }
     var tabs: [SettingsTab] {
         switch self {
-        case .local: return [.local, .voice]
-        case .global: return [.chat, .models, .memory]
+        case .local: return [.local]
+        case .global: return [.chat, .voice, .models, .memory]
         case .workspace: return [.bots, .projects, .routines, .vault]
-        case .devices: return [.devices]
+        case .devices: return [.devices, .diagnostics]
         }
     }
 }
@@ -958,7 +958,12 @@ enum MemorySubTab: String, CaseIterable, Identifiable, Hashable {
     case profile
     case policy
     case context
-    case diagnostics
+    var id: String { rawValue }
+}
+enum DiagnosticsSubTab: String, CaseIterable, Identifiable, Hashable {
+    case logs
+    case cache
+    case eval
     var id: String { rawValue }
 }
 enum BotsSubTab: String, CaseIterable, Identifiable, Hashable {
@@ -984,13 +989,14 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case routines
     case vault
     case devices
+    case diagnostics
     var id: String { rawValue }
     var group: SettingsGroup {
         switch self {
-        case .local, .voice: return .local
-        case .chat, .models, .memory: return .global
+        case .local: return .local
+        case .chat, .voice, .models, .memory: return .global
         case .bots, .projects, .routines, .vault: return .workspace
-        case .devices: return .devices
+        case .devices, .diagnostics: return .devices
         }
     }
     var titleKey: String {
@@ -1005,6 +1011,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .routines: return "tabRoutines"
         case .vault: return "tabVault"
         case .devices: return "tabDeviceMgmt"
+        case .diagnostics: return "tabDeveloperDiag"
         }
     }
     var icon: String {
@@ -1019,6 +1026,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .routines: return "clock.arrow.2.circlepath"
         case .vault: return "key.horizontal"
         case .devices: return "network"
+        case .diagnostics: return "chevron.left.forwardslash.chevron.right"
         }
     }
 }
@@ -1065,7 +1073,7 @@ final class Router {
     var desktop: DesktopPresentation?
     var htmlPreview: FullscreenMediaPreviewPresentation? = nil
     var imageGallery: ImageGalleryPresentation? = nil
-    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var devicesSelectedHostId: String = "overview"; var devicesHostSubTab: DevicesHostSubTab = .node; var pendingDeviceDetailId: String? = nil; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
+    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var memorySubTab: MemorySubTab = .items; var diagnosticsSubTab: DiagnosticsSubTab = .logs; var botsSubTab: BotsSubTab = .active; var devicesSelectedHostId: String = "overview"; var devicesHostSubTab: DevicesHostSubTab = .node; var pendingDeviceDetailId: String? = nil; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored var chatInteractionStates: [String: ChatInteractionState] = [:]
     @ObservationIgnored var botInfoDrafts: [String: BotInfoFormDraft] = [:]
     let settingsDrafts = SettingsFormDrafts()
@@ -3110,9 +3118,20 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
                 } else if sub == "engine" || sub == "policy" {
                     router.memorySubTab = .policy
                 } else if sub == "probe" || sub == "diagnostics" {
-                    router.memorySubTab = .diagnostics
+                    mappedTab = .diagnostics
+                    router.diagnosticsSubTab = .cache
                 } else if let parsed = MemorySubTab(rawValue: sub) {
                     router.memorySubTab = parsed
+                }
+            case .diagnostics:
+                if sub == "probe" || sub == "cache" {
+                    router.diagnosticsSubTab = .cache
+                } else if sub == "snapshots" || sub == "logs" {
+                    router.diagnosticsSubTab = .logs
+                } else if sub == "eval" {
+                    router.diagnosticsSubTab = .eval
+                } else if let parsed = DiagnosticsSubTab(rawValue: sub) {
+                    router.diagnosticsSubTab = parsed
                 }
             case .bots:
                 if let parsed = BotsSubTab(rawValue: sub) { router.botsSubTab = parsed }

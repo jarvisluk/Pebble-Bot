@@ -21,6 +21,8 @@ const (
 	meshLedgerRipplePostAppendedKind = "ledger.ripple_post.appended"
 	meshLedgerWakeupsStreamID       = "mesh:ledger:wakeups"
 	meshLedgerWakeupUpsertedKind    = "ledger.wakeup.upserted"
+	meshLedgerWatchStatesStreamID   = "mesh:ledger:watch_states"
+	meshLedgerWatchStateUpsertedKind = "ledger.watch_state.upserted"
 
 	meshWakeupClaimStreamPrefix = "mesh:wakeup_claim:"
 	meshWakeupClaimedKind       = "ledger.wakeup.claimed"
@@ -50,6 +52,12 @@ type meshLedgerWakeupEvent struct {
 	Wakeup     state.DeferredWakeup `json:"wakeup"`
 }
 
+type meshLedgerWatchStateEvent struct {
+	OriginHost string                  `json:"originHost,omitempty"`
+	UpdatedAt  string                  `json:"updatedAt,omitempty"`
+	WatchState state.RoutineWatchState `json:"watchState"`
+}
+
 type meshWakeupClaimEvent struct {
 	OriginHost string `json:"originHost,omitempty"`
 	WakeupID   string `json:"wakeupId,omitempty"`
@@ -61,7 +69,8 @@ func isMeshLedgerStreamID(streamID string) bool {
 	case meshLedgerTasksStreamID,
 		meshLedgerRipplesStreamID,
 		meshLedgerRipplePostsStreamID,
-		meshLedgerWakeupsStreamID:
+		meshLedgerWakeupsStreamID,
+		meshLedgerWatchStatesStreamID:
 		return true
 	default:
 		return false
@@ -194,6 +203,30 @@ func (h *Hub) publishMeshLedgerRipplePost(p state.RipplePost) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := evLog.AppendLocal(ctx, meshLedgerRipplePostsStreamID, meshLedgerRipplePostAppendedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
+}
+
+func (h *Hub) publishMeshLedgerWatchState(ws state.RoutineWatchState) {
+	if h == nil || strings.TrimSpace(ws.BotID) == "" || strings.TrimSpace(ws.RoutineID) == "" {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	selfHost := h.selfCanonicalScheduleID()
+	raw, err := json.Marshal(meshLedgerWatchStateEvent{
+		OriginHost: selfHost,
+		UpdatedAt:  cmp.Or(strings.TrimSpace(ws.LastCheckedAt), time.Now().UTC().Format(state.FixedWidthUTCFormat)),
+		WatchState: ws,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := evLog.AppendLocal(ctx, meshLedgerWatchStatesStreamID, meshLedgerWatchStateUpsertedKind, raw); err == nil {
 		h.notifyLocalSyncChange("eventlog", "")
 	}
 }
@@ -359,6 +392,7 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 			meshLedgerRipplePostsStreamID,
 			meshLedgerTasksStreamID,
 			meshLedgerWakeupsStreamID,
+			meshLedgerWatchStatesStreamID,
 		} {
 			evs, err := evLog.QueryStream(qCtx, streamID, queryCursor, 0)
 			if err == nil && len(evs) > 0 {
@@ -389,6 +423,7 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 	selfHost := h.selfCanonicalScheduleID()
 	touchedRipples := make(map[string]struct{})
 	touchedWakeupTargets := make(map[string][2]string)
+	touchedWatchBots := make(map[string]struct{})
 	var settledTasks []state.BotTask
 	var notifiedWaiterIDs []string
 	var pendingWakeups []state.DeferredWakeup
@@ -500,6 +535,27 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 				}
 				touchedWakeupTargets[w.TargetKind+":"+w.TargetID] = [2]string{w.TargetKind, w.TargetID}
 			}
+		case meshLedgerWatchStateUpsertedKind:
+			var rec meshLedgerWatchStateEvent
+			if json.Unmarshal(ev.Payload, &rec) != nil {
+				continue
+			}
+			if warm && strings.EqualFold(strings.TrimSpace(rec.OriginHost), selfHost) {
+				continue
+			}
+			if n, err := h.store.ImportRoutineWatchStates([]state.RoutineWatchState{rec.WatchState}); err == nil && n > 0 {
+				if bid := strings.TrimSpace(rec.WatchState.BotID); bid != "" {
+					touchedWatchBots[bid] = struct{}{}
+				}
+			}
+		}
+	}
+
+	for bid := range touchedWatchBots {
+		h.InvalidateBotStatusCache(bid)
+		h.BroadcastLocalSSE("routine_updated", bid, map[string]any{"botId": bid, "synced": true})
+		if st, err := h.statusOne(bid); err == nil {
+			h.BroadcastLocalSSE("bot_status", bid, st)
 		}
 	}
 

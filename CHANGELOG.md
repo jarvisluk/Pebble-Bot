@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.240] - 2026-12-31
+
+### Features
+- **hub**: add cumulative failure/wait context and escalation across ripple, routine, model, and cross-bot flows (`e57583702`)
+- **watchdog**: expose full stall decision context and require verification evidence (`dbc40ea4e`)
+- **prediction**: switch draft prediction to silence-first two-gate policy (`b4a2d8d37`)
+- **ha**: cross-node ledger sync, fast offline failover, Live Activity cleanup, and alert folding (`2236680ed`)
+- **sync**: auto-sync isolated worktrees across hosts with offline failover (`4c7534056`)
+- **routines**: sync executable scripts, guard portability, and gracefully skip offline pinned hosts (`0d084b4d3`)
+- **prompts**: enforce minimum task granularity and >=3 Ripple consolidation (`42826421d`)
+- **harness**: add Kimi K3.1 Pro Highspeed pricing and Kimi K3 5m/1h cache write rate (`9a55ecbf2`)
+- **android**: deduplicate quota page into pure account view (`be8b5d70c`)
+- **quota**: unify cross-host account dedup, history merge, and accountAliases response (`8589d3a35`)
+- **web**: switch Quota page to account-centric cross-host dedup view (`7b465845a`)
+- **apple**: deduplicate quota page by account across hosts (`8c42271ff`)
+
+### Bug Fixes
+- **tasks**: align stage launcher, ripple cards, and standalone lists with queued exclusion (`92d3b5f2a`)
+- **composer**: align draft prediction typography and expand up to 4 lines across platforms (`f7385fc96`)
+- **tasks**: exclude queued waiting_deps tasks from running counts across all platforms (`a690cc382`)
+- **ha**: close #100/#101 offline failover, cluster reconcile, paused_offline workflows, and real syncstress handler (`1e85cda81`)
+- **hub**: enforce single consumption for async cross-bot dispatches (`7e4c58649`)
+- **worktree**: canonicalize remote workdir matching and make EnsureTargetWorktree idempotent (`54e03d1fd`)
+- **mobile**: use SFSafariViewController for iOS Tailscale login and real device hostnames (`e3e16a9e3`)
+- **vault**: prevent same-domain multi-account overwrites on secret save and proposals (`e0aac5c28`)
+- **mesh**: upgrade pebble-kit for Linux IPv6 Tailscale table 52 diagnostic fix (`a2b2a0e74`)
+- **desktop**: prevent WAN StillJPEG watchdog loop, fix JPEG codec diagnostics, and preserve cross-host virtual takeover targets (`df866bcb3`)
+- **apple**: use native segmented picker across settings sub-tabs and form switchers (`bb94f563e`)
+- **apple**: open macOS remote desktop in dedicated window and isolate window-fit (`f6f3ab28f`)
+- **mesh**: classify Tailcat underlay via pebble-kit inspector and harden same-LAN desktop routing (`4b52301a9`)
+- **quota**: reconcile shared i18n scope and align cross-client history/secret guards (`f116c4787`)
+- **auth**: allow bot-scoped tokens to manage own pinned artifacts (`aef3a6c3e`)
+- **memory**: enforce dismissal on Dream UPDATE, isolate ScopeProject dedup/hygiene, and guard Global Dream project ACL (`3e80aefdd`)
+- **hub**: apply cliff cap to resume safety and align resolved-model window fallbacks (`17e091c9a`)
+- **harness**: cap native auto-compact threshold below model long-context pricing cliffs (`59b917fef`)
+
+### Refactoring
+- **android**: redesign mobile attachment sheet with Plan 1 layout (`6494a61b2`)
+- **apple**: redesign mobile attachment sheet with Plan 1 layout (`ba5f288ec`)
+
+### Documentation
+- **prompt**: sync task_keep_waiting, pin_artifact, routine model fallback, and distributed ASR settings (`40ecb4389`)
+- **site**: add brand disambiguation and license alignment across README, site FAQ, and llms.txt (`246c4d53f`)
+
+### Maintenance
+- bump version to 0.3.240 (build 633) (`fea018328`)
+- bump version to 0.3.239 (build 632) (`d6f6762b4`)
+- bump version to 0.3.238 (build 631) (`a21ae4717`)
+- bump version to 0.3.237 (build 630) (`331580662`)
+- **build**: add host-wide heavy-slot limiter and fix android-gradle lock priority (`bb624d9b2`)
+- bump version to 0.3.236 (build 629) (`1c332752a`)
+- **stress**: add cross-machine sync stress and chaos injection framework (`332c64ef9`)
+- bump version to 0.3.235 (build 628) (`f5ca0f3e0`)
+- bump version to 0.3.234 (build 627) (`7b3fa9448`)
+- **deps**: sync pebble-kit@c33a963 generated Apple/Web desktop mirrors (`6e1c8f280`)
+- bump version to 0.3.233 (build 626) (`900de9e52`)
+- bump version to 0.3.232 (build 625) (`1395fec12`)
+- bump version to 0.3.231 (build 624) (`1afa258e7`)
+- bump version to 0.3.230 (build 623) (`4120e3a22`)
+- bump version to 0.3.228 (build 621) (`736663f9b`)
+- **deps**: sync pebble-kit@0cfdcd9 and desktop error code mappings (`19f5947a3`)
+- **android**: match unmerged dragHandle semantics in AttachmentBottomSheetTest (`60dcf812a`)
+- **harness**: isolate host pi models.json and codex PATH in catalog test (`4e682c63f`)
+- bump version to 0.3.225 (build 618) (`4d4114596`)
+
 ## [v0.3.224] - 2026-12-31
 
 ### Features

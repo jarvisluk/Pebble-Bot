@@ -1398,8 +1398,17 @@ private struct AssistantMessageBubbleView: View {
             : nil
         let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }
         let modelFallbackHint = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
+        let interruptedHint: String = {
+            let reason = (msg.interruptedReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard msg.interrupted == true || !reason.isEmpty else { return "" }
+            switch reason {
+            case "host_offline": return hub.t("msgStreamInterruptedHostOffline")
+            case "hub_restart": return hub.t("msgStreamInterruptedRestart")
+            default: return hub.t("msgStreamInterrupted")
+            }
+        }()
         let actions = actionConfig.makeCallbacks(msg: msg, hub: hub, onViewSubsession: viewSubsessionCb, viewSubsessionSubtitle: subtaskOrigin?.subtitle)
-        let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || !modelFallbackHint.isEmpty || subtaskOrigin != nil))
+        let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || !modelFallbackHint.isEmpty || !interruptedHint.isEmpty || subtaskOrigin != nil))
 
         VStack(alignment: .leading, spacing: 6) {
             if showBubble {
@@ -1413,6 +1422,7 @@ private struct AssistantMessageBubbleView: View {
                     hasImages: hasImages,
                     meta: meta,
                     modelFallbackHint: modelFallbackHint,
+                    interruptedHint: interruptedHint,
                     hasSubtaskCue: subtaskOrigin != nil,
                     inSidebar: inSidebar,
                     isExpanded: isExpanded,
@@ -1430,6 +1440,7 @@ private struct AssistantMessageBubbleView: View {
                     assistantImages: assistantImages,
                     meta: meta,
                     modelFallbackHint: modelFallbackHint,
+                    interruptedHint: interruptedHint,
                     hasSubtaskCue: subtaskOrigin != nil,
                     inSidebar: inSidebar,
                     actions: actions,
@@ -1489,6 +1500,7 @@ private struct AssistantBubbleCardView: View {
     let hasImages: Bool
     let meta: [String]
     let modelFallbackHint: String
+    let interruptedHint: String
     let hasSubtaskCue: Bool
     let inSidebar: Bool
     let isExpanded: Bool
@@ -1533,6 +1545,14 @@ private struct AssistantBubbleCardView: View {
                         }
                     )
                 }
+                if !hasImages && !interruptedHint.isEmpty {
+                    Text(verbatim: interruptedHint)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.busyInk)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat.message.interrupted")
+                }
                 if !hasImages && !modelFallbackHint.isEmpty {
                     Text(verbatim: modelFallbackHint)
                         .font(AppFont.font(.caption))
@@ -1571,6 +1591,7 @@ private struct AssistantStandaloneImagesView: View {
     let assistantImages: [MessageMedia]
     let meta: [String]
     let modelFallbackHint: String
+    let interruptedHint: String
     let hasSubtaskCue: Bool
     let inSidebar: Bool
     let actions: MessageActionCallbacks?
@@ -1594,6 +1615,16 @@ private struct AssistantStandaloneImagesView: View {
                 onViewSubsession: actions?.onViewSubsession,
                 viewSubsessionSubtitle: actions?.viewSubsessionSubtitle
             )
+            if !interruptedHint.isEmpty {
+                Text(verbatim: interruptedHint)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.busyInk)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("chat.message.interrupted")
+            }
             if !modelFallbackHint.isEmpty {
                 Text(verbatim: modelFallbackHint)
                     .font(AppFont.font(.caption))

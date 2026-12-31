@@ -46,15 +46,12 @@ import {
   formatOwnerAuthError,
   isRemoteWebContext,
 } from '../../lib/ownerAuth';
-import { diagLogger } from '../../lib/diagnosticsLogger';
 import { translate } from '../../lib/i18n';
 import { DEFAULT_LOCAL_EMBED_IDLE_SEC, MAX_LOCAL_EMBED_IDLE_SEC } from '../../lib/localEmbed';
 import { fetchMemoryStatus } from '../../lib/memoryApi';
 import { formatMonthDayTime } from '../../lib/theme';
 import { LocalEmbedSection } from '../memory/LocalEmbedSection';
 import { LocalASRSection } from './LocalASRSection';
-import { ConfigSnapshotsSection } from './ConfigSnapshotsSection';
-import { DiagnosticsLogsModal } from './DiagnosticsLogsModal';
 
 interface HostMaintenanceSectionProps {
   active: boolean;
@@ -62,8 +59,6 @@ interface HostMaintenanceSectionProps {
   hostName: string;
   isSelf: boolean;
   readOnly: boolean;
-  showDeveloperSettings: boolean;
-  peerCount: number;
   settings?: SettingsData | null;
   hostSettings: HostSettingsData | null;
   serverInfo: ServerInfo | null;
@@ -77,7 +72,6 @@ interface HostMaintenanceSectionProps {
   onHostSettingsUpdated: (next: HostSettingsData) => void;
   onSettingsUpdated?: (s: SettingsData) => void;
   onReloadSettings?: (fresh?: boolean) => Promise<unknown>;
-  onReloadBots?: () => Promise<void>;
 }
 
 export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
@@ -86,8 +80,6 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   hostName,
   isSelf,
   readOnly,
-  showDeveloperSettings,
-  peerCount,
   settings,
   hostSettings,
   serverInfo,
@@ -101,7 +93,6 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   onHostSettingsUpdated,
   onSettingsUpdated,
   onReloadSettings,
-  onReloadBots,
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
 
@@ -146,10 +137,6 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   const [agentInstallInfo, setAgentInstallInfo] = useState<VaultInstallAgentResult | null>(null);
   const [copiedMcp, setCopiedMcp] = useState(false);
 
-  // Diagnostics modal
-  const [diagOpen, setDiagOpen] = useState(false);
-  const [diagUploading, setDiagUploading] = useState(false);
-  const canDebugLogs = Boolean(serverInfo?.capabilities?.includes('debug.logs'));
   const mountedRef = useRef(true);
   const lastLocalEmbedSeqRef = useRef(0);
 
@@ -776,24 +763,22 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
                   </div>
                 </div>
 
-                {(peerCount > 1 || showDeveloperSettings) && (
-                  <div className="set-row">
-                    <label htmlFor="sUpdateAutoFollowPeers" className="set-row-lbl">{t('updateAutoFollowPeers')}</label>
-                    <div className="set-row-ctrl">
-                      <button
-                        type="button"
-                        id="sUpdateAutoFollowPeers"
-                        role="switch"
-                        aria-checked={autoFollowPeers}
-                        disabled={readOnly}
-                        className={`sw${autoFollowPeers ? ' on' : ''}`}
-                        onClick={() => void handleSaveUpdateConfig({ autoFollowPeers: !autoFollowPeers })}
-                      />
-                    </div>
+                <div className="set-row">
+                  <label htmlFor="sUpdateAutoFollowPeers" className="set-row-lbl">{t('updateAutoFollowPeers')}</label>
+                  <div className="set-row-ctrl">
+                    <button
+                      type="button"
+                      id="sUpdateAutoFollowPeers"
+                      role="switch"
+                      aria-checked={autoFollowPeers}
+                      disabled={readOnly}
+                      className={`sw${autoFollowPeers ? ' on' : ''}`}
+                      onClick={() => void handleSaveUpdateConfig({ autoFollowPeers: !autoFollowPeers })}
+                    />
                   </div>
-                )}
+                </div>
 
-                {autoCheck && showDeveloperSettings && (
+                {autoCheck && (
                   <div className="set-row">
                     <label htmlFor="sUpdateInterval" className="set-row-lbl">{t('updateInterval')}</label>
                     <div className="set-row-ctrl">
@@ -812,22 +797,20 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
                   </div>
                 )}
 
-                {showDeveloperSettings && (
-                  <div className="set-row">
-                    <label htmlFor="sUpdateChannel" className="set-row-lbl">{t('updateChannel')}</label>
-                    <div className="set-row-ctrl">
-                      <select
-                        id="sUpdateChannel"
-                        disabled={readOnly}
-                        value={channel}
-                        onChange={(e) => void handleSaveUpdateConfig({ channel: e.target.value })}
-                      >
-                        <option value="stable">{t('updateChannel_stable')}</option>
-                        <option value="prerelease">{t('updateChannel_prerelease')}</option>
-                      </select>
-                    </div>
+                <div className="set-row">
+                  <label htmlFor="sUpdateChannel" className="set-row-lbl">{t('updateChannel')}</label>
+                  <div className="set-row-ctrl">
+                    <select
+                      id="sUpdateChannel"
+                      disabled={readOnly}
+                      value={channel}
+                      onChange={(e) => void handleSaveUpdateConfig({ channel: e.target.value })}
+                    >
+                      <option value="stable">{t('updateChannel_stable')}</option>
+                      <option value="prerelease">{t('updateChannel_prerelease')}</option>
+                    </select>
                   </div>
-                )}
+                </div>
               </section>
               <p className="set-group-ft">{t('updateScopeNote')}</p>
             </div>
@@ -1020,61 +1003,6 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
         </section>
         <p className="set-group-ft">{t('vaultExternalDesc')}</p>
       </div>
-
-      <ConfigSnapshotsSection
-        peerId={hostId}
-        readOnly={readOnly}
-        lang={lang}
-        onToast={onToast}
-        onConfirm={onConfirm}
-        onReloadSettings={onReloadSettings}
-        onReloadBots={onReloadBots}
-      />
-
-      {(!serverInfo || canDebugLogs) && (
-        <div className="set-group">
-          <div className="set-group-hd">
-            <h2>{t('debugLogsSection')}</h2>
-          </div>
-          <section className="set-card set-card-rows">
-            <div className="set-row">
-              <div className="set-row-main">
-                <span className="set-row-lbl">{t('debugLogsSection')}</span>
-                <span className="set-row-sub">{t('debugLogsDesc')}</span>
-              </div>
-              <div className="set-row-ctrl">
-                <button type="button" className="mp" onClick={() => setDiagOpen(true)}>
-                  {t('debugLogsOpenBtn')}
-                </button>
-                <button
-                  type="button"
-                  className="mp"
-                  disabled={!canDebugLogs || diagUploading}
-                  onClick={async () => {
-                    setDiagUploading(true);
-                    try {
-                      const n = await diagLogger.flushNow(true);
-                      onToast(t('debugLogsUploaded', { n }));
-                    } finally {
-                      setDiagUploading(false);
-                    }
-                  }}
-                >
-                  {t('debugLogsUploadBtn')}
-                </button>
-              </div>
-            </div>
-          </section>
-          <DiagnosticsLogsModal
-            open={diagOpen}
-            lang={lang}
-            canSync={canDebugLogs}
-            initialSourceId={hostId}
-            onClose={() => setDiagOpen(false)}
-            onToast={onToast}
-          />
-        </div>
-      )}
     </div>
   );
 };

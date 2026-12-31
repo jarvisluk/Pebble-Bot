@@ -27,7 +27,6 @@ import { ModelPickerField } from '../ModelPickerField';
 import { BackgroundModelCard, type BackgroundModelDraft } from './BackgroundModelCard';
 import { ContextStatsCard } from './ContextStatsCard';
 import { CustomAcpModal } from './CustomAcpModal';
-import { HarnessEvalCard } from './HarnessEvalCard';
 import { MCPServersSection } from './MCPServersSection';
 import { QuotaTab } from './QuotaTab';
 import { VoiceModelsSection } from './VoiceModelsSection';
@@ -38,7 +37,6 @@ interface ModelsTabProps {
   active: boolean;
   subTab: ModelsSubTab;
   onSubTabChange: (sub: ModelsSubTab) => void;
-  showDeveloperSettings: boolean;
   strictHarnessIsolation: boolean;
   onStrictHarnessIsolationChange: (enabled: boolean) => Promise<void>;
   bots: BotStatus[];
@@ -70,7 +68,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   active,
   subTab,
   onSubTabChange,
-  showDeveloperSettings,
   strictHarnessIsolation,
   onStrictHarnessIsolationChange,
   bots,
@@ -739,33 +736,31 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
             </section>
           </div>
 
-          {showDeveloperSettings && (
-            <div className="set-group">
-              <div className="set-group-hd">
-                <h2>{t('strictHarnessIsolationLabel')}</h2>
-              </div>
-              <section className="set-card set-card-rows">
-                <div className="set-row">
-                  <div className="set-row-main">
-                    <label htmlFor="sStrictHarnessIsolation" className="set-row-lbl">
-                      {t('strictHarnessIsolationLabel')}
-                    </label>
-                    <span className="set-row-sub">{t('strictHarnessIsolationSub')}</span>
-                  </div>
-                  <div className="set-row-ctrl">
-                    <button
-                      type="button"
-                      id="sStrictHarnessIsolation"
-                      role="switch"
-                      aria-checked={strictHarnessIsolation}
-                      className={`sw${strictHarnessIsolation ? ' on' : ''}`}
-                      onClick={() => void onStrictHarnessIsolationChange(!strictHarnessIsolation)}
-                    />
-                  </div>
-                </div>
-              </section>
+          <div className="set-group">
+            <div className="set-group-hd">
+              <h2>{t('strictHarnessIsolationLabel')}</h2>
             </div>
-          )}
+            <section className="set-card set-card-rows">
+              <div className="set-row">
+                <div className="set-row-main">
+                  <label htmlFor="sStrictHarnessIsolation" className="set-row-lbl">
+                    {t('strictHarnessIsolationLabel')}
+                  </label>
+                  <span className="set-row-sub">{t('strictHarnessIsolationSub')}</span>
+                </div>
+                <div className="set-row-ctrl">
+                  <button
+                    type="button"
+                    id="sStrictHarnessIsolation"
+                    role="switch"
+                    aria-checked={strictHarnessIsolation}
+                    className={`sw${strictHarnessIsolation ? ' on' : ''}`}
+                    onClick={() => void onStrictHarnessIsolationChange(!strictHarnessIsolation)}
+                  />
+                </div>
+              </div>
+            </section>
+          </div>
 
           <CustomAcpModal
             open={customModalOpen}
@@ -800,9 +795,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
             onOpenNotifications={onOpenChatNotifications}
           />
           <ContextStatsCard active={active && subTab === 'usage'} lang={lang} />
-          {showDeveloperSettings && (
-            <HarnessEvalCard active={active && subTab === 'usage'} settings={settings} lang={lang} />
-          )}
         </>
       )}
 

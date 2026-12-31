@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/cluster"
+	"bot-hub/internal/config"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/node"
 	"bot-hub/internal/state"
@@ -153,10 +154,14 @@ func buildOfflineInterruptedSummary(tk state.BotTask, hostName string) string {
 }
 
 func (h *Hub) pauseTaskForOfflineHost(tk state.BotTask, hostID, hostName string) (state.BotTask, []state.BotTask, bool) {
-	return h.pauseTaskForOfflineHostFenced(tk, hostID, hostName, 0, false)
+	return h.pauseTaskForOfflineHostFencedWithFrozen(tk, hostID, hostName, 0, false, "")
 }
 
 func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName string, dispatchSeq int64, requireNoActiveRun bool) (state.BotTask, []state.BotTask, bool) {
+	return h.pauseTaskForOfflineHostFencedWithFrozen(tk, hostID, hostName, dispatchSeq, requireNoActiveRun, "")
+}
+
+func (h *Hub) pauseTaskForOfflineHostFencedWithFrozen(tk state.BotTask, hostID, hostName string, dispatchSeq int64, requireNoActiveRun bool, frozenLiveText string) (state.BotTask, []state.BotTask, bool) {
 	if h == nil || h.store == nil {
 		return tk, nil, false
 	}
@@ -167,6 +172,10 @@ func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName s
 	if requireNoActiveRun && activeRun != nil {
 		h.tasksMu.Unlock()
 		return tk, nil, false
+	}
+	var runLiveText string
+	if activeRun != nil {
+		runLiveText, _ = activeRun.liveSnapshot()
 	}
 	fresh, ok, err := h.store.GetBotTaskFresh(tk.ID)
 	if err != nil || !ok {
@@ -192,6 +201,15 @@ func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName s
 	errMsg := fmt.Sprintf("Origin/execution host %q went offline (remote device offline); paused for main bot decision", displayHost)
 	summary := buildOfflineInterruptedSummary(fresh, displayHost)
 
+	frozenText := cmp.Or(strings.TrimSpace(frozenLiveText), strings.TrimSpace(runLiveText), strings.TrimSpace(fresh.LiveText))
+	if frozenText != "" {
+		if strings.TrimSpace(fresh.Output) == "" {
+			fresh.Output = frozenText
+		} else if !strings.Contains(fresh.Output, frozenText) {
+			fresh.Output = strings.TrimSpace(fresh.Output) + "\n\n" + frozenText
+		}
+	}
+	fresh.LiveText = ""
 	fresh.Status = state.TaskStatusPausedOffline
 	fresh.Error = errMsg
 	fresh.StalledAt = ""
@@ -217,6 +235,16 @@ func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName s
 		}
 	}
 
+	if frozenText != "" {
+		_, _ = h.store.AppendBotTaskEvent(fresh.ID, fresh.BotID, state.TaskEventMessage, map[string]any{
+			"role":              "assistant",
+			"text":              frozenText,
+			"interrupted":       true,
+			"interruptedReason": "host_offline",
+			"offlineHost":       displayHost,
+		})
+	}
+
 	h.CancelApprovalsByTask(fresh.ID)
 	h.CancelQuestionsByTask(fresh.ID)
 	h.CancelSecretsByTask(fresh.ID)
@@ -234,6 +262,7 @@ func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName s
 		"unlandedHint":    taskHasPotentialUnlandedChanges(fresh),
 	})
 	h.hydrateTaskLiveState(&fresh)
+	h.hydrateTaskWorktreeSync(&fresh)
 	h.broadcast(Event{Type: "task_updated", BotID: fresh.BotID, Payload: fresh})
 	if fresh.RippleID != "" {
 		h.broadcastRippleUpdated(fresh.RippleID)
@@ -319,7 +348,7 @@ func (h *Hub) HandlePeerHostOffline(hostID string) PeerOfflineFailoverResult {
 	}
 
 	hostDisplayName := h.resolveDeviceDisplayName(res.HostID)
-	clearedBots, clearedTasks := h.ClearRemoteLiveHost(res.HostID)
+	clearedBots, clearedTasks, frozenTaskText := h.clearRemoteLiveHostWithTaskText(res.HostID)
 	res.ClearedBots = clearedBots
 	res.ClearedTasks = clearedTasks
 
@@ -334,11 +363,15 @@ func (h *Hub) HandlePeerHostOffline(hostID string) PeerOfflineFailoverResult {
 	if h.store != nil {
 		if tasks, err := h.store.ListActiveTasksForHost(res.HostID, 200); err == nil {
 			for _, tk := range tasks {
-				pausedTask, deps, changed := h.pauseTaskForOfflineHost(tk, res.HostID, hostDisplayName)
+				pausedTask, deps, changed := h.pauseTaskForOfflineHostFencedWithFrozen(tk, res.HostID, hostDisplayName, 0, false, frozenTaskText[tk.ID])
 				if changed && !seenAffected[pausedTask.ID] {
 					seenAffected[pausedTask.ID] = true
-					affected = append(affected, pausedTask)
 					res.PausedTaskIDs = append(res.PausedTaskIDs, pausedTask.ID)
+					if pausedTask.Kind == state.TaskKindRoutine && strings.TrimSpace(pausedTask.RoutineID) != "" {
+						h.handleInterruptedRoutineForOfflineHost(pausedTask, res.HostID, hostDisplayName)
+					} else {
+						affected = append(affected, pausedTask)
+					}
 				}
 				for _, d := range deps {
 					if !seenDeps[d.ID] {
@@ -359,6 +392,80 @@ func (h *Hub) HandlePeerHostOffline(hostID string) PeerOfflineFailoverResult {
 	log.Printf("[failover] peer host offline host=%s (%s) clearedBots=%d pausedTasks=%d pausedDeps=%d wokenBots=%d firedWakeups=%d",
 		res.HostID, hostDisplayName, len(res.ClearedBots), len(res.PausedTaskIDs), len(res.PausedDepTaskIDs), len(res.WokenBotIDs), len(res.FiredWakeupIDs))
 	return res
+}
+
+func (h *Hub) handleInterruptedRoutineForOfflineHost(tk state.BotTask, offlineHostID, hostDisplayName string) {
+	if h == nil || h.isClosed() || tk.Kind != state.TaskKindRoutine || strings.TrimSpace(tk.RoutineID) == "" {
+		return
+	}
+	nowStr := h.now().UTC().Format(state.FixedWidthUTCFormat)
+	startedAt := cmp.Or(strings.TrimSpace(tk.StartedAt), strings.TrimSpace(tk.CreatedAt), nowStr)
+	routineName := cmp.Or(strings.TrimSpace(tk.RoutineName), strings.TrimSpace(tk.Title), tk.RoutineID)
+	run := state.RoutineRun{
+		ID:          tk.ID,
+		BotID:       tk.BotID,
+		RoutineID:   tk.RoutineID,
+		RoutineName: routineName,
+		Trigger:     cmp.Or(strings.TrimSpace(tk.Trigger), "schedule"),
+		Status:      "interrupted",
+		Delivery:    cmp.Or(strings.TrimSpace(tk.Delivery), "receipt"),
+		Harness:     tk.Harness,
+		Model:       tk.Model,
+		Output:      strings.TrimSpace(tk.Output),
+		Error:       fmt.Sprintf("Interrupted when host %s went offline", cmp.Or(strings.TrimSpace(hostDisplayName), offlineHostID)),
+		StartedAt:   startedAt,
+		FinishedAt:  nowStr,
+		SlotKey:     "",
+	}
+	if h.store != nil {
+		if saved, err := h.store.RecordRoutineRun(run); err == nil {
+			run = saved
+		}
+	}
+	h.BroadcastRoutineRun(run)
+
+	var matchedSched *config.ScheduleConfig
+	if list, err := h.ListRoutines(tk.BotID); err == nil {
+		for i := range list {
+			if list[i].EffectiveID() == tk.RoutineID {
+				sc := list[i]
+				matchedSched = &sc
+				break
+			}
+		}
+	}
+	if matchedSched != nil && matchedSched.IsHardPinnedHost() {
+		h.AppendRoutineNoticeWithTask(
+			tk.BotID,
+			routineName,
+			fmt.Sprintf("Interrupted when pinned host %s went offline. Because this routine is pinned to %s, it will not be migrated to another host.", hostDisplayName, hostDisplayName),
+			tk.ID,
+		)
+		return
+	}
+	if matchedSched != nil && !matchedSched.IsEnabled() {
+		return
+	}
+	// General (portable) routine: surviving online leader seamlessly takes over.
+	if h.MeshNode() != nil {
+		if isLeader, _, _ := h.IsMeshScheduleLeader(h.bgCtx); !isLeader {
+			return
+		}
+	}
+	if h.IsLocalPeerClientOnly() {
+		return
+	}
+	botID, rid := tk.BotID, tk.RoutineID
+	h.GoBackground(func() {
+		if h.isClosed() || h.IsDraining() {
+			return
+		}
+		if err := h.TriggerRoutineNow(h.bgCtx, botID, rid); err != nil {
+			log.Printf("[failover] routine online takeover failed bot=%s routine=%s: %v", botID, rid, err)
+		} else {
+			log.Printf("[failover] routine seamlessly taken over on surviving online host bot=%s routine=%s (prevHost=%s)", botID, rid, offlineHostID)
+		}
+	})
 }
 
 func (h *Hub) evictRemoteBridgesForOfflineHost(nodeID string) {
@@ -445,10 +552,29 @@ func (h *Hub) wakeMainBotsForOfflineHost(hostID, hostName string, affected []sta
 			extras = append(extras, "progress="+truncateRunesSummary(sum, 180))
 		}
 		if taskHasPotentialUnlandedChanges(tk) {
-			if br := strings.TrimSpace(tk.WorktreeBranch); br != "" {
-				extras = append(extras, fmt.Sprintf("unlanded_changes_possible(branch=%s)", br))
+			if tk.WorktreeSync == nil {
+				h.hydrateTaskWorktreeSync(&tk)
+			}
+			br := cmp.Or(strings.TrimSpace(tk.WorktreeBranch), "worktree")
+			if ws := tk.WorktreeSync; ws != nil && (ws.State == state.WorktreeSyncStateOfflineReplica || ws.State == state.WorktreeSyncStateTakenOver) {
+				var syncMeta []string
+				syncMeta = append(syncMeta, "branch="+br)
+				if ws.SyncedAt != "" {
+					syncMeta = append(syncMeta, "syncedAt="+ws.SyncedAt)
+				}
+				if ws.HeadSHA != "" {
+					shortHead := ws.HeadSHA
+					if len(shortHead) > 8 {
+						shortHead = shortHead[:8]
+					}
+					syncMeta = append(syncMeta, "head="+shortHead)
+				}
+				if ws.HasUncommittedWIP {
+					syncMeta = append(syncMeta, "wip=included")
+				}
+				extras = append(extras, fmt.Sprintf("worktree_synced=yes(%s; ready to inspect diff or take over directly on this host)", strings.Join(syncMeta, ", ")))
 			} else {
-				extras = append(extras, "unlanded_changes_possible(worktree)")
+				extras = append(extras, fmt.Sprintf("worktree_synced=no(branch=%s; unlanded_changes_possible on offline host)", br))
 			}
 		}
 		if len(extras) > 0 {
@@ -564,8 +690,8 @@ func (h *Hub) scheduleRestartPausedTasksNotification(paused []state.BotTask) {
 	if h.MeshNode() != nil || h.EventLog() != nil {
 		waitDur = clusterRejoinReconcileMeshTimeout
 	}
-	if h.clusterReconcileTimeout > 0 {
-		waitDur = h.clusterReconcileTimeout
+	if d := h.clusterReconcileTimeoutDuration(); d > 0 {
+		waitDur = d
 	}
 	reconcileCh := h.clusterReconcileCh
 	go func() {
@@ -655,7 +781,14 @@ func (h *Hub) notifyMainBotsOfRestartPausedTasks(paused []state.BotTask) {
 			label := cmp.Or(strings.TrimSpace(tk.Title), strings.TrimSpace(tk.Alias), tk.ID)
 			hint := ""
 			if taskHasPotentialUnlandedChanges(tk) {
-				hint = " [unlanded worktree/branch possible]"
+				if tk.WorktreeSync == nil {
+					h.hydrateTaskWorktreeSync(&tk)
+				}
+				if ws := tk.WorktreeSync; ws != nil && (ws.State == state.WorktreeSyncStateOfflineReplica || ws.State == state.WorktreeSyncStateTakenOver) {
+					hint = fmt.Sprintf(" [worktree_synced=yes branch=%s]", cmp.Or(strings.TrimSpace(tk.WorktreeBranch), "worktree"))
+				} else {
+					hint = " [worktree_synced=no; unlanded worktree/branch possible]"
+				}
 			}
 			fmt.Fprintf(&b, "- %s (id=%s, status=%s)%s\n", label, tk.ID, tk.Status, hint)
 		}

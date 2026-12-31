@@ -33,10 +33,6 @@ struct SettingsNetworkTab: View {
     @State private var meshInviteBusy = false
     @State private var meshInvitePairedName = ""
 
-    @State private var showDebugLogs = false
-    @State private var diagUploading = false
-    @State private var diagUploadNotice = ""
-
     @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
 
     private var manageableHosts: [MeshPeerItem] {
@@ -222,14 +218,6 @@ struct SettingsNetworkTab: View {
                 if let tc = try? await hub.fetchTailcat(peerId: peerIdParam) { activeTailcat = tc }
             }
         }
-        .sheet(isPresented: $showDebugLogs) {
-            SettingsDiagnosticsSheet(
-                peerId: peerIdParam,
-                hostName: selectedHostDisplayName,
-                onClose: { showDebugLogs = false }
-            )
-            .hubSheetFrame(width: 640, height: 520)
-        }
         .sensoryFeedback(.success, trigger: copyFeedbackSeq)
         .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
     }
@@ -402,10 +390,6 @@ struct SettingsNetworkTab: View {
                 saved: $saved,
                 error: $error
             )
-            SettingsConfigSnapshotsSection(peerId: peerIdParam, disabled: isSelectedOffline)
-            if hub.supports("debug.logs") {
-                diagnosticsSection
-            }
         }
     }
 
@@ -482,39 +466,6 @@ struct SettingsNetworkTab: View {
             }
         } header: {
             Text(hub.t("devicesSubNode"))
-        }
-    }
-
-    private var diagnosticsSection: some View {
-        let canSyncLogs = hub.isConnected && hub.supports("debug.logs") && !isSelectedOffline
-        return Section {
-            FlowLayout(spacing: 8) {
-                Button(hub.t("debugLogsOpenBtn")) { showDebugLogs = true }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent)
-                    .hubProminentForeground(disabled: isSelectedOffline)
-                    .controlSize(platformControlSize)
-                    .disabled(isSelectedOffline)
-                Button(hub.t("debugLogsUploadBtn")) {
-                    diagUploading = true
-                    diagUploadNotice = ""
-                    Task {
-                        let n = await ClientDiagnosticsLogger.shared.flushNow(includeRecentIfEmpty: true)
-                        diagUploadNotice = hub.t("debugLogsUploaded", ["n": n])
-                        diagUploading = false
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(diagUploading || !canSyncLogs)
-            }
-            if !diagUploadNotice.isEmpty {
-                Text(diagUploadNotice).font(AppFont.font(.caption)).foregroundStyle(p.text2)
-            }
-        } header: {
-            Text(hub.t("debugLogsSection"))
-        } footer: {
-            Text(hub.t("debugLogsDesc"))
         }
     }
 

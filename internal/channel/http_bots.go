@@ -610,7 +610,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			payload := map[string]any{"async": true, "accepted": true, "appliedMode": receipt.AppliedMode}
+			payload := map[string]any{"async": true, "accepted": true, "appliedMode": receipt.AppliedMode, "targetLoad": s.hub.BotLoadHealthSnapshot(botID)}
 			if receipt.MessageID != "" {
 				payload["messageId"] = receipt.MessageID
 			}
@@ -630,7 +630,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			writeJSON(w, http.StatusAccepted, map[string]any{"async": true, "task": task})
+			writeJSON(w, http.StatusAccepted, map[string]any{"async": true, "task": task, "targetLoad": s.hub.BotLoadHealthSnapshot(botID)})
 			return
 		}
 		res, err, disconnected := runDetached(s.hub, r.Context(), workCtx, func(ctx context.Context) (*harness.TurnResult, error) {
@@ -647,7 +647,11 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, res)
+		loadSnap := s.hub.BotLoadHealthSnapshot(botID)
+		writeJSON(w, http.StatusOK, struct {
+			*harness.TurnResult
+			TargetLoad hub.BotLoadHealth `json:"targetLoad"`
+		}{TurnResult: res, TargetLoad: loadSnap})
 		return
 	}
 	src := req.Source

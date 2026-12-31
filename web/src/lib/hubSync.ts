@@ -10,6 +10,12 @@ export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage)
   if (!incoming.modelFallback && existing.modelFallback) {
     merged.modelFallback = existing.modelFallback;
   }
+  if (!incoming.interrupted && existing.interrupted) {
+    merged.interrupted = existing.interrupted;
+  }
+  if (!incoming.interruptedReason && existing.interruptedReason) {
+    merged.interruptedReason = existing.interruptedReason;
+  }
   if (!isSyntheticLocalMessage(incoming)) {
     if ('sendStatus' in merged) delete merged.sendStatus;
     if ('sendError' in merged) delete merged.sendError;
@@ -307,6 +313,8 @@ export function upsertIncomingMessage(
       const nextTurn = 'turn' in incoming ? incoming.turn : existing.turn;
       const nextMedia = 'media' in incoming ? incoming.media : existing.media;
       const nextModelFallback = !incoming.modelFallback && existing.modelFallback ? existing.modelFallback : incoming.modelFallback;
+      const nextInterrupted = !incoming.interrupted && existing.interrupted ? existing.interrupted : incoming.interrupted;
+      const nextInterruptedReason = !incoming.interruptedReason && existing.interruptedReason ? existing.interruptedReason : incoming.interruptedReason;
       if (
         existing.id === incoming.id &&
         existing.text === nextText &&
@@ -316,7 +324,9 @@ export function upsertIncomingMessage(
         existing.sendStatus === nextSendStatus &&
         existing.sendError === nextSendError &&
         existing.media === nextMedia &&
-        existing.modelFallback === nextModelFallback
+        existing.modelFallback === nextModelFallback &&
+        existing.interrupted === nextInterrupted &&
+        existing.interruptedReason === nextInterruptedReason
       ) {
         return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
       }
@@ -339,7 +349,9 @@ export function upsertIncomingMessage(
       existing.sendStatus === merged.sendStatus &&
       existing.sendError === merged.sendError &&
       existing.media === merged.media &&
-      existing.modelFallback === merged.modelFallback;
+      existing.modelFallback === merged.modelFallback &&
+      existing.interrupted === merged.interrupted &&
+      existing.interruptedReason === merged.interruptedReason;
     if (sameRef && !hasDistinctPlaceholder) {
       return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
     }

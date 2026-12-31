@@ -141,6 +141,7 @@ type ChatCard struct {
 	TaskID           string            `json:"taskId,omitempty"`
 	TaskAlias        string            `json:"taskAlias,omitempty"`
 	TaskTitle        string            `json:"taskTitle,omitempty"`
+	TaskRequestSeq   int               `json:"taskRequestSeq,omitempty"`
 	RippleID         string            `json:"rippleId,omitempty"`
 }
 type NextStepOption struct {
@@ -257,6 +258,8 @@ type ChatMessage struct {
 	BotReadAt              string                 `json:"botReadAt,omitempty"`
 	ColdReason             ColdReason             `json:"coldReason,omitempty"`
 	TaskID                 string                 `json:"taskId,omitempty"`
+	Interrupted            bool                   `json:"interrupted,omitempty"`
+	InterruptedReason      string                 `json:"interruptedReason,omitempty"`
 	CreatedAt              string                 `json:"createdAt"`
 }
 type MessageStore struct {

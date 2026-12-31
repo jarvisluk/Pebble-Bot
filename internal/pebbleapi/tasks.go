@@ -203,12 +203,12 @@ func (c *Client) KeepWaitingTaskWithOptions(ctx context.Context, req TaskKeepWai
 	if tid == "" {
 		return nil, errors.New("taskId is required")
 	}
-	var payload map[string]any
-	if req.ExtendMinutes > 0 || strings.TrimSpace(req.Reason) != "" {
-		payload = map[string]any{}
-		zzIf(req.ExtendMinutes > 0, func() { payload["extendMinutes"] = req.ExtendMinutes })
-		zzIf(strings.TrimSpace(req.Reason) != "", func() { payload["reason"] = strings.TrimSpace(req.Reason) })
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		return nil, errors.New("reason is required: inspect task progress first and provide concrete verification evidence")
 	}
+	payload := map[string]any{"reason": reason}
+	zzIf(req.ExtendMinutes > 0, func() { payload["extendMinutes"] = req.ExtendMinutes })
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/keep-waiting", payload)
 }
 func (c *Client) RedispatchTask(ctx context.Context, taskID string) ([]byte, error) {

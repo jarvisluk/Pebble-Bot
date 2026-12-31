@@ -11,7 +11,72 @@ import (
 	"time"
 )
 
+const (
+	StaleOneShotThreshold           = 24 * time.Hour
+	WakeupReasonStaleConfirmPending = "stale_confirm_pending"
+)
+
 var ErrWakeupNotFound = state.ErrWakeupNotFound
+
+func isStaleOverdueWakeup(w state.DeferredWakeup, now time.Time) bool {
+	if strings.TrimSpace(w.FireAt) == "" || len(w.WaitTargets) > 0 {
+		return false
+	}
+	ft, err := parseWakeupTime(w.FireAt)
+	if err != nil {
+		return false
+	}
+	return now.Sub(ft.UTC()) > StaleOneShotThreshold
+}
+
+func (h *Hub) requestStaleWakeupConfirmation(w state.DeferredWakeup, now time.Time) bool {
+	if h == nil || h.store == nil || h.isClosed() || w.Status != state.WakeupStatusPending {
+		return false
+	}
+	h.stopWakeupTimer(w.ID)
+	if w.TriggerReason == WakeupReasonStaleConfirmPending {
+		return false
+	}
+	w.TriggerReason = WakeupReasonStaleConfirmPending
+	w.UpdatedAt = now.UTC().Format(state.FixedWidthUTCFormat)
+	if err := h.store.UpdateDeferredWakeup(w); err != nil {
+		return false
+	}
+	h.publishMeshLedgerWakeup(w)
+	h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
+
+	ownerBotID := h.wakeupOwnerBotID(w.TargetKind, w.TargetID)
+	if ownerBotID == "" || !h.hasBot(ownerBotID) {
+		return true
+	}
+	scheduledStr := w.FireAt
+	if ft, err := parseWakeupTime(w.FireAt); err == nil {
+		scheduledStr = ft.In(h.DefaultLocation()).Format("2006-01-02 15:04")
+	}
+	summary := state.CleanAutoTitle(w.Prompt, 140)
+	fields := []state.ChatCardField{
+		{Label: "Scheduled at", Value: scheduledStr},
+	}
+	if summary != "" {
+		fields = append(fields, state.ChatCardField{Label: "Prompt", Value: summary})
+	}
+	wakeFalse := false
+	_, _ = h.CreateChatCard(ownerBotID, ChatCardCreateRequest{
+		Kind:          "confirm",
+		Code:          CardCodeStaleWakeupConfirm,
+		Badge:         "Overdue > 24h",
+		Title:         "Overdue scheduled wakeup",
+		Description:   "This one-shot wakeup is more than 24 hours past its scheduled time. Choose whether to run it now or cancel it.",
+		Fields:        fields,
+		WakeOnResolve: &wakeFalse,
+		ClientMsgID:   "stale_wakeup_confirm:" + w.ID,
+		Actions: []state.ChatCardAction{
+			{ID: "cancel", Label: "Cancel", Style: "secondary", Kind: "stale_wakeup_cancel", Payload: map[string]any{"wakeupId": w.ID}},
+			{ID: "run_now", Label: "Run now", Style: "primary", Kind: "stale_wakeup_run", Payload: map[string]any{"wakeupId": w.ID}},
+		},
+	})
+	return true
+}
 
 type ScheduleWakeupRequest struct {
 	TargetKind      string                   `json:"targetKind"`
@@ -556,6 +621,13 @@ func (h *Hub) SweepDueWakeupsForOfflineHost(offlineHostID string) []string {
 				continue
 			}
 		}
+		if w.TriggerReason == WakeupReasonStaleConfirmPending {
+			continue
+		}
+		if isStaleOverdueWakeup(w, now) {
+			h.requestStaleWakeupConfirmation(w, now)
+			continue
+		}
 		if w.FireAt != "" {
 			if t, tErr := parseWakeupTime(w.FireAt); tErr == nil && !t.After(now) {
 				if _, ok, _ := h.fireWakeup(w.ID, state.WakeupStatusFired, "failover_timer"); ok {
@@ -570,7 +642,7 @@ func (h *Hub) SweepDueWakeupsForOfflineHost(offlineHostID string) []string {
 }
 
 func (h *Hub) armWakeupTimer(w state.DeferredWakeup) {
-	if h == nil || h.isClosed() || w.Status != state.WakeupStatusPending {
+	if h == nil || h.isClosed() || w.Status != state.WakeupStatusPending || w.TriggerReason == WakeupReasonStaleConfirmPending {
 		return
 	}
 	var deadline time.Time
@@ -597,6 +669,10 @@ func (h *Hub) armWakeupTimer(w state.DeferredWakeup) {
 	}
 
 	now := h.now().UTC()
+	if isStaleOverdueWakeup(w, now) {
+		h.requestStaleWakeupConfirmation(w, now)
+		return
+	}
 	selfHost := h.selfCanonicalScheduleID()
 	origin := strings.TrimSpace(w.OriginHost)
 	isRemoteOrigin := origin != "" && !strings.EqualFold(origin, selfHost)
@@ -820,21 +896,32 @@ func (h *Hub) startWakeupRecovery() {
 	if _, err := h.store.RecoverAllDeliveringWakeupsOnStartup(h.now().UTC(), state.DefaultWakeupMaxAttempts); err != nil {
 		log.Printf("[wakeups] failed to recover delivering wakeups on startup: %v", err)
 	}
-	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
-		Status: state.WakeupStatusPending,
-		Limit:  500,
+	h.GoBackground(func() {
+		// In cluster mode, wait for first-round cluster sync reconciliation
+		// (bounded fallback timeout) so a rebooted/rejoining node never races
+		// stale local wakeups already fired or cancelled by surviving peers.
+		if !h.WaitClusterSyncReady(h.bgCtx) {
+			return
+		}
+		if h.EventLog() != nil {
+			h.SyncMeshLedger(h.bgCtx)
+		}
+		pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+			Status: state.WakeupStatusPending,
+			Limit:  500,
+		})
+		if err != nil {
+			pending = nil
+		}
+		pendingTaskWakes, err := h.store.ListAllPendingTaskWakes()
+		if err != nil {
+			pendingTaskWakes = nil
+		}
+		if len(pending) > 0 || len(pendingTaskWakes) > 0 {
+			h.recoverPendingWakeups(pending, pendingTaskWakes)
+		}
+		h.startWakeupSweeperLoop()
 	})
-	if err != nil {
-		pending = nil
-	}
-	pendingTaskWakes, err := h.store.ListAllPendingTaskWakes()
-	if err != nil {
-		pendingTaskWakes = nil
-	}
-	if len(pending) > 0 || len(pendingTaskWakes) > 0 {
-		h.GoBackground(func() { h.recoverPendingWakeups(pending, pendingTaskWakes) })
-	}
-	h.startWakeupSweeperLoop()
 }
 
 func (h *Hub) startWakeupSweeperLoop() {
@@ -888,6 +975,13 @@ func (h *Hub) SweepWakeupsAt(now time.Time) {
 			continue
 		}
 		if h.isPeerHostOnline(origin) {
+			continue
+		}
+		if w.TriggerReason == WakeupReasonStaleConfirmPending {
+			continue
+		}
+		if isStaleOverdueWakeup(w, now) {
+			h.requestStaleWakeupConfirmation(w, now)
 			continue
 		}
 		if w.FireAt != "" {
@@ -972,6 +1066,13 @@ func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup, pendingTaskW
 				continue
 			}
 		}
+		if w.TriggerReason == WakeupReasonStaleConfirmPending {
+			continue
+		}
+		if isStaleOverdueWakeup(w, now) {
+			h.requestStaleWakeupConfirmation(w, now)
+			continue
+		}
 		if w.FireAt != "" {
 			if t, err := parseWakeupTime(w.FireAt); err == nil && !t.After(now) {
 				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusFired, "timer")
@@ -1022,6 +1123,15 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	h.stopWakeupTimer(id)
 	now := h.now().UTC()
 	if cur, ok, gErr := h.store.GetDeferredWakeup(id); gErr == nil && ok && cur.Status == state.WakeupStatusPending {
+		if triggerReason != "manual" && status != state.WakeupStatusExpired {
+			if cur.TriggerReason == WakeupReasonStaleConfirmPending {
+				return cur, false, nil
+			}
+			if isStaleOverdueWakeup(cur, now) {
+				h.requestStaleWakeupConfirmation(cur, now)
+				return cur, false, nil
+			}
+		}
 		origin := strings.TrimSpace(cur.OriginHost)
 		selfHost := h.selfCanonicalScheduleID()
 		if origin != "" && !strings.EqualFold(origin, selfHost) && triggerReason != "manual" {

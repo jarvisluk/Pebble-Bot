@@ -17,39 +17,43 @@ import (
 )
 
 type PendingQuestion struct {
-	ID        string                  `json:"id"`
-	BotID     string                  `json:"botId"`
-	BotName   string                  `json:"botName,omitempty"`
-	TaskID    string                  `json:"taskId,omitempty"`
-	TaskAlias string                  `json:"taskAlias,omitempty"`
-	TaskTitle string                  `json:"taskTitle,omitempty"`
-	RippleID  string                  `json:"rippleId,omitempty"`
-	DeviceID  string                  `json:"deviceId,omitempty"`
-	Title     string                  `json:"title,omitempty"`
-	Fields    []harness.QuestionField `json:"fields"`
-	CreatedAt string                  `json:"createdAt"`
+	ID             string                  `json:"id"`
+	BotID          string                  `json:"botId"`
+	BotName        string                  `json:"botName,omitempty"`
+	TaskID         string                  `json:"taskId,omitempty"`
+	TaskAlias      string                  `json:"taskAlias,omitempty"`
+	TaskTitle      string                  `json:"taskTitle,omitempty"`
+	TaskRequestSeq int                     `json:"taskRequestSeq,omitempty"`
+	RippleID       string                  `json:"rippleId,omitempty"`
+	DeviceID       string                  `json:"deviceId,omitempty"`
+	Title          string                  `json:"title,omitempty"`
+	Fields         []harness.QuestionField `json:"fields"`
+	WaitingSec     int64                   `json:"waitingSec,omitempty"`
+	CreatedAt      string                  `json:"createdAt"`
 }
 type pendingQuestionEntry struct {
 	item PendingQuestion
 	ch   chan harness.QuestionResponse
 }
 type PendingApproval struct {
-	ID        string                     `json:"id"`
-	BotID     string                     `json:"botId"`
-	BotName   string                     `json:"botName,omitempty"`
-	TaskID    string                     `json:"taskId,omitempty"`
-	TaskAlias string                     `json:"taskAlias,omitempty"`
-	TaskTitle string                     `json:"taskTitle,omitempty"`
-	RippleID  string                     `json:"rippleId,omitempty"`
-	DeviceID  string                     `json:"deviceId,omitempty"`
-	ToolName  string                     `json:"toolName"`
-	Kind      string                     `json:"kind"`
-	Title     string                     `json:"title,omitempty"`
-	Summary   string                     `json:"summary,omitempty"`
-	RawInput  map[string]any             `json:"rawInput,omitempty"`
-	Options   []harness.PermissionOption `json:"options,omitempty"`
-	Mode      string                     `json:"mode,omitempty"`
-	CreatedAt string                     `json:"createdAt"`
+	ID             string                     `json:"id"`
+	BotID          string                     `json:"botId"`
+	BotName        string                     `json:"botName,omitempty"`
+	TaskID         string                     `json:"taskId,omitempty"`
+	TaskAlias      string                     `json:"taskAlias,omitempty"`
+	TaskTitle      string                     `json:"taskTitle,omitempty"`
+	TaskRequestSeq int                        `json:"taskRequestSeq,omitempty"`
+	RippleID       string                     `json:"rippleId,omitempty"`
+	DeviceID       string                     `json:"deviceId,omitempty"`
+	ToolName       string                     `json:"toolName"`
+	Kind           string                     `json:"kind"`
+	Title          string                     `json:"title,omitempty"`
+	Summary        string                     `json:"summary,omitempty"`
+	RawInput       map[string]any             `json:"rawInput,omitempty"`
+	Options        []harness.PermissionOption `json:"options,omitempty"`
+	Mode           string                     `json:"mode,omitempty"`
+	WaitingSec     int64                      `json:"waitingSec,omitempty"`
+	CreatedAt      string                     `json:"createdAt"`
 }
 
 func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID string) {
@@ -96,12 +100,17 @@ func newQuestionID() string {
 	return "q_" + hex.EncodeToString(b)
 }
 func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
+	now := h.now().UTC()
 	items := make([]PendingQuestion, 0, len(h.questions))
 	for _, entry := range h.questions {
 		if botID != "" && entry.item.BotID != botID {
 			continue
 		}
-		items = append(items, entry.item)
+		it := entry.item
+		if ts := parseCreatedAtOrZero(it.CreatedAt); !ts.IsZero() {
+			it.WaitingSec = max(int64(0), int64(now.Sub(ts).Seconds()))
+		}
+		items = append(items, it)
 	}
 	if len(items) > 1 {
 		sort.Slice(items, func(i, j int) bool {
@@ -174,9 +183,10 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	taskID, deviceID = strings.TrimSpace(taskID), strings.TrimSpace(deviceID)
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+	taskReqSeq := h.nextTaskInteractionSeq(taskID)
 	id, fields := newQuestionID(), make([]harness.QuestionField, len(req.Fields))
 	copy(fields, req.Fields)
-	entry := &pendingQuestionEntry{item: PendingQuestion{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, DeviceID: deviceID, Title: req.Title, Fields: fields, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.QuestionResponse, 1)}
+	entry := &pendingQuestionEntry{item: PendingQuestion{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, Title: req.Title, Fields: fields, CreatedAt: h.now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.QuestionResponse, 1)}
 	var items []PendingQuestion
 	h.questionsMu.Lock()
 	h.questions[id] = entry
@@ -185,7 +195,7 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 	}
 	h.questionsMu.Unlock()
 	if taskID != "" {
-		evPayload := map[string]any{"questionId": id, "title": req.Title, "deviceId": deviceID}
+		evPayload := map[string]any{"questionId": id, "title": req.Title, "deviceId": deviceID, "taskRequestSeq": taskReqSeq}
 		zzIf(taskAlias != "", func() { evPayload["taskAlias"] = taskAlias })
 		zzIf(taskTitle != "", func() { evPayload["taskTitle"] = taskTitle })
 		zzIf(rippleID != "", func() { evPayload["rippleId"] = rippleID })
@@ -314,12 +324,17 @@ func newApprovalID() string {
 	return "apr_" + hex.EncodeToString(b)
 }
 func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
+	now := h.now().UTC()
 	items := make([]PendingApproval, 0, len(h.approvals))
 	for _, entry := range h.approvals {
 		if botID != "" && entry.item.BotID != botID {
 			continue
 		}
-		items = append(items, entry.item)
+		it := entry.item
+		if ts := parseCreatedAtOrZero(it.CreatedAt); !ts.IsZero() {
+			it.WaitingSec = max(int64(0), int64(now.Sub(ts).Seconds()))
+		}
+		items = append(items, it)
 	}
 	if len(items) > 1 {
 		sort.Slice(items, func(i, j int) bool {
@@ -563,12 +578,13 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	}
 	id := newApprovalID()
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+	taskReqSeq := h.nextTaskInteractionSeq(taskID)
 	opts := make([]harness.PermissionOption, len(req.Options))
 	copy(opts, req.Options)
 	zzIf(len(opts) == 0, func() { opts = harness.StandardPermissionOptions(true) })
 	kind := req.Kind
 	zzIf(kind == "", func() { kind = harness.ClassifyToolKind(req.ToolName) })
-	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.PermissionResponse, 1)}
+	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: h.now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.PermissionResponse, 1)}
 	var items []PendingApproval
 	h.approvalsMu.Lock()
 	h.approvals[id] = entry
@@ -577,7 +593,7 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	}
 	h.approvalsMu.Unlock()
 	if taskID != "" {
-		evPayload := map[string]any{"approvalId": id, "toolName": req.ToolName, "kind": kind, "title": req.Title, "summary": req.Summary, "deviceId": deviceID}
+		evPayload := map[string]any{"approvalId": id, "toolName": req.ToolName, "kind": kind, "title": req.Title, "summary": req.Summary, "deviceId": deviceID, "taskRequestSeq": taskReqSeq}
 		zzIf(taskAlias != "", func() { evPayload["taskAlias"] = taskAlias })
 		zzIf(taskTitle != "", func() { evPayload["taskTitle"] = taskTitle })
 		zzIf(rippleID != "", func() { evPayload["rippleId"] = rippleID })

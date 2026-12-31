@@ -525,7 +525,7 @@ fun ActionCardView(
     }
     val vaultSaveTerminal = resolveVaultSaveTerminalKey(card.code, card.status, card.resolvedActionId)
     val isTerminal = !hasItems && (card.status == "confirmed" || card.status == "dismissed" || takeoverTerminalKey != null)
-    val isWarnCard = isTakeoverProgress || isVaultSaveOverwrite || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
+    val isWarnCard = isTakeoverProgress || isVaultSaveOverwrite || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline" || card.code == "stale_schedule_confirm" || card.code == "stale_wakeup_confirm"
     val openDesktopAction = if (isTakeoverProgress) actions.firstOrNull { it.kind == "takeover_open_desktop" } else null
     val takeoverPayload = openDesktopAction?.payload
     val lookupTakeoverId = payloadString(takeoverPayload, "takeoverId")
@@ -565,6 +565,8 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledTitle")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmTitle")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineTitle")
+        "stale_schedule_confirm" -> store.t("cardStaleScheduleTitle")
+        "stale_wakeup_confirm" -> store.t("cardStaleWakeupTitle")
         "dream_global_rule" -> store.t("cardDreamGlobalRuleTitle")
         else -> card.title
     }
@@ -574,6 +576,8 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledDesc")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmDesc")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineDesc")
+        "stale_schedule_confirm" -> store.t("cardStaleScheduleDesc")
+        "stale_wakeup_confirm" -> store.t("cardStaleWakeupDesc")
         "dream_global_rule" -> store.t(
             if (hasDreamDemoteAction(card, items)) "cardDreamGlobalRuleDesc" else "cardDreamGlobalRuleDescRevertOnly",
         )
@@ -589,6 +593,8 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledBadge")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmBadge")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineBadge")
+        "stale_schedule_confirm" -> store.t("cardStaleScheduleBadge")
+        "stale_wakeup_confirm" -> store.t("cardStaleWakeupBadge")
         "dream_global_rule" -> store.t("cardDreamGlobalRuleBadge")
         else -> card.badge?.trim().takeIf { !it.isNullOrEmpty() }
     }
@@ -1220,6 +1226,8 @@ fun ActionCardView(
                             act.kind == "task_resume" -> store.t("taskActionResume")
                             act.kind == "memory_revert_global" -> store.t("cardActionRevertGlobalRule")
                             act.kind == "memory_demote_to_project" -> store.t("cardActionDemoteToProject")
+                            act.kind == "stale_wakeup_run" || act.kind == "stale_routine_run" -> store.t("cardActionRunNow")
+                            act.kind == "stale_wakeup_cancel" || act.kind == "stale_routine_cancel" -> store.t("cancel")
                             else -> act.label
                         }
                         val btnLabel = if (isThisBusy) store.t("cardSubmitting") else resolvedLabel

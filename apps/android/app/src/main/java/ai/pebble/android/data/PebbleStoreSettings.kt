@@ -1,6 +1,6 @@
 package ai.pebble.android.data
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; s.voicePrefs?.let { vp -> if (!isEphemeralSession) { val cur = ai.pebble.android.voice.VoiceSettingsStore.loadFromPrefs(prefs); var next = cur; vp.language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { raw -> next = next.copy(language = ai.pebble.android.voice.VoiceLanguage.fromStorage(raw)) }; vp.polishEnabled?.let { enabled -> next = next.copy(polishEnabled = enabled) }; vp.customVocabulary?.let { vocab -> val norm = ai.pebble.android.voice.parseCustomVocabularyTerms(vocab.joinToString("\n")); if (ai.pebble.android.voice.parseCustomVocabularyTerms(next.customVocabularyRaw) != norm) { next = next.copy(customVocabularyRaw = norm.joinToString("\n")) } }; if (next != cur) { ai.pebble.android.voice.VoiceSettingsStore.saveToPrefs(prefs, next) } } }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
+import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; localChatDetailPref?.let { local -> val serverAt = (s.resolvedUiMode?.globalUpdatedAt ?: s.uiMode?.updatedAt).orEmpty().trim(); if (ResolvedUIMode.isGlobalTimestampNewer(serverAt, local.baseGlobalUpdatedAt)) { clearLocalChatDetailImpl() } }; s.mesh?.let { meshStatus = it }; s.voicePrefs?.let { vp -> if (!isEphemeralSession) { val cur = ai.pebble.android.voice.VoiceSettingsStore.loadFromPrefs(prefs); var next = cur; vp.language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { raw -> next = next.copy(language = ai.pebble.android.voice.VoiceLanguage.fromStorage(raw)) }; vp.polishEnabled?.let { enabled -> next = next.copy(polishEnabled = enabled) }; vp.customVocabulary?.let { vocab -> val norm = ai.pebble.android.voice.parseCustomVocabularyTerms(vocab.joinToString("\n")); if (ai.pebble.android.voice.parseCustomVocabularyTerms(next.customVocabularyRaw) != norm) { next = next.copy(customVocabularyRaw = norm.joinToString("\n")) } }; if (next != cur) { ai.pebble.android.voice.VoiceSettingsStore.saveToPrefs(prefs, next) } } }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
 internal fun PebbleStore.syncPinnedBotsToServer(nextPinned: List<String>) { if (baseURL.isEmpty()) return; pendingPinnedSync = nextPinned; if (pinnedSyncJob != null) return; val seq = connSeq; val token = ++pinnedSyncRunToken; pinnedSyncJob = scope.launch { try { while (true) { val batch = pendingPinnedSync ?: break; pendingPinnedSync = null; if (seq != connSeq || baseURL.isEmpty()) break; val updated = runCatching { api.call<SettingsData>("/api/settings", method = "PATCH", body = mapOf("pinnedBots" to batch)) }.getOrNull(); if (updated != null && seq == connSeq && pendingPinnedSync == null) { settings = updated; updated.mesh?.let { meshStatus = it }; val serverPinned = updated.pinnedBots ?: batch; if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) } } } } finally { if (pinnedSyncRunToken == token) { pinnedSyncJob = null } } } }; internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData { val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings"); applySettingsFromServer(s); return s }
 internal suspend fun PebbleStore.loadModelsImpl(harness: String, force: Boolean = false): List<String> { if (harness.isEmpty()) return emptyList(); val cached = models[harness]; if (!force && !cached.isNullOrEmpty()) return cached; if (force) { modelLoadJobs.remove(harness)?.cancel() } else { modelLoadJobs[harness]?.let { return it.await() } }; val job = scope.async { val resp = api.call<ModelsResp>("/api/models?harness=${encodeURIComponent(harness)}"); val names = resp.modelNames; if (!names.isNullOrEmpty()) { modelNames[harness] = names } else if (force) { modelNames.remove(harness) }; resp.models.orEmpty() }; modelLoadJobs[harness] = job; return try { val list = job.await(); if (list.isNotEmpty() || force || models[harness] == null) { models[harness] = list }; models[harness].orEmpty() } finally { if (modelLoadJobs[harness] === job) { modelLoadJobs.remove(harness) } } }; internal fun PebbleStore.resetModelsCacheImpl() { modelLoadJobs.values.forEach { it.cancel() }; modelLoadJobs.clear(); models.clear(); modelNames.clear(); modelsGeneration += 1 }
 data class BotModelUpdatePatch(val botId: String, val harness: String, val model: String, val subagentHarness: String, val subagentModel: String)
@@ -686,69 +686,101 @@ internal val UI_MODE_ALL_CATEGORIES = listOf(
     "devDiag",
 )
 
+internal const val LOCAL_CHAT_DETAIL_PREF_KEY = "pebble.chatDetail.local.v1"
+
+internal fun loadLocalChatDetailPrefFromPrefs(prefs: android.content.SharedPreferences): LocalChatDetailPref? {
+    val raw = prefs.getString(LOCAL_CHAT_DETAIL_PREF_KEY, null)?.takeIf { it.isNotBlank() } ?: return null
+    val parsed = runCatching { HubJson.decodeFromString<LocalChatDetailPref>(raw) }.getOrNull() ?: return null
+    return if (parsed.chatDetail in ResolvedUIMode.ALL_CHAT_DETAIL_LEVELS) parsed else null
+}
+
+internal fun PebbleStore.setLocalChatDetailImpl(level: String, flags: Map<String, Boolean>? = null) {
+    if (level !in ResolvedUIMode.ALL_CHAT_DETAIL_LEVELS) return
+    val baseAt = (settings?.resolvedUiMode?.globalUpdatedAt ?: settings?.uiMode?.updatedAt).orEmpty().trim()
+    val pref = LocalChatDetailPref(chatDetail = level, chatFlags = flags, baseGlobalUpdatedAt = baseAt)
+    localChatDetailPref = pref
+    if (!isEphemeralSession) {
+        runCatching { prefs.edit().putString(LOCAL_CHAT_DETAIL_PREF_KEY, HubJson.encodeToString(pref)).apply() }
+    }
+}
+
+internal fun PebbleStore.clearLocalChatDetailImpl() {
+    localChatDetailPref = null
+    if (!isEphemeralSession) {
+        runCatching { prefs.edit().remove(LOCAL_CHAT_DETAIL_PREF_KEY).apply() }
+    }
+}
+
 internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
     get() {
         val u = settings?.uiMode
         val srv = settings?.resolvedUiMode
-        if (u == null && srv != null && srv.chatFlags.isNotEmpty()) return srv
-        val cats = LinkedHashMap<String, Boolean>(UI_MODE_ALL_CATEGORIES.size)
-        UI_MODE_ALL_CATEGORIES.forEach { cats[it] = false }
-        var mode = "focus"
-        var chatDetail = "compact"
-        val chatFlags = LinkedHashMap<String, Boolean>(ResolvedUIMode.presetChatFlags(chatDetail))
-        var legacy = false
-        val validDetail: (String?) -> Boolean = { it == "minimal" || it == "compact" || it == "standard" || it == "detailed" }
-        if (u != null && (u.mode == "focus" || u.mode == "developer")) {
-            mode = u.mode
-            legacy = u.legacyAutoDetected
-            if (mode == "developer") {
-                UI_MODE_ALL_CATEGORIES.forEach { cats[it] = true }
-                chatDetail = "detailed"
-                chatFlags.clear()
-                chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
-            }
-            u.categories?.forEach { (k, v) ->
-                if (k in cats) cats[k] = v
-            }
-        }
-        if (u != null) {
-            if (validDetail(u.chatDetail)) {
-                chatDetail = u.chatDetail!!
-                chatFlags.clear()
-                chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
-            } else if (u.chatFlags.isNullOrEmpty()) {
-                u.categories?.get("usageCost")?.let { v ->
-                    chatFlags["usageMetrics"] = v
-                    chatFlags["contextCache"] = v
+        val serverUpdatedAt = (srv?.globalUpdatedAt ?: u?.updatedAt).orEmpty().trim()
+        val base: ResolvedUIMode = if (u == null && srv != null && srv.chatFlags.isNotEmpty()) {
+            srv.copy(globalUpdatedAt = serverUpdatedAt.ifEmpty { null }, isLocalOverride = false)
+        } else {
+            val cats = LinkedHashMap<String, Boolean>(UI_MODE_ALL_CATEGORIES.size)
+            UI_MODE_ALL_CATEGORIES.forEach { cats[it] = false }
+            var mode = "focus"
+            var chatDetail = "compact"
+            val chatFlags = LinkedHashMap<String, Boolean>(ResolvedUIMode.presetChatFlags(chatDetail))
+            var legacy = false
+            val validDetail: (String?) -> Boolean = { it in ResolvedUIMode.ALL_CHAT_DETAIL_LEVELS }
+            if (u != null && (u.mode == "focus" || u.mode == "developer")) {
+                mode = u.mode
+                legacy = u.legacyAutoDetected
+                if (mode == "developer") {
+                    UI_MODE_ALL_CATEGORIES.forEach { cats[it] = true }
+                    chatDetail = "detailed"
+                    chatFlags.clear()
+                    chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
                 }
-                u.categories?.get("chat")?.let { v ->
-                    chatFlags["devChips"] = v
+                u.categories?.forEach { (k, v) ->
+                    if (k in cats) cats[k] = v
                 }
             }
-            u.chatFlags?.forEach { (k, v) -> if (k in chatFlags) chatFlags[k] = v }
+            if (u != null) {
+                if (validDetail(u.chatDetail)) {
+                    chatDetail = u.chatDetail!!
+                    chatFlags.clear()
+                    chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
+                } else if (u.chatFlags.isNullOrEmpty()) {
+                    u.categories?.get("usageCost")?.let { v ->
+                        chatFlags["usageMetrics"] = v
+                        chatFlags["contextCache"] = v
+                    }
+                    u.categories?.get("chat")?.let { v ->
+                        chatFlags["devChips"] = v
+                    }
+                }
+                u.chatFlags?.forEach { (k, v) -> if (k in chatFlags) chatFlags[k] = v }
+            }
+            cats["usageCost"] = (chatFlags["usageMetrics"] == true) || (chatFlags["contextCache"] == true)
+            cats["chat"] = chatFlags["devChips"] == true
+            val preset = ResolvedUIMode.presetChatFlags(chatDetail)
+            val chatCustom = preset.any { (k, v) -> chatFlags[k] != v }
+            val showDev = mode == "developer" || cats["devDiag"] == true
+            ResolvedUIMode(
+                mode = mode,
+                showDeveloperSettings = showDev,
+                chatDetail = chatDetail,
+                chatFlags = chatFlags,
+                chatCustom = chatCustom,
+                categories = cats,
+                isOverridden = false,
+                legacyAutoDetected = legacy,
+                globalUpdatedAt = serverUpdatedAt.ifEmpty { null },
+                isLocalOverride = false,
+            )
         }
-        cats["usageCost"] = (chatFlags["usageMetrics"] == true) || (chatFlags["contextCache"] == true)
-        cats["chat"] = chatFlags["devChips"] == true
-        val preset = ResolvedUIMode.presetChatFlags(chatDetail)
-        val chatCustom = preset.any { (k, v) -> chatFlags[k] != v }
-        val showDev = mode == "developer" || cats["devDiag"] == true
-        return ResolvedUIMode(
-            mode = mode,
-            showDeveloperSettings = showDev,
-            chatDetail = chatDetail,
-            chatFlags = chatFlags,
-            chatCustom = chatCustom,
-            categories = cats,
-            isOverridden = false,
-            legacyAutoDetected = legacy,
-        )
+        return base.applyingLocalOverride(localChatDetailPref)
     }
 
 internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
     get() = setOf(
         "local",
-        "voice",
         "chat",
+        "voice",
         "models",
         "memory",
         "bots",
@@ -756,6 +788,7 @@ internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
         "routines",
         "vault",
         "devices",
+        "diagnostics",
     )
 
 internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsData {
@@ -765,6 +798,7 @@ internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsDat
         body = mapOf("uiMode" to next.toBodyMap()),
     )
     applySettingsFromServer(updated)
+    clearLocalChatDetailImpl()
     return updated
 }
 

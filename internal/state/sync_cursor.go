@@ -44,6 +44,7 @@ type SyncMessageRow struct {
 	BotReadAt              string     `json:"botReadAt,omitempty"`
 	ColdReason             ColdReason `json:"coldReason,omitempty"`
 	TaskID                 string     `json:"taskId,omitempty"`
+	InterruptedReason      string     `json:"interruptedReason,omitempty"`
 	CreatedAt              string     `json:"createdAt"`
 }
 
@@ -92,6 +93,8 @@ type SyncDelta struct {
 	NextRunCursor            string                     `json:"nextRunCursor,omitempty"`
 	RoutineErrorAcks         []RoutineErrorAck          `json:"routineErrorAcks,omitempty"`
 	NextAckCursor            string                     `json:"nextAckCursor,omitempty"`
+	RoutineWatchStates       []RoutineWatchState        `json:"routineWatchStates,omitempty"`
+	NextWatchStateCursor     string                     `json:"nextWatchStateCursor,omitempty"`
 	Sessions                 []SyncSessionRow           `json:"sessions,omitempty"`
 	NextSessionCursor        string                     `json:"nextSessionCursor,omitempty"`
 	TurnTelemetry            []TurnTelemetryRow         `json:"turnTelemetry,omitempty"`
@@ -236,18 +239,19 @@ const syncMessageSelectCols = `
 	id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 	text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd,
 	input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-	context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, model_fallback_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, task_id, created_at
+	context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, model_fallback_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, task_id, interrupted_reason, created_at
 `
 
 func scanSyncMessageRow(scanner rowScanner) (SyncMessageRow, error) {
 	var r SyncMessageRow
 	var steeredInt int
 	var coldReason string
-	if err := scanner.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.NextStepsJSON, &r.ToolsJSON, &r.DurationMs, &r.GenerationDurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ForwardedFromJSON, &r.ModelFallbackJSON, &r.ClientMsgID, &r.OriginHost, &steeredInt, &r.BotReadAt, &coldReason, &r.TaskID, &r.CreatedAt); err != nil {
+	if err := scanner.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.NextStepsJSON, &r.ToolsJSON, &r.DurationMs, &r.GenerationDurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ForwardedFromJSON, &r.ModelFallbackJSON, &r.ClientMsgID, &r.OriginHost, &steeredInt, &r.BotReadAt, &coldReason, &r.TaskID, &r.InterruptedReason, &r.CreatedAt); err != nil {
 		return SyncMessageRow{}, err
 	}
 	r.Steered = steeredInt != 0
 	r.ColdReason = ColdReason(coldReason)
+	r.InterruptedReason = strings.TrimSpace(r.InterruptedReason)
 	r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
 	return r, nil
 }
@@ -355,7 +359,8 @@ type ImportMessagesResult struct {
 }
 
 func (r SyncMessageRow) ToChatMessage() ChatMessage {
-	msg := ChatMessage{ID: strings.TrimSpace(r.MsgUID), BotID: strings.TrimSpace(r.BotID), Role: r.Role, From: r.Sender, To: r.Recipient, Text: r.Text, SessionID: r.SessionID, Turn: r.Turn, DurationMs: r.DurationMs, GenerationDurationMs: r.GenerationDurationMs, CostUSD: r.CostUSD, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, CacheReadTokens: r.CacheReadTokens, CacheWriteTokens: r.CacheWriteTokens, ContextTokens: r.ContextTokens, FirstStepContextTokens: r.FirstStepContextTokens, ClientMsgID: r.ClientMsgID, OriginHost: r.OriginHost, Steered: r.Steered, BotReadAt: r.BotReadAt, ColdReason: r.ColdReason, TaskID: strings.TrimSpace(r.TaskID), CreatedAt: NormalizeTimestampUTC(r.CreatedAt)}
+	interruptedReason := strings.TrimSpace(r.InterruptedReason)
+	msg := ChatMessage{ID: strings.TrimSpace(r.MsgUID), BotID: strings.TrimSpace(r.BotID), Role: r.Role, From: r.Sender, To: r.Recipient, Text: r.Text, SessionID: r.SessionID, Turn: r.Turn, DurationMs: r.DurationMs, GenerationDurationMs: r.GenerationDurationMs, CostUSD: r.CostUSD, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, CacheReadTokens: r.CacheReadTokens, CacheWriteTokens: r.CacheWriteTokens, ContextTokens: r.ContextTokens, FirstStepContextTokens: r.FirstStepContextTokens, ClientMsgID: r.ClientMsgID, OriginHost: r.OriginHost, Steered: r.Steered, BotReadAt: r.BotReadAt, ColdReason: r.ColdReason, TaskID: strings.TrimSpace(r.TaskID), Interrupted: interruptedReason != "", InterruptedReason: interruptedReason, CreatedAt: NormalizeTimestampUTC(r.CreatedAt)}
 	if r.CacheHitRate >= 0 && (r.CacheHitRate > 0 || r.CacheReadTokens > 0 || r.CacheWriteTokens > 0 || r.ContextTokens > 0 || r.FirstStepContextTokens > 0) {
 		v := r.CacheHitRate
 		msg.CacheHitRate = &v
@@ -421,8 +426,8 @@ const importMessageUpsertSQL = `
 			msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-			context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, model_fallback_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, task_id, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, model_fallback_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, task_id, interrupted_reason, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(msg_uid) DO UPDATE SET
 			session_id                = CASE WHEN excluded.session_id != '' AND messages.session_id != excluded.session_id AND (messages.session_id = '' OR (messages.role = 'user' AND excluded.turn > 0)) THEN excluded.session_id ELSE messages.session_id END,
 			turn                      = CASE WHEN excluded.session_id != '' AND messages.session_id != excluded.session_id AND (messages.session_id = '' OR (messages.role = 'user' AND excluded.turn > 0)) THEN excluded.turn ELSE messages.turn END,
@@ -492,7 +497,8 @@ const importMessageUpsertSQL = `
 			steered                   = CASE WHEN excluded.steered != 0 THEN 1 ELSE messages.steered END,
 			bot_read_at               = CASE WHEN messages.bot_read_at = '' AND excluded.bot_read_at != '' THEN excluded.bot_read_at ELSE messages.bot_read_at END,
 			cold_reason               = CASE WHEN messages.cold_reason = '' AND excluded.cold_reason != '' THEN excluded.cold_reason ELSE messages.cold_reason END,
-			task_id                   = CASE WHEN messages.task_id = '' AND excluded.task_id != '' THEN excluded.task_id ELSE messages.task_id END
+			task_id                   = CASE WHEN messages.task_id = '' AND excluded.task_id != '' THEN excluded.task_id ELSE messages.task_id END,
+			interrupted_reason        = CASE WHEN messages.interrupted_reason = '' AND excluded.interrupted_reason != '' THEN excluded.interrupted_reason ELSE messages.interrupted_reason END
 		WHERE
 			(excluded.session_id != '' AND messages.session_id != excluded.session_id AND (messages.session_id = '' OR (messages.role = 'user' AND excluded.turn > 0))) OR
 			(excluded.stage_json != '' AND excluded.stage_json != messages.stage_json) OR
@@ -546,7 +552,8 @@ const importMessageUpsertSQL = `
 			(excluded.steered != 0 AND messages.steered = 0) OR
 			(messages.bot_read_at = '' AND excluded.bot_read_at != '') OR
 			(messages.cold_reason = '' AND excluded.cold_reason != '') OR
-			(messages.task_id = '' AND excluded.task_id != '')
+			(messages.task_id = '' AND excluded.task_id != '') OR
+			(messages.interrupted_reason = '' AND excluded.interrupted_reason != '')
 	`
 
 func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesResult, error) {
@@ -734,7 +741,8 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 			cacheHitRate = -1
 		}
 		normCreated := NormalizeTimestampUTC(r.CreatedAt)
-		res, err := stmt.Exec(uid, r.SessionID, botID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, r.NextStepsJSON, toolsJSON, r.DurationMs, r.GenerationDurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ReplyToJSON, r.ForwardedFromJSON, r.ModelFallbackJSON, cid, r.OriginHost, steeredInt, botReadAt, strings.TrimSpace(string(r.ColdReason)), taskID, normCreated)
+		interruptedReason := strings.TrimSpace(r.InterruptedReason)
+		res, err := stmt.Exec(uid, r.SessionID, botID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, r.NextStepsJSON, toolsJSON, r.DurationMs, r.GenerationDurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ReplyToJSON, r.ForwardedFromJSON, r.ModelFallbackJSON, cid, r.OriginHost, steeredInt, botReadAt, strings.TrimSpace(string(r.ColdReason)), taskID, interruptedReason, normCreated)
 		if err != nil {
 			return out, err
 		}
@@ -1175,6 +1183,124 @@ func (s *Store) importRoutineErrorAcksTx(tx *sql.Tx, acks []RoutineErrorAck) (in
 	return updated, nil
 }
 
+const importRoutineWatchStateUpsertSQL = `
+	INSERT INTO routine_watch_state(bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at)
+	VALUES (?, ?, ?, ?, ?, ?)
+	ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+		last_hash         = excluded.last_hash,
+		last_exit_code    = excluded.last_exit_code,
+		last_checked_at   = excluded.last_checked_at,
+		last_triggered_at = CASE WHEN excluded.last_triggered_at > routine_watch_state.last_triggered_at THEN excluded.last_triggered_at ELSE routine_watch_state.last_triggered_at END
+	WHERE excluded.last_checked_at > routine_watch_state.last_checked_at
+	   OR (excluded.last_checked_at = routine_watch_state.last_checked_at AND routine_watch_state.last_exit_code != 0 AND excluded.last_exit_code = 0)
+`
+
+func (s *Store) ExportRoutineWatchStatesSince(afterAt string, limit int) ([]RoutineWatchState, string, error) {
+	if s == nil || s.reader() == nil {
+		return nil, afterAt, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	afterNorm := strings.TrimSpace(afterAt)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if afterNorm == "" {
+		rows, err = s.reader().Query(`
+			SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
+			FROM routine_watch_state
+			WHERE last_checked_at != ''
+			ORDER BY last_checked_at ASC, bot_id ASC, routine_id ASC
+			LIMIT ?
+		`, limit)
+	} else {
+		normTS := NormalizeTimestampUTC(afterNorm)
+		rows, err = s.reader().Query(`
+			SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
+			FROM routine_watch_state
+			WHERE last_checked_at > ?
+			ORDER BY last_checked_at ASC, bot_id ASC, routine_id ASC
+			LIMIT ?
+		`, normTS, limit)
+	}
+	if err != nil {
+		return nil, afterAt, err
+	}
+	defer rows.Close()
+	var out []RoutineWatchState
+	next := afterAt
+	for rows.Next() {
+		var ws RoutineWatchState
+		if err := rows.Scan(&ws.BotID, &ws.RoutineID, &ws.LastHash, &ws.LastExitCode, &ws.LastCheckedAt, &ws.LastTriggeredAt); err != nil {
+			return nil, afterAt, err
+		}
+		ws.LastCheckedAt = NormalizeTimestampUTC(ws.LastCheckedAt)
+		ws.LastTriggeredAt = NormalizeTimestampUTC(ws.LastTriggeredAt)
+		out = append(out, ws)
+		if ws.LastCheckedAt > next {
+			next = ws.LastCheckedAt
+		}
+	}
+	return out, next, rows.Err()
+}
+
+func (s *Store) ImportRoutineWatchStates(states []RoutineWatchState) (int, error) {
+	if s == nil || s.db == nil || len(states) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	updated, err := s.importRoutineWatchStatesTx(tx, states)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if updated > 0 {
+		s.routineErrCache.bump()
+		s.routineWatchCache.bump()
+	}
+	return updated, nil
+}
+
+func (s *Store) importRoutineWatchStatesTx(tx *sql.Tx, states []RoutineWatchState) (int, error) {
+	if len(states) == 0 {
+		return 0, nil
+	}
+	stmt, err := tx.Prepare(importRoutineWatchStateUpsertSQL)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	updated := 0
+	for _, ws := range states {
+		botID := strings.TrimSpace(ws.BotID)
+		routineID := strings.TrimSpace(ws.RoutineID)
+		if botID == "" || routineID == "" {
+			continue
+		}
+		checkedAt := NormalizeTimestampUTC(ws.LastCheckedAt)
+		if checkedAt == "" {
+			continue
+		}
+		triggeredAt := NormalizeTimestampUTC(ws.LastTriggeredAt)
+		res, err := stmt.Exec(botID, routineID, ws.LastHash, ws.LastExitCode, checkedAt, triggeredAt)
+		if err != nil {
+			return updated, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated++
+		}
+	}
+	return updated, nil
+}
+
 // ImportSyncDeltaResult summarizes a single-transaction unified SyncDelta import.
 type ImportSyncDeltaResult struct {
 	SessionsSynced             int
@@ -1183,6 +1309,7 @@ type ImportSyncDeltaResult struct {
 	CacheWindowProfilesUpdated int
 	RoutineRunsInserted        int
 	RoutineAcksSynced          int
+	RoutineWatchStatesSynced   int
 	BotReadStatesSynced        int
 	BotReadStatesChangedBots   []string
 	ComposerPredictionsSynced  int
@@ -1200,7 +1327,7 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
 		return out, nil
 	}
 	if len(delta.BotReadStates) > 0 {
@@ -1257,6 +1384,12 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 			return ImportSyncDeltaResult{}, err
 		}
 	}
+	if len(delta.RoutineWatchStates) > 0 {
+		out.RoutineWatchStatesSynced, err = s.importRoutineWatchStatesTx(tx, delta.RoutineWatchStates)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+	}
 	if len(delta.BotReadStates) > 0 {
 		out.BotReadStatesChangedBots, err = s.importBotReadStatesTx(tx, delta.BotReadStates)
 		if err != nil {
@@ -1291,12 +1424,14 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	for _, bid := range out.BotReadStatesChangedBots {
 		s.invalidateReadStateCache(bid)
 	}
-	if out.RoutineRunsInserted > 0 || out.RoutineAcksSynced > 0 {
+	if out.RoutineRunsInserted > 0 || out.RoutineAcksSynced > 0 || out.RoutineWatchStatesSynced > 0 {
 		s.routineErrCache.bump()
 	}
 	if out.RoutineRunsInserted > 0 {
 		s.latestRoutineRunCache.bump()
 		s.routineSlotDoneCache.bump()
+		s.routineWatchCache.bump()
+	} else if out.RoutineWatchStatesSynced > 0 {
 		s.routineWatchCache.bump()
 	}
 	if out.RoutineAcksSynced > 0 {

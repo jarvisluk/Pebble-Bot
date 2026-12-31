@@ -315,10 +315,64 @@ func (h *Hub) AppendRoutineReceiptWithMeta(botID, routineName, text string, durM
 	}
 	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "routine:" + routineName, Text: text, Stage: stage, ModelFallback: state.CloneModelFallbackInfo(modelFallback), DurationMs: durMs, CostUSD: costUSD, InputTokens: inTok, OutputTokens: outTok})
 }
+type RoutineFailureContext struct {
+	ConsecutiveFailures  int
+	FirstFailedAt        time.Time
+	FailingDuration      time.Duration
+	InBackoff            bool
+	BackoffUntil         time.Time
+	NextRunAt            time.Time
+	SameHostOtherFailing int
+	SameHostTotalFailing int
+	EscalationReason     string
+	ModelFailureContext  string
+}
+
+func FormatRoutineFailureContext(ctx *RoutineFailureContext) string {
+	if ctx == nil || ctx.ConsecutiveFailures <= 0 {
+		return ""
+	}
+	var lines []string
+	if reason := strings.TrimSpace(ctx.EscalationReason); reason != "" {
+		lines = append(lines, fmt.Sprintf("Escalation: %s", reason))
+	}
+	if !ctx.FirstFailedAt.IsZero() {
+		lines = append(lines, fmt.Sprintf("Consecutive failures: %d (failing for %s, since %s)",
+			ctx.ConsecutiveFailures, formatCompactDuration(ctx.FailingDuration), ctx.FirstFailedAt.UTC().Format(time.RFC3339)))
+	} else {
+		lines = append(lines, fmt.Sprintf("Consecutive failures: %d", ctx.ConsecutiveFailures))
+	}
+	if ctx.InBackoff {
+		backoffLine := "Backoff: active"
+		if !ctx.BackoffUntil.IsZero() {
+			backoffLine += fmt.Sprintf(" (until %s)", ctx.BackoffUntil.UTC().Format(time.RFC3339))
+		}
+		if !ctx.NextRunAt.IsZero() {
+			backoffLine += fmt.Sprintf("; next scheduled run: %s", ctx.NextRunAt.UTC().Format(time.RFC3339))
+		}
+		lines = append(lines, backoffLine)
+	} else {
+		backoffLine := "Backoff: none"
+		if !ctx.NextRunAt.IsZero() {
+			backoffLine += fmt.Sprintf(" (next scheduled run: %s)", ctx.NextRunAt.UTC().Format(time.RFC3339))
+		}
+		lines = append(lines, backoffLine)
+	}
+	lines = append(lines, fmt.Sprintf("Same-host failing routines: %d other (%d total on this host)",
+		ctx.SameHostOtherFailing, max(ctx.SameHostTotalFailing, ctx.SameHostOtherFailing+1)))
+	if mctx := strings.TrimSpace(ctx.ModelFailureContext); mctx != "" {
+		lines = append(lines, mctx)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (h *Hub) AppendRoutineError(botID, routineName, errText string) state.ChatMessage {
-	return h.AppendRoutineErrorWithTask(botID, routineName, errText, "")
+	return h.AppendRoutineErrorWithContext(botID, routineName, errText, "", nil)
 }
 func (h *Hub) AppendRoutineErrorWithTask(botID, routineName, errText, taskID string) state.ChatMessage {
+	return h.AppendRoutineErrorWithContext(botID, routineName, errText, taskID, nil)
+}
+func (h *Hub) AppendRoutineErrorWithContext(botID, routineName, errText, taskID string, failCtx *RoutineFailureContext) state.ChatMessage {
 	var sessID string
 	var turn int
 	if h.store != nil {
@@ -331,6 +385,9 @@ func (h *Hub) AppendRoutineErrorWithTask(botID, routineName, errText, taskID str
 	text := detail
 	if name != "" {
 		text = fmt.Sprintf("Routine %q failed: %s", name, detail)
+	}
+	if ctxBlock := FormatRoutineFailureContext(failCtx); ctxBlock != "" {
+		text += "\n" + ctxBlock
 	}
 	var stage *state.StageRef
 	if tid := strings.TrimSpace(taskID); tid != "" {
@@ -701,6 +758,7 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 	h.lanesMu.Unlock()
 	if h.store != nil {
 		_ = h.store.DeleteRoutineWatchState(botID, routineID)
+		_ = h.store.DeleteRoutineFailureState(botID, routineID)
 	}
 	h.InvalidateBotStatusCache(botID)
 	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "deletedId": routineID}})
@@ -877,11 +935,36 @@ func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	if err := h.store.UpsertRoutineWatchState(st); err != nil {
 		return err
 	}
+	h.publishMeshLedgerWatchState(st)
 	if st.BotID != "" {
 		h.InvalidateBotStatusCache(st.BotID)
 	}
 	h.broadcast(Event{Type: "routine_updated", BotID: st.BotID, Payload: map[string]any{"botId": st.BotID, "routineId": st.RoutineID, "watchState": st}})
 	return nil
+}
+func (h *Hub) GetRoutineFailureState(botID, routineID string) (state.RoutineFailureState, bool) {
+	if h == nil || h.store == nil {
+		return state.RoutineFailureState{}, false
+	}
+	return h.store.GetRoutineFailureState(botID, routineID)
+}
+func (h *Hub) UpsertRoutineFailureState(st state.RoutineFailureState) error {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	return h.store.UpsertRoutineFailureState(st)
+}
+func (h *Hub) DeleteRoutineFailureState(botID, routineID string) error {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	return h.store.DeleteRoutineFailureState(botID, routineID)
+}
+func (h *Hub) ListFailingRoutineStates() ([]state.RoutineFailureState, error) {
+	if h == nil || h.store == nil {
+		return nil, nil
+	}
+	return h.store.ListFailingRoutineStates()
 }
 func (h *Hub) GetRoutineErrorAck(botID, routineID string) (state.RoutineErrorAck, bool) {
 	if h == nil || h.store == nil {

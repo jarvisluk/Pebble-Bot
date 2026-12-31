@@ -104,7 +104,13 @@ func (h *Hub) shouldAutoRecoverShutdown(isAutoCompact, isSlash bool, recoveryCou
 	return recoveryCount < maxAutoRecoveries
 }
 func buildCrashRecoveryPrompt(originalPrompt string, tools []string, partialText string) string {
+	return buildCrashRecoveryPromptWithCount(originalPrompt, tools, partialText, 0)
+}
+func buildCrashRecoveryPromptWithCount(originalPrompt string, tools []string, partialText string, recoveryCount int) string {
 	var notes []string
+	if recoveryCount > 0 {
+		notes = append(notes, fmt.Sprintf("Cumulative crash recovery attempt #%d.", recoveryCount))
+	}
 	if len(tools) > 0 {
 		shown := tools
 		zzIf(len(shown) > 12, func() { shown = shown[len(shown)-12:] })
@@ -420,9 +426,24 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			if ts, ok := parseTimestamp(refTS); ok && now.Sub(ts) > maxInFlightRecoveryAge {
 				tooOld = true
 			}
-			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
+			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries || (clusterMode && row.OwnerKind == state.InFlightOwnerBot) {
 				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
-					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					if partial := strings.TrimSpace(row.PartialText); partial != "" && !IsNoReplyMarker(partial) {
+						h.appendMessage(state.ChatMessage{
+							BotID:             row.BotID,
+							SessionID:         row.SessionID,
+							Turn:              row.TurnNum,
+							Tools:             row.Tools,
+							Role:              "assistant",
+							From:              "bot:" + row.BotID,
+							Text:              partial,
+							ClientMsgID:       "freeze:restart:" + row.RunID,
+							Interrupted:       true,
+							InterruptedReason: "hub_restart",
+						})
+					} else {
+						h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					}
 					settledBots = append(settledBots, row)
 				}
 				continue
@@ -590,7 +611,8 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 		attachRunID = row.RunID
 		log.Printf("[pebble] reattaching in-flight bot turn bot=%s run=%s", row.BotID, row.RunID)
 	} else {
-		overridePrompt = buildCrashRecoveryPrompt(row.Prompt, row.Tools, row.PartialText)
+		h.RecordModelHarnessFailure(lane.bot.Harness, lane.bot.Model, ModelFailureKindCrash, row.BotID, "")
+		overridePrompt = buildCrashRecoveryPromptWithCount(row.Prompt, row.Tools, row.PartialText, row.RecoveryCount)
 		log.Printf("[pebble] auto-recovering interrupted bot turn bot=%s run=%s attempt=%d/%d", row.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
 	}
 	lane.enqueueMu.Lock()
@@ -716,7 +738,9 @@ func (h *Hub) launchRecoveredTaskFromInFlight(row state.InFlightRun, attachMode 
 		attachRunID = row.RunID
 		log.Printf("[tasks] reattaching in-flight task=%s bot=%s run=%s", task.ID, task.BotID, row.RunID)
 	} else {
-		overridePrompt = buildCrashRecoveryPrompt(prompt, row.Tools, row.PartialText)
+		h.seedTaskCrashRecovery(task.ID, row.RecoveryCount)
+		h.RecordModelHarnessFailure(task.Harness, task.Model, ModelFailureKindCrash, task.BotID, task.ID)
+		overridePrompt = buildCrashRecoveryPromptWithCount(prompt, row.Tools, row.PartialText, row.RecoveryCount)
 		log.Printf("[tasks] auto-recovering interrupted task=%s bot=%s run=%s attempt=%d/%d", task.ID, task.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
 	}
 	mcpRole := strings.TrimSpace(meta.MCPRole)

@@ -122,7 +122,8 @@ func (s *HTTPServer) buildRoutineDTOWithBotName(botID, botName string, sc config
 			dto.WatchState = &copyWS
 		}
 	}
-	runErr, watchErr := dto.LastRun != nil && dto.LastRun.Status == "error", dto.WatchState != nil && dto.WatchState.LastExitCode != 0
+	runErr := dto.LastRun != nil && dto.LastRun.Status == "error"
+	watchErr := dto.WatchState != nil && dto.WatchState.LastExitCode != 0 && !state.IsWatchErrorSupersededByRun(dto.WatchState, dto.LastRun)
 	if runErr || watchErr {
 		var ack state.RoutineErrorAck
 		var hasAck bool

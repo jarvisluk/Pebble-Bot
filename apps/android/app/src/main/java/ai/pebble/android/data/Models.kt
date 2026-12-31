@@ -259,7 +259,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
             !toHarness.isNullOrBlank() ||
             !tier.isNullOrBlank()
 }
-@Immutable @Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val forwardedFrom: MessageForwardedFrom? = null, val modelFallback: ModelFallbackInfo? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val generationDurationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null, val clientMsgId: String? = null, val sendStatus: MessageSendStatus? = null, val sendError: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val taskId: String? = null) { val body: String get() = text ?: ""; val isForwardable: Boolean get() = sendStatus == null && !id.startsWith("local_") && (role == "user" || role == "assistant") && forwardedFrom?.isMerged != true && (body.isNotBlank() || !media.isNullOrEmpty()) }
+@Immutable @Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val forwardedFrom: MessageForwardedFrom? = null, val modelFallback: ModelFallbackInfo? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val generationDurationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null, val clientMsgId: String? = null, val sendStatus: MessageSendStatus? = null, val sendError: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val taskId: String? = null, val interrupted: Boolean? = null, val interruptedReason: String? = null) { val body: String get() = text ?: ""; val isForwardable: Boolean get() = sendStatus == null && !id.startsWith("local_") && (role == "user" || role == "assistant") && forwardedFrom?.isMerged != true && (body.isNotBlank() || !media.isNullOrEmpty()) }
 @Immutable @Serializable data class MemoryItem(val id: String, val path: String? = null, val scope: String? = null, val botId: String? = null, val kind: String? = null, val title: String? = null, val text: String? = null, val snippet: String? = null, val why: String? = null, val tags: List<String>? = null, val status: String? = null, val pin: Boolean? = null, val confidence: Double? = null, val validFrom: String? = null, val validUntil: String? = null, val supersededBy: String? = null, val sourceSession: String? = null, val sourceAuthor: String? = null, val origin: String? = null, val score: Double? = null, val createdAt: String? = null, val updatedAt: String? = null)
 @Immutable @Serializable data class MemoryMagpieStatus(val installed: Boolean? = null, val hasLegacyItems: Boolean? = null, val legacyCount: Int? = null, val injectedHarnesses: List<String>? = null)
 @Immutable @Serializable data class MemoryCounts(val total: Int = 0, val active: Int = 0, val candidate: Int = 0, val superseded: Int = 0, val archived: Int = 0, val global: Int = 0, val bot: Int = 0, val project: Int = 0, val scopeAll: Int? = null, val scopeGlobal: Int? = null, val scopeBot: Int? = null)
@@ -507,6 +507,12 @@ data class HostSettingsPatch(
         updatedBy?.takeIf { it.isNotBlank() }?.let { put("updatedBy", it) }
     }
 }
+@Immutable @Serializable data class LocalChatDetailPref(
+    val chatDetail: String,
+    val chatFlags: Map<String, Boolean>? = null,
+    val baseGlobalUpdatedAt: String = "",
+)
+
 @Immutable @Serializable data class ResolvedUIMode(
     val mode: String = "focus",
     val showDeveloperSettings: Boolean = false,
@@ -516,18 +522,56 @@ data class HostSettingsPatch(
     val categories: Map<String, Boolean> = emptyMap(),
     val isOverridden: Boolean = false,
     val legacyAutoDetected: Boolean = false,
+    val globalUpdatedAt: String? = null,
+    val isLocalOverride: Boolean = false,
 ) {
     fun chatFlag(key: String): Boolean {
         chatFlags[key]?.let { return it }
         return presetChatFlags(chatDetail)[key] == true
     }
 
+    fun applyingLocalOverride(pref: LocalChatDetailPref?): ResolvedUIMode {
+        if (pref == null || pref.chatDetail !in ALL_CHAT_DETAIL_LEVELS) return this
+        val serverAt = globalUpdatedAt.orEmpty().trim()
+        if (isGlobalTimestampNewer(serverAt, pref.baseGlobalUpdatedAt)) return this
+        val nextFlags = LinkedHashMap<String, Boolean>(presetChatFlags(pref.chatDetail))
+        pref.chatFlags?.forEach { (k, v) -> if (k in nextFlags) nextFlags[k] = v }
+        val preset = presetChatFlags(pref.chatDetail)
+        val custom = preset.any { (k, v) -> nextFlags[k] != v }
+        val nextCats = LinkedHashMap(categories)
+        nextCats["usageCost"] = (nextFlags["usageMetrics"] == true) || (nextFlags["contextCache"] == true)
+        nextCats["chat"] = nextFlags["devChips"] == true
+        return copy(
+            chatDetail = pref.chatDetail,
+            chatFlags = nextFlags,
+            chatCustom = custom,
+            categories = nextCats,
+            isLocalOverride = true,
+        )
+    }
+
     companion object {
+        val ALL_CHAT_DETAIL_LEVELS = setOf("minimal", "compact", "standard", "detailed")
+
         fun presetChatFlags(level: String): Map<String, Boolean> = when (level) {
             "minimal" -> mapOf("tools" to false, "thinking" to false, "subagents" to false, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
             "standard" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to false)
             "detailed" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to true)
             else -> mapOf("tools" to true, "thinking" to false, "subagents" to true, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
+        }
+
+        fun isGlobalTimestampNewer(serverUpdatedAt: String, baseGlobalUpdatedAt: String): Boolean {
+            val srv = serverUpdatedAt.trim()
+            val base = baseGlobalUpdatedAt.trim()
+            if (srv.isEmpty()) return false
+            if (base.isEmpty()) return true
+            if (srv == base) return false
+            val srvInst = runCatching { java.time.Instant.parse(srv) }.getOrNull()
+            val baseInst = runCatching { java.time.Instant.parse(base) }.getOrNull()
+            if (srvInst != null && baseInst != null) {
+                return srvInst.isAfter(baseInst)
+            }
+            return srv > base
         }
     }
 }

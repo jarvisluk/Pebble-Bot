@@ -1388,6 +1388,19 @@ func (h *Hub) emitTurnPerf(bot config.BotConfig, pt *preparedTurn, inv *turnInvo
 // streamed to the user on a user-visible turn (and is neither NO_REPLY, a leaked
 // control tag, nor a duplicate of an outbound message already sent), it is saved
 // as a visible "assistant" message instead of a hidden "internal" record.
+func classifyStreamInterruptedReason(err error) string {
+	if err == nil {
+		return "stream_interrupted"
+	}
+	if errors.Is(err, errTurnHubShutdown) {
+		return "hub_restart"
+	}
+	if isRemoteOfflineTaskError(err.Error()) {
+		return "host_offline"
+	}
+	return "stream_interrupted"
+}
+
 func resolveTurnErrorPartialMessage(opts SendOptions, lane *botLane, inv *turnInvocation) (text string, role string) {
 	userVisibleTurn := opts.FromBotID == "" && (isUserDirectSource(opts) || (lane != nil && lane.turnSteeredByUser.Load()))
 	var resText string
@@ -1450,7 +1463,8 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			} else {
 				retryState.rec.recoveryCount++
 			}
-			retryState.rec.overridePrompt = buildCrashRecoveryPrompt(pt.prompt, tools, "")
+			h.RecordModelHarnessFailure(bot.Harness, bot.Model, ModelFailureKindCrash, bot.ID, "")
+			retryState.rec.overridePrompt = buildCrashRecoveryPromptWithCount(pt.prompt, tools, "", retryState.rec.recoveryCount)
 			retryState.rec.inFlightRunID = pt.runID
 			return true, nil
 		}
@@ -1543,6 +1557,8 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				if partialRole == "assistant" {
 					partialMsg.OriginHost = pt.localHost
 					partialMsg.DurationMs = max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds())
+					partialMsg.Interrupted = true
+					partialMsg.InterruptedReason = classifyStreamInterruptedReason(err)
 				}
 				commitIn.AppendMessages = append(commitIn.AppendMessages, partialMsg)
 			}
@@ -1575,7 +1591,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		} else {
 			if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
 				if partialRole == "assistant" {
-					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost, Interrupted: true, InterruptedReason: classifyStreamInterruptedReason(err)})
 				} else {
 					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: partialText})
 				}
@@ -1668,6 +1684,9 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			"err":       err.Error(),
 		})
 		retryState.transientRetries++
+		if kind := ClassifyModelFailureKind(err, false); kind != "" {
+			h.RecordModelHarnessFailure(bot.Harness, bot.Model, kind, bot.ID, "")
+		}
 		h.emitStatus(lane)
 		if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
 			if errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(false, pt.isSlashCmd, retryState.rec.recoveryCount) {
@@ -1696,6 +1715,14 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		return true, nil
 	}
 
+	if kind := ClassifyModelFailureKind(err, false); kind != "" {
+		h.RecordModelHarnessFailure(bot.Harness, bot.Model, kind, bot.ID, "")
+	}
+	h.recordBotConsecutiveError(bot.ID)
+	errMsgText := fmt.Sprintf("Execution failed: %v", err)
+	if modelCtx := h.FormatModelHarnessFailureContextWithCounts(bot.Harness, bot.Model, retryState.transientRetries, retryState.rec.recoveryCount, false, err, false); modelCtx != "" {
+		errMsgText += "\n" + modelCtx
+	}
 	if h.store != nil {
 		commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: pt.sess.ID}
 		if pt.trackInFlight {
@@ -1718,10 +1745,12 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			if partialRole == "assistant" {
 				partialMsg.OriginHost = pt.localHost
 				partialMsg.DurationMs = max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds())
+				partialMsg.Interrupted = true
+				partialMsg.InterruptedReason = classifyStreamInterruptedReason(err)
 			}
 			commitIn.AppendMessages = append(commitIn.AppendMessages, partialMsg)
 		}
-		commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err), OriginHost: pt.localHost})
+		commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: errMsgText, OriginHost: pt.localHost})
 		if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
 			if commitIn.TurnUpdate != nil || commitIn.Binding != nil {
 				h.InvalidateBotStatusCache(bot.ID)
@@ -1739,12 +1768,12 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 	} else {
 		if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
 			if partialRole == "assistant" {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost, Interrupted: true, InterruptedReason: classifyStreamInterruptedReason(err)})
 			} else {
 				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: partialText})
 			}
 		}
-		h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
+		h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: errMsgText})
 		clearCurrentInFlight()
 	}
 	h.LogDiag("error", "turn", fmt.Sprintf("Turn execution failed: %v", err), map[string]string{
@@ -2513,6 +2542,7 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 			CreatedAt:    h.now().UTC().Format(state.FixedWidthUTCFormat),
 		})
 	}
+	h.resetBotConsecutiveErrors(bot.ID)
 	h.commitTerminalContext(pt.terminalCursors)
 	if !pt.isSlashCmd && pt.sess.ID != "" {
 		h.indexSessionTurnsAsync(bot.ID, pt.sess.ID)

@@ -1,6 +1,6 @@
 import SwiftUI
 struct MacUnboxFlowView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onDone: () -> Void; private enum Step: String, CaseIterable { case device; case uiMode; case permissions; case invite }; @State private var step: Step = .device; @State private var deviceName = ""; @State private var priorityTier = "standard"; @State private var selectedHarness = ""; @State private var selectedUIMode = "focus"
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onDone: () -> Void; private enum Step: String, CaseIterable { case device; case uiMode; case permissions; case invite }; @State private var step: Step = .device; @State private var deviceName = ""; @State private var priorityTier = "standard"; @State private var selectedHarness = ""; @State private var selectedChatDetail = "compact"
     @State private var invite: MeshInviteRecord?
     @State private var inviteQRData: Data?
     @State private var inviteBusy = false; @State private var saving = false; @State private var err = ""; private var isJoinedPeerLocalSetup: Bool { (hub.settings?.onboarding?.meshInitialized ?? false) && (hub.settings?.onboarding?.needsLocalSetup ?? false) }; private var steps: [Step] { isJoinedPeerLocalSetup ? [.device, .uiMode, .permissions] : [.device, .uiMode, .permissions, .invite] }; private var stepIndex: Int { steps.firstIndex(of: step) ?? 0 }
@@ -84,18 +84,28 @@ struct MacUnboxFlowView: View {
     private var uiModeStepContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             uiModeOptionCard(
-                value: "focus",
-                title: hub.t("ubUiModeFocusTitle"),
-                badge: hub.t("ubUiModeFocusBadge"),
-                bodyText: hub.t("ubUiModeFocusBody"),
-                summary: hub.t("ubUiModeFocusSummary")
+                value: "minimal",
+                title: hub.t("chatDetailMinimal"),
+                badge: nil,
+                bodyText: hub.t("chatDetailMinimalDesc")
             )
             uiModeOptionCard(
-                value: "developer",
-                title: hub.t("ubUiModeDevTitle"),
-                badge: hub.t("ubUiModeDevBadge"),
-                bodyText: hub.t("ubUiModeDevBody"),
-                summary: hub.t("ubUiModeDevSummary")
+                value: "compact",
+                title: hub.t("chatDetailCompact"),
+                badge: hub.t("ubChatDetailRecommended"),
+                bodyText: hub.t("chatDetailCompactDesc")
+            )
+            uiModeOptionCard(
+                value: "standard",
+                title: hub.t("chatDetailStandard"),
+                badge: nil,
+                bodyText: hub.t("chatDetailStandardDesc")
+            )
+            uiModeOptionCard(
+                value: "detailed",
+                title: hub.t("chatDetailDetailed"),
+                badge: nil,
+                bodyText: hub.t("chatDetailDetailedDesc")
             )
             Text(hub.t("ubUiModeScopeCurrentOnly"))
                 .font(AppFont.font(.caption))
@@ -103,21 +113,22 @@ struct MacUnboxFlowView: View {
                 .padding(.horizontal, 4)
         }
     }
-    private func uiModeOptionCard(value: String, title: String, badge: String, bodyText: String, summary: String) -> some View {
-        let selected = selectedUIMode == value
+    private func uiModeOptionCard(value: String, title: String, badge: String?, bodyText: String) -> some View {
+        let selected = selectedChatDetail == value
         return Button {
-            selectedUIMode = value
+            selectedChatDetail = value
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(selected ? p.accent : p.mute)
                     Text(title).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text)
-                    Tag(text: badge, bg: selected ? p.sage : p.s1, fg: selected ? p.sageInk : p.text2)
+                    if let badge, !badge.isEmpty {
+                        Tag(text: badge, bg: selected ? p.sage : p.s1, fg: selected ? p.sageInk : p.text2)
+                    }
                     Spacer()
                 }
                 Text(bodyText).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.leading)
-                Text(summary).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.leading)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -144,5 +155,5 @@ struct MacUnboxFlowView: View {
             }
         }.padding(18).frame(maxWidth: .infinity).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
-    private func tierDesc(_ tier: String) -> String { switch tier { case "primary": return hub.t("ubDeviceTierPrimaryDesc"); case "on_demand": return hub.t("ubDeviceTierOnDemandDesc"); default: return hub.t("ubDeviceTierStandardDesc") } }; private func generateInvite() async { inviteBusy = true; err = ""; defer { inviteBusy = false }; do { let inv = try await hub.createMeshInvite(); invite = inv; inviteQRData = await hub.fetchMeshInviteQRData(inv) } catch { err = errText(error, hub.t("opFailed")) } }; private func advance() async { err = ""; if stepIndex + 1 < steps.count { step = steps[stepIndex + 1]; return }; await finish() }; private func finish() async { saving = true; err = ""; defer { saving = false }; do { var uiCfg = hub.settings?.uiMode ?? UIModeConfig(); let localId = (hub.settings?.node?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if isJoinedPeerLocalSetup && !localId.isEmpty { var ovs = uiCfg.nodeOverrides ?? [:]; ovs[localId] = UIModeNodeOverride(mode: selectedUIMode, categories: [:]); uiCfg.nodeOverrides = ovs } else { uiCfg.mode = selectedUIMode; uiCfg.categories = [:]; uiCfg.explicitlyChosen = true; uiCfg.legacyAutoDetected = false }; await hub.saveUIMode(uiCfg); try await hub.completeLocalOnboarding(deviceName: deviceName, priorityTier: priorityTier, defaultHarness: isJoinedPeerLocalSetup ? nil : (selectedHarness.isEmpty ? nil : selectedHarness)); PermissionsManager.shared.markUnboxDone(); onDone() } catch { err = errText(error, hub.t("opFailed")) } }
+    private func tierDesc(_ tier: String) -> String { switch tier { case "primary": return hub.t("ubDeviceTierPrimaryDesc"); case "on_demand": return hub.t("ubDeviceTierOnDemandDesc"); default: return hub.t("ubDeviceTierStandardDesc") } }; private func generateInvite() async { inviteBusy = true; err = ""; defer { inviteBusy = false }; do { let inv = try await hub.createMeshInvite(); invite = inv; inviteQRData = await hub.fetchMeshInviteQRData(inv) } catch { err = errText(error, hub.t("opFailed")) } }; private func advance() async { err = ""; if stepIndex + 1 < steps.count { step = steps[stepIndex + 1]; return }; await finish() }; private func finish() async { saving = true; err = ""; defer { saving = false }; do { hub.setLocalChatDetail(level: selectedChatDetail, flags: nil); try await hub.completeLocalOnboarding(deviceName: deviceName, priorityTier: priorityTier, defaultHarness: isJoinedPeerLocalSetup ? nil : (selectedHarness.isEmpty ? nil : selectedHarness)); PermissionsManager.shared.markUnboxDone(); onDone() } catch { err = errText(error, hub.t("opFailed")) } }
 }

@@ -16,17 +16,15 @@ import { MemoryImportWizard } from '../memory/MemoryImportWizard';
 import { MemoryIndexEditor } from '../memory/MemoryIndexEditor';
 import { MemoryItemRow } from '../memory/MemoryItemRow';
 import { MemorySettingsCard } from '../memory/MemorySettingsCard';
-import { CacheWindowsCard, type CacheProbeEvent } from './CacheWindowsCard';
-import { ContextReceiptsCard } from './ContextReceiptsCard';
+import type { CacheProbeEvent } from './CacheWindowsCard';
 import { ContextTab } from './ContextTab';
 
-export type MemorySubTab = 'items' | 'profile' | 'policy' | 'context' | 'diagnostics';
+export type MemorySubTab = 'items' | 'profile' | 'policy' | 'context';
 
 interface MemoryTabProps {
   active: boolean;
   subTab?: MemorySubTab;
   onSubTabChange?: (sub: MemorySubTab) => void;
-  showDeveloperSettings: boolean;
   settings: SettingsData | null;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
@@ -58,7 +56,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   active,
   subTab: controlledSubTab,
   onSubTabChange,
-  showDeveloperSettings,
   settings,
   models,
   modelNames = {},
@@ -103,8 +100,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const [memImportOpen, setMemImportOpen] = useState(false);
   const [memErr, setMemErr] = useState('');
   const [localSubTab, setLocalSubTab] = useState<MemorySubTab>('items');
-  const rawSubTab = controlledSubTab ?? localSubTab;
-  const memSubTab: MemorySubTab = !showDeveloperSettings && rawSubTab === 'diagnostics' ? 'context' : rawSubTab;
+  const memSubTab: MemorySubTab = controlledSubTab ?? localSubTab;
   const setMemSubTab = (next: MemorySubTab) => {
     setLocalSubTab(next);
     onSubTabChange?.(next);
@@ -306,18 +302,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
         >
           {t('memorySubContext')}
         </button>
-        {showDeveloperSettings && (
-          <button
-            type="button"
-            id="sMemSubDiagnostics"
-            role="tab"
-            aria-selected={memSubTab === 'diagnostics'}
-            className={`set-sub-btn${memSubTab === 'diagnostics' ? ' on' : ''}`}
-            onClick={() => setMemSubTab('diagnostics')}
-          >
-            {t('memorySubDiagnostics')}
-          </button>
-        )}
       </div>
 
       <div className="set-sub-pane" hidden={memSubTab !== 'items'}>
@@ -597,7 +581,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
           embedded
           subTab="policy"
           onSubTabChange={() => {}}
-          showDeveloperSettings={showDeveloperSettings}
           settings={settings}
           models={models}
           modelNames={modelNames}
@@ -614,23 +597,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
           resetRef={ctxResetRef}
         />
       </div>
-
-      {showDeveloperSettings && (
-        <div className="set-sub-pane" hidden={memSubTab !== 'diagnostics'}>
-          <CacheWindowsCard
-            active={active && memSubTab === 'diagnostics'}
-            settings={settings}
-            models={models}
-            modelNames={modelNames}
-            lang={lang}
-            cacheProbeEvent={cacheProbeEvent}
-            onToast={onToast}
-            onConfirm={onConfirm}
-            onLoadModels={onLoadModels}
-          />
-          <ContextReceiptsCard active={active && memSubTab === 'diagnostics'} lang={lang} onToast={onToast} />
-        </div>
-      )}
     </div>
   );
 };
