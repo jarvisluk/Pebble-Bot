@@ -1,6 +1,6 @@
 {
-  "version": "0.3.229",
-  "build": 622,
+  "version": "0.3.230",
+  "build": 623,
   "compat": {
     "minPeerVersion": "0.2.0",
     "minNodeVersion": "0.2.0",
