@@ -7,6 +7,7 @@ struct WorkspaceFilesView: View {
         listPanel(inCard: inWideStage).frame(maxWidth: .infinity, maxHeight: .infinity).background(inWideStage ? p.card : p.page)
             .task(id: "\(botId)-\(initialDir)") {
                 dirPath = initialDir; listResult = nil; listErr = ""
+                Task { _ = try? await hub.fetchPinnedArtifacts(botId) }
                 await loadDir(initialDir)
             }.onChange(of: showHidden) { _, _ in
             Task { await loadDir(dirPath) }
@@ -38,9 +39,39 @@ struct WorkspaceFilesView: View {
                             if !dirPath.isEmpty { parentBackRow(inCard: inCard); rowSeparator(inset: 14) }
                             ForEach(Array(entries.enumerated()), id: \.element.id) { idx, ent in
                                 if idx > 0 { rowSeparator(inset: inCard ? 16 : 14) }
-                                Button {
-                                    if ent.isDir { Task { await loadDir(ent.path) } } else { onOpenFile(ent.path) }
-                                } label: { fileRow(ent, inCard: inCard, collab: collab) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10)).padding(.horizontal, inCard ? 6 : 0)
+                                let isPinned = !ent.isDir && hub.isArtifactPinned(botId: botId, path: ent.path)
+                                HStack(spacing: 4) {
+                                    Button {
+                                        if ent.isDir { Task { await loadDir(ent.path) } } else { onOpenFile(ent.path) }
+                                    } label: { fileRow(ent, inCard: inCard, collab: collab) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                                    if !ent.isDir {
+                                        Button {
+                                            Task {
+                                                do {
+                                                    if isPinned {
+                                                        try await hub.unpinArtifact(botId: botId, path: ent.path)
+                                                        hub.showToast(hub.t("artifactUnpinned"))
+                                                    } else {
+                                                        _ = try await hub.pinArtifact(botId: botId, path: ent.path, title: ent.name)
+                                                        hub.showToast(hub.t("artifactPinned"))
+                                                    }
+                                                } catch {
+                                                    hub.showToast(errText(error, hub.t("opFailed")))
+                                                }
+                                            }
+                                        } label: {
+                                            Image(systemName: isPinned ? "pin.fill" : "pin")
+                                                .font(AppFont.font(.secondary, weight: .medium))
+                                                .foregroundStyle(isPinned ? collab.ink : p.mute)
+                                                .hubTouchTarget()
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(hub.t(isPinned ? "unpinArtifact" : "pinToWorkspace"))
+                                        .help(hub.t(isPinned ? "unpinArtifact" : "pinToWorkspace"))
+                                        .padding(.trailing, 4)
+                                    }
+                                }
+                                .padding(.horizontal, inCard ? 6 : 0)
                             }
                         }.padding(.vertical, inCard ? 8 : 2).background(inCard ? Color.clear : p.card, in: RoundedRectangle(cornerRadius: inCard ? 0 : 18, style: .continuous)).padding(inCard ? 0 : 12)
                     }
@@ -64,7 +95,7 @@ struct WorkspaceFilesView: View {
         case "md", "markdown", "mdx": return ("doc.richtext", .secondary)
         case "png", "jpg", "jpeg", "gif", "webp", "svg": return ("photo", .secondary)
         case "pdf": return ("doc.richtext.fill", .secondary)
-        case "csv", "tsv": return ("tablecells", .secondary)
+        case "csv", "tsv", "xlsx": return ("tablecells", .secondary)
         case "diff", "patch": return ("plusminus", .secondary)
         case "mp3", "m4a", "wav", "aac", "ogg", "flac": return ("waveform", .secondary)
         case "mp4", "m4v", "mov", "webm", "mkv": return ("film", .secondary)

@@ -726,6 +726,18 @@ CREATE TABLE IF NOT EXISTS composer_predictions (
   updated_at  TEXT NOT NULL DEFAULT '',
   origin_host TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS bot_pinned_artifacts (
+  bot_id      TEXT NOT NULL,
+  path        TEXT NOT NULL,
+  title       TEXT NOT NULL DEFAULT '',
+  mime_type   TEXT NOT NULL DEFAULT '',
+  pinned_by   TEXT NOT NULL DEFAULT 'user',
+  pinned_at   TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT '',
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  origin_host TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (bot_id, path)
+);
 `
 
 // Phase 3: Unified index DDL executed strictly AFTER ensureSchemaMigrations
@@ -904,6 +916,10 @@ CREATE INDEX IF NOT EXISTS idx_bot_read_state_updated ON bot_read_state(updated_
 
 -- composer_predictions
 CREATE INDEX IF NOT EXISTS idx_composer_predictions_updated ON composer_predictions(updated_at ASC, bot_id ASC);
+
+-- bot_pinned_artifacts
+CREATE INDEX IF NOT EXISTS idx_bot_pinned_artifacts_sync ON bot_pinned_artifacts(updated_at ASC, bot_id ASC, path ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_pinned_artifacts_bot ON bot_pinned_artifacts(bot_id, deleted, updated_at DESC);
 `
 
 // Phase 3 triggers executed alongside schemaIndexesSQL after all column migrations complete.
@@ -1971,6 +1987,15 @@ var schemaMigrations = []struct {
 		{"manual_unread", "INTEGER NOT NULL DEFAULT 0"},
 		{"manual_unread_at", "TEXT NOT NULL DEFAULT ''"},
 		{"updated_at", "TEXT NOT NULL DEFAULT ''"},
+		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
+	}},
+	{table: "bot_pinned_artifacts", cols: []schemaColSpec{
+		{"title", "TEXT NOT NULL DEFAULT ''"},
+		{"mime_type", "TEXT NOT NULL DEFAULT ''"},
+		{"pinned_by", "TEXT NOT NULL DEFAULT 'user'"},
+		{"pinned_at", "TEXT NOT NULL DEFAULT ''"},
+		{"updated_at", "TEXT NOT NULL DEFAULT ''"},
+		{"deleted", "INTEGER NOT NULL DEFAULT 0"},
 		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
 	}},
 }

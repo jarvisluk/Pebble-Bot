@@ -292,7 +292,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { guard let tag, !tag.isEmpty else { return "" }; let u = tag.utf8; if let f = u.first, let l = u.last, f > 0x20 && f < 0x80 && l > 0x20 && l < 0x80 { return tag }; return tag.trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
 struct MessageMedia: Codable, Identifiable, Hashable, Sendable {
-    var id: String; var kind: String?; var url: String; var mimeType: String?; var name: String?; var alt: String?; var size: Int64?
+    var id: String; var kind: String?; var url: String; var mimeType: String?; var name: String?; var alt: String?; var size: Int64?; var workspacePath: String? = nil
     static let previewableImageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "heic", "heif", "ico"
     ]
@@ -331,8 +331,24 @@ struct MessageMedia: Codable, Identifiable, Hashable, Sendable {
         }
         return false
     }
+    var isXlsxAttachment: Bool {
+        if isImage { return false }
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, !cleanID.hasPrefix("pending_"), cleanURL.hasPrefix("/api/media/") else { return false }
+        if let rawMime = mimeType {
+            let base = rawMime.split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+            if base == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || base == "application/vnd.ms-excel.sheet.macroenabled.12" { return true }
+        }
+        let candidates = [name ?? "", cleanURL.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanURL, cleanID]
+        for raw in candidates {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.hasSuffix(".xlsx") { return true }
+        }
+        return false
+    }
     var isPreviewableTextAttachment: Bool {
-        if isImage || isHTMLAttachment { return false }
+        if isImage || isHTMLAttachment || isXlsxAttachment { return false }
         return PastedTextAttachmentPolicy.isPreviewableTextAttachment(name: name, mimeType: mimeType, isImage: isImage)
     }
     var isMarkdownAttachment: Bool {
@@ -2625,6 +2641,29 @@ struct WorkspaceFileEntry: Decodable, Identifiable, Hashable {
 }
 struct WorkspaceListResult: Decodable { var botId: String; var path: String; var parent: String; var entries: [WorkspaceFileEntry]; var truncated: Bool? }
 struct WorkspaceFileContent: Decodable { var botId: String; var path: String; var name: String; var size: Int64; var modTime: String; var mimeType: String; var kind: String; var language: String?; var content: String?; var truncated: Bool? }
+struct XlsxSheet: Decodable, Hashable, Sendable { var name: String; var rows: [[String]]; var totalRows: Int; var totalCols: Int; var truncated: Bool? }
+struct XlsxWorkbook: Decodable, Hashable, Sendable { var sheets: [XlsxSheet]; var sheetCount: Int; var truncated: Bool? }
+struct PinnedArtifact: Codable, Identifiable, Hashable, Sendable {
+    var botId: String
+    var path: String
+    var title: String?
+    var mimeType: String?
+    var pinnedBy: String?
+    var pinnedAt: String?
+    var updatedAt: String
+    var deleted: Bool?
+    var originHost: String?
+    var fileModTime: String?
+    var fileSize: Int64?
+    var missing: Bool?
+    var id: String { "\(botId)|\(path)" }
+    var displayTitle: String {
+        let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        return (path as NSString).lastPathComponent
+    }
+}
+struct PinnedArtifactsResp: Decodable, Sendable { var botId: String; var artifacts: [PinnedArtifact] }
 struct WorkspaceFileTicketResp: Decodable { var ticket: String; var path: String; var expiresIn: Int }
 enum StageKind: String, Codable, Hashable {
     case new

@@ -103,3 +103,20 @@
 .fp-find-hit { background: var(--fp-find-bg); color: var(--fp-find-ink); border-radius: 3px; padding: 0 1px; }
 .fp-find-hit.is-current { background: var(--fp-find-cur-bg); color: var(--fp-find-cur-ink); }
 @media (max-width: 820px), (pointer: coarse) { .fp-btn, .fp-seg-btn { min-height: 36px; } }
+.ws-row-wrap { display: flex; align-items: center; border-bottom: 1px solid var(--s2); transition: background var(--dur-fast); }
+.ws-row-wrap:hover { background: var(--s1); }
+.ws-row-wrap.sel { background: var(--sel); }
+.ws-row-wrap .ws-row-btn { flex: 1; min-width: 0; border-bottom: 0; }
+.ws-row-wrap .ws-row-btn:hover { background: transparent; }
+.ws-row-wrap.is-shared .ws-row-ico { color: var(--bot-collab-ink); }
+.ws-pin-btn { width: 30px; height: 30px; min-width: 30px; min-height: 30px; margin-right: 8px; border-radius: 8px; flex: none; color: var(--mute); }
+.ws-pin-btn:hover { color: var(--text); background: var(--s2); }
+.ws-pin-btn.active { color: var(--bot-collab-ink); background: var(--bot-accent-soft); }
+.ws-pin-btn svg { width: 15px; height: 15px; }
+.fp-xlsx-sheets { display: inline-flex; align-items: center; gap: 4px; overflow-x: auto; max-width: 100%; scrollbar-width: none; padding: 2px; border-radius: 8px; background: var(--s1); border: 1px solid var(--s2); }
+.fp-xlsx-sheets::-webkit-scrollbar { display: none; }
+.fp-xlsx-sheet-btn { min-height: 24px; padding: 2px 10px; border-radius: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); background: transparent; cursor: pointer; white-space: nowrap; flex: none; }
+.fp-xlsx-sheet-btn:hover { color: var(--text); }
+.fp-xlsx-sheet-btn.active { background: var(--float); color: var(--text); box-shadow: var(--shadow-subtle); }
+.fp-xlsx-sheet-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 820px), (pointer: coarse) { .ws-pin-btn { min-width: 44px; min-height: 44px; } .fp-xlsx-sheet-btn { min-height: 44px; padding: 4px 12px; } }

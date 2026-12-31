@@ -190,6 +190,7 @@ type Syncer struct {
 	onCacheWindowProfilesUpdatedFn func()
 	onBotReadStatesUpdatedFn       func(botIDs []string)
 	onComposerPredictionsSync      func([]state.ComposerPredictionRecord)
+	onPinnedArtifactsUpdatedFn     func(botIDs []string)
 	lastSync          *SyncSummary
 	lastCheckpoint    string
 	lastCheckpointOK  bool
@@ -260,6 +261,22 @@ func (s *Syncer) notifyBotReadStatesUpdated(botIDs []string) {
 	}
 	s.mu.Lock()
 	fn := s.onBotReadStatesUpdatedFn
+	s.mu.Unlock()
+	if fn != nil {
+		fn(botIDs)
+	}
+}
+func (s *Syncer) SetOnPinnedArtifactsUpdatedFunc(fn func(botIDs []string)) {
+	s.mu.Lock()
+	s.onPinnedArtifactsUpdatedFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) notifyPinnedArtifactsUpdated(botIDs []string) {
+	if len(botIDs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onPinnedArtifactsUpdatedFn
 	s.mu.Unlock()
 	if fn != nil {
 		fn(botIDs)
@@ -2064,6 +2081,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	telemetryKey := "sync_cursor:pull_telemetry:" + peerKey
 	readStateKey := "sync_cursor:pull_read_state:" + peerKey
 	predKey := "sync_cursor:pull_pred:" + peerKey
+	pinnedKey := "sync_cursor:pull_pinned_artifact:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2078,6 +2096,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterTelemetryAt := store.GetMeta(telemetryKey)
 	afterReadStateAt := store.GetMeta(readStateKey)
 	afterPredAt := store.GetMeta(predKey)
+	afterPinnedAt := store.GetMeta(pinnedKey)
 	totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles := 0, 0, 0, 0, 0
 	changedReadBotsSet := make(map[string]struct{})
 	var changedReadBots []string
@@ -2090,6 +2109,20 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			if _, ok := changedReadBotsSet[id]; !ok {
 				changedReadBotsSet[id] = struct{}{}
 				changedReadBots = append(changedReadBots, id)
+			}
+		}
+	}
+	changedPinnedBotsSet := make(map[string]struct{})
+	var changedPinnedBots []string
+	recordChangedPinnedBots := func(ids []string) {
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, ok := changedPinnedBotsSet[id]; !ok {
+				changedPinnedBotsSet[id] = struct{}{}
+				changedPinnedBots = append(changedPinnedBots, id)
 			}
 		}
 	}
@@ -2112,6 +2145,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		q.Set("afterTelemetryAt", afterTelemetryAt)
 		q.Set("afterReadStateAt", afterReadStateAt)
 		q.Set("afterPredAt", afterPredAt)
+		q.Set("afterPinnedArtifactAt", afterPinnedAt)
 		if strings.TrimSpace(hostID) != "" {
 			q.Set("excludeOrigin", hostID)
 		}
@@ -2125,6 +2159,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 				s.notifyCacheWindowProfilesUpdated()
 			}
 			s.notifyBotReadStatesUpdated(changedReadBots)
+			s.notifyPinnedArtifactsUpdated(changedPinnedBots)
 			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
 		}
 		importDelta := delta
@@ -2137,6 +2172,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 				s.notifyCacheWindowProfilesUpdated()
 			}
 			s.notifyBotReadStatesUpdated(changedReadBots)
+			s.notifyPinnedArtifactsUpdated(changedPinnedBots)
 			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
 		}
 		if len(impRes.AppliedComposerPredictions) > 0 {
@@ -2153,6 +2189,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		totalAcks += impRes.RoutineAcksSynced
 		totalCacheProfiles += impRes.CacheWindowProfilesUpdated
 		recordChangedReadBots(impRes.BotReadStatesChangedBots)
+		recordChangedPinnedBots(impRes.PinnedArtifactsChangedBots)
 		if impRes.Messages.Affected > 0 {
 			recordChangedReadBots(impRes.Messages.TouchedBots)
 		}
@@ -2185,6 +2222,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterPredAt = delta.NextComposerPredCursor
 			metaUpdates[predKey] = afterPredAt
 		}
+		if delta.NextPinnedArtifactCursor != "" && state.ComparePinnedArtifactCursor(delta.NextPinnedArtifactCursor, afterPinnedAt) > 0 {
+			afterPinnedAt = delta.NextPinnedArtifactCursor
+			metaUpdates[pinnedKey] = afterPinnedAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
@@ -2192,10 +2233,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if skipMessages {
 			msgCount = 0
 		}
-		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 {
+		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
 			break
 		}
-		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit {
+		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit {
 			break
 		}
 	}
@@ -2203,6 +2244,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		s.notifyCacheWindowProfilesUpdated()
 	}
 	s.notifyBotReadStatesUpdated(changedReadBots)
+	s.notifyPinnedArtifactsUpdated(changedPinnedBots)
 	return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, nil
 }
 func mergeReferencedSessions(store *state.Store, exported []state.SyncSessionRow, msgs []state.SyncMessageRow) []state.SyncSessionRow {
@@ -2248,6 +2290,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	telemetryKey := "sync_cursor:push_telemetry:" + peerKey
 	readStateKey := "sync_cursor:push_read_state:" + peerKey
 	predKey := "sync_cursor:push_pred:" + peerKey
+	pinnedKey := "sync_cursor:push_pinned_artifact:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2262,6 +2305,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterTelemetryAt := store.GetMeta(telemetryKey)
 	afterReadStateAt := store.GetMeta(readStateKey)
 	afterPredAt := store.GetMeta(predKey)
+	afterPinnedAt := store.GetMeta(pinnedKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
 	const pushBatchLimit = 1000
 	for round := 0; round < 50; round++ {
@@ -2300,8 +2344,12 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		pinnedRows, nextPinned, err := store.ExportPinnedArtifactsSinceExcludingOrigin(afterPinnedAt, pushBatchLimit, peerHost)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 {
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 {
 			emptyMeta := make(map[string]string, 4)
 			if !skipMessages && nextMsg > afterMsgID {
 				afterMsgID = nextMsg
@@ -2319,26 +2367,32 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 				afterPredAt = nextPred
 				emptyMeta[predKey] = afterPredAt
 			}
+			if nextPinned != "" && state.ComparePinnedArtifactCursor(nextPinned, afterPinnedAt) > 0 {
+				afterPinnedAt = nextPinned
+				emptyMeta[pinnedKey] = afterPinnedAt
+			}
 			if len(emptyMeta) > 0 {
 				_ = store.SetMetaBatch(emptyMeta)
 			}
 			break
 		}
 		delta := state.SyncDelta{
-			Messages:               msgs,
-			NextMsgCursor:          nextMsg,
-			RoutineRuns:            runs,
-			NextRunCursor:          nextRun,
-			RoutineErrorAcks:       acks,
-			NextAckCursor:          nextAck,
-			Sessions:               sessions,
-			NextSessionCursor:      nextSess,
-			TurnTelemetry:          telemetryRows,
-			NextTelemetryCursor:    nextTelemetry,
-			BotReadStates:          readStateRows,
-			NextReadStateCursor:    nextReadState,
-			ComposerPredictions:    predRows,
-			NextComposerPredCursor: nextPred,
+			Messages:                 msgs,
+			NextMsgCursor:            nextMsg,
+			RoutineRuns:              runs,
+			NextRunCursor:            nextRun,
+			RoutineErrorAcks:         acks,
+			NextAckCursor:            nextAck,
+			Sessions:                 sessions,
+			NextSessionCursor:        nextSess,
+			TurnTelemetry:            telemetryRows,
+			NextTelemetryCursor:      nextTelemetry,
+			BotReadStates:            readStateRows,
+			NextReadStateCursor:      nextReadState,
+			ComposerPredictions:      predRows,
+			NextComposerPredCursor:   nextPred,
+			PinnedArtifacts:          pinnedRows,
+			NextPinnedArtifactCursor: nextPinned,
 		}
 		var resp struct {
 			MessagesInserted    int `json:"messagesInserted"`
@@ -2380,10 +2434,14 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterPredAt = nextPred
 			metaUpdates[predKey] = afterPredAt
 		}
+		if nextPinned != "" && state.ComparePinnedArtifactCursor(nextPinned, afterPinnedAt) > 0 {
+			afterPinnedAt = nextPinned
+			metaUpdates[pinnedKey] = afterPinnedAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
-		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit {
+		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit && len(pinnedRows) < pushBatchLimit {
 			break
 		}
 	}

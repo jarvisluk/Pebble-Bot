@@ -6,6 +6,7 @@ import type {
   BotTask,
   ConfirmOptions,
   NodeInfo,
+  PinnedArtifact,
   ResolvedLang,
   SettingsData,
 } from '../types';
@@ -22,6 +23,7 @@ import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
 import { botColor, botThemeVars } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
+import { BotPinnedArtifactsSection } from './bot-detail/BotPinnedArtifactsSection';
 import { BotRoutinesSection } from './bot-detail/BotRoutinesSection';
 import { BotTasksSection } from './bot-detail/BotTasksSection';
 
@@ -30,6 +32,7 @@ interface BotDetailPanelProps {
   detail: BotDetail | null;
   bots: BotStatus[];
   tasks: BotTask[];
+  pinnedArtifacts?: PinnedArtifact[];
   nodes: NodeInfo[];
   settings: SettingsData | null;
   models: Record<string, string[]>;
@@ -43,16 +46,21 @@ interface BotDetailPanelProps {
   onConfirm: (opts: ConfirmOptions) => void;
   onLoadModels: (harness: string, force?: boolean) => Promise<unknown>;
   onTasksLoaded: (botId: string, tasks: BotTask[]) => void;
+  onArtifactsLoaded?: (botId: string, items: PinnedArtifact[]) => void;
+  onOpenArtifact?: (botId: string, path: string, title?: string) => void;
+  onUnpinArtifact?: (botId: string, path: string) => Promise<void>;
   onInspectTask: (taskId: string) => void;
 }
 
 const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+const EMPTY_ARTIFACTS: PinnedArtifact[] = [];
 
 const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
   open,
   detail,
   bots,
   tasks,
+  pinnedArtifacts = EMPTY_ARTIFACTS,
   nodes,
   settings,
   models,
@@ -66,6 +74,9 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
   onConfirm,
   onLoadModels,
   onTasksLoaded,
+  onArtifactsLoaded,
+  onOpenArtifact,
+  onUnpinArtifact,
   onInspectTask,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
@@ -269,6 +280,21 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
                   {t('openDesktop')}
                 </button>
               </div>
+            )}
+
+            {onOpenArtifact && onUnpinArtifact && onArtifactsLoaded && (
+              <BotPinnedArtifactsSection
+                open={open}
+                botId={detail.id}
+                artifacts={pinnedArtifacts}
+                lang={lang}
+                onArtifactsLoaded={onArtifactsLoaded}
+                onOpenArtifact={(bid, path, title) => {
+                  onClose();
+                  onOpenArtifact(bid, path, title);
+                }}
+                onUnpinArtifact={onUnpinArtifact}
+              />
             )}
 
             <BotRoutinesSection

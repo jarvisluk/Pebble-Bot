@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ResolvedLang, WorkspaceFileContent } from '../../types';
 import { fetchMediaText } from '../../lib/api';
-import { fetchWorkspaceFileContent, requestWorkspaceFileTicket, workspaceFileRawURL } from '../../lib/apiStage';
+import { fetchMediaPreview, fetchWorkspaceFileContent, requestWorkspaceFileTicket, workspaceFileRawURL } from '../../lib/apiStage';
 import { translate } from '../../lib/i18n';
 import { FilePreviewContent, resolveEffectivePreviewKind } from '../FilePreviewContent';
 
@@ -10,6 +10,8 @@ interface StageFilePreviewPaneProps {
   filePath: string;
   mediaUrl?: string;
   mediaTitle?: string;
+  isPinned?: boolean;
+  onTogglePin?: () => void;
   lang: ResolvedLang;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
@@ -31,6 +33,8 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
     filePath,
     mediaUrl,
     mediaTitle,
+    isPinned = false,
+    onTogglePin,
     lang,
     isFullscreen = false,
     onToggleFullscreen,
@@ -53,10 +57,19 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
       async (maxBytes?: number) => {
         if (isMediaAttachment) {
           const seq = ++seqRef.current;
-          setLoading(true);
-          setErr('');
-          setRawUrl('');
+          if (maxBytes) setLoadingFull(true);
+          else {
+            setLoading(true);
+            setErr('');
+            setRawUrl('');
+          }
           try {
+            if (/\.xlsx$/i.test(displayPath) || /\.xlsx$/i.test(cleanMediaUrl.split('?')[0])) {
+              const doc = await fetchMediaPreview(cleanMediaUrl, displayPath, Boolean(maxBytes));
+              if (seq !== seqRef.current) return;
+              setPreview({ ...doc, botId, path: displayPath, name: displayPath });
+              return;
+            }
             const res = await fetchMediaText(cleanMediaUrl);
             if (seq !== seqRef.current) return;
             const doc: WorkspaceFileContent = {
@@ -74,8 +87,12 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
             setPreview({ ...doc, kind: effective });
           } catch (e) {
             if (seq !== seqRef.current) return;
-            setPreview(null);
-            setErr(e instanceof Error ? e.message : translate(lang, 'downloadFailed'));
+            if (!maxBytes) {
+              setPreview(null);
+              setErr(e instanceof Error ? e.message : translate(lang, 'downloadFailed'));
+            } else {
+              onToast(e instanceof Error ? e.message : translate(lang, 'downloadFailed'));
+            }
           } finally {
             if (seq === seqRef.current) {
               setLoading(false);
@@ -189,6 +206,20 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
                 {displayPath}
               </div>
               <div className="ws-preview-acts">
+                {onTogglePin && (
+                  <button
+                    type="button"
+                    className={`ghost ws-icon-btn${isPinned ? ' active' : ''}`}
+                    aria-label={isPinned ? t('unpinArtifact') : t('pinToWorkspace')}
+                    title={isPinned ? t('unpinArtifact') : t('pinToWorkspace')}
+                    onClick={onTogglePin}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 17v5" />
+                      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                    </svg>
+                  </button>
+                )}
                 {!isMediaAttachment && (
                   <>
                     <button type="button" className="btn" onClick={() => onQuotePath(filePath)}>
@@ -283,7 +314,11 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
                 lang={lang}
                 loadingFull={loadingFull}
                 onDownload={() => void handleDownload()}
-                onLoadFullFile={isMediaAttachment ? undefined : () => void loadFile(FULL_FILE_MAX_BYTES)}
+                onLoadFullFile={
+                  !isMediaAttachment || /\.xlsx$/i.test(displayPath) || /\.xlsx$/i.test(cleanMediaUrl.split('?')[0])
+                    ? () => void loadFile(FULL_FILE_MAX_BYTES)
+                    : undefined
+                }
                 onToast={onToast}
               />
             ) : null}

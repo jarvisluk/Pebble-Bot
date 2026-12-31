@@ -1397,7 +1397,7 @@ final class Router {
     }
     func openMediaAttachment(botId: String?, media: MessageMedia, compact: Bool, verticalIsCompact: Bool = false, fromPresentedSheet: Bool = false) {
         let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if StageStateOps.shouldUseFullscreenMediaPreview(compact: compact, verticalIsCompact: verticalIsCompact) {
+        if !media.isXlsxAttachment && StageStateOps.shouldUseFullscreenMediaPreview(compact: compact, verticalIsCompact: verticalIsCompact) {
             let pres = FullscreenMediaPreviewPresentation(botId: bid, media: media)
             let hadModal = (sheet != nil) || detailOpen || fromPresentedSheet
             if sheet != nil { sheet = nil }

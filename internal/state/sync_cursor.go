@@ -85,20 +85,22 @@ func CompareRoutineRunCursor(a, b string) int {
 }
 
 type SyncDelta struct {
-	Messages               []SyncMessageRow           `json:"messages,omitempty"`
-	NextMsgCursor          int64                      `json:"nextMsgCursor"`
-	RoutineRuns            []RoutineRun               `json:"routineRuns,omitempty"`
-	NextRunCursor          string                     `json:"nextRunCursor,omitempty"`
-	RoutineErrorAcks       []RoutineErrorAck          `json:"routineErrorAcks,omitempty"`
-	NextAckCursor          string                     `json:"nextAckCursor,omitempty"`
-	Sessions               []SyncSessionRow           `json:"sessions,omitempty"`
-	NextSessionCursor      string                     `json:"nextSessionCursor,omitempty"`
-	TurnTelemetry          []TurnTelemetryRow         `json:"turnTelemetry,omitempty"`
-	NextTelemetryCursor    string                     `json:"nextTelemetryCursor,omitempty"`
-	BotReadStates          []BotReadState             `json:"botReadStates,omitempty"`
-	NextReadStateCursor    string                     `json:"nextReadStateCursor,omitempty"`
-	ComposerPredictions    []ComposerPredictionRecord `json:"composerPredictions,omitempty"`
-	NextComposerPredCursor string                     `json:"nextComposerPredCursor,omitempty"`
+	Messages                 []SyncMessageRow           `json:"messages,omitempty"`
+	NextMsgCursor            int64                      `json:"nextMsgCursor"`
+	RoutineRuns              []RoutineRun               `json:"routineRuns,omitempty"`
+	NextRunCursor            string                     `json:"nextRunCursor,omitempty"`
+	RoutineErrorAcks         []RoutineErrorAck          `json:"routineErrorAcks,omitempty"`
+	NextAckCursor            string                     `json:"nextAckCursor,omitempty"`
+	Sessions                 []SyncSessionRow           `json:"sessions,omitempty"`
+	NextSessionCursor        string                     `json:"nextSessionCursor,omitempty"`
+	TurnTelemetry            []TurnTelemetryRow         `json:"turnTelemetry,omitempty"`
+	NextTelemetryCursor      string                     `json:"nextTelemetryCursor,omitempty"`
+	BotReadStates            []BotReadState             `json:"botReadStates,omitempty"`
+	NextReadStateCursor      string                     `json:"nextReadStateCursor,omitempty"`
+	ComposerPredictions      []ComposerPredictionRecord `json:"composerPredictions,omitempty"`
+	NextComposerPredCursor   string                     `json:"nextComposerPredCursor,omitempty"`
+	PinnedArtifacts          []PinnedArtifact           `json:"pinnedArtifacts,omitempty"`
+	NextPinnedArtifactCursor string                     `json:"nextPinnedArtifactCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -1174,6 +1176,8 @@ type ImportSyncDeltaResult struct {
 	BotReadStatesChangedBots   []string
 	ComposerPredictionsSynced  int
 	AppliedComposerPredictions []ComposerPredictionRecord
+	PinnedArtifactsSynced      int
+	PinnedArtifactsChangedBots []string
 }
 
 // ImportSyncDelta applies sessions, messages, turn telemetry, routine runs,
@@ -1185,12 +1189,16 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
 		return out, nil
 	}
 	if len(delta.BotReadStates) > 0 {
 		s.readStateWriteMu.Lock()
 		defer s.readStateWriteMu.Unlock()
+	}
+	if len(delta.PinnedArtifacts) > 0 {
+		s.pinnedArtifactWriteMu.Lock()
+		defer s.pinnedArtifactWriteMu.Unlock()
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1251,6 +1259,13 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 			return ImportSyncDeltaResult{}, err
 		}
 		out.ComposerPredictionsSynced = len(out.AppliedComposerPredictions)
+	}
+	if len(delta.PinnedArtifacts) > 0 {
+		out.PinnedArtifactsChangedBots, err = s.importPinnedArtifactsTx(tx, delta.PinnedArtifacts)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+		out.PinnedArtifactsSynced = len(out.PinnedArtifactsChangedBots)
 	}
 	if err := tx.Commit(); err != nil {
 		return ImportSyncDeltaResult{}, err

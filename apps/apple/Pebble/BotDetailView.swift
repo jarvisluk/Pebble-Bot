@@ -64,7 +64,7 @@ struct BotDetailView: View {
             .accessibilityLabel(hub.t("botOpenFullInfo"))
         }
     }
-    private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { botSummaryCard; botContextSummaryCard; desktopPreviewCard; RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, 16).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: compact ? p.page : nil).hubSplitColumnSurface(inGlassColumn: !compact, fallback: p.page) }
+    private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { botSummaryCard; botContextSummaryCard; desktopPreviewCard; pinnedArtifactsSection; RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, 16).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: compact ? p.page : nil).hubSplitColumnSurface(inGlassColumn: !compact, fallback: p.page) }
     var body: some View {
         Group {
             if platformInspectorUsesWindowToolbarTitle { panelScrollBody.hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }
@@ -76,7 +76,7 @@ struct BotDetailView: View {
         .task(id: PanelLoadKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected)) {
             guard isPresented, hub.isConnected else { return }
             try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled, isPresented, hub.isConnected else { return }; _ = try? await hub.refreshDesktopTargets(); _ = try? await hub.fetchRoutines(botId)
+            guard !Task.isCancelled, isPresented, hub.isConnected else { return }; _ = try? await hub.refreshDesktopTargets(); _ = try? await hub.fetchPinnedArtifacts(botId); _ = try? await hub.fetchRoutines(botId)
         }
         .task(id: PanelViewerFocusKey(botId: botId, isActive: isPreviewActive, target: effectiveTarget)) {
             guard isPreviewActive else { let cid = viewerClientId; await hub.reportViewerFocus(clientId: cid, clear: true); return }
@@ -138,6 +138,110 @@ struct BotDetailView: View {
     private struct PanelLoadKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool }
     private struct PanelViewerFocusKey: Equatable { let botId: String; let isActive: Bool; let target: String }
     private struct PanelStaticPreviewKey: Equatable { let botId: String; let isActive: Bool; let target: String; let baseURL: String; let authToken: String; let refreshSeq: Int }
+    private var pinnedArtifactsSection: some View {
+        let items = hub.pinnedArtifacts[botId] ?? []
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(hub.t("pinnedArtifacts"))
+                    .font(AppFont.sectionHeader)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if !items.isEmpty {
+                    Text("\(items.count)")
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(p.mute)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 4)
+            if items.isEmpty {
+                Text(hub.t("pinnedArtifactsEmpty"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .padding(.horizontal, 4)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, art in
+                        if idx > 0 {
+                            Rectangle().fill(p.s2).frame(height: 0.5).padding(.horizontal, 14)
+                        }
+                        HStack(spacing: 8) {
+                            Button {
+                                guard art.missing != true else { return }
+                                isPresented = false
+                                router.openStage(
+                                    botId: botId,
+                                    tab: StageStateOps.fileTab(path: art.path, title: art.displayTitle),
+                                    replaceNew: false
+                                )
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: pinnedArtifactSymbol(art))
+                                        .font(AppFont.font(.cardTitle, weight: .medium))
+                                        .foregroundStyle(p.text2)
+                                        .frame(width: 24)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(art.displayTitle)
+                                            .font(AppFont.font(.secondary, weight: .semibold))
+                                            .foregroundStyle(art.missing == true ? p.mute : p.text)
+                                            .lineLimit(1)
+                                        if art.missing == true {
+                                            Text(hub.t("artifactFileMissing"))
+                                                .font(AppFont.font(.caption))
+                                                .foregroundStyle(p.danger)
+                                                .lineLimit(1)
+                                        } else {
+                                            let ts = (art.fileModTime ?? "").isEmpty ? art.updatedAt : (art.fileModTime ?? art.updatedAt)
+                                            Text(formatShortTime(ts))
+                                                .font(AppFont.font(.caption))
+                                                .foregroundStyle(p.mute)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.leading, 12)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                            .disabled(art.missing == true)
+
+                            Button {
+                                Task {
+                                    try? await hub.unpinArtifact(botId: botId, path: art.path)
+                                    hub.showToast(hub.t("artifactUnpinned"))
+                                }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.mute)
+                                    .hubTouchTarget()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(hub.t("unpinArtifact"))
+                            .help(hub.t("unpinArtifact"))
+                            .padding(.trailing, 4)
+                        }
+                    }
+                }
+                .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
+    }
+    private func pinnedArtifactSymbol(_ art: PinnedArtifact) -> String {
+        let ext = fastLowercasedPathExtension(art.path)
+        switch ext {
+        case "xlsx", "csv", "tsv": return "tablecells"
+        case "html", "htm", "xhtml", "svg": return "chevron.left.forwardslash.chevron.right"
+        case "md", "markdown", "mdx": return "doc.richtext"
+        case "pdf": return "doc.richtext.fill"
+        case "png", "jpg", "jpeg", "gif", "webp": return "photo"
+        default: return "doc.text"
+        }
+    }
     private var desktopPreviewCard: some View {
         let img = previewImage; let st = previewState
         let statusIcon: String = switch st { case "locked": "lock.fill"; case "asleep", "frozen", "stopped": "moon.zzz.fill"; default: "display" }

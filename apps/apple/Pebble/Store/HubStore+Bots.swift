@@ -731,6 +731,28 @@ extension HubStore {
     func readWorkspaceFile(botId: String, path: String, maxBytes: Int? = nil) async throws -> WorkspaceFileContent {
         try await performAPI { try await $0.readWorkspaceFile(botId: botId, path: path, maxBytes: maxBytes) }
     }
+    func readMediaPreview(mediaURL: String, name: String? = nil, full: Bool = false) async throws -> WorkspaceFileContent {
+        try await performAPI { try await $0.readMediaPreview(mediaURL: mediaURL, name: name, full: full) }
+    }
+    @discardableResult func fetchPinnedArtifacts(_ botId: String) async throws -> [PinnedArtifact] {
+        let items = try await performAPI { try await $0.listPinnedArtifacts(botId: botId) }
+        pinnedArtifacts[botId] = items
+        return items
+    }
+    @discardableResult func pinArtifact(botId: String, path: String? = nil, mediaId: String? = nil, filename: String? = nil, title: String? = nil) async throws -> PinnedArtifact {
+        let saved = try await performAPI { try await $0.pinArtifact(botId: botId, path: path, mediaId: mediaId, filename: filename, title: title) }
+        var cur = (pinnedArtifacts[botId] ?? []).filter { $0.path != saved.path }
+        cur.insert(saved, at: 0)
+        pinnedArtifacts[botId] = cur
+        return saved
+    }
+    func unpinArtifact(botId: String, path: String) async throws {
+        try await performAPI { try await $0.unpinArtifact(botId: botId, path: path) }
+        pinnedArtifacts[botId] = (pinnedArtifacts[botId] ?? []).filter { $0.path != path }
+    }
+    func isArtifactPinned(botId: String, path: String) -> Bool {
+        (pinnedArtifacts[botId] ?? []).contains { $0.path == path }
+    }
     func workspaceFileRawURL(botId: String, path: String, download: Bool = false) async throws -> URL? {
         let tk = try await performAPI { try await $0.issueWorkspaceFileTicket(botId: botId, path: path) }
         return api.workspaceFileRawURL(botId: botId, path: path, ticket: tk.ticket, download: download)

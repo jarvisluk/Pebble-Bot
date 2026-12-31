@@ -14,17 +14,18 @@ import (
 )
 
 type MessageMedia struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind,omitempty"`
-	URL      string `json:"url"`
-	MimeType string `json:"mimeType,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Alt      string `json:"alt,omitempty"`
-	Size     int64  `json:"size,omitempty"`
-	BlobHash string `json:"blobHash,omitempty"`
-	SHA256   string `json:"sha256,omitempty"`
-	Width    int    `json:"width,omitempty"`
-	Height   int    `json:"height,omitempty"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind,omitempty"`
+	URL           string `json:"url"`
+	MimeType      string `json:"mimeType,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Alt           string `json:"alt,omitempty"`
+	Size          int64  `json:"size,omitempty"`
+	WorkspacePath string `json:"workspacePath,omitempty"`
+	BlobHash      string `json:"blobHash,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
 }
 type StageRef struct {
 	ID          string         `json:"id,omitempty"`
