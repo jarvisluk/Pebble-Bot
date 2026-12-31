@@ -141,7 +141,11 @@ func TestDocSearchValidationErrors(t *testing.T) {
 
 func TestDiscoverToolsFilteringAndSchemaOnDemand(t *testing.T) {
 	ctx := context.Background()
-	srv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "coord", Toolset: ToolsetCore})
+	// Return 404 immediately so LiveCoordinatorCanApprove falls back without a 1.5s dead-port retry timeout.
+	hubStub := httptest.NewServer(http.NotFoundHandler())
+	defer hubStub.Close()
+	noHostMCP := filepath.Join(t.TempDir(), "no-host-mcp.json")
+	srv := NewServerWithOptions(ServerOptions{HubURL: hubStub.URL, SelfBotID: "coord", Toolset: ToolsetCore, HostMCPConfigPath: noHostMCP, DisableRemoteMCP: true})
 
 	// 1. Deferred-only omits core/eager tools (such as ripple_start) and excludes full inputSchema by default.
 	raw, isErr := srv.callTool(ctx, "discover_tools", json.RawMessage(`{"query":"ripple_retire","deferredOnly":true}`))
@@ -168,7 +172,7 @@ func TestDiscoverToolsFilteringAndSchemaOnDemand(t *testing.T) {
 
 	// 4. computer_use role blocks discover_tools at dispatch and filters discovery allowlist strictly.
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
-	cuSrv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "worker", Toolset: ToolsetCore})
+	cuSrv := NewServerWithOptions(ServerOptions{HubURL: hubStub.URL, SelfBotID: "worker", Toolset: ToolsetCore, HostMCPConfigPath: noHostMCP, DisableRemoteMCP: true})
 	cuBlocked, isErr := cuSrv.callTool(ctx, "discover_tools", json.RawMessage(`{"limit":50}`))
 	tbFailIf(t, !isErr || !strings.Contains(cuBlocked, "computer-use worker"), "expected computer_use block on discover_tools, got (%v) %s", isErr, cuBlocked)
 	cuRaw, cuIsErr := cuSrv.handleDiscoverTools(ctx, json.RawMessage(`{"limit":50}`))
@@ -182,7 +186,7 @@ func TestDiscoverToolsFilteringAndSchemaOnDemand(t *testing.T) {
 
 	// 5. Sub-bot task hides coordinator-only tools and send_message.
 	t.Setenv("PEBBLE_TASK_ID", "tsk_sub_99")
-	subSrv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "worker", Toolset: ToolsetCore})
+	subSrv := NewServerWithOptions(ServerOptions{HubURL: hubStub.URL, SelfBotID: "worker", Toolset: ToolsetCore, HostMCPConfigPath: noHostMCP, DisableRemoteMCP: true})
 	subRaw, isErr := subSrv.callTool(ctx, "discover_tools", json.RawMessage(`{"limit":50}`))
 	tbFailIf(t, isErr, "sub discover_tools failed: %s", subRaw)
 	tbMust(t, json.Unmarshal([]byte(subRaw), &resp))
@@ -357,7 +361,9 @@ func TestContextEvalDocSearchAndDiscoverToolsRegression(t *testing.T) {
 	if root == "" {
 		t.Fatal("expected repo root with docs/rules")
 	}
-	srv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "eval-bot", Cwd: root, Toolset: ToolsetCore})
+	hubStub := httptest.NewServer(http.NotFoundHandler())
+	defer hubStub.Close()
+	srv := NewServerWithOptions(ServerOptions{HubURL: hubStub.URL, SelfBotID: "eval-bot", Cwd: root, Toolset: ToolsetCore, HostMCPConfigPath: filepath.Join(t.TempDir(), "no-host-mcp.json"), DisableRemoteMCP: true})
 	ctx := context.Background()
 
 	// Targeted doc_search regression table (EN + CJK, real repo docs, no brittle line numbers).
