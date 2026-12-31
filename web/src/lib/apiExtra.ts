@@ -229,10 +229,11 @@ export async function transcribeVoiceAudio(
 
 export async function polishVoiceTranscript(
   text: string,
-  opts: { language?: string; hotwords?: string[] } = {},
+  opts: { language?: string; hotwords?: string[]; signal?: AbortSignal } = {},
 ): Promise<VoicePolishResult> {
   return api<VoicePolishResult>('/api/voice/polish', {
     method: 'POST',
+    signal: opts.signal,
     body: {
       text,
       language: opts.language || 'auto',

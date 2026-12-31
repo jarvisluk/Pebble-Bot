@@ -3020,8 +3020,8 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)])
         textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
         let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleUnfocusedLongPress(_:)))
-        lp.minimumPressDuration = 0.2
-        lp.allowableMovement = 12
+        lp.minimumPressDuration = 0.16
+        lp.allowableMovement = 14
         lp.cancelsTouchesInView = true
         lp.delegate = self
         addGestureRecognizer(lp)
@@ -4741,10 +4741,21 @@ func platformIsModernAppleChip(physicalMemoryGB: Double) -> Bool {
     #endif
 }
 
+func platformPrewarmVoiceAudioSession() {
+    #if os(iOS)
+    let session = AVAudioSession.sharedInstance()
+    if session.category != .record || session.mode != .measurement {
+        try? session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+    }
+    #endif
+}
+
 func platformActivateVoiceAudioSession() throws {
     #if os(iOS)
     let session = AVAudioSession.sharedInstance()
-    try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+    if session.category != .record || session.mode != .measurement {
+        try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+    }
     try session.setActive(true, options: .notifyOthersOnDeactivation)
     #endif
 }

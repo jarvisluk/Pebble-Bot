@@ -1,12 +1,19 @@
 import React, { useEffect, useRef } from 'react';
 import type { ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
-import { useWebVoiceInput, type WebVoiceState } from '../../hooks/useWebVoiceInput';
+import {
+  useWebVoiceInput,
+  type WebVoiceRecordingMode,
+  type WebVoiceState,
+} from '../../hooks/useWebVoiceInput';
 
 export interface ChatVoiceHandle {
-  start: () => Promise<void>;
+  start: (mode?: WebVoiceRecordingMode) => Promise<void>;
   stop: () => void;
   cancel: () => void;
+  cancelBackgroundPolish: () => void;
+  setRecordingMode: (mode: WebVoiceRecordingMode) => void;
+  setCancelPending: (pending: boolean) => void;
 }
 
 interface ChatVoiceBarProps {
@@ -14,9 +21,11 @@ interface ChatVoiceBarProps {
   contextualHotwords: string[];
   lang: ResolvedLang;
   startSeq: number;
+  initialMode?: WebVoiceRecordingMode;
   actionsRef: React.MutableRefObject<ChatVoiceHandle | null>;
   onStateChange: (state: WebVoiceState) => void;
   onTranscript: (text: string) => void;
+  onPolishReplacement?: (rawText: string, polishedText: string) => void;
 }
 
 export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
@@ -24,9 +33,11 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
   contextualHotwords,
   lang,
   startSeq,
+  initialMode = 'locked',
   actionsRef,
   onStateChange,
   onTranscript,
+  onPolishReplacement,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const voice = useWebVoiceInput({
@@ -35,6 +46,7 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
     permissionErrorText: t('voicePermissionRequired'),
     noSpeechText: t('voiceNoSpeechDetected'),
     onTranscript,
+    onPolishReplacement,
   });
 
   const handledStartSeqRef = useRef(0);
@@ -44,8 +56,19 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
       start: voice.start,
       stop: voice.stop,
       cancel: voice.cancel,
+      cancelBackgroundPolish: voice.cancelBackgroundPolish,
+      setRecordingMode: voice.setRecordingMode,
+      setCancelPending: voice.setCancelPending,
     };
-  }, [actionsRef, voice.cancel, voice.start, voice.stop]);
+  }, [
+    actionsRef,
+    voice.cancel,
+    voice.cancelBackgroundPolish,
+    voice.setCancelPending,
+    voice.setRecordingMode,
+    voice.start,
+    voice.stop,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -61,30 +84,44 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
   useEffect(() => {
     if (startSeq > handledStartSeqRef.current) {
       handledStartSeqRef.current = startSeq;
-      void voice.start();
+      void voice.start(initialMode);
     }
-  }, [startSeq, voice]);
+  }, [initialMode, startSeq, voice]);
 
-  if (voice.state === 'idle' && !voice.error && !voice.notice) {
+  if (voice.state === 'idle' && !voice.polishingInBackground && !voice.error && !voice.notice) {
     return null;
   }
 
+  const isHoldMode = voice.state === 'recording' && voice.recordingMode === 'hold';
+  const statusLabel = voice.error
+    ? voice.error
+    : voice.state === 'recording'
+      ? isHoldMode
+        ? voice.isCancelPending
+          ? t('voiceReleaseToCancel')
+          : t('voiceReleaseToFinishSlideCancel')
+        : t('voiceTapDoneHint')
+      : voice.state === 'transcribing'
+        ? t('voiceTranscribing')
+        : voice.state === 'polishing'
+          ? t('voicePolishPolishing')
+          : voice.polishingInBackground
+            ? t('voicePolishingInline')
+            : t('voicePolishFallbackNotice');
+
   return (
-    <div className={`composer-voice-bar${voice.error ? ' is-err' : ''}`} role="status" aria-live="polite">
-      <span className={`composer-voice-dot${voice.state === 'recording' ? ' live' : ''}`} aria-hidden="true" />
-      <span className="composer-voice-status">
-        {voice.error
-          ? voice.error
-          : voice.state === 'recording'
-            ? t('voiceListening')
-            : voice.state === 'transcribing'
-              ? t('voiceTranscribing')
-              : voice.state === 'polishing'
-                ? t('voicePolishPolishing')
-                : t('voicePolishFallbackNotice')}
-      </span>
+    <div
+      className={`composer-voice-bar${voice.error || voice.isCancelPending ? ' is-err' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <span
+        className={`composer-voice-dot${voice.state === 'recording' ? ' live' : ''}`}
+        aria-hidden="true"
+      />
+      <span className="composer-voice-status">{statusLabel}</span>
       <div className="composer-voice-actions">
-        {voice.state === 'recording' && (
+        {voice.state === 'recording' && !isHoldMode && (
           <>
             <button
               type="button"
@@ -116,7 +153,7 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
             {t('cancel')}
           </button>
         )}
-        {voice.state === 'idle' && (voice.error || voice.notice) && (
+        {voice.state === 'idle' && !voice.polishingInBackground && (voice.error || voice.notice) && (
           <button
             type="button"
             className="composer-voice-act"

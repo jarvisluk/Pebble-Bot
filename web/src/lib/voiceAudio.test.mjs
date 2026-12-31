@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyVoicePolishReplacement,
+  createVoiceHoldMachine,
   encodePcm16WavBuffer,
   inferAudioFilename,
   mergeVoiceHotwords,
@@ -54,4 +56,55 @@ test('inferAudioFilename maps common MIME types', () => {
   assert.equal(inferAudioFilename('audio/mp4'), 'dictation.m4a');
   assert.equal(inferAudioFilename('audio/ogg;codecs=opus'), 'dictation.ogg');
   assert.equal(inferAudioFilename('audio/webm;codecs=opus'), 'dictation.webm');
+});
+
+test('applyVoicePolishReplacement replaces exact span and ignores user edits or cleared draft', () => {
+  const anchor = { insertionStartOffset: 6, rawText: 'um check logs' };
+  assert.equal(
+    applyVoicePolishReplacement('Hello um check logs', anchor, 'check logs.'),
+    'Hello check logs.',
+  );
+  // User edited span manually -> must NOT overwrite
+  assert.equal(
+    applyVoicePolishReplacement('Hello um check server logs', anchor, 'check logs.'),
+    null,
+  );
+  // User already sent/cleared draft -> must NOT resurrect
+  assert.equal(applyVoicePolishReplacement('', anchor, 'check logs.'), null);
+  // Identical or blank polish -> no-op
+  assert.equal(applyVoicePolishReplacement('Hello um check logs', anchor, '   '), null);
+  assert.equal(applyVoicePolishReplacement('Hello um check logs', anchor, 'um check logs'), null);
+});
+
+test('createVoiceHoldMachine starts immediately on touch-down and handles tap-lock, hold-commit, and slide-cancel', () => {
+  const m = createVoiceHoldMachine(60, 24);
+  assert.equal(m.isPressingOrHolding, false);
+
+  // Quick tap starts immediately on press-down and locks on quick release
+  const down = m.onPressDown(true);
+  assert.equal(down.type, 'pressStarted');
+  assert.deepEqual(m.onMove(4, -6), { type: 'none' });
+  assert.deepEqual(m.onRelease(), { type: 'tapLocked' });
+  assert.equal(m.isPressingOrHolding, false);
+
+  // Tap while already recording emits tapStop
+  assert.deepEqual(m.onPressDown(false), { type: 'none' });
+  assert.deepEqual(m.onRelease(), { type: 'tapStop' });
+
+  // Hold >= 200ms promotes to hold and commits on release
+  const holdDown = m.onPressDown(true);
+  assert.equal(holdDown.type, 'pressStarted');
+  if (holdDown.type === 'pressStarted') {
+    assert.deepEqual(m.onHoldTimerFired(holdDown.pressId, true), {
+      type: 'promotedToHold',
+      isCancelPending: false,
+    });
+  }
+  assert.equal(m.isHolding, true);
+  assert.deepEqual(m.onRelease(), { type: 'holdEnded', shouldCancel: false });
+
+  // Fast slide-up before 200ms cancels cleanly
+  m.onPressDown(true);
+  assert.deepEqual(m.onMove(0, -80), { type: 'cancelPendingChanged', isCancelPending: true });
+  assert.deepEqual(m.onRelease(), { type: 'holdEnded', shouldCancel: true });
 });

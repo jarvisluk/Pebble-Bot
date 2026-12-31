@@ -62,31 +62,200 @@ enum WavAudioEncoder {
     }
 }
 
-/// Records 16 kHz mono 16-bit PCM WAV audio via `AVAudioRecorder` (avoiding `AVAudioEngine`
-/// tap/format lifecycle edge cases on iOS) and submits the completed recording to the Hub
-/// `/api/voice/transcribe` proxy endpoint.
+/// Silence-boundary VAD chunker for 16 kHz mono Float32 PCM audio.
+/// Splits long dictations on natural pauses so completed speech segments upload
+/// and render incrementally while the user is still speaking (zero duplicate upload).
+final class VoiceVadChunker: @unchecked Sendable {
+    static let sampleRate: Int = 16_000
+    static let defaultMinSpeechSamples: Int = 32_000   // 2.0 s before eligible to split
+    static let defaultSilenceFlushSamples: Int = 8_800 // 0.55 s silence triggers chunk split
+    static let defaultMinFinalSamples: Int = 1_600     // 0.10 s minimum segment length
+    static let defaultSpeechRMSThreshold: Float = 0.015
+
+    private let lock = NSLock()
+    private let minSpeechSamples: Int
+    private let silenceFlushSamples: Int
+    private let minFinalSamples: Int
+    private let speechRMSThreshold: Float
+
+    private var buffer: [Float] = []
+    private var speechSamplesInBuffer: Int = 0
+    private var trailingSilenceSamples: Int = 0
+
+    init(
+        minSpeechSamples: Int = defaultMinSpeechSamples,
+        silenceFlushSamples: Int = defaultSilenceFlushSamples,
+        minFinalSamples: Int = defaultMinFinalSamples,
+        speechRMSThreshold: Float = defaultSpeechRMSThreshold
+    ) {
+        self.minSpeechSamples = minSpeechSamples
+        self.silenceFlushSamples = silenceFlushSamples
+        self.minFinalSamples = minFinalSamples
+        self.speechRMSThreshold = speechRMSThreshold
+    }
+
+    /// Appends samples and returns any completed speech segment ready for immediate transcription.
+    func append(_ samples: [Float]) -> [Float]? {
+        guard !samples.isEmpty else { return nil }
+        let rms = Self.computeRMS(samples)
+        let isSpeech = rms >= speechRMSThreshold
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        buffer.append(contentsOf: samples)
+        if isSpeech {
+            speechSamplesInBuffer += samples.count
+            trailingSilenceSamples = 0
+        } else if speechSamplesInBuffer > 0 {
+            trailingSilenceSamples += samples.count
+        }
+
+        if speechSamplesInBuffer >= minSpeechSamples && trailingSilenceSamples >= silenceFlushSamples {
+            let chunk = buffer
+            buffer.removeAll(keepingCapacity: true)
+            speechSamplesInBuffer = 0
+            trailingSilenceSamples = 0
+            return chunk
+        }
+        return nil
+    }
+
+    /// Flushes remaining buffered audio on stop. Returns nil if below minimum duration.
+    func flushRemaining(requireSpeech: Bool) -> [Float]? {
+        lock.lock()
+        defer { lock.unlock() }
+        let remaining = buffer
+        let hadSpeech = speechSamplesInBuffer > 0
+        buffer.removeAll(keepingCapacity: false)
+        speechSamplesInBuffer = 0
+        trailingSilenceSamples = 0
+        guard remaining.count >= minFinalSamples else { return nil }
+        if requireSpeech && !hadSpeech { return nil }
+        return remaining
+    }
+
+    func reset() {
+        lock.lock()
+        buffer.removeAll(keepingCapacity: false)
+        speechSamplesInBuffer = 0
+        trailingSilenceSamples = 0
+        lock.unlock()
+    }
+
+    private static func computeRMS(_ samples: [Float]) -> Float {
+        var sum: Float = 0
+        for s in samples {
+            sum += s * s
+        }
+        return sqrt(sum / Float(max(1, samples.count)))
+    }
+}
+
+/// Captures 16 kHz mono PCM audio in memory via `AVAudioEngine` (zero disk temp-file lag,
+/// 220ms tail-buffer flush on release, and VAD silence-chunked progressive upload) and submits
+/// segments to Hub's `/api/voice/transcribe` proxy endpoint.
 final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
     typealias TranscribeHandler = @Sendable (Data, String, String, String, [String]) async throws -> String
+
+    private static let audioQueue = DispatchQueue(label: "ai.pebble.voice.customapi.audio", qos: .userInteractive)
 
     let engineBadgeLabel: String
     private let transcribeHandler: TranscribeHandler
     private let captureSource: VoiceAudioCaptureSource?
+    private let tailFlushMs: Int
+    private let chunker: VoiceVadChunker
 
-    private var recorder: AVAudioRecorder?
-    private var recordingURL: URL?
-    private var meterTask: Task<Void, Never>?
+    private var audioEngine: AVAudioEngine?
     private var activeLanguage: VoiceLanguageOption = .auto
     private var activeHotwords: [String] = []
+    private var onPartialCallback: (@Sendable (String) -> Void)?
     private var isActive = false
+    private var runGeneration: UInt64 = 0
+
+    private let segmentLock = NSLock()
+    private var segmentTasks: [Task<String?, Never>] = []
+    private var completedSegments: [String] = []
 
     init(
         badgeLabel: String = "Custom API",
         captureSource: VoiceAudioCaptureSource? = nil,
+        tailFlushMs: Int = SystemSpeechEngine.defaultTailFlushMs,
+        chunker: VoiceVadChunker = VoiceVadChunker(),
         transcribeHandler: @escaping TranscribeHandler
     ) {
         self.engineBadgeLabel = badgeLabel
         self.captureSource = captureSource
+        self.tailFlushMs = max(0, tailFlushMs)
+        self.chunker = chunker
         self.transcribeHandler = transcribeHandler
+    }
+
+    func prewarm(language: VoiceLanguageOption) async {
+        await withCheckedContinuation { cont in
+            Self.audioQueue.async {
+                platformPrewarmVoiceAudioSession()
+                cont.resume()
+            }
+        }
+    }
+
+    private func enqueueChunkForStreamingTranscription(_ chunk: [Float], generation: UInt64) {
+        let language = activeLanguage.rawValue
+        let hotwords = activeHotwords
+        let handler = transcribeHandler
+        let wavData = WavAudioEncoder.encodePCM16(samples: chunk, sampleRate: VoiceVadChunker.sampleRate)
+
+        let task = Task<String?, Never> { [weak self] in
+            guard let self else { return nil }
+            do {
+                let text = try await handler(wavData, "dictation.wav", "audio/wav", language, hotwords)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !Task.isCancelled, !text.isEmpty else { return nil }
+                let partialToEmit: String? = self.segmentLock.withLock {
+                    guard self.runGeneration == generation else { return nil }
+                    self.completedSegments.append(text)
+                    return Self.joinTranscriptSegments(self.completedSegments)
+                }
+                if let partialToEmit {
+                    self.onPartialCallback?(partialToEmit)
+                }
+                return text
+            } catch {
+                return nil
+            }
+        }
+
+        segmentLock.lock()
+        if runGeneration == generation {
+            segmentTasks.append(task)
+        } else {
+            task.cancel()
+        }
+        segmentLock.unlock()
+    }
+
+    static func joinTranscriptSegments(_ segments: [String]) -> String {
+        var result = ""
+        for raw in segments {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if result.isEmpty {
+                result = trimmed
+            } else if Self.needsSpaceBetween(result, trimmed) {
+                result += " " + trimmed
+            } else {
+                result += trimmed
+            }
+        }
+        return result
+    }
+
+    private static func needsSpaceBetween(_ lhs: String, _ rhs: String) -> Bool {
+        guard let last = lhs.unicodeScalars.last, let first = rhs.unicodeScalars.first else {
+            return false
+        }
+        return last.isASCII && first.isASCII && !CharacterSet.whitespacesAndNewlines.contains(last)
     }
 
     func start(
@@ -96,121 +265,188 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         onLevel: @escaping @Sendable (Double) -> Void
     ) async throws {
         await cancel()
+        let generation = segmentLock.withLock { () -> UInt64 in
+            runGeneration &+= 1
+            segmentTasks.removeAll()
+            completedSegments.removeAll()
+            return runGeneration
+        }
+        chunker.reset()
         activeLanguage = language
         activeHotwords = hotwords
+        onPartialCallback = onPartial
 
         if let captureSource {
-            try await captureSource.start(onSamples: { _ in }, onLevel: onLevel)
+            try await captureSource.start(
+                onSamples: { [weak self] samples in
+                    guard let self else { return }
+                    if let chunk = self.chunker.append(samples) {
+                        self.enqueueChunkForStreamingTranscription(chunk, generation: generation)
+                    }
+                },
+                onLevel: onLevel
+            )
             isActive = true
             onPartial("")
             return
         }
 
-        try platformActivateVoiceAudioSession()
+        let chunkerRef = chunker
+        let engine = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<AVAudioEngine, Error>) in
+            Self.audioQueue.async {
+                do {
+                    try platformActivateVoiceAudioSession()
+                    let engine = AVAudioEngine()
+                    let inputNode = engine.inputNode
+                    let inputFormat = inputNode.outputFormat(forBus: 0)
+                    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+                        platformDeactivateVoiceAudioSession()
+                        throw VoiceRecognitionError.audioEngineFailed("No microphone input available.")
+                    }
+                    guard let targetFormat = AVAudioFormat(
+                        commonFormat: .pcmFormatFloat32,
+                        sampleRate: Double(VoiceVadChunker.sampleRate),
+                        channels: 1,
+                        interleaved: false
+                    ) else {
+                        platformDeactivateVoiceAudioSession()
+                        throw VoiceRecognitionError.audioEngineFailed("Unable to create 16 kHz mono audio format.")
+                    }
+                    let converter: AVAudioConverter? = (inputFormat != targetFormat)
+                        ? AVAudioConverter(from: inputFormat, to: targetFormat)
+                        : nil
 
-        let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pebble-asr-\(UUID().uuidString).wav")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: 16_000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
+                    inputNode.removeTap(onBus: 0)
+                    inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+                        onLevel(VoiceAudioMeter.rmsLevel(from: buffer))
+                        guard let converted = SystemSpeechEngine.convertOrCopyPCMBuffer(
+                            buffer,
+                            converter: converter,
+                            targetFormat: targetFormat
+                        ),
+                        let ptr = converted.floatChannelData?[0],
+                        converted.frameLength > 0 else {
+                            return
+                        }
+                        let samples = Array(UnsafeBufferPointer(start: ptr, count: Int(converted.frameLength)))
+                        if let completedChunk = chunkerRef.append(samples) {
+                            self?.enqueueChunkForStreamingTranscription(completedChunk, generation: generation)
+                        }
+                    }
 
-        let rec: AVAudioRecorder
-        do {
-            rec = try AVAudioRecorder(url: tmpURL, settings: settings)
-        } catch {
-            platformDeactivateVoiceAudioSession()
-            throw VoiceRecognitionError.audioEngineFailed(error.localizedDescription)
-        }
-        rec.isMeteringEnabled = true
-        guard rec.prepareToRecord(), rec.record() else {
-            try? FileManager.default.removeItem(at: tmpURL)
-            platformDeactivateVoiceAudioSession()
-            throw VoiceRecognitionError.audioEngineFailed("Unable to start audio recorder.")
-        }
-
-        recorder = rec
-        recordingURL = tmpURL
-        isActive = true
-        onPartial("")
-
-        meterTask = Task.detached(priority: .utility) { [weak self] in
-            while !Task.isCancelled {
-                guard let self, let activeRec = self.recorder, self.isActive else { break }
-                activeRec.updateMeters()
-                let power = activeRec.averagePower(forChannel: 0)
-                let normalized = Double(min(max((power + 52.0) / 46.0, 0.0), 1.0))
-                onLevel(normalized)
-                try? await Task.sleep(for: .milliseconds(60))
+                    engine.prepare()
+                    try engine.start()
+                    cont.resume(returning: engine)
+                } catch {
+                    platformDeactivateVoiceAudioSession()
+                    cont.resume(throwing: VoiceRecognitionError.audioEngineFailed(error.localizedDescription))
+                }
             }
         }
+
+        audioEngine = engine
+        isActive = true
+        onPartial("")
     }
 
     func stopAndFinalize() async throws -> String {
         guard isActive else { return "" }
-        isActive = false
-        meterTask?.cancel()
-        meterTask = nil
+        let generation = segmentLock.withLock { runGeneration }
 
-        let wavData: Data
+        let tailSamples: [Float]?
         if let captureSource {
-            let samples = await captureSource.stop()
-            guard samples.count > 1600 else {
-                throw VoiceRecognitionError.noSpeechDetected
+            isActive = false
+            let sourceSamples = await captureSource.stop()
+            let remaining = chunker.flushRemaining(requireSpeech: false)
+            let hadStreamed = segmentLock.withLock { !segmentTasks.isEmpty }
+            if let remaining {
+                tailSamples = remaining
+            } else if !hadStreamed && sourceSamples.count > VoiceVadChunker.defaultMinFinalSamples {
+                tailSamples = sourceSamples
+            } else {
+                tailSamples = nil
             }
-            wavData = WavAudioEncoder.encodePCM16(samples: samples, sampleRate: 16_000)
         } else {
-            recorder?.stop()
-            recorder = nil
-            platformDeactivateVoiceAudioSession()
-
-            guard let url = recordingURL else {
-                throw VoiceRecognitionError.noSpeechDetected
+            // Brief tail flush so trailing syllables finish entering the tap before stopping.
+            if tailFlushMs > 0 {
+                try? await Task.sleep(for: .milliseconds(tailFlushMs))
             }
-            recordingURL = nil
-            defer { try? FileManager.default.removeItem(at: url) }
+            let stillSameGen = segmentLock.withLock { runGeneration == generation }
+            guard isActive, stillSameGen else { return "" }
+            isActive = false
 
-            let fileData = (try? Data(contentsOf: url)) ?? Data()
-            // 44-byte WAV header + >= 100 ms of 16 kHz mono 16-bit PCM (3200 bytes)
-            guard fileData.count > 44 + 3200 else {
-                throw VoiceRecognitionError.noSpeechDetected
+            let engineToStop = audioEngine
+            audioEngine = nil
+            await withCheckedContinuation { cont in
+                Self.audioQueue.async {
+                    if let engineToStop {
+                        engineToStop.inputNode.removeTap(onBus: 0)
+                        engineToStop.stop()
+                    }
+                    platformDeactivateVoiceAudioSession()
+                    cont.resume()
+                }
             }
-            wavData = fileData
+            let hadStreamed = segmentLock.withLock { !segmentTasks.isEmpty }
+            tailSamples = chunker.flushRemaining(requireSpeech: hadStreamed)
         }
 
-        let transcript = try await transcribeHandler(
-            wavData,
-            "dictation.wav",
-            "audio/wav",
-            activeLanguage.rawValue,
-            activeHotwords
-        )
-        let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else {
+        let inFlightTasks = segmentLock.withLock { segmentTasks }
+        var orderedSegments: [String] = []
+        for task in inFlightTasks {
+            if let seg = await task.value, !seg.isEmpty {
+                orderedSegments.append(seg)
+            }
+        }
+
+        if let tailSamples, !tailSamples.isEmpty {
+            let wavData = WavAudioEncoder.encodePCM16(samples: tailSamples, sampleRate: VoiceVadChunker.sampleRate)
+            let transcript = try await transcribeHandler(
+                wavData,
+                "dictation.wav",
+                "audio/wav",
+                activeLanguage.rawValue,
+                activeHotwords
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !transcript.isEmpty {
+                orderedSegments.append(transcript)
+            }
+        }
+
+        let combined = Self.joinTranscriptSegments(orderedSegments)
+        guard !combined.isEmpty else {
             throw VoiceRecognitionError.noSpeechDetected
         }
-        return cleaned
+        return combined
     }
 
     func cancel() async {
         isActive = false
-        meterTask?.cancel()
-        meterTask = nil
+        onPartialCallback = nil
+        let tasksToCancel: [Task<String?, Never>] = segmentLock.withLock {
+            runGeneration &+= 1
+            let copy = segmentTasks
+            segmentTasks.removeAll()
+            completedSegments.removeAll()
+            return copy
+        }
+        for task in tasksToCancel {
+            task.cancel()
+        }
+        chunker.reset()
         if let captureSource {
             await captureSource.cancel()
         }
-        if let rec = recorder {
-            rec.stop()
-            recorder = nil
-            platformDeactivateVoiceAudioSession()
-        }
-        if let url = recordingURL {
-            recordingURL = nil
-            try? FileManager.default.removeItem(at: url)
+        if let engineToStop = audioEngine {
+            audioEngine = nil
+            await withCheckedContinuation { cont in
+                Self.audioQueue.async {
+                    engineToStop.inputNode.removeTap(onBus: 0)
+                    engineToStop.stop()
+                    platformDeactivateVoiceAudioSession()
+                    cont.resume()
+                }
+            }
         }
     }
 }

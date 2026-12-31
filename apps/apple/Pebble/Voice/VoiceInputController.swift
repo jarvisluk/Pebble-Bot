@@ -2,7 +2,7 @@ import AVFAudio
 import Foundation
 import Observation
 
-private final class UITestMockVoiceEngine: VoiceRecognitionEngine {
+private final class UITestMockVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable {
     let engineBadgeLabel: String = "Mock"
     private let mockTranscript = "Mock voice transcript"
 
@@ -31,23 +31,65 @@ enum VoiceInputState: Equatable, Sendable {
     case error(message: String)
 }
 
-/// Deterministic press-hold-drag-release state machine for `ComposerVoiceButton`.
-/// Unifies short-tap toggle (<200ms) and press-and-hold dictation (>=200ms) with
-/// slide-up cancel tracking so pressing and holding starts recording immediately at
-/// the threshold without waiting for touch release or competing with `Button`/`LongPressGesture`.
+enum VoiceRecordingMode: Equatable, Sendable {
+    /// Finger is held down: release immediately finishes & commits; slide up cancels.
+    /// HUD hides ambiguous ×/✓ modal buttons so there is zero mental-model conflict.
+    case holdToTalk
+    /// Hands-free locked recording (entered via quick tap): HUD displays explicit × / ✓ buttons.
+    case lockedTap
+}
+
+/// Pure, non-destructive helper for async background AI polish backfill.
+/// Replaces the exact inserted raw transcript span ONLY if the user has not
+/// manually edited, cleared, or sent the composer draft while polish was running.
+struct VoiceDraftPolishAnchor: Equatable, Sendable {
+    let insertionStartOffset: Int
+    let rawText: String
+
+    static func applyReplacement(
+        draft: String,
+        anchor: VoiceDraftPolishAnchor,
+        polishedText: String
+    ) -> String? {
+        let cleaned = polishedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != anchor.rawText else { return nil }
+        let nsDraft = draft as NSString
+        let rawLen = (anchor.rawText as NSString).length
+        guard anchor.insertionStartOffset >= 0,
+              anchor.insertionStartOffset + rawLen <= nsDraft.length else {
+            return nil
+        }
+        let range = NSRange(location: anchor.insertionStartOffset, length: rawLen)
+        guard nsDraft.substring(with: range) == anchor.rawText else {
+            return nil
+        }
+        return nsDraft.replacingCharacters(in: range, with: cleaned)
+    }
+}
+
+/// Deterministic zero-delay press-hold-drag-release state machine for `ComposerVoiceButton`.
+/// Starts audio capture IMMEDIATELY on touch-down (0ms wait) so opening syllables are never
+/// swallowed, while distinguishing quick tap (promotes already-active recording to hands-free
+/// locked mode with explicit ×/✓ controls) from hold-to-talk (release immediately commits,
+/// slide up cancels).
 struct VoiceHoldGestureStateMachine: Equatable, Sendable {
     enum Phase: Equatable, Sendable {
         case idle
-        case pressing(pressId: UInt64, allowHold: Bool)
+        case pressing(pressId: UInt64, startedCapture: Bool)
         case holding(pressId: UInt64, isCancelPending: Bool)
     }
 
     enum Action: Equatable, Sendable {
         case none
-        case startHoldTimer(pressId: UInt64)
-        case holdStarted(isCancelPending: Bool)
+        /// Emitted immediately at touch-down (t=0ms) when idle so recording starts right away.
+        case pressStarted(pressId: UInt64)
+        /// Emitted when finger stays down past `defaultHoldDurationMs`, locking into hold-to-talk.
+        case promotedToHold(isCancelPending: Bool)
         case cancelPendingChanged(Bool)
-        case tap
+        /// Quick tap release (<200ms within tap slop) after starting capture: keep recording in locked mode.
+        case tapLocked
+        /// Quick tap release while controller was already busy: stop & commit current recording.
+        case tapStop
         case holdEnded(shouldCancel: Bool)
         case cancelled
     }
@@ -100,10 +142,14 @@ struct VoiceHoldGestureStateMachine: Equatable, Sendable {
             nextPressId &+= 1
             let pid = nextPressId
             maxDistanceFromStart = dist
-            phase = .pressing(pressId: pid, allowHold: canStartHold)
-            return canStartHold ? .startHoldTimer(pressId: pid) : .none
+            phase = .pressing(pressId: pid, startedCapture: canStartHold)
+            return canStartHold ? .pressStarted(pressId: pid) : .none
 
-        case .pressing:
+        case .pressing(let pid, let startedCapture):
+            if startedCapture && translationY < cancelThresholdY {
+                phase = .holding(pressId: pid, isCancelPending: true)
+                return .cancelPendingChanged(true)
+            }
             return .none
 
         case .holding(let pid, let wasCancelPending):
@@ -117,18 +163,18 @@ struct VoiceHoldGestureStateMachine: Equatable, Sendable {
     }
 
     mutating func handleHoldTimerFired(pressId: UInt64, canStartHold: Bool) -> Action {
-        guard case .pressing(let activeId, let allowHold) = phase,
+        guard case .pressing(let activeId, let startedCapture) = phase,
               activeId == pressId,
-              allowHold else {
+              startedCapture else {
             return .none
         }
         guard canStartHold else {
-            phase = .pressing(pressId: activeId, allowHold: false)
+            phase = .pressing(pressId: activeId, startedCapture: false)
             return .none
         }
         let isCancel = latestTranslationY < cancelThresholdY
         phase = .holding(pressId: activeId, isCancelPending: isCancel)
-        return .holdStarted(isCancelPending: isCancel)
+        return .promotedToHold(isCancelPending: isCancel)
     }
 
     mutating func handleDragEnded(translationX: Double, translationY: Double) -> Action {
@@ -147,11 +193,23 @@ struct VoiceHoldGestureStateMachine: Equatable, Sendable {
         case .idle:
             return .none
 
-        case .pressing:
-            if movedDist <= tapSlopDistance {
-                return .tap
+        case .pressing(_, let startedCapture):
+            if startedCapture {
+                if translationY < cancelThresholdY {
+                    return .holdEnded(shouldCancel: true)
+                }
+                if movedDist <= tapSlopDistance {
+                    return .tapLocked
+                }
+                // User dragged slightly past tap slop before 200ms without entering cancel zone:
+                // commit cleanly instead of silently discarding captured speech.
+                return .holdEnded(shouldCancel: false)
+            } else {
+                if movedDist <= tapSlopDistance {
+                    return .tapStop
+                }
+                return .cancelled
             }
-            return .cancelled
 
         case .holding:
             let shouldCancel = translationY < cancelThresholdY
@@ -165,8 +223,8 @@ struct VoiceHoldGestureStateMachine: Equatable, Sendable {
         switch currentPhase {
         case .idle:
             return .none
-        case .pressing:
-            return .cancelled
+        case .pressing(_, let startedCapture):
+            return startedCapture ? .holdEnded(shouldCancel: true) : .cancelled
         case .holding:
             return .holdEnded(shouldCancel: true)
         }
@@ -183,13 +241,18 @@ struct VoiceHoldGestureStateMachine: Equatable, Sendable {
 @MainActor
 @Observable
 final class VoiceInputController {
+    static let autoSendPolishTimeoutMs: Int = 5_000
+    static let backgroundPolishTimeoutMs: Int = 15_000
+
     var state: VoiceInputState = .idle
+    var recordingMode: VoiceRecordingMode = .holdToTalk
     var audioLevel: Double = 0
     var partialText: String = ""
     var activeEngineBadge: String = "Speech"
     var fallbackNoticeVisible: Bool = false
     var fallbackNoticeKey: String = "voiceFallbackNotice"
     var polishFallbackNoticeVisible: Bool = false
+    var isPolishingInBackground: Bool = false
     var isCancelPending: Bool = false
     var lastPermissionErrorIsMic: Bool = false
     var lastPermissionErrorIsSpeech: Bool = false
@@ -205,6 +268,7 @@ final class VoiceInputController {
     @ObservationIgnored private let permissionStatusProvider: () -> Result<Void, VoiceRecognitionError>?
     @ObservationIgnored private let permissionRequester: () async -> Result<Void, VoiceRecognitionError>
     @ObservationIgnored private let micPermissionRequester: () async -> Result<Void, VoiceRecognitionError>
+    @ObservationIgnored private let allowLegacyLocalEngine: Bool
 
     @ObservationIgnored private var activeEngine: (any VoiceRecognitionEngine)?
     @ObservationIgnored private var usedFallbackThisSession = false
@@ -213,8 +277,12 @@ final class VoiceInputController {
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var startTaskSessionId: UInt64 = 0
     @ObservationIgnored private var stopRequestedSessionId: UInt64 = 0
+    @ObservationIgnored private var awaitingPermissionSessionId: UInt64 = 0
     @ObservationIgnored private var committingSessionId: UInt64 = 0
     @ObservationIgnored private var polishTask: Task<String, Error>?
+    @ObservationIgnored private var backgroundPolishTask: Task<Void, Never>?
+    @ObservationIgnored private var backgroundPolishGeneration: UInt64 = 0
+    @ObservationIgnored private var hasPrewarmed = false
 
     static var isUITestMockEnabled: Bool {
         ProcessInfo.processInfo.arguments.contains("--uitest-voice-mock")
@@ -237,6 +305,9 @@ final class VoiceInputController {
         let useUITestMock = Self.isUITestMockEnabled
         let useUITestStub = Self.isUITestStubEnabled
         self.settings = settings ?? VoiceSettings.shared
+        // Only enable legacy local engine dispatch when explicitly injected (e.g. unit tests);
+        // in production, half-baked on-device models are disabled and migrate seamlessly to system.
+        self.allowLegacyLocalEngine = (localEngineFactory != nil)
         self.systemEngineFactory = systemEngineFactory ?? {
             if useUITestStub { return UITestStubVoiceEngine() }
             if useUITestMock { return UITestMockVoiceEngine() }
@@ -289,17 +360,48 @@ final class VoiceInputController {
         }
     }
 
+    /// Pre-warms audio session configuration and recognizer metadata off the main thread
+    /// strictly when microphone & speech permissions are already granted (never shows prompts).
+    func prewarmIfAuthorized() {
+        guard !hasPrewarmed, !isBusy else { return }
+        if case .success = permissionStatusProvider() {
+            hasPrewarmed = true
+            let engine = systemEngineFactory()
+            let lang = settings.language
+            Task.detached(priority: .utility) {
+                await engine.prewarm(language: lang)
+            }
+        }
+    }
+
+    func promoteToLockedMode() {
+        guard isRecording || isStarting else { return }
+        recordingMode = .lockedTap
+        isCancelPending = false
+    }
+
+    func promoteToHoldMode() {
+        guard isRecording || isStarting else { return }
+        recordingMode = .holdToTalk
+    }
+
     /// Synchronously claims a new voice session and schedules engine startup so immediate
-    /// release (`stopAndCommit()` / `cancel()`) during cold start is serialized cleanly.
+    /// release (`stopAndCommit()` / `cancel()`) during cold start is serialized cleanly
+    /// without silently evaporating captured speech.
     @discardableResult
-    func beginStart(hotwords: [String] = []) -> Task<Void, Never>? {
+    func beginStart(
+        hotwords: [String] = [],
+        mode: VoiceRecordingMode = .holdToTalk
+    ) -> Task<Void, Never>? {
         guard !isBusy else { return nil }
         activeSessionId &+= 1
         let sessionId = activeSessionId
         stopRequestedSessionId = 0
+        awaitingPermissionSessionId = 0
         committingSessionId = 0
         polishTask?.cancel()
         polishTask = nil
+        recordingMode = mode
         fallbackNoticeVisible = false
         fallbackNoticeKey = "voiceFallbackNotice"
         polishFallbackNoticeVisible = false
@@ -324,20 +426,34 @@ final class VoiceInputController {
         return task
     }
 
-    func start(hotwords: [String] = []) async {
-        guard let task = beginStart(hotwords: hotwords) else { return }
+    func start(
+        hotwords: [String] = [],
+        mode: VoiceRecordingMode = .lockedTap
+    ) async {
+        guard let task = beginStart(hotwords: hotwords, mode: mode) else { return }
         await task.value
     }
 
     private func runStart(sessionId: UInt64, hotwords: [String]) async {
+        let effectiveMode: VoiceEngineMode = {
+            if settings.engineMode == .local && !allowLegacyLocalEngine {
+                return .system
+            }
+            return settings.engineMode
+        }()
+
         let permResult: Result<Void, VoiceRecognitionError>
-        if settings.engineMode == .customApi {
+        if effectiveMode == .customApi {
+            awaitingPermissionSessionId = sessionId
             permResult = await micPermissionRequester()
+            if awaitingPermissionSessionId == sessionId { awaitingPermissionSessionId = 0 }
         } else if let cachedPerm = permissionStatusProvider() {
             // Fast-path already-granted / already-denied permissions synchronously to avoid IPC lag.
             permResult = cachedPerm
         } else {
+            awaitingPermissionSessionId = sessionId
             permResult = await permissionRequester()
+            if awaitingPermissionSessionId == sessionId { awaitingPermissionSessionId = 0 }
         }
         switch permResult {
         case .success:
@@ -354,14 +470,18 @@ final class VoiceInputController {
         }
 
         guard activeSessionId == sessionId else { return }
-        if stopRequestedSessionId == sessionId {
-            state = .idle
+        // Only abort before starting audio if user released during an OS permission dialog.
+        // If permissions were already granted and user released quickly after a short word,
+        // continue initializing & finalizing so speech is NEVER silently evaporated.
+        if stopRequestedSessionId == sessionId && state == .idle {
             return
         }
 
         // Transition immediately to .listening so VoiceRecordingBarView mounts on the very next frame
         // before AVAudioSession.setActive(true) / AVAudioEngine.start() completes.
-        state = .listening
+        if stopRequestedSessionId != sessionId {
+            state = .listening
+        }
 
         let language = settings.language
         let onPartial: @Sendable (String) -> Void = { [weak self] text in
@@ -377,7 +497,7 @@ final class VoiceInputController {
             }
         }
 
-        if settings.engineMode == .customApi {
+        if effectiveMode == .customApi {
             let configured = isCustomApiConfigured?() ?? (customApiEngineFactory != nil || customApiTranscribeHandler != nil)
             let customEngine: (any VoiceRecognitionEngine)? = {
                 if let customApiEngineFactory {
@@ -406,11 +526,6 @@ final class VoiceInputController {
                 } catch {
                     await customEngine.cancel()
                     guard activeSessionId == sessionId else { return }
-                    if stopRequestedSessionId == sessionId {
-                        activeEngine = nil
-                        state = .idle
-                        return
-                    }
                     if settings.autoFallbackToSystem {
                         fallbackNoticeKey = "voiceAsrFallbackNotice"
                         if case .failure(let sysPermErr) = await permissionRequester() {
@@ -423,11 +538,6 @@ final class VoiceInputController {
                             return
                         }
                         guard activeSessionId == sessionId else { return }
-                        if stopRequestedSessionId == sessionId {
-                            activeEngine = nil
-                            state = .idle
-                            return
-                        }
                         await startSystemEngine(
                             sessionId: sessionId,
                             language: language,
@@ -455,10 +565,6 @@ final class VoiceInputController {
                     return
                 }
                 guard activeSessionId == sessionId else { return }
-                if stopRequestedSessionId == sessionId {
-                    state = .idle
-                    return
-                }
                 await startSystemEngine(
                     sessionId: sessionId,
                     language: language,
@@ -473,7 +579,7 @@ final class VoiceInputController {
             return
         }
 
-        if settings.engineMode == .local,
+        if effectiveMode == .local,
            let modelId = settings.selectedLocalModelId,
            let localEngine = localEngineFactory(modelId) {
             activeEngine = localEngine
@@ -495,11 +601,6 @@ final class VoiceInputController {
             } catch {
                 await localEngine.cancel()
                 guard activeSessionId == sessionId else { return }
-                if stopRequestedSessionId == sessionId {
-                    activeEngine = nil
-                    state = .idle
-                    return
-                }
                 if settings.autoFallbackToSystem {
                     await startSystemEngine(
                         sessionId: sessionId,
@@ -518,7 +619,7 @@ final class VoiceInputController {
             }
         }
 
-        let wantsLocalFallback = (settings.engineMode == .local)
+        let wantsLocalFallback = (effectiveMode == .local)
         if wantsLocalFallback && !settings.autoFallbackToSystem {
             state = .error(message: VoiceModelError.modelNotInstalled(settings.selectedLocalModelId ?? "").localizedDescription)
             return
@@ -543,11 +644,6 @@ final class VoiceInputController {
         onLevel: @escaping @Sendable (Double) -> Void
     ) async {
         guard activeSessionId == sessionId else { return }
-        if stopRequestedSessionId == sessionId {
-            activeEngine = nil
-            state = .idle
-            return
-        }
         let sys = systemEngineFactory()
         activeEngine = sys
         activeEngineBadge = sys.engineBadgeLabel
@@ -576,8 +672,78 @@ final class VoiceInputController {
         }
     }
 
+    /// Stops recording, finalizes recognition, and commits immediately:
+    /// - When `polishEnabled` is ON and `autoSendAfterDictate` is OFF, immediately invokes
+    ///   `onRawReady(rawText)` (0ms composer latency!) and runs AI polish asynchronously in
+    ///   the background, invoking `onPolished(rawText, polished)` if it improves the transcript.
+    /// - When `autoSendAfterDictate` is ON, runs bounded polish before calling `onRawReady`.
+    func stopAndCommitStreaming(
+        onRawReady: @escaping @MainActor (String) -> Void,
+        onPolished: @escaping @MainActor (_ raw: String, _ polished: String) -> Void
+    ) async {
+        let sessionId = activeSessionId
+        guard let rawText = await finalizeRawTranscript(sessionId: sessionId) else { return }
+        guard activeSessionId == sessionId else { return }
+
+        guard settings.polishEnabled, let handler = polishHandler else {
+            state = .idle
+            onRawReady(rawText)
+            return
+        }
+
+        if settings.autoSendAfterDictate {
+            let final = await applyBlockingPolish(to: rawText, sessionId: sessionId, timeoutMs: Self.autoSendPolishTimeoutMs)
+            if let final, !final.isEmpty {
+                onRawReady(final)
+            }
+            return
+        }
+
+        // Non-blocking fast path: insert raw text into composer IMMEDIATELY, then polish in background.
+        state = .idle
+        onRawReady(rawText)
+
+        let language = settings.language.rawValue
+        let hotwords = currentHotwords
+        backgroundPolishTask?.cancel()
+        backgroundPolishGeneration &+= 1
+        let polishGen = backgroundPolishGeneration
+        isPolishingInBackground = true
+
+        backgroundPolishTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.backgroundPolishGeneration == polishGen {
+                    self.isPolishingInBackground = false
+                    self.backgroundPolishTask = nil
+                }
+            }
+            do {
+                let polished = try await self.runPolishWithTimeout(
+                    rawText: rawText,
+                    language: language,
+                    hotwords: hotwords,
+                    timeoutMs: Self.backgroundPolishTimeoutMs,
+                    handler: handler
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !Task.isCancelled, self.backgroundPolishGeneration == polishGen else { return }
+                if !polished.isEmpty && polished != rawText {
+                    onPolished(rawText, polished)
+                }
+            } catch {
+                guard !Task.isCancelled, self.backgroundPolishGeneration == polishGen else { return }
+                self.polishFallbackNoticeVisible = true
+            }
+        }
+    }
+
     func stopAndCommit() async -> String? {
         let sessionId = activeSessionId
+        guard let rawText = await finalizeRawTranscript(sessionId: sessionId) else { return nil }
+        return await applyBlockingPolish(to: rawText, sessionId: sessionId, timeoutMs: Self.backgroundPolishTimeoutMs)
+    }
+
+    private func finalizeRawTranscript(sessionId: UInt64) async -> String? {
         guard sessionId != 0, committingSessionId != sessionId else { return nil }
         let hasPendingStart = (startTask != nil && startTaskSessionId == sessionId)
         guard hasPendingStart || isRecording else { return nil }
@@ -594,7 +760,9 @@ final class VoiceInputController {
         }
 
         if let pendingStart = startTask, startTaskSessionId == sessionId {
-            if case .listening = state {
+            // Only leave state .idle if we're waiting on an OS permission alert so runStart aborts
+            // cleanly instead of opening the microphone after the user already gave up.
+            if awaitingPermissionSessionId != sessionId {
                 state = .transcribing
                 audioLevel = 0
             }
@@ -625,7 +793,7 @@ final class VoiceInputController {
                 state = .idle
                 return nil
             }
-            return await applyPolishIfEnabled(to: resolved, sessionId: sessionId)
+            return resolved
         } catch {
             await engine.cancel()
             guard activeSessionId == sessionId else { return nil }
@@ -634,7 +802,7 @@ final class VoiceInputController {
             partialText = ""
             isCancelPending = false
             if !fallbackText.isEmpty {
-                return await applyPolishIfEnabled(to: fallbackText, sessionId: sessionId)
+                return fallbackText
             }
             state = .idle
             if settings.autoFallbackToSystem && !usedFallbackThisSession {
@@ -645,17 +813,23 @@ final class VoiceInputController {
         }
     }
 
-    private func applyPolishIfEnabled(to rawText: String, sessionId: UInt64) async -> String? {
+    private func applyBlockingPolish(to rawText: String, sessionId: UInt64, timeoutMs: Int) async -> String? {
         guard activeSessionId == sessionId else { return nil }
-        guard settings.polishEnabled, let polishHandler else {
+        guard settings.polishEnabled, let handler = polishHandler else {
             state = .idle
             return rawText
         }
         state = .polishing
         let language = settings.language.rawValue
         let hotwords = currentHotwords
-        let task = Task<String, Error> {
-            try await polishHandler(rawText, language, hotwords)
+        let task = Task<String, Error> { @MainActor in
+            try await self.runPolishWithTimeout(
+                rawText: rawText,
+                language: language,
+                hotwords: hotwords,
+                timeoutMs: timeoutMs,
+                handler: handler
+            )
         }
         polishTask = task
         do {
@@ -674,9 +848,43 @@ final class VoiceInputController {
         }
     }
 
+    private func runPolishWithTimeout(
+        rawText: String,
+        language: String,
+        hotwords: [String],
+        timeoutMs: Int,
+        handler: @escaping (String, String, [String]) async throws -> String
+    ) async throws -> String {
+        let workTask = Task<String, Error> { @MainActor in
+            try await handler(rawText, language, hotwords)
+        }
+        let timerTask = Task<Void, Never> {
+            try? await Task.sleep(for: .milliseconds(max(1, timeoutMs)))
+            workTask.cancel()
+        }
+        defer {
+            timerTask.cancel()
+            workTask.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await workTask.value
+        } onCancel: {
+            workTask.cancel()
+            timerTask.cancel()
+        }
+    }
+
+    func cancelBackgroundPolish() {
+        backgroundPolishGeneration &+= 1
+        backgroundPolishTask?.cancel()
+        backgroundPolishTask = nil
+        isPolishingInBackground = false
+    }
+
     func cancel() async {
         activeSessionId &+= 1
         stopRequestedSessionId = 0
+        awaitingPermissionSessionId = 0
         committingSessionId = 0
         let pendingStart = startTask
         startTask = nil
@@ -684,6 +892,7 @@ final class VoiceInputController {
         pendingStart?.cancel()
         polishTask?.cancel()
         polishTask = nil
+        cancelBackgroundPolish()
         let engine = activeEngine
         activeEngine = nil
         state = .idle
@@ -699,6 +908,7 @@ final class VoiceInputController {
     func dismissError() {
         activeSessionId &+= 1
         stopRequestedSessionId = 0
+        awaitingPermissionSessionId = 0
         committingSessionId = 0
         startTask?.cancel()
         startTask = nil

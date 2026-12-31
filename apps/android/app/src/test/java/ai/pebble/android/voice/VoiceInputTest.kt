@@ -845,6 +845,201 @@ class VoiceInputTest {
         assertEquals(180L, res.durationMs)
     }
 
+    @Test
+    fun holdGestureStateMachine_zeroDelayTouchDownAndUnambiguousRelease() {
+        val gm = VoiceHoldGestureStateMachine(cancelThresholdPx = 120f, tapSlopPx = 40f)
+        assertFalse(gm.isPressingOrHolding)
+
+        // 1. Quick tap: touch-down starts capture immediately at 0ms; quick release promotes to TapLocked
+        val tapStart = gm.onPressDown(canStartHold = true)
+        assertTrue(tapStart is VoiceHoldGestureStateMachine.Action.PressStarted)
+        assertEquals(VoiceHoldGestureStateMachine.Action.None, gm.onDragDelta(5f, -10f))
+        assertEquals(VoiceHoldGestureStateMachine.Action.TapLocked, gm.onRelease())
+        assertFalse(gm.isPressingOrHolding)
+
+        // 2. Tap while already recording stops cleanly
+        assertEquals(VoiceHoldGestureStateMachine.Action.None, gm.onPressDown(canStartHold = false))
+        assertEquals(VoiceHoldGestureStateMachine.Action.TapStop, gm.onRelease())
+
+        // 3. Hold >= 200ms commits on release
+        val holdStart = gm.onPressDown(canStartHold = true) as VoiceHoldGestureStateMachine.Action.PressStarted
+        assertEquals(
+            VoiceHoldGestureStateMachine.Action.PromotedToHold(isCancelPending = false),
+            gm.onHoldTimerFired(holdStart.pressId, canPromoteToHold = true),
+        )
+        assertTrue(gm.isHolding)
+        assertEquals(
+            VoiceHoldGestureStateMachine.Action.HoldEnded(shouldCancel = false),
+            gm.onRelease(),
+        )
+
+        // 4. Fast slide-up before 200ms enters cancel pending and cancels on release
+        gm.onPressDown(canStartHold = true)
+        assertEquals(
+            VoiceHoldGestureStateMachine.Action.CancelPendingChanged(true),
+            gm.onDragDelta(0f, -150f),
+        )
+        assertEquals(
+            VoiceHoldGestureStateMachine.Action.HoldEnded(shouldCancel = true),
+            gm.onRelease(),
+        )
+
+        // 5. Slide-up + pull back commits cleanly
+        val pullStart = gm.onPressDown(canStartHold = true) as VoiceHoldGestureStateMachine.Action.PressStarted
+        gm.onHoldTimerFired(pullStart.pressId, canPromoteToHold = true)
+        assertEquals(VoiceHoldGestureStateMachine.Action.CancelPendingChanged(true), gm.onDragDelta(0f, -160f))
+        assertEquals(VoiceHoldGestureStateMachine.Action.CancelPendingChanged(false), gm.onDragDelta(0f, 120f))
+        assertEquals(VoiceHoldGestureStateMachine.Action.HoldEnded(shouldCancel = false), gm.onRelease())
+    }
+
+    @Test
+    fun controller_nonBlockingPolishCommitsRawImmediatelyAndBackfillsSafely() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val polishGate = CompletableDeferred<String>()
+        var draft = "Intro"
+        var anchor: VoiceDraftPolishAnchor? = null
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, polishEnabled = true, autoSendAfterDictate = false) },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ ->
+                val insertStart = draft.length + 1
+                draft = "$draft $text"
+                anchor = VoiceDraftPolishAnchor(insertStart, text)
+            },
+            onPolishReplacement = { raw, polished ->
+                val a = anchor
+                if (a != null && a.rawText == raw) {
+                    VoiceDraftPolishAnchor.applyReplacement(draft, a, polished)?.let { draft = it }
+                }
+            },
+            polishTranscript = { _, _, _ -> polishGate.await() },
+        )
+
+        controller.start(mode = VoiceRecordingMode.HOLD_TO_TALK)
+        system.listener?.onFinalText("um check logs")
+
+        // Raw text lands immediately and controller is already Idle (never blocks editing/sending)
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals("Intro um check logs", draft)
+        assertTrue(controller.isPolishingInBackground.value)
+
+        // Backfill replaces exact raw span seamlessly when polish finishes
+        polishGate.complete("check logs.")
+        assertEquals("Intro check logs.", draft)
+        assertFalse(controller.isPolishingInBackground.value)
+
+        // Anchor must NOT overwrite user manual edits
+        val manualAnchor = VoiceDraftPolishAnchor(6, "um check logs")
+        assertNull(VoiceDraftPolishAnchor.applyReplacement("Intro um check server logs", manualAnchor, "check logs."))
+        assertNull(VoiceDraftPolishAnchor.applyReplacement("", manualAnchor, "check logs."))
+    }
+
+    @Test
+    fun controller_productionMigratesLegacyLocalModeToSystemSilently() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.LOCAL, autoFallbackToSystem = false) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> },
+            allowLegacyLocalEngine = false,
+        )
+
+        controller.start()
+        assertEquals(0, local.startCalls)
+        assertEquals(1, system.startCalls)
+        val listening = controller.state.value as VoiceInputUiState.Listening
+        assertEquals(VoiceEngineMode.SYSTEM, listening.engine)
+        assertFalse(listening.usedFallback)
+        assertNull(listening.fallbackNotice)
+    }
+
+    @Test
+    fun vadChunkerAndCustomApiEngine_streamProgressiveSegmentsBeforeStop() = runTest {
+        val chunker = VoicePcmVadChunker(
+            minSpeechSamples = 3_200,
+            silenceFlushSamples = 1_600,
+            minFinalBytes = 1_600,
+            speechRmsThreshold = 0.02,
+        )
+        val speechSamples = ShortArray(1_600) { 8_000 }
+        val silenceSamples = ShortArray(1_600) { 0 }
+        val speechBytes = ByteArray(3_200)
+        val silenceBytes = ByteArray(3_200)
+        for (i in speechSamples.indices) {
+            val s = speechSamples[i].toInt()
+            speechBytes[i * 2] = (s and 0xFF).toByte()
+            speechBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+
+        assertNull(chunker.append(speechSamples, 1_600, speechBytes))
+        assertNull(chunker.append(speechSamples, 1_600, speechBytes))
+        val emitted = chunker.append(silenceSamples, 1_600, silenceBytes)
+        assertNotNull(emitted)
+        assertEquals(9_600, emitted!!.size)
+
+        // End-to-end streaming test via CustomApiSpeechEngine with multi-segment PcmAudioSource
+        val frames = listOf(speechSamples, speechSamples, silenceSamples, speechSamples)
+        var callIndex = 0
+        val streamedPartials = mutableListOf<String>()
+        val finalResult = CompletableDeferred<String>()
+
+        val engine = CustomApiSpeechEngine(
+            isConfiguredProvider = { true },
+            transcribeHandler = { _, _, _, _, _ ->
+                callIndex += 1
+                if (callIndex == 1) "first part" else "second part"
+            },
+            pcmSourceFactory = {
+                object : PcmAudioSource {
+                    var idx = 0
+                    override fun read(buffer: ShortArray): Int {
+                        if (idx >= frames.size) return -1
+                        val f = frames[idx++]
+                        f.copyInto(buffer, 0, 0, f.size)
+                        return f.size
+                    }
+                    override fun close() = Unit
+                }
+            },
+            scope = this,
+            tailFlushMs = 0L,
+            vadChunker = VoicePcmVadChunker(
+                minSpeechSamples = 3_200,
+                silenceFlushSamples = 1_600,
+                minFinalBytes = 1_600,
+                speechRmsThreshold = 0.02,
+            ),
+        )
+
+        engine.start(
+            language = VoiceLanguage.EN,
+            listener = object : VoiceEngineListener {
+                override fun onReady() = Unit
+                override fun onAudioLevel(level: Float) = Unit
+                override fun onPartialText(text: String) {
+                    streamedPartials.add(text)
+                }
+                override fun onFinalText(text: String) {
+                    finalResult.complete(text)
+                }
+                override fun onError(code: String, message: String, recoverable: Boolean) {
+                    finalResult.completeExceptionally(AssertionError("$code: $message"))
+                }
+            },
+        )
+
+        assertEquals("first part second part", finalResult.await())
+        assertTrue("Expected streamed partial 'first part' before finalization, got $streamedPartials", streamedPartials.contains("first part"))
+    }
+
     private fun findRepoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (dir != null) {

@@ -47,6 +47,7 @@ private val AUDIO_LEVEL_MULTIPLIERS = floatArrayOf(0.45f, 0.85f, 1.0f, 0.7f, 0.4
 internal fun VoiceRecordingHud(
     store: PebbleStore,
     state: VoiceInputUiState,
+    isPolishingInBackground: Boolean = false,
     onCancel: () -> Unit,
     onStopAndCommit: () -> Unit,
     onDismissError: () -> Unit,
@@ -54,8 +55,9 @@ internal fun VoiceRecordingHud(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
+    val visible = state !is VoiceInputUiState.Idle || isPolishingInBackground
     AnimatedVisibility(
-        visible = state !is VoiceInputUiState.Idle,
+        visible = visible,
         enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
         exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
         modifier = modifier.fillMaxWidth(),
@@ -76,6 +78,7 @@ internal fun VoiceRecordingHud(
         ) {
             when (state) {
                 is VoiceInputUiState.Listening -> {
+                    val isLockedTap = state.recordingMode == VoiceRecordingMode.LOCKED_TAP
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -132,7 +135,9 @@ internal fun VoiceRecordingHud(
                                     )
                                     if (!state.willCancel) {
                                         Text(
-                                            text = store.t("voiceSlideToCancel"),
+                                            text = store.t(
+                                                if (isLockedTap) "voiceTapDoneHint" else "voiceReleaseToFinishSlideCancel",
+                                            ),
                                             color = p.mute,
                                             fontSize = PebbleFont.caption,
                                             maxLines = 1,
@@ -141,33 +146,37 @@ internal fun VoiceRecordingHud(
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = onCancel,
-                            ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.Close),
-                                    contentDescription = store.t("voiceModelCancel"),
-                                    tint = p.text2,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = onStopAndCommit,
-                                modifier = Modifier.testTag("voice_recording_stop_button"),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(if (state.willCancel) p.danger else p.accent),
-                                    contentAlignment = Alignment.Center,
+                            // Only display explicit × / ✓ modal buttons in LOCKED_TAP hands-free mode.
+                            // In HOLD_TO_TALK mode, hiding them avoids mental-model conflict with release-to-commit.
+                            if (isLockedTap) {
+                                IconButton(
+                                    onClick = onCancel,
                                 ) {
                                     Icon(
-                                        painter = painterResource(PebbleIcons.Stop),
-                                        contentDescription = store.t("stopOutput"),
-                                        tint = if (state.willCancel) p.card else p.onAccent,
-                                        modifier = Modifier.size(16.dp),
+                                        painter = painterResource(PebbleIcons.Close),
+                                        contentDescription = store.t("voiceModelCancel"),
+                                        tint = p.text2,
+                                        modifier = Modifier.size(18.dp),
                                     )
+                                }
+                                IconButton(
+                                    onClick = onStopAndCommit,
+                                    modifier = Modifier.testTag("voice_recording_stop_button"),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(p.accent),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Check),
+                                            contentDescription = store.t("done"),
+                                            tint = p.onAccent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -303,7 +312,32 @@ internal fun VoiceRecordingHud(
                     }
                 }
 
-                VoiceInputUiState.Idle -> Unit
+                VoiceInputUiState.Idle -> {
+                    if (isPolishingInBackground) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("voice_background_polishing_pill"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = p.accent,
+                            )
+                            Text(
+                                text = store.t("voicePolishingInline"),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

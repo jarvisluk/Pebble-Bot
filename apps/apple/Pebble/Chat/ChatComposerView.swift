@@ -17,6 +17,7 @@ struct ChatComposerView: View {
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
     @AppStorage("pebble.composerPredBgHintDismissed") private var bgModelHintDismissed = false
+    @State private var voicePolishAnchor: VoiceDraftPolishAnchor? = nil
     init(
         botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: BotPalette, commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
@@ -387,6 +388,7 @@ struct ChatComposerView: View {
             if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
             if showChatSettings { showChatSettings = false }
             if previewingPendingAttachment != nil { previewingPendingAttachment = nil }
+            voiceController.prewarmIfAuthorized()
         }.onChange(of: input) { _, next in
             guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }; let key = resolvedDraftKey
             draftSyncTask?.cancel()
@@ -559,7 +561,7 @@ struct ChatComposerView: View {
                     voiceHoldActive = true
                     voiceFeedbackSeq &+= 1
                     configureVoiceHandlers()
-                    if let startTask = voiceController.beginStart(hotwords: mergedVoiceHotwords()) {
+                    if let startTask = voiceController.beginStart(hotwords: mergedVoiceHotwords(), mode: .holdToTalk) {
                         Task {
                             await startTask.value
                             if !voiceController.isBusy {
@@ -761,22 +763,29 @@ struct ChatComposerView: View {
                 ComposerVoiceButton(
                     voiceController: voiceController,
                     accent: pal.accent,
-                    onTap: {
+                    onPressStart: {
+                        guard !voiceController.isBusy else { return }
+                        voiceFeedbackSeq &+= 1
+                        configureVoiceHandlers()
+                        voiceController.beginStart(hotwords: mergedVoiceHotwords(), mode: .holdToTalk)
+                    },
+                    onPromoteToHold: {
+                        voiceFeedbackSeq &+= 1
+                        voiceController.promoteToHoldMode()
+                    },
+                    onTapLocked: {
+                        voiceController.promoteToLockedMode()
+                    },
+                    onTapStop: {
                         Task {
                             if voiceController.isRecording || voiceController.isStarting {
                                 await commitVoiceDictation()
                             } else if !voiceController.isBusy {
                                 voiceFeedbackSeq &+= 1
                                 configureVoiceHandlers()
-                                await voiceController.start(hotwords: mergedVoiceHotwords())
+                                await voiceController.start(hotwords: mergedVoiceHotwords(), mode: .lockedTap)
                             }
                         }
-                    },
-                    onHoldStart: {
-                        guard !voiceController.isBusy else { return }
-                        voiceFeedbackSeq &+= 1
-                        configureVoiceHandlers()
-                        voiceController.beginStart(hotwords: mergedVoiceHotwords())
                     },
                     onHoldEnd: { shouldCancel in
                         Task {
@@ -1169,6 +1178,8 @@ struct ChatComposerView: View {
         let sentReply = sentForward != nil ? nil : replyTo
         draftSyncTask?.cancel()
         draftSyncTask = nil
+        voicePolishAnchor = nil
+        voiceController.cancelBackgroundPolish()
         input = ""
         pendingAttachments.removeAll { sentIds.contains($0.id) }
         if let cur = previewingPendingAttachment, sentIds.contains(cur.id) { previewingPendingAttachment = nil }
@@ -1270,18 +1281,33 @@ struct ChatComposerView: View {
             )
             return try await hub.polishVoiceTranscript(text: text, language: language, hotwords: effectiveHotwords).text
         }
-        guard let text = await voiceController.stopAndCommit(), !text.isEmpty else {
-            return
-        }
+        await voiceController.stopAndCommitStreaming(
+            onRawReady: { rawText in
+                let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false)
+                let prefix = needsSpace ? " " : ""
+                let insertOffset = ((input + prefix) as NSString).length
+                input += prefix + rawText
+                voicePolishAnchor = VoiceDraftPolishAnchor(insertionStartOffset: insertOffset, rawText: rawText)
+                if VoiceSettings.shared.autoSendAfterDictate && !pendingAttachments.contains(where: \.uploading) {
+                    submit()
+                } else if !platformIsTouch {
+                    focusRequestSeq += 1
+                }
+            },
+            onPolished: { rawText, polishedText in
+                guard let anchor = voicePolishAnchor, anchor.rawText == rawText else { return }
+                if let updated = VoiceDraftPolishAnchor.applyReplacement(
+                    draft: input,
+                    anchor: anchor,
+                    polishedText: polishedText
+                ) {
+                    input = updated
+                    voicePolishAnchor = nil
+                }
+            }
+        )
         if voiceController.polishFallbackNoticeVisible {
             hub.showToast(hub.t("voicePolishFallbackNotice"))
-        }
-        let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false)
-        input += (needsSpace ? " " : "") + text
-        if VoiceSettings.shared.autoSendAfterDictate && !pendingAttachments.contains(where: \.uploading) {
-            submit()
-        } else if !platformIsTouch {
-            focusRequestSeq += 1
         }
     }
     private func voiceErrorDisplayMessage(_ raw: String) -> String {
@@ -1343,7 +1369,7 @@ private struct ComposerVoiceOverlaySlot: View {
             .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.danger.opacity(0.45), lineWidth: 1))
             .transition(.opacity)
-        } else if voiceController.isBusy || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible {
+        } else if voiceController.isBusy || voiceController.isPolishingInBackground || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible {
             VoiceRecordingBarView(
                 controller: voiceController,
                 accent: accent,
@@ -1362,8 +1388,10 @@ private struct ComposerVoiceButton: View {
 
     let voiceController: VoiceInputController
     let accent: Color
-    let onTap: () -> Void
-    let onHoldStart: () -> Void
+    let onPressStart: () -> Void
+    let onPromoteToHold: () -> Void
+    let onTapLocked: () -> Void
+    let onTapStop: () -> Void
     let onHoldEnd: (Bool) -> Void
 
     @State private var gestureMachine = VoiceHoldGestureStateMachine()
@@ -1385,7 +1413,7 @@ private struct ComposerVoiceButton: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(hub.t("voiceBtnAccessibility"))
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onTap() }
+            .accessibilityAction { onTapStop() }
             .help(hub.t("voiceHoldHint"))
             .accessibilityIdentifier("chat.composer.voice")
             .highPriorityGesture(
@@ -1436,7 +1464,9 @@ private struct ComposerVoiceButton: View {
         switch action {
         case .none, .cancelled:
             break
-        case .startHoldTimer(let pressId):
+        case .pressStarted(let pressId):
+            // Start audio capture IMMEDIATELY on touch-down (0ms delay)!
+            onPressStart()
             holdTimerTask?.cancel()
             holdTimerTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(VoiceHoldGestureStateMachine.defaultHoldDurationMs))
@@ -1444,12 +1474,12 @@ private struct ComposerVoiceButton: View {
                 holdTimerTask = nil
                 let fired = gestureMachine.handleHoldTimerFired(
                     pressId: pressId,
-                    canStartHold: !voiceController.isBusy
+                    canStartHold: voiceController.isBusy
                 )
                 handleGestureAction(fired)
             }
-        case .holdStarted(let isCancelPending):
-            onHoldStart()
+        case .promotedToHold(let isCancelPending):
+            onPromoteToHold()
             if voiceController.isCancelPending != isCancelPending {
                 voiceController.isCancelPending = isCancelPending
             }
@@ -1457,8 +1487,10 @@ private struct ComposerVoiceButton: View {
             if voiceController.isCancelPending != isCancelPending {
                 voiceController.isCancelPending = isCancelPending
             }
-        case .tap:
-            onTap()
+        case .tapLocked:
+            onTapLocked()
+        case .tapStop:
+            onTapStop()
         case .holdEnded(let shouldCancel):
             if voiceController.isCancelPending {
                 voiceController.isCancelPending = false

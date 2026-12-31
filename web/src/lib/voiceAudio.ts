@@ -146,6 +146,152 @@ export function inferAudioFilename(mimeType: string): string {
   return 'dictation.webm';
 }
 
+export interface VoiceDraftPolishAnchor {
+  insertionStartOffset: number;
+  rawText: string;
+}
+
+/**
+ * Safely replaces the exact inserted raw transcript span ONLY if the user has
+ * not manually edited, cleared, or sent the draft while AI polish was running.
+ */
+export function applyVoicePolishReplacement(
+  draft: string,
+  anchor: VoiceDraftPolishAnchor,
+  polishedText: string,
+): string | null {
+  const cleaned = polishedText.trim();
+  if (!cleaned || cleaned === anchor.rawText) return null;
+  const start = anchor.insertionStartOffset;
+  const end = start + anchor.rawText.length;
+  if (start < 0 || end > draft.length) return null;
+  if (draft.slice(start, end) !== anchor.rawText) return null;
+  return draft.slice(0, start) + cleaned + draft.slice(end);
+}
+
+export type VoiceHoldAction =
+  | { type: 'none' }
+  | { type: 'pressStarted'; pressId: number }
+  | { type: 'promotedToHold'; isCancelPending: boolean }
+  | { type: 'cancelPendingChanged'; isCancelPending: boolean }
+  | { type: 'tapLocked' }
+  | { type: 'tapStop' }
+  | { type: 'holdEnded'; shouldCancel: boolean }
+  | { type: 'cancelled' };
+
+export interface VoiceHoldMachine {
+  readonly isPressingOrHolding: boolean;
+  readonly isHolding: boolean;
+  onPressDown: (canStartHold: boolean) => VoiceHoldAction;
+  onMove: (dx: number, dy: number) => VoiceHoldAction;
+  onHoldTimerFired: (pressId: number, canPromoteToHold: boolean) => VoiceHoldAction;
+  onRelease: () => VoiceHoldAction;
+  onInterrupted: () => VoiceHoldAction;
+}
+
+export const VOICE_HOLD_DURATION_MS = 200;
+export const VOICE_CANCEL_THRESHOLD_PX = 60;
+export const VOICE_TAP_SLOP_PX = 24;
+
+export function createVoiceHoldMachine(
+  cancelThresholdPx = VOICE_CANCEL_THRESHOLD_PX,
+  tapSlopPx = VOICE_TAP_SLOP_PX,
+): VoiceHoldMachine {
+  type Phase =
+    | { kind: 'idle' }
+    | { kind: 'pressing'; pressId: number; startedCapture: boolean }
+    | { kind: 'holding'; pressId: number; isCancelPending: boolean };
+
+  let phase: Phase = { kind: 'idle' };
+  let nextPressId = 0;
+  let totalDx = 0;
+  let totalDy = 0;
+  let maxDist = 0;
+
+  const reset = () => {
+    phase = { kind: 'idle' };
+    totalDx = 0;
+    totalDy = 0;
+    maxDist = 0;
+  };
+
+  return {
+    get isPressingOrHolding() {
+      return phase.kind !== 'idle';
+    },
+    get isHolding() {
+      return phase.kind === 'holding';
+    },
+    onPressDown(canStartHold: boolean): VoiceHoldAction {
+      if (phase.kind !== 'idle') return { type: 'none' };
+      nextPressId += 1;
+      const pid = nextPressId;
+      totalDx = 0;
+      totalDy = 0;
+      maxDist = 0;
+      phase = { kind: 'pressing', pressId: pid, startedCapture: canStartHold };
+      return canStartHold ? { type: 'pressStarted', pressId: pid } : { type: 'none' };
+    },
+    onMove(dx: number, dy: number): VoiceHoldAction {
+      totalDx = dx;
+      totalDy = dy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxDist) maxDist = dist;
+      if (phase.kind === 'idle') return { type: 'none' };
+      if (phase.kind === 'pressing') {
+        if (phase.startedCapture && totalDy < -cancelThresholdPx) {
+          phase = { kind: 'holding', pressId: phase.pressId, isCancelPending: true };
+          return { type: 'cancelPendingChanged', isCancelPending: true };
+        }
+        return { type: 'none' };
+      }
+      const nextCancel = totalDy < -cancelThresholdPx;
+      if (nextCancel !== phase.isCancelPending) {
+        phase = { kind: 'holding', pressId: phase.pressId, isCancelPending: nextCancel };
+        return { type: 'cancelPendingChanged', isCancelPending: nextCancel };
+      }
+      return { type: 'none' };
+    },
+    onHoldTimerFired(pressId: number, canPromoteToHold: boolean): VoiceHoldAction {
+      if (phase.kind !== 'pressing' || phase.pressId !== pressId || !phase.startedCapture) {
+        return { type: 'none' };
+      }
+      if (!canPromoteToHold) {
+        phase = { kind: 'pressing', pressId: phase.pressId, startedCapture: false };
+        return { type: 'none' };
+      }
+      const isCancel = totalDy < -cancelThresholdPx;
+      phase = { kind: 'holding', pressId: phase.pressId, isCancelPending: isCancel };
+      return { type: 'promotedToHold', isCancelPending: isCancel };
+    },
+    onRelease(): VoiceHoldAction {
+      const cur = phase;
+      const moved = maxDist;
+      const finalDy = totalDy;
+      reset();
+      if (cur.kind === 'idle') return { type: 'none' };
+      if (cur.kind === 'pressing') {
+        if (cur.startedCapture) {
+          if (finalDy < -cancelThresholdPx) return { type: 'holdEnded', shouldCancel: true };
+          if (moved <= tapSlopPx) return { type: 'tapLocked' };
+          return { type: 'holdEnded', shouldCancel: false };
+        }
+        return moved <= tapSlopPx ? { type: 'tapStop' } : { type: 'cancelled' };
+      }
+      return { type: 'holdEnded', shouldCancel: finalDy < -cancelThresholdPx };
+    },
+    onInterrupted(): VoiceHoldAction {
+      const cur = phase;
+      reset();
+      if (cur.kind === 'idle') return { type: 'none' };
+      if (cur.kind === 'pressing') {
+        return cur.startedCapture ? { type: 'holdEnded', shouldCancel: true } : { type: 'cancelled' };
+      }
+      return { type: 'holdEnded', shouldCancel: true };
+    },
+  };
+}
+
 export async function blobToWav16kHz(
   rawBlob: Blob,
 ): Promise<{ blob: Blob; filename: string }> {

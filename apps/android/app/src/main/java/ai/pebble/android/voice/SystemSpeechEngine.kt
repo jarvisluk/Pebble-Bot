@@ -13,13 +13,23 @@ import java.util.Locale
 
 class SystemSpeechEngine(
     context: Context,
+    private val tailFlushMs: Long = DEFAULT_TAIL_FLUSH_MS,
+    private val finalizeTimeoutMs: Long = DEFAULT_FINALIZE_TIMEOUT_MS,
 ) : VoiceRecognitionEngine {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var recognizerIsOnDevice: Boolean = false
+    private var isListeningActive: Boolean = false
+    private var isReadyForSpeech: Boolean = false
+    private var pendingStopAfterReady: Boolean = false
     private var activeListener: VoiceEngineListener? = null
     private var lastPartialText: String = ""
     private var stoppedManually: Boolean = false
+    private var sessionToken: Long = 0L
+
+    private var tailFlushRunnable: Runnable? = null
+    private var finalizeWatchdogRunnable: Runnable? = null
 
     private data class CreatedRecognizer(
         val recognizer: SpeechRecognizer,
@@ -39,32 +49,73 @@ class SystemSpeechEngine(
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
 
+    /**
+     * Pre-binds an idle [SpeechRecognizer] instance on the main thread so the first
+     * touch-down dictation skips Android RecognitionService IPC bind latency.
+     */
+    override fun prewarm() {
+        runOnMain {
+            if (isListeningActive || recognizer != null) return@runOnMain
+            val created = createBestRecognizer() ?: return@runOnMain
+            recognizer = created.recognizer
+            recognizerIsOnDevice = created.isOnDevice
+        }
+    }
+
     override fun start(language: VoiceLanguage, listener: VoiceEngineListener, hotwords: List<String>) {
         runOnMain {
-            destroyRecognizerLocked()
+            cancelPendingTimersLocked()
+            if (isListeningActive) {
+                runCatching { recognizer?.cancel() }
+                destroyRecognizerLocked()
+            }
+            sessionToken += 1L
+            val token = sessionToken
             activeListener = listener
             lastPartialText = ""
             stoppedManually = false
+            isReadyForSpeech = false
+            pendingStopAfterReady = false
 
-            val created = createBestRecognizer()
-            if (created == null) {
-                listener.onError(
-                    code = VoiceEngineErrorCode.UNAVAILABLE,
-                    message = "System speech recognition is not available on this device.",
-                    recoverable = false,
-                )
-                return@runOnMain
+            val sr: SpeechRecognizer
+            val isOnDevice: Boolean
+            val warm = recognizer
+            if (warm != null) {
+                sr = warm
+                isOnDevice = recognizerIsOnDevice
+            } else {
+                val created = createBestRecognizer()
+                if (created == null) {
+                    activeListener = null
+                    listener.onError(
+                        code = VoiceEngineErrorCode.UNAVAILABLE,
+                        message = "System speech recognition is not available on this device.",
+                        recoverable = false,
+                    )
+                    return@runOnMain
+                }
+                sr = created.recognizer
+                isOnDevice = created.isOnDevice
+                recognizer = sr
+                recognizerIsOnDevice = isOnDevice
             }
-            val sr = created.recognizer
-            recognizer = sr
+
+            isListeningActive = true
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    if (token != sessionToken) return
+                    isReadyForSpeech = true
                     activeListener?.onReady()
+                    if (pendingStopAfterReady) {
+                        pendingStopAfterReady = false
+                        scheduleTailStopLocked(token)
+                    }
                 }
 
                 override fun onBeginningOfSpeech() = Unit
 
                 override fun onRmsChanged(rmsdB: Float) {
+                    if (token != sessionToken) return
                     // Android RMS typically ranges from -2 dB (silence) to ~10 dB (loud speech).
                     val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                     activeListener?.onAudioLevel(normalized)
@@ -75,6 +126,11 @@ class SystemSpeechEngine(
                 override fun onEndOfSpeech() = Unit
 
                 override fun onError(error: Int) {
+                    if (token != sessionToken) return
+                    cancelPendingTimersLocked()
+                    isListeningActive = false
+                    isReadyForSpeech = false
+                    pendingStopAfterReady = false
                     val l = activeListener ?: return
                     activeListener = null
                     when (error) {
@@ -82,7 +138,7 @@ class SystemSpeechEngine(
                             l.onError(VoiceEngineErrorCode.PERMISSION_DENIED, "Microphone permission denied.", recoverable = false)
                         SpeechRecognizer.ERROR_NO_MATCH,
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                            if (lastPartialText.isNotBlank() && stoppedManually) {
+                            if (lastPartialText.isNotBlank()) {
                                 l.onFinalText(lastPartialText.trim())
                             } else {
                                 l.onError(VoiceEngineErrorCode.NO_SPEECH, "No speech detected.", recoverable = false)
@@ -104,6 +160,11 @@ class SystemSpeechEngine(
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (token != sessionToken) return
+                    cancelPendingTimersLocked()
+                    isListeningActive = false
+                    isReadyForSpeech = false
+                    pendingStopAfterReady = false
                     val l = activeListener ?: return
                     activeListener = null
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -114,10 +175,13 @@ class SystemSpeechEngine(
                     } else {
                         l.onFinalText(best)
                     }
+                    // Destroy completed recognizer and asynchronously pre-warm a fresh one for the next turn.
                     destroyRecognizerLocked()
+                    mainHandler.post { prewarm() }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (token != sessionToken) return
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val partial = matches?.firstOrNull()?.trim().orEmpty()
                     if (partial.isNotEmpty()) {
@@ -132,11 +196,12 @@ class SystemSpeechEngine(
             val intent = buildRecognitionIntent(
                 language = language,
                 hotwords = hotwords,
-                preferOffline = created.isOnDevice,
+                preferOffline = isOnDevice,
             )
             runCatching {
                 sr.startListening(intent)
             }.onFailure { err ->
+                isListeningActive = false
                 activeListener = null
                 destroyRecognizerLocked()
                 listener.onError(
@@ -150,16 +215,30 @@ class SystemSpeechEngine(
 
     override fun stop() {
         runOnMain {
+            if (!isListeningActive) return@runOnMain
             stoppedManually = true
-            runCatching { recognizer?.stopListening() }
+            val token = sessionToken
+            if (!isReadyForSpeech) {
+                // User released very quickly during cold start: wait briefly for onReadyForSpeech
+                // so Android's recognizer finishes opening the mic and captures the utterance.
+                pendingStopAfterReady = true
+                scheduleFinalizeWatchdogLocked(token, delayMs = finalizeTimeoutMs + 600L)
+            } else {
+                scheduleTailStopLocked(token)
+            }
         }
     }
 
     override fun cancel() {
         runOnMain {
+            sessionToken += 1L
+            cancelPendingTimersLocked()
             activeListener = null
             lastPartialText = ""
             stoppedManually = false
+            isListeningActive = false
+            isReadyForSpeech = false
+            pendingStopAfterReady = false
             runCatching { recognizer?.cancel() }
             destroyRecognizerLocked()
         }
@@ -167,9 +246,57 @@ class SystemSpeechEngine(
 
     override fun release() {
         runOnMain {
+            sessionToken += 1L
+            cancelPendingTimersLocked()
             activeListener = null
+            isListeningActive = false
+            isReadyForSpeech = false
+            pendingStopAfterReady = false
             destroyRecognizerLocked()
         }
+    }
+
+    private fun scheduleTailStopLocked(token: Long) {
+        tailFlushRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            tailFlushRunnable = null
+            if (token != sessionToken || !isListeningActive) return@Runnable
+            runCatching { recognizer?.stopListening() }
+            scheduleFinalizeWatchdogLocked(token, delayMs = finalizeTimeoutMs)
+        }
+        tailFlushRunnable = r
+        if (tailFlushMs > 0L) {
+            mainHandler.postDelayed(r, tailFlushMs)
+        } else {
+            r.run()
+        }
+    }
+
+    private fun scheduleFinalizeWatchdogLocked(token: Long, delayMs: Long) {
+        finalizeWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        val w = Runnable {
+            finalizeWatchdogRunnable = null
+            if (token != sessionToken || !isListeningActive) return@Runnable
+            isListeningActive = false
+            val l = activeListener ?: return@Runnable
+            activeListener = null
+            val partial = lastPartialText.trim()
+            destroyRecognizerLocked()
+            if (partial.isNotEmpty()) {
+                l.onFinalText(partial)
+            } else {
+                l.onError(VoiceEngineErrorCode.NO_SPEECH, "No speech detected.", recoverable = false)
+            }
+        }
+        finalizeWatchdogRunnable = w
+        mainHandler.postDelayed(w, delayMs.coerceAtLeast(200L))
+    }
+
+    private fun cancelPendingTimersLocked() {
+        tailFlushRunnable?.let { mainHandler.removeCallbacks(it) }
+        tailFlushRunnable = null
+        finalizeWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        finalizeWatchdogRunnable = null
     }
 
     private fun createBestRecognizer(): CreatedRecognizer? {
@@ -193,6 +320,9 @@ class SystemSpeechEngine(
     }
 
     companion object {
+        const val DEFAULT_TAIL_FLUSH_MS = 200L
+        const val DEFAULT_FINALIZE_TIMEOUT_MS = 2_500L
+
         internal fun buildRecognitionIntent(
             language: VoiceLanguage,
             hotwords: List<String>,
@@ -206,6 +336,8 @@ class SystemSpeechEngine(
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                 // Only prefer offline when backed by an on-device recognizer; forcing
                 // EXTRA_PREFER_OFFLINE on the default/cloud fallback path can stall streaming
                 // partial results until stopListening() is called.
@@ -222,6 +354,7 @@ class SystemSpeechEngine(
     private fun destroyRecognizerLocked() {
         val sr = recognizer
         recognizer = null
+        recognizerIsOnDevice = false
         if (sr != null) {
             runCatching { sr.destroy() }
         }
