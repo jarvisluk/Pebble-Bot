@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import type { ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
+import { formatVoiceDuration, voiceASRErrorI18nKey } from '../../lib/voiceAudio';
 import {
   useWebVoiceInput,
   type WebVoiceRecordingMode,
@@ -19,6 +20,8 @@ export interface ChatVoiceHandle {
 interface ChatVoiceBarProps {
   enabled: boolean;
   hostedAsrAvailable?: boolean;
+  hostedAsrConfigured?: boolean;
+  hostOffline?: boolean;
   contextualHotwords: string[];
   lang: ResolvedLang;
   startSeq: number;
@@ -32,6 +35,8 @@ interface ChatVoiceBarProps {
 export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
   enabled,
   hostedAsrAvailable = true,
+  hostedAsrConfigured,
+  hostOffline = false,
   contextualHotwords,
   lang,
   startSeq,
@@ -45,9 +50,9 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
   const voice = useWebVoiceInput({
     enabled,
     hostedAsrAvailable,
+    hostedAsrConfigured,
+    hostOffline,
     contextualHotwords,
-    permissionErrorText: t('voicePermissionRequired'),
-    noSpeechText: t('voiceNoSpeechDetected'),
     onTranscript,
     onPolishReplacement,
   });
@@ -91,30 +96,53 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
     }
   }, [initialMode, startSeq, voice]);
 
-  if (voice.state === 'idle' && !voice.polishingInBackground && !voice.error && !voice.notice) {
+  const hasError = voice.errorKind !== null;
+  const hasPending = voice.pendingRecording !== null;
+  if (voice.state === 'idle' && !voice.polishingInBackground && !hasError && !voice.notice && !hasPending) {
     return null;
   }
 
   const isHoldMode = voice.state === 'recording' && voice.recordingMode === 'hold';
-  const statusLabel = voice.error
-    ? voice.error
+  const noticeText =
+    voice.notice === 'host_offline_fallback'
+      ? t('voiceAsrHostOfflineFallback')
+      : voice.notice === 'backup_host_fallback'
+        ? t('voiceAsrBackupHostFallback', { peer: voice.backupPeerName || 'Mesh' })
+        : voice.notice === 'switched_to_system'
+          ? t('voiceSwitchedToSystemHint')
+          : voice.notice === 'polish_fallback'
+            ? t('voicePolishFallbackNotice')
+            : '';
+
+  const statusLabel = hasError
+    ? t(voiceASRErrorI18nKey(voice.errorKind!))
     : voice.state === 'recording'
       ? isHoldMode
         ? voice.isCancelPending
           ? t('voiceReleaseToCancel')
           : t('voiceReleaseToFinishSlideCancel')
-        : t('voiceTapDoneHint')
+        : noticeText || t('voiceTapDoneHint')
       : voice.state === 'transcribing'
         ? t('voiceTranscribing')
         : voice.state === 'polishing'
           ? t('voicePolishPolishing')
           : voice.polishingInBackground
             ? t('voicePolishingInline')
-            : t('voicePolishFallbackNotice');
+            : noticeText;
+
+  const pendingHint =
+    voice.state === 'idle' && voice.pendingRecording
+      ? t('voiceRecordingSavedRetryHint', {
+          duration: formatVoiceDuration(voice.pendingRecording.durationSec),
+        })
+      : '';
+
+  const switchLabel =
+    voice.activeEngineMode === 'hosted' ? t('voiceSwitchToSystem') : t('voiceSwitchToHosted');
 
   return (
     <div
-      className={`composer-voice-bar${voice.error || voice.isCancelPending ? ' is-err' : ''}`}
+      className={`composer-voice-bar${hasError || voice.isCancelPending ? ' is-err' : ''}${hasPending ? ' has-pending' : ''}`}
       role="status"
       aria-live="polite"
     >
@@ -122,7 +150,10 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
         className={`composer-voice-dot${voice.state === 'recording' ? ' live' : ''}`}
         aria-hidden="true"
       />
-      <span className="composer-voice-status">{statusLabel}</span>
+      <span className="composer-voice-status">
+        {statusLabel}
+        {pendingHint && <span className="composer-voice-meta">{pendingHint}</span>}
+      </span>
       <div className="composer-voice-actions">
         {voice.state === 'recording' && !isHoldMode && (
           <>
@@ -156,15 +187,54 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
             {t('cancel')}
           </button>
         )}
-        {voice.state === 'idle' && !voice.polishingInBackground && (voice.error || voice.notice) && (
-          <button
-            type="button"
-            className="composer-voice-act"
-            aria-label={t('close')}
-            onClick={() => voice.dismissError()}
-          >
-            ×
-          </button>
+        {voice.state === 'idle' && !voice.polishingInBackground && hasPending && (
+          <>
+            <button
+              type="button"
+              className="composer-voice-act primary"
+              onClick={() => void voice.retryPending()}
+            >
+              {t('voiceRetry')}
+            </button>
+            {voice.canSwitchEngine && (
+              <button
+                type="button"
+                className="composer-voice-act"
+                onClick={() => void voice.switchEngine()}
+              >
+                {switchLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              className="composer-voice-act"
+              aria-label={t('voiceDiscardRecording')}
+              onClick={() => voice.discardPending()}
+            >
+              {t('voiceDiscardRecording')}
+            </button>
+          </>
+        )}
+        {voice.state === 'idle' && !voice.polishingInBackground && !hasPending && (hasError || voice.notice) && (
+          <>
+            {hasError && voice.canSwitchEngine && (
+              <button
+                type="button"
+                className="composer-voice-act"
+                onClick={() => void voice.switchEngine()}
+              >
+                {switchLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              className="composer-voice-act"
+              aria-label={t('close')}
+              onClick={() => voice.dismissError()}
+            >
+              ×
+            </button>
+          </>
         )}
       </div>
     </div>

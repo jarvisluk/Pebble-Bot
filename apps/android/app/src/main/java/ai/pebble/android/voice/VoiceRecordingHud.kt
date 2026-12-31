@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +59,9 @@ internal fun VoiceRecordingHud(
     onStopAndCommit: () -> Unit,
     onDismissError: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRetryPending: () -> Unit = {},
+    onSwitchEnginePending: () -> Unit = {},
+    onDiscardPending: () -> Unit = onDismissError,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -276,44 +281,119 @@ internal fun VoiceRecordingHud(
                 }
 
                 is VoiceInputUiState.Error -> {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.Warning),
-                            contentDescription = null,
-                            tint = p.danger,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = state.message,
-                            color = p.text,
-                            fontSize = PebbleFont.secondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (state.needsPermissionSettings) {
-                            TextButton(onClick = onOpenSettings) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Warning),
+                                contentDescription = null,
+                                tint = p.danger,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    text = store.t("voiceOpenSettings"),
-                                    color = p.accent,
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = state.message,
+                                    color = p.text,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = if (state.hasPendingAudio) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                if (state.hasPendingAudio) {
+                                    Text(
+                                        text = store.t(
+                                            "voiceRecordingSavedRetryHint",
+                                            mapOf("duration" to formatVoiceDuration(state.pendingDurationSec)),
+                                        ),
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (state.needsPermissionSettings) {
+                                TextButton(onClick = onOpenSettings) {
+                                    Text(
+                                        text = store.t("voiceOpenSettings"),
+                                        color = p.accent,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            if (!state.hasPendingAudio) {
+                                IconButton(onClick = onDismissError) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Close),
+                                        contentDescription = store.t("close"),
+                                        tint = p.text2,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
-                        IconButton(onClick = onDismissError) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Close),
-                                contentDescription = store.t("close"),
-                                tint = p.text2,
-                                modifier = Modifier.size(16.dp),
-                            )
+                        if (state.hasPendingAudio) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = onRetryPending,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = p.accent,
+                                        contentColor = p.onAccent,
+                                    ),
+                                    modifier = Modifier.testTag("voice_error_retry_button"),
+                                ) {
+                                    Text(
+                                        text = store.t("voiceRetry"),
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                if (state.canSwitchEngine) {
+                                    val switchKey = if (state.failedEngine == VoiceEngineMode.CUSTOM_API) {
+                                        "voiceSwitchToSystem"
+                                    } else {
+                                        "voiceSwitchToHosted"
+                                    }
+                                    TextButton(
+                                        onClick = onSwitchEnginePending,
+                                        modifier = Modifier.testTag("voice_error_switch_engine_button"),
+                                    ) {
+                                        Text(
+                                            text = store.t(switchKey),
+                                            color = p.text,
+                                            fontSize = PebbleFont.caption,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = onDiscardPending,
+                                    modifier = Modifier.testTag("voice_error_discard_button"),
+                                ) {
+                                    Text(
+                                        text = store.t("voiceDiscardRecording"),
+                                        color = p.danger,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

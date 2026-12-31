@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  PENDING_VOICE_MAX_AGE_MS,
   applyVoicePolishReplacement,
   blobToWav16kHz,
+  classifyVoiceASRError,
+  createPendingVoiceMemoryStore,
   createVoiceHoldMachine,
   encodePcm16WavBuffer,
+  estimateWavDurationSec,
+  formatVoiceDuration,
   inferAudioFilename,
+  isOfflineOrTimeoutVoiceError,
   mergeVoiceHotwords,
   parseVoiceVocabularyTerms,
   resampleLinear,
+  voiceASRErrorI18nKey,
 } from './voiceAudio.ts';
 
 test('parseVoiceVocabularyTerms splits CJK and ASCII delimiters, dedupes, and caps at 64', () => {
@@ -163,4 +170,67 @@ test('blobToWav16kHz decodes without extra buffer clone and downmixes stereo acc
   } finally {
     globalThis.AudioContext = origAudioContext;
   }
+});
+
+test('classifyVoiceASRError maps structured backend codes and network errors cleanly without raw codes', () => {
+  assert.equal(classifyVoiceASRError({ code: 'voice_asr_host_offline', status: 503 }), 'host_offline');
+  assert.equal(classifyVoiceASRError({ code: 'voice_asr_timeout', status: 504 }), 'timeout');
+  assert.equal(classifyVoiceASRError({ status: 408 }), 'timeout');
+  assert.equal(classifyVoiceASRError({ code: 'voice_asr_audio_too_large', status: 413 }), 'audio_too_large');
+  assert.equal(classifyVoiceASRError({ code: 'voice_asr_not_configured' }), 'not_configured');
+  assert.equal(classifyVoiceASRError({ name: 'NotAllowedError' }), 'permission');
+  assert.equal(classifyVoiceASRError(new TypeError('Failed to fetch')), 'network');
+  assert.equal(classifyVoiceASRError(new Error('unexpected backend error')), 'generic');
+
+  assert.equal(isOfflineOrTimeoutVoiceError('host_offline'), true);
+  assert.equal(isOfflineOrTimeoutVoiceError('timeout'), true);
+  assert.equal(isOfflineOrTimeoutVoiceError('network'), true);
+  assert.equal(isOfflineOrTimeoutVoiceError('generic'), false);
+
+  assert.equal(voiceASRErrorI18nKey('host_offline'), 'voiceErrHostOffline');
+  assert.equal(voiceASRErrorI18nKey('timeout'), 'voiceErrTimeout');
+  assert.equal(voiceASRErrorI18nKey('network'), 'voiceErrNetwork');
+  assert.equal(voiceASRErrorI18nKey('generic'), 'voiceErrGeneric');
+});
+
+test('formatVoiceDuration and estimateWavDurationSec compute human readable audio durations', () => {
+  assert.equal(formatVoiceDuration(0.3), '1s');
+  assert.equal(formatVoiceDuration(4.2), '4s');
+  assert.equal(formatVoiceDuration(65), '1:05');
+
+  const twoSecWav = encodePcm16WavBuffer(new Float32Array(32000), 16000);
+  const blob = new Blob([twoSecWav], { type: 'audio/wav' });
+  assert.ok(Math.abs(estimateWavDurationSec(blob, 5) - 2.0) < 0.05);
+});
+
+test('createPendingVoiceMemoryStore retains failed recordings, cleans up on clear, and expires stale entries', () => {
+  const store = createPendingVoiceMemoryStore();
+  const wavBlob = new Blob([encodePcm16WavBuffer(new Float32Array(16000), 16000)], { type: 'audio/wav' });
+  const now = 1_700_000_000_000;
+  store.save({
+    id: 'rec_1',
+    blob: wavBlob,
+    filename: 'dictation.wav',
+    durationSec: 1.0,
+    language: 'zh',
+    hotwords: ['Pebble'],
+    createdAt: now,
+    errorKind: 'host_offline',
+  });
+  assert.equal(store.get(now + 1000)?.id, 'rec_1');
+  assert.equal(store.get(now + PENDING_VOICE_MAX_AGE_MS + 1), null);
+
+  store.save({
+    id: 'rec_2',
+    blob: wavBlob,
+    filename: 'dictation.wav',
+    durationSec: 1.0,
+    language: 'auto',
+    hotwords: [],
+    createdAt: now,
+    errorKind: 'timeout',
+  });
+  assert.equal(store.get(now)?.id, 'rec_2');
+  store.clear();
+  assert.equal(store.get(now), null);
 });

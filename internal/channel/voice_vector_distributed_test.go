@@ -19,9 +19,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-func newNamedPeerTestHTTPServer(t *testing.T, hostID string, peers []config.SyncPeerConfig) (*httptest.Server, *HTTPServer, *hub.Hub) {
+func newNamedPeerTestHTTPServerDir(t *testing.T, hostID string, peers []config.SyncPeerConfig) (*httptest.Server, *HTTPServer, *hub.Hub, string) {
 	t.Helper()
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "ws")
@@ -52,6 +53,12 @@ func newNamedPeerTestHTTPServer(t *testing.T, hostID string, peers []config.Sync
 		ts.Close()
 		_ = srv.Shutdown(context.Background())
 	})
+	return ts, srv, h, dir
+}
+
+func newNamedPeerTestHTTPServer(t *testing.T, hostID string, peers []config.SyncPeerConfig) (*httptest.Server, *HTTPServer, *hub.Hub) {
+	t.Helper()
+	ts, srv, h, _ := newNamedPeerTestHTTPServerDir(t, hostID, peers)
 	return ts, srv, h
 }
 
@@ -493,5 +500,144 @@ func TestDistributedVoiceASRTestEndpointNonOwnerMeshForward(t *testing.T) {
 		cfgBCleared := hubB.VoiceASRConfig()
 		tbFailIf(t, cfgBCleared.OwnerHostID != "" || cfgBCleared.Configured,
 			"expected explicit clear on non-owner to clear ownerHostId, got %+v", cfgBCleared)
+	}
+}
+
+func TestDistributedVoiceASROfflineAndTimeoutFailoverToBackupPeer(t *testing.T) {
+	t.Parallel()
+
+	// Primary owner host ("mac-mini") has a custom loopback ASR that can hang to simulate sleep/timeout.
+	hangRelease := make(chan struct{})
+	var primaryHits atomic.Int32
+	hangingPrimaryASR := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryHits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-hangRelease:
+		}
+	}))
+	defer hangingPrimaryASR.Close()
+	defer close(hangRelease)
+
+	tsPrimary, _, hubPrimary := newNamedPeerTestHTTPServer(t, "mac-mini", nil)
+	tsBackup, _, hubBackup, backupDir := newNamedPeerTestHTTPServerDir(t, "predator", nil)
+
+	// Install a backup local Whisper model ("whisper-small-q5") on predator.
+	backupModelPath := filepath.Join(backupDir, "local-asr", "models", "ggml-small-q5_0.bin")
+	tbMust(t, os.MkdirAll(filepath.Dir(backupModelPath), 0o755))
+	tbMust(t, os.WriteFile(backupModelPath, []byte("fake-whisper-small"), 0o600))
+	var backupHits atomic.Int32
+	hubBackup.SetLocalASRTranscribeHookForTesting(func(ctx context.Context, modelID string, req hub.VoiceTranscribeRequest) (*hub.VoiceTranscribeResult, error) {
+		backupHits.Add(1)
+		return &hub.VoiceTranscribeResult{
+			Text:  "backup predator transcript",
+			Model: modelID,
+		}, nil
+	})
+
+	// Client-facing node ("mbp") peers with both mac-mini (primary) and predator (backup).
+	tsClient, srvClient, hubClient := newNamedPeerTestHTTPServer(t, "mbp", []config.SyncPeerConfig{
+		{ID: "mac-mini", Label: "Mac mini", URL: tsPrimary.URL, Token: "admin-tok", Priority: 1},
+		{ID: "predator", Label: "Predator", URL: tsBackup.URL, Token: "admin-tok", Priority: 2},
+	})
+	// Keep failover timeout tight for fast deterministic race tests.
+	srvClient.voiceASRFailoverTimeoutOverride = 150 * time.Millisecond
+	srvClient.voiceASRForwardTimeoutOverride = 250 * time.Millisecond
+
+	// Configure primary loopback custom ASR on mac-mini and sync portable bundle to both mbp & predator.
+	prov := config.VoiceASRProviderCustom
+	base := hangingPrimaryASR.URL
+	mdl := "sensevoice-mac-mini"
+	tbMust(t, hubPrimary.SetVoiceASRConfig(hub.VoiceASRConfigPatch{
+		Provider: &prov,
+		BaseURL:  &base,
+		Model:    &mdl,
+	}))
+	bundle := hubPrimary.ExportPortableBundle("mac-mini")
+	_, _, _, _, err := hubClient.ApplyPortableBundle(bundle)
+	tbMust(t, err)
+	_, _, _, _, err = hubBackup.ApplyPortableBundle(bundle)
+	tbMust(t, err)
+
+	// Scenario 1: mac-mini is OFFLINE, predator is ONLINE with local Whisper -> automatic failover!
+	hubClient.SetDeviceMeshCapability("mac-mini", execplane.PeerCapability{
+		PeerID: "mac-mini",
+		Name:   "Mac mini",
+		Online: false,
+	})
+	hubClient.SetDeviceMeshCapability("predator", execplane.PeerCapability{
+		PeerID:         "predator",
+		Name:           "Predator",
+		Online:         true,
+		PriorityTier:   execplane.PriorityPrimary,
+		PriorityWeight: 120,
+		ComputeScore:   1100,
+		HasASR:         true,
+		ASRModels:      []string{"whisper-small-q5"},
+	})
+
+	{
+		cfgView := hubClient.VoiceASRConfig()
+		tbFailIf(t, !cfgView.Available || cfgView.RoutePeerID != "predator",
+			"expected client to route to online backup predator when mac-mini offline, got %+v", cfgView)
+
+		body, ct := buildMultipartTranscribeBody(t, []byte("RIFF0000WAVEdata"), "dictate.wav", nil)
+		req := tbVal(http.NewRequest(http.MethodPost, tsClient.URL+"/api/voice/transcribe", body))(t)
+		req.Header.Set("Authorization", "Bearer admin-tok")
+		req.Header.Set("Content-Type", ct)
+		resp := tbVal(http.DefaultClient.Do(req))(t)
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "expected 200 via backup predator, got %d", resp.StatusCode)
+		var out hub.VoiceTranscribeResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, out.Text != "backup predator transcript" || !out.FallbackUsed || out.RoutePeerID != "predator" || out.Model != "whisper-small-q5",
+			"unexpected backup failover result: %+v", out)
+		tbFailIf(t, backupHits.Load() != 1, "expected 1 hit on backup predator, got %d", backupHits.Load())
+	}
+
+	// Scenario 2: mac-mini appears ONLINE but HANGS / TIMES OUT -> fast failover to predator!
+	hubClient.SetDeviceMeshCapability("mac-mini", execplane.PeerCapability{
+		PeerID:         "mac-mini",
+		Name:           "Mac mini",
+		Online:         true,
+		PriorityTier:   execplane.PriorityPrimary,
+		PriorityWeight: 150,
+		ComputeScore:   1500,
+		HasASR:         true,
+		ASRModels:      []string{"sensevoice-mac-mini"},
+	})
+	{
+		body, ct := buildMultipartTranscribeBody(t, []byte("RIFF0000WAVEdata"), "dictate.wav", nil)
+		req := tbVal(http.NewRequest(http.MethodPost, tsClient.URL+"/api/voice/transcribe", body))(t)
+		req.Header.Set("Authorization", "Bearer admin-tok")
+		req.Header.Set("Content-Type", ct)
+		resp := tbVal(http.DefaultClient.Do(req))(t)
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "expected 200 after primary timeout failover, got %d", resp.StatusCode)
+		var out hub.VoiceTranscribeResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, out.Text != "backup predator transcript" || !out.FallbackUsed || out.RoutePeerID != "predator",
+			"unexpected timeout failover result: %+v", out)
+		tbFailIf(t, primaryHits.Load() < 1, "expected hanging primary to be attempted first")
+		tbFailIf(t, backupHits.Load() != 2, "expected 2nd hit on backup predator, got %d", backupHits.Load())
+	}
+
+	// Scenario 3: mac-mini HANGS and predator is OFFLINE -> returns 504 voice_asr_timeout!
+	hubClient.SetDeviceMeshCapability("predator", execplane.PeerCapability{
+		PeerID: "predator",
+		Name:   "Predator",
+		Online: false,
+	})
+	{
+		body, ct := buildMultipartTranscribeBody(t, []byte("RIFF0000WAVEdata"), "dictate.wav", nil)
+		req := tbVal(http.NewRequest(http.MethodPost, tsClient.URL+"/api/voice/transcribe", body))(t)
+		req.Header.Set("Authorization", "Bearer admin-tok")
+		req.Header.Set("Content-Type", ct)
+		resp := tbVal(http.DefaultClient.Do(req))(t)
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusGatewayTimeout, "expected 504 when sole primary times out, got %d", resp.StatusCode)
+		var errResp map[string]string
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&errResp))
+		tbFailIf(t, errResp["code"] != "voice_asr_timeout", "expected code=voice_asr_timeout, got %+v", errResp)
 	}
 }

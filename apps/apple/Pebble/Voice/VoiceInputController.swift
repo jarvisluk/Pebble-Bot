@@ -312,17 +312,24 @@ final class VoiceInputController {
     var activeEngineBadge: String = "Speech"
     var fallbackNoticeVisible: Bool = false
     var fallbackNoticeKey: String = "voiceFallbackNotice"
+    var backupHostNoticePeer: String? = nil
     var polishFallbackNoticeVisible: Bool = false
     var isPolishingInBackground: Bool = false
     var isCancelPending: Bool = false
     var lastPermissionErrorIsMic: Bool = false
     var lastPermissionErrorIsSpeech: Bool = false
+    var lastErrorKind: VoiceASRErrorKind? = nil
+    var pendingRecording: PendingVoiceRecording? = nil
 
     @ObservationIgnored var polishHandler: ((String, String, [String]) async throws -> String)?
     @ObservationIgnored var customApiTranscribeHandler: CustomAPISpeechEngine.TranscribeHandler?
     @ObservationIgnored var isCustomApiConfigured: (() -> Bool)?
+    @ObservationIgnored var isCustomApiHostOffline: (() -> Bool)?
+    @ObservationIgnored var isCustomApiConfiguredForSwitch: (() -> Bool)?
+    @ObservationIgnored var systemFileTranscribeHandler: ((URL, VoiceLanguageOption, [String]) async throws -> String)?
 
     @ObservationIgnored private let settings: VoiceSettings
+    @ObservationIgnored private let pendingStore: PendingVoiceRecordingStore
     @ObservationIgnored private let systemEngineFactory: () -> any VoiceRecognitionEngine
     @ObservationIgnored private let localEngineFactory: @MainActor (String) -> (any VoiceRecognitionEngine)?
     @ObservationIgnored private let customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)?
@@ -355,17 +362,21 @@ final class VoiceInputController {
 
     init(
         settings: VoiceSettings? = nil,
+        pendingStore: PendingVoiceRecordingStore? = nil,
         systemEngineFactory: (() -> any VoiceRecognitionEngine)? = nil,
         localEngineFactory: (@MainActor (String) -> (any VoiceRecognitionEngine)?)? = nil,
         customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)? = nil,
         permissionStatusProvider: (() -> Result<Void, VoiceRecognitionError>?)? = nil,
         permissionRequester: (() async -> Result<Void, VoiceRecognitionError>)? = nil,
         micPermissionRequester: (() async -> Result<Void, VoiceRecognitionError>)? = nil,
-        polishHandler: ((String, String, [String]) async throws -> String)? = nil
+        polishHandler: ((String, String, [String]) async throws -> String)? = nil,
+        systemFileTranscribeHandler: ((URL, VoiceLanguageOption, [String]) async throws -> String)? = nil
     ) {
         let useUITestMock = Self.isUITestMockEnabled
         let useUITestStub = Self.isUITestStubEnabled
         self.settings = settings ?? VoiceSettings.shared
+        self.pendingStore = pendingStore ?? PendingVoiceRecordingStore()
+        self.systemFileTranscribeHandler = systemFileTranscribeHandler
         // Only enable legacy local engine dispatch when explicitly injected (e.g. unit tests);
         // in production, half-baked on-device models are disabled and migrate seamlessly to system.
         self.allowLegacyLocalEngine = (localEngineFactory != nil)
@@ -446,6 +457,19 @@ final class VoiceInputController {
         recordingMode = .holdToTalk
     }
 
+    var canSwitchEngineForPending: Bool {
+        guard let pending = pendingRecording else { return false }
+        if pending.engineMode == .customApi {
+            return true
+        }
+        return (isCustomApiConfiguredForSwitch?() ?? isCustomApiConfigured?() ?? (customApiTranscribeHandler != nil))
+    }
+
+    var targetSwitchEngineForPending: VoiceEngineMode {
+        guard let pending = pendingRecording else { return .system }
+        return pending.engineMode == .customApi ? .system : .customApi
+    }
+
     /// Synchronously claims a new voice session and schedules engine startup so immediate
     /// release (`stopAndCommit()` / `cancel()`) during cold start is serialized cleanly
     /// without silently evaporating captured speech.
@@ -455,6 +479,7 @@ final class VoiceInputController {
         mode: VoiceRecordingMode = .holdToTalk
     ) -> Task<Void, Never>? {
         guard !isBusy else { return nil }
+        clearPendingRecordingFile()
         activeSessionId &+= 1
         let sessionId = activeSessionId
         stopRequestedSessionId = 0
@@ -465,6 +490,7 @@ final class VoiceInputController {
         recordingMode = mode
         fallbackNoticeVisible = false
         fallbackNoticeKey = "voiceFallbackNotice"
+        backupHostNoticePeer = nil
         polishFallbackNoticeVisible = false
         usedFallbackThisSession = false
         isCancelPending = false
@@ -472,6 +498,7 @@ final class VoiceInputController {
         audioLevel = 0
         lastPermissionErrorIsMic = false
         lastPermissionErrorIsSpeech = false
+        lastErrorKind = nil
         currentHotwords = hotwords
 
         let task = Task { @MainActor [weak self] in
@@ -595,7 +622,9 @@ final class VoiceInputController {
                     await customEngine.cancel()
                     guard activeSessionId == sessionId else { return }
                     if settings.autoFallbackToSystem {
-                        fallbackNoticeKey = "voiceAsrFallbackNotice"
+                        fallbackNoticeKey = (isCustomApiHostOffline?() == true)
+                            ? "voiceAsrHostOfflineFallback"
+                            : "voiceAsrFallbackNotice"
                         if case .failure(let sysPermErr) = await permissionRequester() {
                             guard activeSessionId == sessionId else { return }
                             if case .speechPermissionDenied = sysPermErr {
@@ -623,7 +652,9 @@ final class VoiceInputController {
                 }
             }
             if settings.autoFallbackToSystem {
-                fallbackNoticeKey = "voiceAsrFallbackNotice"
+                fallbackNoticeKey = (isCustomApiHostOffline?() == true)
+                    ? "voiceAsrHostOfflineFallback"
+                    : "voiceAsrFallbackNotice"
                 if case .failure(let sysPermErr) = await permissionRequester() {
                     guard activeSessionId == sessionId else { return }
                     if case .speechPermissionDenied = sysPermErr {
@@ -863,6 +894,7 @@ final class VoiceInputController {
             }
             return resolved
         } catch {
+            let capturedPCM = engine.takeCapturedAudioPCM16kHz()
             await engine.cancel()
             guard activeSessionId == sessionId else { return nil }
             activeEngine = nil
@@ -872,12 +904,239 @@ final class VoiceInputController {
             if !fallbackText.isEmpty {
                 return fallbackText
             }
-            state = .idle
-            if settings.autoFallbackToSystem && !usedFallbackThisSession {
+
+            let errKind = VoiceASRErrorClassifier.classify(error)
+            let failedEngineMode: VoiceEngineMode = usedFallbackThisSession ? .system : settings.engineMode
+
+            if let pcm = capturedPCM, pcm.count >= VoiceVadChunker.defaultMinFinalSamples {
+                let wavData = WavAudioEncoder.encodePCM16(samples: pcm, sampleRate: VoiceVadChunker.sampleRate)
+                let durationSec = Double(pcm.count) / Double(VoiceVadChunker.sampleRate)
+                if let saved = pendingStore.save(
+                    wavData: wavData,
+                    durationSec: durationSec,
+                    engineMode: failedEngineMode,
+                    language: settings.language,
+                    hotwords: currentHotwords
+                ) {
+                    // Seamless offline/timeout auto-fallback: when preferred ASR host (e.g. Mac mini)
+                    // went offline or timed out mid-dictation, immediately transcribe the preserved WAV
+                    // using Apple System Speech if already authorized (or test handler injected).
+                    if failedEngineMode == .customApi && settings.autoFallbackToSystem && errKind.isOfflineOrTimeout && !usedFallbackThisSession {
+                        let speechAlreadyAuthorized: Bool = {
+                            if systemFileTranscribeHandler != nil { return true }
+                            if case .success = permissionStatusProvider() { return true }
+                            return false
+                        }()
+                        if speechAlreadyAuthorized {
+                            if let recovered = try? await transcribeSavedFileWithSystem(saved), !recovered.isEmpty {
+                                pendingStore.delete(saved)
+                                pendingRecording = nil
+                                lastErrorKind = nil
+                                usedFallbackThisSession = true
+                                fallbackNoticeKey = "voiceAsrHostOfflineFallback"
+                                fallbackNoticeVisible = true
+                                return recovered
+                            }
+                        }
+                    }
+
+                    pendingRecording = saved
+                    lastErrorKind = errKind
+                    state = .error(message: error.localizedDescription)
+                    return nil
+                }
+            }
+
+            lastErrorKind = errKind
+            if errKind == .permissionMic {
+                lastPermissionErrorIsMic = true
+            } else if errKind == .permissionSpeech {
+                lastPermissionErrorIsSpeech = true
+            }
+            if settings.autoFallbackToSystem && !usedFallbackThisSession && errKind.isOfflineOrTimeout {
                 fallbackNoticeVisible = true
             }
             state = .error(message: error.localizedDescription)
             return nil
+        }
+    }
+
+    private func transcribeSavedFileWithSystem(_ recording: PendingVoiceRecording) async throws -> String {
+        if let injected = systemFileTranscribeHandler {
+            return try await injected(recording.fileURL, recording.language, recording.hotwords)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return try await SystemSpeechEngine.transcribeAudioFile(
+            url: recording.fileURL,
+            language: recording.language,
+            hotwords: recording.hotwords
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Retries transcribing the preserved local WAV recording using its current engine
+    /// (re-checking Hub/Mesh failover routes on customApi). Deletes temp file on success.
+    func retryPendingRecording(
+        onRawReady: @escaping @MainActor (String) -> Void,
+        onPolished: @escaping @MainActor (_ raw: String, _ polished: String) -> Void
+    ) async {
+        guard let recording = pendingRecording, !isBusy else { return }
+        await transcribePendingRecording(
+            recording,
+            using: recording.engineMode,
+            onRawReady: onRawReady,
+            onPolished: onPolished
+        )
+    }
+
+    /// Switches engine (Hub/Custom ASR <-> Apple System Speech) and immediately transcribes
+    /// the preserved local WAV file without asking the user to speak again.
+    func switchEngineAndRetryPending(
+        onRawReady: @escaping @MainActor (String) -> Void,
+        onPolished: @escaping @MainActor (_ raw: String, _ polished: String) -> Void
+    ) async {
+        guard let recording = pendingRecording, !isBusy else { return }
+        let targetMode: VoiceEngineMode = (recording.engineMode == .customApi) ? .system : .customApi
+        if targetMode == .system && systemFileTranscribeHandler == nil {
+            if case .failure(let permErr) = await permissionRequester() {
+                if case .speechPermissionDenied = permErr {
+                    lastPermissionErrorIsSpeech = true
+                }
+                lastErrorKind = VoiceASRErrorClassifier.classify(permErr)
+                state = .error(message: permErr.localizedDescription)
+                return
+            }
+        }
+        settings.engineMode = targetMode
+        let updated = PendingVoiceRecording(
+            id: recording.id,
+            fileURL: recording.fileURL,
+            durationSec: recording.durationSec,
+            engineMode: targetMode,
+            language: recording.language,
+            hotwords: recording.hotwords,
+            createdAt: recording.createdAt
+        )
+        pendingRecording = updated
+        await transcribePendingRecording(
+            updated,
+            using: targetMode,
+            onRawReady: onRawReady,
+            onPolished: onPolished
+        )
+    }
+
+    private func transcribePendingRecording(
+        _ recording: PendingVoiceRecording,
+        using mode: VoiceEngineMode,
+        onRawReady: @escaping @MainActor (String) -> Void,
+        onPolished: @escaping @MainActor (_ raw: String, _ polished: String) -> Void
+    ) async {
+        activeSessionId &+= 1
+        let sessionId = activeSessionId
+        state = .transcribing
+        lastErrorKind = nil
+        lastPermissionErrorIsMic = false
+        lastPermissionErrorIsSpeech = false
+        audioLevel = 0
+
+        do {
+            let text: String
+            switch mode {
+            case .customApi:
+                guard let handler = customApiTranscribeHandler else {
+                    throw VoiceRecognitionError.modelUnavailable("Custom ASR API is not configured.")
+                }
+                guard let wavData = pendingStore.readData(for: recording), !wavData.isEmpty else {
+                    throw VoiceRecognitionError.audioEngineFailed("Saved audio file is missing.")
+                }
+                text = try await handler(
+                    wavData,
+                    "dictation.wav",
+                    "audio/wav",
+                    recording.language.rawValue,
+                    recording.hotwords
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+            case .system, .local:
+                text = try await transcribeSavedFileWithSystem(recording)
+            }
+
+            guard activeSessionId == sessionId else { return }
+            guard !text.isEmpty else {
+                lastErrorKind = .noSpeech
+                state = .error(message: VoiceRecognitionError.noSpeechDetected.localizedDescription)
+                return
+            }
+
+            // Success: immediately remove temp WAV file from disk to prevent storage leaks.
+            clearPendingRecordingFile()
+            currentHotwords = recording.hotwords
+            if settings.polishEnabled, let handler = polishHandler {
+                if settings.autoSendAfterDictate {
+                    let final = await applyBlockingPolish(to: text, sessionId: sessionId, timeoutMs: Self.autoSendPolishTimeoutMs)
+                    if let final, !final.isEmpty {
+                        onRawReady(final)
+                    }
+                    return
+                }
+                state = .idle
+                onRawReady(text)
+                let language = recording.language.rawValue
+                let hotwords = recording.hotwords
+                backgroundPolishTask?.cancel()
+                backgroundPolishGeneration &+= 1
+                let polishGen = backgroundPolishGeneration
+                isPolishingInBackground = true
+                backgroundPolishTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    defer {
+                        if self.backgroundPolishGeneration == polishGen {
+                            self.isPolishingInBackground = false
+                            self.backgroundPolishTask = nil
+                        }
+                    }
+                    do {
+                        let polished = try await self.runPolishWithTimeout(
+                            rawText: text,
+                            language: language,
+                            hotwords: hotwords,
+                            timeoutMs: Self.backgroundPolishTimeoutMs,
+                            handler: handler
+                        ).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !Task.isCancelled, self.backgroundPolishGeneration == polishGen else { return }
+                        if !polished.isEmpty && polished != text {
+                            onPolished(text, polished)
+                        }
+                    } catch {
+                        guard !Task.isCancelled, self.backgroundPolishGeneration == polishGen else { return }
+                        self.polishFallbackNoticeVisible = true
+                    }
+                }
+            } else {
+                state = .idle
+                onRawReady(text)
+            }
+        } catch {
+            guard activeSessionId == sessionId else { return }
+            lastErrorKind = VoiceASRErrorClassifier.classify(error)
+            state = .error(message: error.localizedDescription)
+        }
+    }
+
+    private func clearPendingRecordingFile() {
+        if let rec = pendingRecording {
+            pendingStore.delete(rec)
+            pendingRecording = nil
+        }
+    }
+
+    func discardPendingRecording() {
+        clearPendingRecordingFile()
+        lastErrorKind = nil
+        lastPermissionErrorIsMic = false
+        lastPermissionErrorIsSpeech = false
+        backupHostNoticePeer = nil
+        if case .error = state {
+            state = .idle
         }
     }
 
@@ -968,6 +1227,7 @@ final class VoiceInputController {
         partialText = ""
         isCancelPending = false
         polishFallbackNoticeVisible = false
+        backupHostNoticePeer = nil
         if let engine {
             await engine.cancel()
         }
@@ -983,12 +1243,15 @@ final class VoiceInputController {
         startTaskSessionId = 0
         polishTask?.cancel()
         polishTask = nil
+        clearPendingRecordingFile()
         if case .error = state {
             state = .idle
         }
+        lastErrorKind = nil
         lastPermissionErrorIsMic = false
         lastPermissionErrorIsSpeech = false
         polishFallbackNoticeVisible = false
+        backupHostNoticePeer = nil
     }
 }
 
