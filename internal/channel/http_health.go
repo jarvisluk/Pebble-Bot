@@ -442,7 +442,7 @@ func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, chec
 				continue
 			}
 			ws, hasWS := s.hub.GetRoutineWatchState(bot.ID, rid)
-			if hasWS && ws.LastExitCode != 0 {
+			if hasWS && ws.LastExitCode != 0 && !state.IsWatchErrorSupersededByRun(&ws, lastRun) {
 				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "watch", Code: "watch_probe_failed", BotID: bot.ID, TargetID: rid, Message: fmt.Sprintf("watch probe exited with code %d", ws.LastExitCode)})
 			}
 			if hasRT && rtState.Running {

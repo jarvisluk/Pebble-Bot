@@ -306,9 +306,21 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			}
 			if wRows, wErr := s.reader().Query(
 				`
-				SELECT routine_id, last_checked_at
-				FROM routine_watch_state
-				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
+				SELECT w.routine_id, w.last_checked_at
+				FROM routine_watch_state w
+				WHERE w.bot_id = ? AND w.last_exit_code != 0 AND w.routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
+				  AND NOT (
+					w.last_checked_at != '' AND EXISTS (
+						SELECT 1
+						FROM routine_runs r
+						WHERE r.bot_id = w.bot_id AND r.routine_id = w.routine_id
+						  AND r.status IN ('ok', 'silent')
+						  AND (
+							(r.finished_at != '' AND r.finished_at > w.last_checked_at)
+							OR (r.started_at != '' AND r.started_at > w.last_checked_at)
+						  )
+					)
+				  )
 			`,
 				wArgs...,
 			); wErr == nil {
@@ -348,6 +360,30 @@ func IsWatchErrorAcked(ack RoutineErrorAck, lastCheckedAt string) bool {
 		return true
 	}
 	return NormalizeTimestampUTC(ackedAt) >= NormalizeTimestampUTC(checked)
+}
+
+// IsWatchErrorSupersededByRun reports whether a failed watch snapshot has been
+// superseded by a strictly newer healthy routine run ("ok" or "silent"),
+// preventing stale watch errors from reviving ghost red dots after reconnect.
+func IsWatchErrorSupersededByRun(ws *RoutineWatchState, run *RoutineRun) bool {
+	if ws == nil || run == nil || ws.LastExitCode == 0 {
+		return false
+	}
+	checked := strings.TrimSpace(ws.LastCheckedAt)
+	if checked == "" {
+		return false
+	}
+	if run.Status != "ok" && run.Status != "silent" {
+		return false
+	}
+	normChecked := NormalizeTimestampUTC(checked)
+	if fin := strings.TrimSpace(run.FinishedAt); fin != "" && NormalizeTimestampUTC(fin) > normChecked {
+		return true
+	}
+	if st := strings.TrimSpace(run.StartedAt); st != "" && NormalizeTimestampUTC(st) > normChecked {
+		return true
+	}
+	return false
 }
 func (s *Store) loadRoutineErrorAckMap(botID string) (map[string]RoutineErrorAck, error) {
 	if cached, ver, hit := s.routineAckMapCache.get(botID); hit {

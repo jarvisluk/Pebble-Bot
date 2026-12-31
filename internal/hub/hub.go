@@ -375,6 +375,7 @@ type Hub struct {
 	activeDesktopTimer                                           *time.Timer
 	schedMu                                                      sync.RWMutex
 	onSchedulesChanged                                           func()
+	routineRunNowFn                                              func(ctx context.Context, botID, routineID string) error
 	syncHookMu                                                   sync.RWMutex
 	onLocalSyncChange                                            func(kind, msgID string)
 	onMeshEventSync                                              func(peer mesh.PeerID, stats eventlog.ReconcileStats)
@@ -595,7 +596,7 @@ type Hub struct {
 	meshWakeupClaimMu                                            sync.Mutex
 	clusterReconcileOnce                                         sync.Once
 	clusterReconcileCh                                           chan struct{}
-	clusterReconcileTimeout                                      time.Duration
+	clusterReconcileTimeout                                      atomic.Int64
 	peerOfflineMu                                                sync.Mutex
 	peerOfflineNotified                                          map[string]time.Time
 	wakeupRemoteGrace                                            time.Duration
@@ -725,7 +726,10 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), rippleStallNoticeCount: make(map[string]int), rippleStallState: make(map[string]*rippleStallTracker), rippleWakeFailures: make(map[string]map[string]*rippleWakeFailureState), hops: make(map[string]int), taskHops: make(map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), vaultSaveProposals: make(map[string]*pendingVaultSaveEntry), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
-		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16), clusterReconcileCh: make(chan struct{}), clusterReconcileTimeout: opts.ClusterReconcileTimeout,
+		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16), clusterReconcileCh: make(chan struct{}),
+	}
+	if opts.ClusterReconcileTimeout > 0 {
+		h.clusterReconcileTimeout.Store(int64(opts.ClusterReconcileTimeout))
 	}
 	h.portableEntitiesDirty.Store(true)
 	h.rebuildMeshTrustSnapshot()
@@ -1547,6 +1551,8 @@ func (h *Hub) SetOnMeshEventSync(fn func(peer mesh.PeerID, stats eventlog.Reconc
 	h.onMeshEventSync = fn
 	h.syncHookMu.Unlock()
 }
+const defaultClusterSyncReadyTimeout = 8 * time.Second
+
 func (h *Hub) signalClusterReconciled() {
 	if h == nil || h.clusterReconcileCh == nil {
 		return
@@ -1557,9 +1563,111 @@ func (h *Hub) signalClusterReconciled() {
 }
 
 // SignalClusterReconciled notifies startup cluster recovery that at least one
-// peer EventLog/Mesh reconciliation round has completed.
+// peer EventLog/Mesh or HTTP sync reconciliation round has completed.
 func (h *Hub) SignalClusterReconciled() {
 	h.signalClusterReconciled()
+}
+
+// SetRoutineRunNowHook registers the scheduler callback used to execute a
+// routine on demand (e.g., stale one-shot confirmation cards or offline failover takeover).
+func (h *Hub) SetRoutineRunNowHook(fn func(ctx context.Context, botID, routineID string) error) {
+	if h == nil {
+		return
+	}
+	h.schedMu.Lock()
+	h.routineRunNowFn = fn
+	h.schedMu.Unlock()
+}
+
+// TriggerRoutineNow runs the specified routine immediately via the registered scheduler hook.
+func (h *Hub) TriggerRoutineNow(ctx context.Context, botID, routineID string) error {
+	if h == nil {
+		return errors.New("hub unavailable")
+	}
+	h.schedMu.RLock()
+	fn := h.routineRunNowFn
+	h.schedMu.RUnlock()
+	if fn == nil {
+		return errors.New("routine scheduler unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return fn(ctx, strings.TrimSpace(botID), strings.TrimSpace(routineID))
+}
+
+// SetClusterReconcileTimeout overrides the bounded fallback timeout used by
+// WaitClusterSyncReady and startup reconciliation (intended for tests).
+func (h *Hub) SetClusterReconcileTimeout(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.clusterReconcileTimeout.Store(int64(d))
+}
+
+func (h *Hub) clusterReconcileTimeoutDuration() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return time.Duration(h.clusterReconcileTimeout.Load())
+}
+
+// IsClusterSyncReady reports whether this node has completed initial cluster
+// reconciliation (or runs standalone without configured cluster peers).
+func (h *Hub) IsClusterSyncReady() bool {
+	if h == nil || !h.hasConfiguredClusterPeers() || h.clusterReconcileCh == nil {
+		return true
+	}
+	select {
+	case <-h.clusterReconcileCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// WaitClusterSyncReady blocks until initial cluster reconciliation completes
+// or the bounded fallback timeout elapses so a rebooting/rejoining cluster node
+// never races stale local timers, wakeups, or project pushes before converging
+// with surviving peers. Returns false only if ctx or Hub shuts down first.
+func (h *Hub) WaitClusterSyncReady(ctx context.Context) bool {
+	if h == nil || h.isClosed() {
+		return false
+	}
+	if !h.hasConfiguredClusterPeers() || h.clusterReconcileCh == nil {
+		return true
+	}
+	select {
+	case <-h.clusterReconcileCh:
+		return true
+	default:
+	}
+	waitDur := defaultClusterSyncReadyTimeout
+	if d := h.clusterReconcileTimeoutDuration(); d > 0 {
+		waitDur = d
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	var bgDone <-chan struct{}
+	if h.bgCtx != nil {
+		bgDone = h.bgCtx.Done()
+	}
+	select {
+	case <-h.clusterReconcileCh:
+		return !h.isClosed()
+	case <-timer.C:
+		// Bounded fallback: unblock so a lone surviving node never deadlocks.
+		h.signalClusterReconciled()
+		return !h.isClosed()
+	case <-ctxDone:
+		return false
+	case <-bgDone:
+		return false
+	}
 }
 
 // SetPushManager replaces the hub's push.Manager (used by tests and chaos

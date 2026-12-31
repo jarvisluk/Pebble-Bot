@@ -778,7 +778,16 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     modelNames = store.modelNames,
                 ) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
             }
-            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || modelFallbackHint.isNotEmpty() || subtaskOrigin != null))
+            val interruptedHint = remember(msg.interrupted, msg.interruptedReason, store.langRevision) {
+                val reason = msg.interruptedReason?.trim().orEmpty()
+                if (msg.interrupted != true && reason.isEmpty()) ""
+                else when (reason) {
+                    "host_offline" -> store.t("msgStreamInterruptedHostOffline")
+                    "hub_restart" -> store.t("msgStreamInterruptedRestart")
+                    else -> store.t("msgStreamInterrupted")
+                }
+            }
+            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || modelFallbackHint.isNotEmpty() || interruptedHint.isNotEmpty() || subtaskOrigin != null))
             WrapSelectable {
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showBubble) {
@@ -840,6 +849,16 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 }
                             }
                             if (assistantFiles.isNotEmpty()) { MediaGrid(store = store, media = assistantFiles, hideImages = true, botId = msg.botId.orEmpty().ifEmpty { botId }, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) }
+                            if (!hasImages && interruptedHint.isNotEmpty()) {
+                                Text(
+                                    text = interruptedHint,
+                                    color = p.busyInk,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = PebbleFont.caption * 1.4f,
+                                    modifier = Modifier.testTag("chat.message.interrupted"),
+                                )
+                            }
                             if (!hasImages && modelFallbackHint.isNotEmpty()) {
                                 Text(
                                     text = modelFallbackHint,
