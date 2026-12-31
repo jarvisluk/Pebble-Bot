@@ -282,7 +282,16 @@ export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   }
   if (Boolean(a.card) !== Boolean(b.card)) return false;
   if (a.card && b.card) {
-    if (a.card.id !== b.card.id || a.card.status !== b.card.status || a.card.resolvedActionId !== b.card.resolvedActionId || a.card.resolvedAt !== b.card.resolvedAt || a.card.selectedOption !== b.card.selectedOption || a.card.resultSummary !== b.card.resultSummary || a.card.errorText !== b.card.errorText) { return false; }
+    if (a.card.id !== b.card.id || a.card.status !== b.card.status || (a.card.revision ?? 0) !== (b.card.revision ?? 0) || a.card.resolvedActionId !== b.card.resolvedActionId || a.card.resolvedAt !== b.card.resolvedAt || a.card.selectedOption !== b.card.selectedOption || a.card.resultSummary !== b.card.resultSummary || a.card.errorText !== b.card.errorText) { return false; }
+    if (a.card.items !== b.card.items) {
+      const aItems = a.card.items; const bItems = b.card.items;
+      const aLen = aItems ? aItems.length : 0; const bLen = bItems ? bItems.length : 0;
+      if (aLen !== bLen) return false;
+      for (let i = 0; i < aLen; i += 1) {
+        const ai = aItems![i]; const bi = bItems![i];
+        if (ai.id !== bi.id || ai.status !== bi.status || ai.resolvedActionId !== bi.resolvedActionId || ai.resolvedActionKind !== bi.resolvedActionKind || ai.resolvedAt !== bi.resolvedAt || ai.errorText !== bi.errorText) { return false; }
+      }
+    }
   }
   if (Boolean(a.nextSteps) !== Boolean(b.nextSteps)) return false;
   if (a.nextSteps && b.nextSteps) {

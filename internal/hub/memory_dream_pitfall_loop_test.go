@@ -258,7 +258,7 @@ func TestDreamPitfallEndToEndAutoGlobalNoticeRevertAndDemote(t *testing.T) {
 		t.Fatalf("expected project MEMORY.md rebuilt with lesson, got err=%v idx=%+v", err, projIdx)
 	}
 
-	// Flush morning notices -> must emit 1 minimal choice card with 2 options and clear queue.
+	// Flush morning notices -> must emit 1 per-item info card with 2 independent items (no radio options, no shared actions) and clear queue.
 	flushed, err := h.FlushPendingDreamGlobalNotices(ctx, time.Now().UTC())
 	if err != nil || flushed != 2 {
 		t.Fatalf("FlushPendingDreamGlobalNotices: flushed=%d err=%v", flushed, err)
@@ -281,69 +281,93 @@ func TestDreamPitfallEndToEndAutoGlobalNoticeRevertAndDemote(t *testing.T) {
 			noticeCard = msgs[i].Card
 		}
 	}
-	if noticeCard == nil || noticeCard.WakeOnResolve || len(noticeCard.Options) != 2 {
-		t.Fatalf("expected 1 minimal dream_global_rule choice card (wakeOnResolve=false, 2 options), got %+v", noticeCard)
+	if noticeCard == nil || noticeCard.Kind != "info" || noticeCard.WakeOnResolve || len(noticeCard.Items) != 2 || len(noticeCard.Options) != 0 || len(noticeCard.Actions) != 0 {
+		t.Fatalf("expected 1 per-item dream_global_rule info card (wakeOnResolve=false, 2 items, 0 options, 0 shared actions), got %+v", noticeCard)
 	}
 
-	// Action 1: Revert option 0 via RespondChatCard -> global rule deleted + dismissed, option 1 remains active!
-	opt0 := noticeCard.Options[0]
-	opt1 := noticeCard.Options[1]
+	// Action 1: Revert item 0 via RespondChatCard(itemId=item0.ID) -> global rule deleted + dismissed, item 0 marked reverted, item 1 remains active & pending!
+	item0 := noticeCard.Items[0]
+	item1 := noticeCard.Items[1]
 	respRevert, err := h.RespondChatCard(ctx, noticeCard.ID, ChatCardRespondRequest{
-		ActionID:       "revert",
-		SelectedOption: opt0.ID,
+		ItemID:   item0.ID,
+		ActionID: "revert",
 	})
 	if err != nil || !respRevert.MutatedMemory || respRevert.WokeBot {
 		t.Fatalf("RespondChatCard revert failed: resp=%+v err=%v", respRevert, err)
 	}
-	if _, err := ms.Get(ctx, memory.GetOpts{ID: opt0.ID, Scope: memory.ScopeGlobal}); err == nil {
-		t.Fatalf("expected reverted global rule %s deleted", opt0.ID)
+	if respRevert.Message.Card == nil || respRevert.Message.Card.Status != state.ChatCardStatusPending || respRevert.Message.Card.Revision != 1 {
+		t.Fatalf("expected card still pending with revision=1 after reverting 1 of 2 items, got %+v", respRevert.Message.Card)
 	}
-	if !ms.IsDismissed(ctx, memory.ScopeGlobal, "", opt0.Label, opt0.Description) {
+	if respRevert.Message.Card.Items[0].Status != state.ChatCardStatusConfirmed || respRevert.Message.Card.Items[0].ResolvedActionKind != "memory_revert_global" {
+		t.Fatalf("expected item 0 confirmed as reverted, got %+v", respRevert.Message.Card.Items[0])
+	}
+	if respRevert.Message.Card.Items[1].Status != state.ChatCardStatusPending {
+		t.Fatalf("expected item 1 untouched pending, got %+v", respRevert.Message.Card.Items[1])
+	}
+	if _, err := ms.Get(ctx, memory.GetOpts{ID: item0.ID, Scope: memory.ScopeGlobal}); err == nil {
+		t.Fatalf("expected reverted global rule %s deleted", item0.ID)
+	}
+	if !ms.IsDismissed(ctx, memory.ScopeGlobal, "", item0.Title, item0.Description) {
 		t.Fatalf("expected reverted global rule recorded in memory_dismissed")
 	}
-	// Option 1 must still be active!
-	if got1, err := ms.Get(ctx, memory.GetOpts{ID: opt1.ID, Scope: memory.ScopeGlobal}); err != nil || got1.Item.Status != memory.StatusActive {
-		t.Fatalf("expected untouched rule %s to remain active, got %+v err=%v", opt1.ID, got1, err)
+	// Item 1 must still be active!
+	if got1, err := ms.Get(ctx, memory.GetOpts{ID: item1.ID, Scope: memory.ScopeGlobal}); err != nil || got1.Item.Status != memory.StatusActive {
+		t.Fatalf("expected untouched rule %s to remain active, got %+v err=%v", item1.ID, got1, err)
 	}
 
-	// Action 2: Enqueue single notice for opt1, flush -> single confirm card -> click "demote" -> moved from global to project pebble!
-	h.enqueuePendingDreamGlobalNotices([]memory.DreamAutoActivatedGlobalItem{{
-		ID:              opt1.ID,
-		Kind:            memory.KindLesson,
-		Title:           opt1.Label,
-		Text:            opt1.Description,
-		SourceBotID:     "dev",
-		SourceProjectID: "pebble",
-		ActivatedAt:     time.Now().UTC().Format(time.RFC3339),
-	}}, time.Now().UTC())
-	flushedSingle, err := h.FlushPendingDreamGlobalNotices(ctx, time.Now().UTC())
-	if err != nil || flushedSingle != 1 {
-		t.Fatalf("expected 1 single notice flushed, got %d err=%v", flushedSingle, err)
+	// Idempotent repeat of item 0 revert -> succeeds without error and MutatedMemory=false.
+	respRevertDup, err := h.RespondChatCard(ctx, noticeCard.ID, ChatCardRespondRequest{
+		ItemID:   item0.ID,
+		ActionID: "revert",
+	})
+	if err != nil || respRevertDup.MutatedMemory {
+		t.Fatalf("expected idempotent repeat revert on item 0 to succeed with MutatedMemory=false, got resp=%+v err=%v", respRevertDup, err)
 	}
-	msgs2, _ := st.ListMessages("dev", 10)
-	var singleCard *state.ChatCard
-	for i := range msgs2 {
-		if msgs2[i].Role == "card" && msgs2[i].Card != nil && msgs2[i].Card.Code == CardCodeDreamGlobalRule && msgs2[i].Card.ID != noticeCard.ID {
-			singleCard = msgs2[i].Card
-		}
+	// Conflicting action (demote) on already-reverted item 0 -> ErrCardAlreadyResolved.
+	if _, err := h.RespondChatCard(ctx, noticeCard.ID, ChatCardRespondRequest{ItemID: item0.ID, ActionID: "demote"}); err == nil {
+		t.Fatalf("expected conflicting demote on already-reverted item 0 to fail")
 	}
-	if singleCard == nil || singleCard.Kind != "confirm" {
-		t.Fatalf("expected single confirm card for 1 rule, got %+v", singleCard)
-	}
-	respDemote, err := h.RespondChatCard(ctx, singleCard.ID, ChatCardRespondRequest{ActionID: "demote"})
+
+	// Action 2: Demote item 1 directly on the SAME card -> moved from global to project pebble, card becomes confirmed (revision=2)!
+	respDemote, err := h.RespondChatCard(ctx, noticeCard.ID, ChatCardRespondRequest{
+		ItemID:   item1.ID,
+		ActionID: "demote",
+	})
 	if err != nil || !respDemote.MutatedMemory || respDemote.WokeBot {
 		t.Fatalf("RespondChatCard demote failed: resp=%+v err=%v", respDemote, err)
 	}
+	if respDemote.Message.Card == nil || respDemote.Message.Card.Status != state.ChatCardStatusConfirmed || respDemote.Message.Card.Revision != 2 {
+		t.Fatalf("expected card confirmed with revision=2 after resolving all items, got %+v", respDemote.Message.Card)
+	}
+	if respDemote.Message.Card.Items[1].Status != state.ChatCardStatusConfirmed || respDemote.Message.Card.Items[1].ResolvedActionKind != "memory_demote_to_project" {
+		t.Fatalf("expected item 1 confirmed as demoted, got %+v", respDemote.Message.Card.Items[1])
+	}
+	// Verify re-hydration from persisted SQLite retains both item states.
+	rehydrated, err := st.ListMessages("dev", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloadedCard *state.ChatCard
+	for i := range rehydrated {
+		if rehydrated[i].ID == noticeCard.ID {
+			reloadedCard = rehydrated[i].Card
+		}
+	}
+	if reloadedCard == nil || len(reloadedCard.Items) != 2 ||
+		reloadedCard.Items[0].ResolvedActionKind != "memory_revert_global" ||
+		reloadedCard.Items[1].ResolvedActionKind != "memory_demote_to_project" {
+		t.Fatalf("expected rehydrated card to preserve both item resolved states, got %+v", reloadedCard)
+	}
 	// Global copy must be deleted & dismissed, and project pebble must now contain the lesson!
-	if _, err := ms.Get(ctx, memory.GetOpts{ID: opt1.ID, Scope: memory.ScopeGlobal}); err == nil {
-		t.Fatalf("expected demoted global rule %s deleted from global scope", opt1.ID)
+	if _, err := ms.Get(ctx, memory.GetOpts{ID: item1.ID, Scope: memory.ScopeGlobal}); err == nil {
+		t.Fatalf("expected demoted global rule %s deleted from global scope", item1.ID)
 	}
 	projSearch, err := ms.Search(ctx, memory.SearchOpts{Scope: memory.ScopeProject, ProjectID: "pebble", Status: memory.StatusActive, Query: "Non-Tailscale"})
 	if err != nil || len(projSearch.Items) != 1 {
 		t.Fatalf("expected demoted rule active in project pebble, got %+v err=%v", projSearch, err)
 	}
 	projIdx2, err := ms.ReadIndexFor(ctx, memory.ScopeProject, "", "pebble")
-	if err != nil || !strings.Contains(projIdx2.Content, opt1.Label) {
+	if err != nil || !strings.Contains(projIdx2.Content, item1.Title) {
 		t.Fatalf("expected demoted rule in project pebble MEMORY.md:\n%s", projIdx2.Content)
 	}
 }
@@ -520,5 +544,168 @@ func TestDreamPendingNoticeConcurrencyRace(t *testing.T) {
 	}
 	if rem := h.ListPendingDreamGlobalNotices(); len(rem) != 0 {
 		t.Fatalf("expected empty pending queue after final flush, got %+v", rem)
+	}
+}
+
+func TestDreamGlobalRuleCardPerItemProjectPresenceConcurrencyAndLegacyUpgrade(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	bot := config.BotConfig{ID: "chief", Name: "Chief"}
+	h, st, ms := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{bot})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "pebble"}}
+	ctx := context.Background()
+
+	// Case 1: Mixed rules — one WITH sourceProjectId, one WITHOUT sourceProjectId.
+	rWithProj, err := ms.Save(ctx, memory.SaveReq{
+		Scope: memory.ScopeGlobal, Kind: memory.KindRule, Status: memory.StatusActive,
+		Title: "Pebble Sync Convergence Rule", Text: "Always run 3-round heterogeneous sync convergence tests.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rNoProj, err := ms.Save(ctx, memory.SaveReq{
+		Scope: memory.ScopeGlobal, Kind: memory.KindRule, Status: memory.StatusActive,
+		Title: "Universal Timezone Rule", Text: "Always use explicit YYYY-MM-DD HH:MM timestamps.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.enqueuePendingDreamGlobalNotices([]memory.DreamAutoActivatedGlobalItem{
+		{ID: rWithProj.Item.ID, Kind: memory.KindRule, Title: rWithProj.Item.Title, Text: rWithProj.Item.Text, SourceProjectID: "pebble", ActivatedAt: time.Now().UTC().Format(time.RFC3339)},
+		{ID: rNoProj.Item.ID, Kind: memory.KindRule, Title: rNoProj.Item.Title, Text: rNoProj.Item.Text, ActivatedAt: time.Now().UTC().Format(time.RFC3339)},
+	}, time.Now().UTC())
+
+	flushed, err := h.FlushPendingDreamGlobalNotices(ctx, time.Now().UTC())
+	if err != nil || flushed != 2 {
+		t.Fatalf("FlushPendingDreamGlobalNotices: flushed=%d err=%v", flushed, err)
+	}
+	msgs, err := st.ListMessages("chief", 10)
+	if err != nil || len(msgs) == 0 || msgs[len(msgs)-1].Card == nil {
+		t.Fatalf("expected dream notice card, got msgs=%+v err=%v", msgs, err)
+	}
+	mixedCard := msgs[len(msgs)-1].Card
+	if len(mixedCard.Items) != 2 {
+		t.Fatalf("expected 2 items, got %+v", mixedCard)
+	}
+	// Item 0 (has project pebble) must have demote + revert; Item 1 (no project) must ONLY have revert.
+	if len(mixedCard.Items[0].Actions) != 2 || mixedCard.Items[0].Actions[0].Kind != "memory_demote_to_project" || mixedCard.Items[0].Actions[1].Kind != "memory_revert_global" {
+		t.Fatalf("expected item 0 to have demote + revert, got %+v", mixedCard.Items[0].Actions)
+	}
+	if len(mixedCard.Items[1].Actions) != 1 || mixedCard.Items[1].Actions[0].Kind != "memory_revert_global" {
+		t.Fatalf("expected item 1 (no project) to only have revert, got %+v", mixedCard.Items[1].Actions)
+	}
+	if !strings.Contains(mixedCard.Description, "move back to its project") {
+		t.Fatalf("expected mixed card description to mention project demote, got %q", mixedCard.Description)
+	}
+
+	// Execute both items concurrently -> both MUST succeed without clobbering each other's persisted state!
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errCh := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, rErr := h.RespondChatCard(ctx, mixedCard.ID, ChatCardRespondRequest{ItemID: rWithProj.Item.ID, ActionID: "demote"})
+		errCh <- rErr
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, rErr := h.RespondChatCard(ctx, mixedCard.ID, ChatCardRespondRequest{ItemID: rNoProj.Item.ID, ActionID: "revert"})
+		errCh <- rErr
+	}()
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for rErr := range errCh {
+		if rErr != nil {
+			t.Fatalf("concurrent per-item card response failed: %v", rErr)
+		}
+	}
+
+	reloaded, found, err := st.GetMessageByUID(mixedCard.ID)
+	if err != nil || !found || reloaded.Card == nil {
+		t.Fatalf("GetMessageByUID failed: found=%v err=%v", found, err)
+	}
+	if reloaded.Card.Status != state.ChatCardStatusConfirmed || reloaded.Card.Revision != 2 {
+		t.Fatalf("expected both items resolved (status=confirmed, revision=2), got %+v", reloaded.Card)
+	}
+	if reloaded.Card.Items[0].ResolvedActionKind != "memory_demote_to_project" || reloaded.Card.Items[1].ResolvedActionKind != "memory_revert_global" {
+		t.Fatalf("expected persisted demote + revert states, got %+v", reloaded.Card.Items)
+	}
+
+	// Case 2: Only rules WITHOUT source project -> description must be revert-only (no misleading demote copy).
+	rOnlyNoProj, err := ms.Save(ctx, memory.SaveReq{
+		Scope: memory.ScopeGlobal, Kind: memory.KindRule, Status: memory.StatusActive,
+		Title: "Standalone Global Rule", Text: "No source project attached.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.enqueuePendingDreamGlobalNotices([]memory.DreamAutoActivatedGlobalItem{
+		{ID: rOnlyNoProj.Item.ID, Kind: memory.KindRule, Title: rOnlyNoProj.Item.Title, Text: rOnlyNoProj.Item.Text, ActivatedAt: time.Now().UTC().Format(time.RFC3339)},
+	}, time.Now().UTC())
+	if flushed2, err := h.FlushPendingDreamGlobalNotices(ctx, time.Now().UTC()); err != nil || flushed2 != 1 {
+		t.Fatalf("flush revert-only card: flushed=%d err=%v", flushed2, err)
+	}
+	msgs2, _ := st.ListMessages("chief", 10)
+	revertOnlyCard := msgs2[len(msgs2)-1].Card
+	if strings.Contains(revertOnlyCard.Description, "project") {
+		t.Fatalf("expected revert-only description when no rule has source project, got %q", revertOnlyCard.Description)
+	}
+	if len(revertOnlyCard.Items) != 1 || len(revertOnlyCard.Items[0].Actions) != 1 || revertOnlyCard.Items[0].Actions[0].Kind != "memory_revert_global" {
+		t.Fatalf("expected single revert-only item, got %+v", revertOnlyCard.Items)
+	}
+
+	// Case 3: Legacy multi-rule choice card (persisted before this fix) -> upgrades cleanly on per-item action!
+	rLegA, err := ms.Save(ctx, memory.SaveReq{
+		Scope: memory.ScopeGlobal, Kind: memory.KindRule, Status: memory.StatusActive,
+		Title: "Legacy Rule A", Text: "Legacy rule A body.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rLegB, err := ms.Save(ctx, memory.SaveReq{
+		Scope: memory.ScopeGlobal, Kind: memory.KindRule, Status: memory.StatusActive,
+		Title: "Legacy Rule B", Text: "Legacy rule B body.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakeFalse := false
+	legacyMsg, err := h.CreateChatCard("chief", ChatCardCreateRequest{
+		Kind:           "choice",
+		Code:           CardCodeDreamGlobalRule,
+		Badge:          "Dream",
+		Title:          "Global rule auto-activated",
+		Description:    "Active by default. Revert or move back to its project anytime.",
+		SelectedOption: rLegA.Item.ID,
+		Options: []state.ChatCardOption{
+			{ID: rLegA.Item.ID, Label: rLegA.Item.Title, Description: rLegA.Item.Text, Badge: "pebble", Payload: map[string]any{"memoryId": rLegA.Item.ID, "projectId": "pebble"}},
+			{ID: rLegB.Item.ID, Label: rLegB.Item.Title, Description: rLegB.Item.Text, Payload: map[string]any{"memoryId": rLegB.Item.ID}},
+		},
+		Actions:       []state.ChatCardAction{{ID: "revert", Label: "Revert", Style: "danger", Kind: "memory_revert_global"}},
+		WakeOnResolve: &wakeFalse,
+	})
+	if err != nil {
+		t.Fatalf("CreateChatCard legacy choice: %v", err)
+	}
+	// Click demote on item A (even though legacy card didn't have a shared demote button!)
+	legResp, err := h.RespondChatCard(ctx, legacyMsg.Card.ID, ChatCardRespondRequest{ItemID: rLegA.Item.ID, ActionID: "demote"})
+	if err != nil || !legResp.MutatedMemory || legResp.Message.Card == nil {
+		t.Fatalf("legacy per-item demote failed: resp=%+v err=%v", legResp, err)
+	}
+	if len(legResp.Message.Card.Items) != 2 || len(legResp.Message.Card.Options) != 0 {
+		t.Fatalf("expected legacy card upgraded to 2 items with 0 options, got %+v", legResp.Message.Card)
+	}
+	if legResp.Message.Card.Items[0].ResolvedActionKind != "memory_demote_to_project" || legResp.Message.Card.Items[1].Status != state.ChatCardStatusPending {
+		t.Fatalf("expected legacy item 0 demoted and item 1 still pending, got %+v", legResp.Message.Card.Items)
 	}
 }

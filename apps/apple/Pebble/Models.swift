@@ -348,8 +348,11 @@ struct ChatCardSetting: Codable, Hashable, Identifiable {
     var slotKey: String { let t = (target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let k = key.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? k : "\(t)::\(k)" }; var id: String { slotKey }
 }
 struct ChatCardAction: Codable, Identifiable, Hashable { var id: String; var label: String; var style: String?; var kind: String?; var payload: [String: JSONValue]? = nil }
+struct ChatCardItem: Codable, Identifiable, Hashable {
+    var id: String; var title: String; var description: String? = nil; var badge: String? = nil; var actions: [ChatCardAction]? = nil; var status: String? = nil; var resolvedActionId: String? = nil; var resolvedActionKind: String? = nil; var resolvedLabel: String? = nil; var resultSummary: String? = nil; var errorText: String? = nil; var resolvedAt: String? = nil
+}
 struct ChatCard: Codable, Identifiable, Hashable {
-    var id: String; var kind: String?; var code: String? = nil; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var resolvedActionId: String?; var resolvedLabel: String?; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
+    var id: String; var kind: String?; var code: String? = nil; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var items: [ChatCardItem]? = nil; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var revision: Int? = nil; var resolvedActionId: String?; var resolvedLabel: String?; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
     var continuePrompt: String?
     var taskId: String? = nil; var taskAlias: String? = nil; var taskTitle: String? = nil; var rippleId: String? = nil
 }

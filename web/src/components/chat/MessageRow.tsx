@@ -170,7 +170,8 @@ interface MessageRowProps {
     cardId: string,
     actionId: string,
     selectedOption?: string,
-    values?: Record<string, unknown>
+    values?: Record<string, unknown>,
+    itemId?: string
   ) => Promise<void>;
   isLatestActiveAssistant?: boolean;
   onSelectNextStep?: (messageId: string, optionId: string) => Promise<boolean>;

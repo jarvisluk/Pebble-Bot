@@ -203,6 +203,108 @@ func TestImportMessagesMergesResolvedCardJSON(t *testing.T) {
 	tbGotEq(t, affected, 0, "stale pending card import affected = %d, want 0")
 }
 
+func TestImportMessagesPerItemCardRevisionConvergenceAcrossHeterogeneousNodes(t *testing.T) {
+	t.Parallel()
+	newNodeA := tbVal(NewStore(filepath.Join(t.TempDir(), "new-a.db")))(t)
+	defer newNodeA.Close()
+	newNodeB := tbVal(NewStore(filepath.Join(t.TempDir(), "new-b.db")))(t)
+	defer newNodeB.Close()
+	oldNodeC := tbVal(NewStore(filepath.Join(t.TempDir(), "old-c.db")))(t)
+	defer oldNodeC.Close()
+
+	created := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	t1 := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339Nano)
+	t2 := time.Now().UTC().Format(time.RFC3339Nano)
+
+	cardRev0 := ChatCard{
+		ID: "crd_dream_sync", Kind: "info", Code: "dream_global_rule", Title: "Global rule auto-activated", Status: ChatCardStatusPending, Revision: 0,
+		Items: []ChatCardItem{
+			{ID: "mem_1", Title: "Rule 1", Status: ChatCardStatusPending},
+			{ID: "mem_2", Title: "Rule 2", Status: ChatCardStatusPending},
+		},
+	}
+	cardRev1 := cardRev0
+	cardRev1.Revision = 1
+	cardRev1.Items = []ChatCardItem{
+		{ID: "mem_1", Title: "Rule 1", Status: ChatCardStatusConfirmed, ResolvedActionID: "revert", ResolvedActionKind: "memory_revert_global", ResolvedAt: t1},
+		{ID: "mem_2", Title: "Rule 2", Status: ChatCardStatusPending},
+	}
+	cardRev2 := cardRev1
+	cardRev2.Revision = 2
+	cardRev2.Status = ChatCardStatusConfirmed
+	cardRev2.ResolvedAt = t2
+	cardRev2.Items = []ChatCardItem{
+		cardRev1.Items[0],
+		{ID: "mem_2", Title: "Rule 2", Status: ChatCardStatusConfirmed, ResolvedActionID: "demote", ResolvedActionKind: "memory_demote_to_project", ResolvedAt: t2},
+	}
+
+	makeRow := func(c ChatCard) SyncMessageRow {
+		raw, err := json.Marshal(c)
+		tbMust(t, err)
+		return SyncMessageRow{
+			MsgUID: "crd_dream_sync", SessionID: "s1", BotID: "chief", Turn: 1, Role: "card", Sender: "bot:chief",
+			CardJSON: string(raw), OriginHost: "node-a", CreatedAt: created,
+		}
+	}
+
+	// Seed rev0 on all nodes.
+	rowRev0 := makeRow(cardRev0)
+	for _, st := range []*Store{newNodeA, newNodeB, oldNodeC} {
+		affected, err := st.ImportMessages([]SyncMessageRow{rowRev0})
+		tbMust(t, err)
+		tbGotEq(t, affected, 1, "initial rev0 import affected = %d, want 1")
+	}
+
+	// Node A resolves item 1 (rev1, overall card still pending) -> sync to newNodeB must advance to rev1.
+	rowRev1 := makeRow(cardRev1)
+	affected, err := newNodeA.ImportMessages([]SyncMessageRow{rowRev1})
+	tbMust(t, err)
+	tbGotEq(t, affected, 1, "newNodeA rev1 affected = %d, want 1")
+
+	affected, err = newNodeB.ImportMessages([]SyncMessageRow{rowRev1})
+	tbMust(t, err)
+	tbGotEq(t, affected, 1, "newNodeB rev1 affected = %d, want 1")
+
+	// Simulate heterogeneous old node C (still at rev0) pushing back to newNodeA & newNodeB for 3 rounds -> 0 regressions, 0 churn.
+	for round := 1; round <= 3; round++ {
+		if a, err := newNodeA.ImportMessages([]SyncMessageRow{rowRev0}); err != nil || a != 0 {
+			t.Fatalf("round %d stale rev0->newNodeA: affected=%d err=%v, want 0", round, a, err)
+		}
+		if a, err := newNodeB.ImportMessages([]SyncMessageRow{rowRev1}); err != nil || a != 0 {
+			t.Fatalf("round %d duplicate rev1->newNodeB: affected=%d err=%v, want 0", round, a, err)
+		}
+	}
+
+	gotB1, ok, err := newNodeB.GetMessageByUID("crd_dream_sync")
+	tbMust(t, err)
+	if !ok || gotB1.Card == nil || gotB1.Card.Revision != 1 || gotB1.Card.Items[0].ResolvedActionKind != "memory_revert_global" || gotB1.Card.Items[1].Status != ChatCardStatusPending {
+		t.Fatalf("expected newNodeB at rev1 with item 0 reverted and item 1 pending, got %+v", gotB1.Card)
+	}
+
+	// Node A resolves item 2 (rev2, overall card confirmed) -> syncs to both newNodeB and oldNodeC, then converges to 0 churn over 3 rounds.
+	rowRev2 := makeRow(cardRev2)
+	for _, st := range []*Store{newNodeA, newNodeB, oldNodeC} {
+		affected, err := st.ImportMessages([]SyncMessageRow{rowRev2})
+		tbMust(t, err)
+		tbGotEq(t, affected, 1, "rev2 import affected = %d, want 1")
+	}
+	for round := 1; round <= 3; round++ {
+		for _, st := range []*Store{newNodeA, newNodeB, oldNodeC} {
+			if a, err := st.ImportMessages([]SyncMessageRow{rowRev2}); err != nil || a != 0 {
+				t.Fatalf("round %d duplicate rev2: affected=%d err=%v, want 0", round, a, err)
+			}
+			if a, err := st.ImportMessages([]SyncMessageRow{rowRev1}); err != nil || a != 0 {
+				t.Fatalf("round %d stale rev1: affected=%d err=%v, want 0", round, a, err)
+			}
+		}
+	}
+	gotB2, ok, err := newNodeB.GetMessageByUID("crd_dream_sync")
+	tbMust(t, err)
+	if !ok || gotB2.Card == nil || gotB2.Card.Revision != 2 || gotB2.Card.Status != ChatCardStatusConfirmed || gotB2.Card.Items[1].ResolvedActionKind != "memory_demote_to_project" {
+		t.Fatalf("expected newNodeB converged at rev2, got %+v", gotB2.Card)
+	}
+}
+
 func TestImportMessagesSyncsContextRotationsAndBackfills(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "peer.db")

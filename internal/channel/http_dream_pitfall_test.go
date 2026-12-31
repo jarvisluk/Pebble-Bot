@@ -93,20 +93,20 @@ func TestHTTPDreamBackfillAndGlobalRuleCardActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cardID string
+	var card *state.ChatCard
 	for _, m := range msgs {
 		if m.Role == "card" && m.Card != nil && m.Card.Code == hub.CardCodeDreamGlobalRule {
-			cardID = m.Card.ID
+			card = m.Card
 		}
 	}
-	if cardID == "" {
-		t.Fatalf("expected flushed dream_global_rule card in dev chat, got msgs=%+v", msgs)
+	if card == nil || len(card.Items) != 1 {
+		t.Fatalf("expected flushed per-item dream_global_rule card in dev chat, got msgs=%+v", msgs)
 	}
 
-	// 3. Respond to card via HTTP POST /api/cards/{id}/respond with actionId=demote -> migrates to project pebble!
-	respRec := doPost("/api/cards/"+cardID+"/respond", `{"actionId":"demote"}`)
+	// 3. Respond to card via HTTP POST /api/cards/{id}/respond with itemId + actionId=demote -> migrates to project pebble!
+	respRec := doPost("/api/cards/"+card.ID+"/respond", `{"itemId":"`+card.Items[0].ID+`","actionId":"demote"}`)
 	if respRec.Code != http.StatusOK {
-		t.Fatalf("POST /api/cards/%s/respond status=%d body=%s", cardID, respRec.Code, respRec.Body.String())
+		t.Fatalf("POST /api/cards/%s/respond status=%d body=%s", card.ID, respRec.Code, respRec.Body.String())
 	}
 
 	projItems, err := h.Memory().Search(ctx, memory.SearchOpts{Scope: memory.ScopeProject, ProjectID: "pebble", Status: memory.StatusActive, Query: "HTTP Candidate Rule"})

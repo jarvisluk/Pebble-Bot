@@ -338,8 +338,9 @@ extension HubStore {
     private struct CardRespondResp: Decodable {
         var message: ChatMessage?; var resultSummary: String?; var wokeBot: Bool?; var mutatedBots: Bool?; var mutatedSettings: Bool?
     }
-    func respondCard(cardID: String, actionID: String, selectedOption: String? = nil, values: [String: JSONValue]? = nil) async throws {
+    func respondCard(cardID: String, actionID: String, selectedOption: String? = nil, values: [String: JSONValue]? = nil, itemID: String? = nil) async throws {
         var body: [String: Any] = ["actionId": actionID]
+        if let itemID, !itemID.isEmpty { body["itemId"] = itemID }
         if let selectedOption, !selectedOption.isEmpty { body["selectedOption"] = selectedOption }
         if let values, !values.isEmpty { body["values"] = values.mapValues(\.anyValue) }
         let r: CardRespondResp = try await callAPI("/api/cards/\(enc(cardID))/respond", method: "POST", body: body)

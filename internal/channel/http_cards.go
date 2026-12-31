@@ -41,6 +41,15 @@ func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
+		for _, item := range req.Items {
+			for _, act := range item.Actions {
+				ak := strings.ToLower(strings.TrimSpace(act.Kind))
+				if ak == "memory_revert_global" || ak == "memory_demote_to_project" {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "sub-bots cannot create memory mutation cards"})
+					return
+				}
+			}
+		}
 	}
 	if isComputerUse {
 		if len(req.Settings) > 0 || strings.EqualFold(strings.TrimSpace(req.Kind), "settings") {
@@ -52,6 +61,15 @@ func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request)
 			if ak != "" && ak != "confirm" && ak != "dismiss" {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers can only send confirm/choice cards"})
 				return
+			}
+		}
+		for _, item := range req.Items {
+			for _, act := range item.Actions {
+				ak := strings.ToLower(strings.TrimSpace(act.Kind))
+				if ak != "" && ak != "confirm" && ak != "dismiss" {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers can only send confirm/choice cards"})
+					return
+				}
 			}
 		}
 	}

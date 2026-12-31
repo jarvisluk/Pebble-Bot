@@ -4,13 +4,19 @@ import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ChatCard
 import ai.pebble.android.data.ChatCardAction
 import ai.pebble.android.data.ChatCardField
+import ai.pebble.android.data.ChatCardItem
+import ai.pebble.android.data.ChatCardOption
 import ai.pebble.android.data.DesktopTarget
 import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.NodeInfo
 import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.i18n.L
+import ai.pebble.android.ui.chat.hasDreamDemoteAction
+import ai.pebble.android.ui.chat.isCardItemResolved
 import ai.pebble.android.ui.chat.isVaultSaveCardCode
+import ai.pebble.android.ui.chat.resolveActionCardItems
+import ai.pebble.android.ui.chat.resolveCardItemStatusKey
 import ai.pebble.android.ui.chat.resolveTakeoverActionBotId
 import ai.pebble.android.ui.chat.resolveTakeoverActionDesktopTarget
 import ai.pebble.android.ui.chat.resolveTakeoverCardDeviceName
@@ -358,5 +364,111 @@ class TakeoverCardAndVaultReceiptTest {
                 localizedBadge = "Takeover",
             ),
         )
+    }
+
+    @Test
+    fun dreamGlobalRulePerItemCardAndLegacyChoiceCompatibility() {
+        val dreamKeys = listOf(
+            "cardDreamGlobalRuleDesc",
+            "cardDreamGlobalRuleDescRevertOnly",
+            "cardDreamGlobalRuleStatusDemoted",
+            "cardDreamGlobalRuleStatusReverted",
+            "cardActionDemoteToProject",
+            "cardActionRevertGlobalRule",
+        )
+        for (loc in L.supportedLangs) {
+            L.lang = loc
+            for (key in dreamKeys) {
+                val value = L.t(key)
+                assertTrue("key $key should be non-blank in $loc", value.isNotBlank())
+                assertNotEquals("key $key should be translated in $loc", key, value)
+            }
+        }
+
+        val card = HubJson.decodeFromString<ChatCard>(
+            """
+            {
+              "id": "card_dream_1",
+              "kind": "info",
+              "code": "dream_global_rule",
+              "badge": "Dream",
+              "title": "Global rule auto-activated",
+              "status": "pending",
+              "revision": 1,
+              "items": [
+                {
+                  "id": "mem_1",
+                  "title": "Rule A",
+                  "description": "Body A",
+                  "badge": "pebble",
+                  "status": "pending",
+                  "actions": [
+                    {"id":"demote","label":"Keep in project only","style":"secondary","kind":"memory_demote_to_project"},
+                    {"id":"revert","label":"Revert","style":"danger","kind":"memory_revert_global"}
+                  ]
+                },
+                {
+                  "id": "mem_2",
+                  "title": "Rule B",
+                  "status": "confirmed",
+                  "resolvedActionId": "revert",
+                  "resolvedActionKind": "memory_revert_global"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val items = resolveActionCardItems(card)
+        assertEquals(2, items.size)
+        assertEquals(1, card.revision)
+        assertEquals(false, isCardItemResolved(items[0]))
+        assertEquals(true, isCardItemResolved(items[1]))
+        assertEquals("cardDreamGlobalRuleStatusReverted", resolveCardItemStatusKey(items[1]))
+        assertEquals(
+            "cardDreamGlobalRuleStatusDemoted",
+            resolveCardItemStatusKey(
+                ChatCardItem(
+                    id = "mem_3",
+                    title = "Rule C",
+                    status = "confirmed",
+                    resolvedActionId = "demote",
+                    resolvedActionKind = "memory_demote_to_project",
+                ),
+            ),
+        )
+        assertTrue(hasDreamDemoteAction(card, items))
+
+        val revertOnly = ChatCard(
+            id = "card_dream_2",
+            kind = "info",
+            code = "dream_global_rule",
+            title = "Global rule auto-activated",
+            status = "pending",
+            items = listOf(
+                ChatCardItem(
+                    id = "mem_x",
+                    title = "Universal Rule",
+                    status = "pending",
+                    actions = listOf(ChatCardAction(id = "revert", label = "Revert", style = "danger", kind = "memory_revert_global")),
+                ),
+            ),
+        )
+        assertEquals(false, hasDreamDemoteAction(revertOnly, resolveActionCardItems(revertOnly)))
+
+        val legacyChoice = ChatCard(
+            id = "card_dream_legacy",
+            kind = "choice",
+            code = "dream_global_rule",
+            title = "Global rule auto-activated",
+            status = "pending",
+            options = listOf(
+                ChatCardOption(id = "mem_a", label = "Legacy A", description = "Desc A", badge = "pebble"),
+                ChatCardOption(id = "mem_b", label = "Legacy B", description = "Desc B"),
+            ),
+        )
+        val migrated = resolveActionCardItems(legacyChoice)
+        assertEquals(2, migrated.size)
+        assertEquals(listOf("memory_demote_to_project", "memory_revert_global"), migrated[0].actions?.map { it.kind })
+        assertEquals(listOf("memory_revert_global"), migrated[1].actions?.map { it.kind })
     }
 }
