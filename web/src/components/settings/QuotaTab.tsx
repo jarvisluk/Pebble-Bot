@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ClusterStatus, HarnessQuota, HarnessQuotasResponse, NodeInfo, QuotaBucket, QuotaCreditBalance, ResolvedLang } from '../../types';
+import type { ClusterStatus, HarnessQuotasResponse, NodeInfo, QuotaBucket, QuotaCreditBalance, ResolvedLang } from '../../types';
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { formatClockTimeWithSeconds24, formatShortMonthDayTime24 } from '../../lib/theme';
@@ -10,6 +10,7 @@ import {
   sampleQuotaAnalytics,
   type QuotaAnalytics,
 } from '../../lib/quotaAnalytics';
+import { buildQuotaAccountView, type QuotaMachineInput } from '../../lib/quotaDedup';
 import { ContextStatsCard } from './ContextStatsCard';
 import { QuotaAlertsCard } from './QuotaAlertsCard';
 
@@ -146,15 +147,6 @@ function bucketTone(b: QuotaBucket): 'disabled' | 'low' | 'warn' | 'ok' {
   if (rem <= 30) return 'warn';
   return 'ok';
 }
-
-const PebbleMark: React.FC<{ className?: string }> = ({ className }) => (
-  <svg className={className} viewBox="0 0 20 16" width="14" height="11" aria-hidden="true">
-    <path
-      d="M10.4 1.2C15.1 1.2 18.8 3.9 18.8 8.3C18.8 12.6 15.2 14.9 9.7 14.9C4.4 14.9 1.2 12.3 1.2 8.2C1.2 3.8 5.2 1.2 10.4 1.2Z"
-      fill="currentColor"
-    />
-  </svg>
-);
 
 interface BucketChartProps {
   analytics: QuotaAnalytics;
@@ -316,10 +308,17 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
   const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [issuesExpanded, setIssuesExpanded] = useState(false);
   const [pinnedBuckets, setPinnedBuckets] = useState<Record<string, boolean>>({});
+  const [alertAliases, setAlertAliases] = useState<Record<string, string>>({});
+  const [alertAliasesLoaded, setAlertAliasesLoaded] = useState(false);
   const [hideAccounts, setHideAccounts] = useState<boolean>(() => readHideAccountsPref());
   const [maskSalt, setMaskSalt] = useState<number>(() => randomMaskSalt());
+
+  const handleAccountAliasesChange = useCallback((next: Record<string, string>) => {
+    setAlertAliases(next);
+    setAlertAliasesLoaded(true);
+  }, []);
 
   const toggleHideAccounts = useCallback(() => {
     setHideAccounts((prev) => {
@@ -448,89 +447,47 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
     void loadAllRef.current(false);
   }, [active, machinesSig]);
 
-  const latestFetchedAt = useMemo(() => {
-    let best = '';
-    let bestMs = 0;
+  const effectiveAccountAliases = useMemo<Record<string, string>>(() => {
+    if (alertAliasesLoaded) return alertAliases;
+    const merged: Record<string, string> = {};
     for (const m of machines) {
-      const ts = byNode[m.peerId]?.fetchedAt;
-      if (!ts) continue;
-      const ms = Date.parse(ts);
-      if (!Number.isNaN(ms) && ms > bestMs) {
-        bestMs = ms;
-        best = ts;
+      const respAliases = byNode[m.peerId]?.accountAliases;
+      if (respAliases) {
+        Object.assign(merged, respAliases);
       }
     }
-    return best;
-  }, [machines, byNode]);
+    return merged;
+  }, [alertAliases, alertAliasesLoaded, machines, byNode]);
+
+  const accountView = useMemo(() => {
+    const inputs: QuotaMachineInput[] = machines.map((m) => ({
+      peerId: m.peerId,
+      name: m.name,
+      resp: byNode[m.peerId],
+      error: nodeErrors[m.peerId],
+    }));
+    return buildQuotaAccountView(inputs, effectiveAccountAliases);
+  }, [machines, byNode, nodeErrors, effectiveAccountAliases]);
 
   const updatedText = useMemo(() => {
-    if (!latestFetchedAt) return '';
-    const dt = new Date(latestFetchedAt);
+    if (!accountView.latestFetchedAt) return '';
+    const dt = new Date(accountView.latestFetchedAt);
     if (Number.isNaN(dt.getTime())) return '';
     return formatClockTimeWithSeconds24(dt, lang);
-  }, [latestFetchedAt, lang]);
-
-  const machineViews = useMemo(() => {
-    return machines.map((m) => {
-      const resp = byNode[m.peerId];
-      const quotas = resp?.quotas || [];
-      const liveQuotas = quotas.filter((q) => q.installed && q.status === 'ok');
-      const issueQuotas = quotas.filter((q) => q.installed && (q.status === 'needs_login' || q.status === 'error'));
-      const accounts = Array.from(
-        new Set(
-          liveQuotas
-            .map((q) => (q.account || '').trim())
-            .filter(Boolean),
-        ),
-      );
-      const err = nodeErrors[m.peerId] || '';
-      return {
-        machine: m,
-        resp,
-        liveQuotas,
-        issueQuotas,
-        accounts,
-        err,
-        hasContent: liveQuotas.length > 0 || issueQuotas.length > 0 || Boolean(err),
-      };
-    });
-  }, [machines, byNode, nodeErrors]);
-
-  const visibleMachines = useMemo(() => {
-    return machineViews.filter((mv) => mv.hasContent || !mv.resp);
-  }, [machineViews]);
-
-  const allLoadedEmpty = useMemo(() => {
-    return !loading && machineViews.length > 0 && machineViews.every((mv) => Boolean(mv.resp) && !mv.hasContent);
-  }, [loading, machineViews]);
-
-  const firstPeerId = visibleMachines[0]?.machine.peerId || machines[0]?.peerId || '';
-
-  const isExpanded = useCallback((m: QuotaMachineTarget): boolean => {
-    if (Object.prototype.hasOwnProperty.call(expandedMap, m.peerId)) {
-      return Boolean(expandedMap[m.peerId]);
-    }
-    return m.peerId === firstPeerId;
-  }, [expandedMap, firstPeerId]);
-
-  const toggleMachine = useCallback((m: QuotaMachineTarget) => {
-    setExpandedMap((prev) => {
-      const cur = Object.prototype.hasOwnProperty.call(prev, m.peerId) ? Boolean(prev[m.peerId]) : m.peerId === firstPeerId;
-      return { ...prev, [m.peerId]: !cur };
-    });
-  }, [firstPeerId]);
+  }, [accountView.latestFetchedAt, lang]);
 
   const toggleBucketPin = useCallback((key: string) => {
     setPinnedBuckets((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const statusMeta = (q: HarnessQuota): { label: string; tone: 'ok' | 'warn' | 'bad' | 'muted' } => {
-    switch (q.status) {
+  const issueStatusMeta = (status: string): { label: string; tone: 'ok' | 'warn' | 'bad' | 'muted' } => {
+    switch (status) {
       case 'ok':
         return { label: t('quotaStatusReady'), tone: 'ok' };
       case 'needs_login':
         return { label: t('quotaStatusNeedsLogin'), tone: 'warn' };
       case 'error':
+      case 'node_error':
         return { label: t('quotaStatusError'), tone: 'bad' };
       default:
         return { label: t('quotaStatusUnsupported'), tone: 'muted' };
@@ -614,16 +571,13 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
 
       <QuotaAlertsCard
         lang={lang}
-        aliasTargets={visibleMachines.flatMap((mv) =>
-          mv.liveQuotas
-            .filter((q) => q.harnessId !== 'grok' && q.harnessId !== 'dsh' && !q.account)
-            .map((q) => ({ key: `${mv.machine.peerId}:${q.harnessId}`, label: `${mv.machine.name} · ${q.label || q.harnessId}` })),
-        )}
+        aliasTargets={accountView.aliasTargets}
+        onAccountAliasesChange={handleAccountAliasesChange}
         onToast={onToast}
         onOpenNotifications={onOpenNotifications}
       />
 
-      {loading && visibleMachines.every((mv) => !mv.resp) && (
+      {loading && accountView.cards.length === 0 && accountView.bottomIssues.length === 0 && (
         <div className="set-group">
           <div className="set-card">
             <div className="quota-empty">{t('quotaLoading')}</div>
@@ -631,7 +585,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
         </div>
       )}
 
-      {allLoadedEmpty && (
+      {!loading && accountView.allLoadedEmpty && (
         <div className="set-group">
           <div className="set-card">
             <div className="quota-empty">{t('quotaEmpty')}</div>
@@ -646,220 +600,235 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
         </div>
       )}
 
-      {!allLoadedEmpty && visibleMachines.map((mv) => {
-        if (!mv.resp && loading) return null;
-        const expanded = isExpanded(mv.machine);
+      {accountView.cards.map((card) => {
+        const q = card.quota;
+        const sharedNames = card.devices.map((d) => d.peerName).join(', ');
         return (
-          <div key={mv.machine.peerId} className="set-group quota-machine-group">
-            <div className="set-card quota-machine-card">
-              <button
-                type="button"
-                className="quota-machine-hd"
-                aria-expanded={expanded}
-                onClick={() => toggleMachine(mv.machine)}
-              >
-                <span className={`quota-machine-chev${expanded ? ' open' : ''}`} aria-hidden="true">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M6 4l4 4-4 4" />
-                  </svg>
-                </span>
-                <PebbleMark className="quota-pebble-mark" />
-                <span className="quota-machine-title">
-                  <span className="quota-machine-name">{mv.machine.name}</span>
-                  {mv.accounts.length > 0 && (
+          <div key={card.key} className="set-group quota-account-group">
+            <div className="set-card quota-account-card">
+              <div className="quota-card-hd">
+                <div className="quota-card-title">
+                  <span className="quota-harness-name">{card.label}</span>
+                  {card.plan && <span className="quota-plan-text">{card.plan}</span>}
+                  {card.accountDisplay && (
                     <span
-                      className={`quota-machine-accounts${hideAccounts ? ' is-masked' : ''}`}
-                      aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
+                      className={`quota-account-text${hideAccounts && card.maskableAccount ? ' is-masked' : ''}`}
+                      title={hideAccounts && card.maskableAccount ? t('quotaAccountHidden') : `${t('quotaAccountLabel')}: ${card.accountDisplay}`}
+                      aria-label={hideAccounts && card.maskableAccount ? t('quotaAccountHidden') : undefined}
                     >
-                      {mv.accounts.map((acct) => renderAccount(acct)).join(' · ')}
+                      {card.maskableAccount ? renderAccount(card.accountDisplay) : card.accountDisplay}
                     </span>
                   )}
-                </span>
-                <span className="quota-machine-statuses">
-                  {mv.liveQuotas.length > 0 && (
-                    <span className="quota-status ok">
-                      <span className="quota-status-dot" aria-hidden="true" />
-                      {t('quotaLiveCount', { count: mv.liveQuotas.length })}
+                  {!card.accountDisplay && card.sourceHostName && (
+                    <span className="quota-source-host">{card.sourceHostName}</span>
+                  )}
+                </div>
+                <div className="quota-card-meta">
+                  {card.devices.length > 1 && (
+                    <span
+                      className="quota-shared-badge"
+                      title={t('quotaSharedDevicesTooltip', { devices: sharedNames })}
+                    >
+                      {t('quotaSharedDevices', { count: card.devices.length })}
                     </span>
                   )}
-                  {mv.issueQuotas.length > 0 && (
-                    <span className="quota-status warn">
-                      <span className="quota-status-dot" aria-hidden="true" />
-                      {t('quotaIssueCount', { count: mv.issueQuotas.length })}
-                    </span>
-                  )}
-                  {mv.err && (
-                    <span className="quota-status bad">
-                      <span className="quota-status-dot" aria-hidden="true" />
-                      {t('quotaStatusError')}
-                    </span>
-                  )}
-                </span>
-              </button>
+                  <span className="quota-status ok">
+                    <span className="quota-status-dot" aria-hidden="true" />
+                    {t('quotaStatusReady')}
+                  </span>
+                </div>
+              </div>
 
-              {expanded && (
-                <div className="quota-machine-body">
-                  {mv.err && <div className="quota-error">{mv.err}</div>}
-                  {!mv.resp && !mv.err && <div className="quota-empty">{t('quotaLoading')}</div>}
+              {(q.groups || []).map((g, gi) => (
+                <div key={g.id || `${card.key}-g-${gi}`} className="quota-group">
+                  {(q.groups!.length > 1 || g.description) && (
+                    <div className="quota-group-hd">
+                      <span className="quota-group-name">{g.name}</span>
+                      {g.description && <span className="quota-group-desc">{g.description}</span>}
+                    </div>
+                  )}
 
-                  {mv.liveQuotas.map((q) => {
-                    const accountText = (q.account || '').trim();
-                    return (
-                      <div key={q.harnessId} className="quota-engine-block">
-                        <div className="quota-card-hd">
-                          <div className="quota-card-title">
-                            <span className="quota-harness-name">{q.label || q.harnessId}</span>
-                            {q.plan && <span className="quota-plan-text">{q.plan}</span>}
-                            {accountText && (
-                              <span
-                                className={`quota-account-text${hideAccounts ? ' is-masked' : ''}`}
-                                title={hideAccounts ? t('quotaAccountHidden') : `${t('quotaAccountLabel')}: ${accountText}`}
-                                aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
-                              >
-                                {renderAccount(accountText)}
+                  <div className="quota-buckets">
+                    {g.buckets.map((b, bi) => {
+                      const tone = bucketTone(b);
+                      const rem = typeof b.remainingPercent === 'number' ? Math.max(0, Math.min(100, Math.round(b.remainingPercent))) : 0;
+                      const resetText = formatResetTime(b.resetAt, lang, t);
+                      const analytics = computeBucketAnalytics(b, card.harnessId, card.plan, g.name, t);
+                      const bucketKey = `${card.key}:${g.id || gi}:${b.id || bi}`;
+                      const chartOpen = Boolean(analytics) && Boolean(pinnedBuckets[bucketKey]);
+                      return (
+                        <div
+                          key={b.id || `${card.key}-b-${bi}`}
+                          className={`quota-bucket${analytics ? ' has-chart' : ''}${chartOpen ? ' is-open' : ''}`}
+                        >
+                          {analytics ? (
+                            <button
+                              type="button"
+                              className="quota-bucket-hit"
+                              aria-expanded={chartOpen}
+                              onClick={() => toggleBucketPin(bucketKey)}
+                            >
+                              <span className="quota-bucket-row">
+                                <span className="quota-bucket-label">{b.label}</span>
+                                <span className="quota-bucket-val-wrap">
+                                  <span className={`quota-bucket-val ${tone}`}>
+                                    {t('quotaRemaining', { pct: rem })}
+                                  </span>
+                                  <span className={`quota-bucket-chev${chartOpen ? ' open' : ''}`} aria-hidden="true">
+                                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M6 4l4 4-4 4" />
+                                    </svg>
+                                  </span>
+                                </span>
                               </span>
-                            )}
-                          </div>
-                          <span className="quota-status ok">
-                            <span className="quota-status-dot" aria-hidden="true" />
-                            {t('quotaStatusReady')}
-                          </span>
-                        </div>
-
-                        {(q.groups || []).map((g, gi) => (
-                          <div key={g.id || `${q.harnessId}-g-${gi}`} className="quota-group">
-                            {(q.groups!.length > 1 || g.description) && (
-                              <div className="quota-group-hd">
-                                <span className="quota-group-name">{g.name}</span>
-                                {g.description && <span className="quota-group-desc">{g.description}</span>}
+                              <span className="quota-bar-track" aria-hidden="true">
+                                <span
+                                  className={`quota-bar-fill ${tone}`}
+                                  style={{ width: `${rem}%` }}
+                                />
+                              </span>
+                              <span className="quota-bucket-meta-row">
+                                <span className="quota-bucket-meta">
+                                  {resetText ? t('quotaResetAt', { time: resetText }) : ''}
+                                </span>
+                                <span className="quota-bucket-summary">
+                                  {`${analytics.depleteEtaText} · ${t('quotaApiEstimate', { amount: formatUsd(analytics.apiProjectedUsd) })}`}
+                                </span>
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="quota-bucket-static">
+                              <div className="quota-bucket-row">
+                                <span className="quota-bucket-label">{b.label}</span>
+                                <span className={`quota-bucket-val ${tone}`}>
+                                  {b.disabled ? t('quotaDisabled') : t('quotaRemaining', { pct: rem })}
+                                </span>
                               </div>
-                            )}
-
-                            <div className="quota-buckets">
-                              {g.buckets.map((b, bi) => {
-                                const tone = bucketTone(b);
-                                const rem = typeof b.remainingPercent === 'number' ? Math.max(0, Math.min(100, Math.round(b.remainingPercent))) : 0;
-                                const resetText = formatResetTime(b.resetAt, lang, t);
-                                const analytics = computeBucketAnalytics(b, q.harnessId, q.plan, g.name, t);
-                                const bucketKey = `${mv.machine.peerId}:${q.harnessId}:${g.id || gi}:${b.id || bi}`;
-                                const chartOpen = Boolean(analytics) && Boolean(pinnedBuckets[bucketKey]);
-                                return (
-                                  <div
-                                    key={b.id || `${q.harnessId}-b-${bi}`}
-                                    className={`quota-bucket${analytics ? ' has-chart' : ''}${chartOpen ? ' is-open' : ''}`}
-                                  >
-                                    {analytics ? (
-                                      <button
-                                        type="button"
-                                        className="quota-bucket-hit"
-                                        aria-expanded={chartOpen}
-                                        onClick={() => toggleBucketPin(bucketKey)}
-                                      >
-                                        <span className="quota-bucket-row">
-                                          <span className="quota-bucket-label">{b.label}</span>
-                                          <span className="quota-bucket-val-wrap">
-                                            <span className={`quota-bucket-val ${tone}`}>
-                                              {t('quotaRemaining', { pct: rem })}
-                                            </span>
-                                            <span className={`quota-bucket-chev${chartOpen ? ' open' : ''}`} aria-hidden="true">
-                                              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                                                <path d="M6 4l4 4-4 4" />
-                                              </svg>
-                                            </span>
-                                          </span>
-                                        </span>
-                                        <span className="quota-bar-track" aria-hidden="true">
-                                          <span
-                                            className={`quota-bar-fill ${tone}`}
-                                            style={{ width: `${rem}%` }}
-                                          />
-                                        </span>
-                                        <span className="quota-bucket-meta-row">
-                                          <span className="quota-bucket-meta">
-                                            {resetText ? t('quotaResetAt', { time: resetText }) : ''}
-                                          </span>
-                                          <span className="quota-bucket-summary">
-                                            {`${analytics.depleteEtaText} · ${t('quotaApiEstimate', { amount: formatUsd(analytics.apiProjectedUsd) })}`}
-                                          </span>
-                                        </span>
-                                      </button>
-                                    ) : (
-                                      <div className="quota-bucket-static">
-                                        <div className="quota-bucket-row">
-                                          <span className="quota-bucket-label">{b.label}</span>
-                                          <span className={`quota-bucket-val ${tone}`}>
-                                            {b.disabled ? t('quotaDisabled') : t('quotaRemaining', { pct: rem })}
-                                          </span>
-                                        </div>
-                                        <div className="quota-bar-track" aria-hidden="true">
-                                          <div
-                                            className={`quota-bar-fill ${tone}`}
-                                            style={{ width: `${b.disabled ? 0 : rem}%` }}
-                                          />
-                                        </div>
-                                        {resetText && (
-                                          <div className="quota-bucket-meta">{t('quotaResetAt', { time: resetText })}</div>
-                                        )}
-                                      </div>
-                                    )}
-
-                                    {analytics && (
-                                      <div className={`quota-chart-collapse${chartOpen ? ' open' : ''}`} data-pebble-motion="">
-                                        <div className="quota-chart-clip">
-                                          <QuotaBurnChart analytics={analytics} tone={tone} lang={lang} t={t} />
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                              <div className="quota-bar-track" aria-hidden="true">
+                                <div
+                                  className={`quota-bar-fill ${tone}`}
+                                  style={{ width: `${b.disabled ? 0 : rem}%` }}
+                                />
+                              </div>
+                              {resetText && (
+                                <div className="quota-bucket-meta">{t('quotaResetAt', { time: resetText })}</div>
+                              )}
                             </div>
-                          </div>
-                        ))}
+                          )}
 
-                        {q.credits && (
-                          <div className="quota-credits-row">
-                            <span className="quota-credits-label">{t('quotaCreditsLabel')}</span>
-                            <span className="quota-credits-val">{formatCredits(q.credits, t)}</span>
-                          </div>
-                        )}
+                          {analytics && (
+                            <div className={`quota-chart-collapse${chartOpen ? ' open' : ''}`} data-pebble-motion="">
+                              <div className="quota-chart-clip">
+                                <QuotaBurnChart analytics={analytics} tone={tone} lang={lang} t={t} />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              {q.credits && (
+                <div className="quota-credits-row">
+                  <span className="quota-credits-label">{t('quotaCreditsLabel')}</span>
+                  <span className="quota-credits-val">{formatCredits(q.credits, t)}</span>
+                </div>
+              )}
+
+              {card.partialIssues.length > 0 && (
+                <div className="quota-partial-issues">
+                  {card.partialIssues.map((issue, idx) => {
+                    const meta = issueStatusMeta(issue.status);
+                    return (
+                      <div key={`${issue.peerId}:${issue.harnessId}:${idx}`} className="quota-partial-issue-row">
+                        <span className="quota-partial-issue-main">
+                          <span className={`quota-status-dot quota-dot-${meta.tone}`} aria-hidden="true" />
+                          <span className="quota-partial-issue-host">{issue.peerName}</span>
+                          {issue.status === 'error' && issue.error && (
+                            <span className="quota-partial-issue-err">{issue.error}</span>
+                          )}
+                        </span>
+                        <span className={`quota-status ${meta.tone}`}>{meta.label}</span>
                       </div>
                     );
                   })}
-
-                  {mv.issueQuotas.length > 0 && (
-                    <div className="quota-issue-list">
-                      {mv.issueQuotas.map((q) => {
-                        const meta = statusMeta(q);
-                        return (
-                          <div key={q.harnessId} className="quota-other-row">
-                            <div className="quota-other-main">
-                              <span className="quota-harness-name">{q.label || q.harnessId}</span>
-                              {q.account && (
-                                <span
-                                  className={`quota-account-text${hideAccounts ? ' is-masked' : ''}`}
-                                  aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
-                                >
-                                  {renderAccount(q.account)}
-                                </span>
-                              )}
-                              {q.status === 'error' && q.error && <span className="quota-other-err">{q.error}</span>}
-                            </div>
-                            <span className={`quota-status ${meta.tone}`}>
-                              <span className="quota-status-dot" aria-hidden="true" />
-                              {meta.label}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
               )}
             </div>
           </div>
         );
       })}
+
+      {accountView.bottomIssues.length > 0 && (
+        <div className="set-group quota-issues-group">
+          <div className="set-card quota-issues-card">
+            <button
+              type="button"
+              className="quota-issues-hd"
+              aria-expanded={issuesExpanded}
+              onClick={() => setIssuesExpanded((prev) => !prev)}
+            >
+              <span className="quota-issues-summary">
+                <span
+                  className={`quota-status-dot quota-dot-${accountView.bottomIssuesSummary.allNeedsLogin ? 'warn' : 'bad'}`}
+                  aria-hidden="true"
+                />
+                <span className="quota-issues-summary-text">
+                  {t(
+                    accountView.bottomIssuesSummary.allNeedsLogin
+                      ? 'quotaIssuesNeedsLoginSummary'
+                      : 'quotaIssuesSummary',
+                    { count: accountView.bottomIssuesSummary.uniqueDeviceCount },
+                  )}
+                </span>
+              </span>
+              <span className="quota-issues-toggle">
+                <span>{t(issuesExpanded ? 'quotaIssuesHide' : 'quotaIssuesShow')}</span>
+                <span className={`quota-issues-chev${issuesExpanded ? ' open' : ''}`} aria-hidden="true">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M6 4l4 4-4 4" />
+                  </svg>
+                </span>
+              </span>
+            </button>
+
+            {issuesExpanded && (
+              <div className="quota-issues-body">
+                {accountView.bottomIssues.map((issue, idx) => {
+                  const meta = issueStatusMeta(issue.status);
+                  return (
+                    <div key={`${issue.peerId}:${issue.harnessId || 'node'}:${idx}`} className="quota-issue-row">
+                      <div className="quota-other-main">
+                        <div className="quota-issue-title-row">
+                          <span className="quota-issue-host">{issue.peerName}</span>
+                          {issue.harnessLabel && (
+                            <span className="quota-issue-engine">{issue.harnessLabel}</span>
+                          )}
+                        </div>
+                        {issue.account && (
+                          <span
+                            className={`quota-account-text${hideAccounts ? ' is-masked' : ''}`}
+                            aria-label={hideAccounts ? t('quotaAccountHidden') : undefined}
+                          >
+                            {renderAccount(issue.account)}
+                          </span>
+                        )}
+                        {issue.error && <span className="quota-other-err">{issue.error}</span>}
+                      </div>
+                      <span className={`quota-status ${meta.tone}`}>
+                        <span className="quota-status-dot" aria-hidden="true" />
+                        {meta.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
         </>
       )}
     </div>
