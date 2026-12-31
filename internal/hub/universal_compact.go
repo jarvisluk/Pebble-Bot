@@ -78,6 +78,19 @@ func (c *expandedBlockFileCache) put(key expandedBlockFileKey, ent expandedBlock
 	c.mu.Unlock()
 }
 
+func (c *expandedBlockFileCache) evictBlock(blockID string) {
+	if blockID == "" {
+		return
+	}
+	c.mu.Lock()
+	for k := range c.entries {
+		if k.blockID == blockID {
+			delete(c.entries, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
 type formattedBlockCacheKey struct {
 	id           string
 	supersededBy string
@@ -246,7 +259,7 @@ func isValidCompactionBlockID(id string) bool {
 }
 
 const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_block>) summarize archived turns.
-After finishing an independent milestone/subtask or on [Context: >=50%], proactively call compact_context(topic, summary, keyFiles, openTasks) to fold completed work (defaults to timing="after_turn" so the next turn starts slim).
+When context is high ([Context: >=50%] or a long multi-topic session), call compact_context(topic, summary, keyFiles, openTasks) with timing="after_turn" to rotate cleanly; at low context (<50%), do NOT hot-rotate a warm cache for small milestones (use timing="on_cold" if you want to stage a checkpoint for when the cache cools).
 Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compact(blockId="...", mode="file") or recall_session.`
 
 const (
@@ -1560,6 +1573,15 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 		ConfirmedDecisions: distilledDecisions,
 		ActiveErrors:       distilledErrors,
 	})
+	distilledCreatedAt := ""
+	for _, b := range oldest {
+		if ts := strings.TrimSpace(b.CreatedAt); ts != "" && (distilledCreatedAt == "" || ts > distilledCreatedAt) {
+			distilledCreatedAt = ts
+		}
+	}
+	if distilledCreatedAt == "" {
+		distilledCreatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+	}
 	t2 := state.CompactionBlock{
 		BotID:              botID,
 		SessionID:          oldest[len(oldest)-1].SessionID,
@@ -1577,7 +1599,7 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 		TokenBefore:        totalBefore,
 		TokenAfter:         estimateTextTokens(distilledSummary) + 48,
 		ChildBlockIDs:      childIDs,
-		CreatedAt:          h.now().UTC().Format(state.FixedWidthUTCFormat),
+		CreatedAt:          distilledCreatedAt,
 	}
 	if _, err := h.store.DistillCompactionBlocks(t2, childIDs); err != nil {
 		log.Printf("hub: failed to distill T1 blocks %v into T2 block for bot %s: %v", childIDs, botID, err)
@@ -1640,6 +1662,7 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 			h.cancelIdleCompactTimer(lane, "pebble_compact_staged")
 			lane.compact.recordStageOnCold(handoffNote, sess.ID, bot.Harness, sess.TurnCount, now, block.TokenAfter, lowGain)
 		}
+		_ = h.store.SetActiveSessionHandoffNote(sess.ID, handoffNote)
 		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
 		h.InvalidateBotStatusCache(bot.ID)
 		if lane != nil {
@@ -1667,20 +1690,31 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 	if _, _, err := h.store.ArchiveSessionByID(sess.ID, "compacted", "", handoffNote); err != nil {
 		log.Printf("hub: failed to archive compacted session %s for bot %s: %v", sess.ID, bot.ID, err)
 	}
+	h.cleanupArchivedMainSessionState(lane, bot.ID, "pebble_compacted")
 	if lane != nil {
-		h.cancelIdleCompactTimer(lane, "pebble_compacted")
-		lane.sessionGen.Add(1)
-		lane.clearInjectedProjectContext()
-		lane.clearInFlightSeedContext()
 		lane.compact.recordSuccess(sess.ID, bot.Harness, sess.TurnCount, now, block.TokenAfter, lowGain)
 	}
 	_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
-	h.clearSessionAllow(bot.ID)
 	h.InvalidateBotStatusCache(bot.ID)
 	if lane != nil {
 		h.emitStatus(lane)
 	}
 	return block, nil
+}
+
+// cleanupArchivedMainSessionState resets per-session in-memory lane state after a
+// main session has been archived (via timing="now", timing="after_turn", or
+// pebble_compact rollover). It intentionally does not cancel approvals belonging
+// to cross-turn or background sub-task flows.
+func (h *Hub) cleanupArchivedMainSessionState(lane *botLane, botID, timerReason string) {
+	if lane != nil {
+		h.cancelIdleCompactTimer(lane, timerReason)
+		lane.sessionGen.Add(1)
+		lane.compact.clearAllRotateState()
+		lane.clearInjectedProjectContext()
+		lane.clearInFlightSeedContext()
+	}
+	h.clearSessionAllow(botID)
 }
 
 // RunPebbleCompact synchronously runs a pebble_compact synthetic compaction turn for botID (used by /compact interception).
@@ -1750,6 +1784,32 @@ func (h *Hub) EnqueuePebbleCompactAsync(botID, focus string) (bool, error) {
 	return h.enqueuePebbleCompactJob(lane, sess.ID, bot.Harness, gate.ContextTokens, false, sess.TurnCount, focus), nil
 }
 
+// compareCompactionBlockRecency compares two compaction blocks by recency.
+// Returns >0 if a is newer than b, <0 if a is older than b, and 0 if equal.
+// When CreatedAt timestamps collide, lower-tier blocks (e.g. T1) are treated as
+// newer than distilled higher-tier blocks (e.g. T2) covering older history.
+func compareCompactionBlockRecency(a, b *state.CompactionBlock) int {
+	if a.CreatedAt != b.CreatedAt {
+		if a.CreatedAt > b.CreatedAt {
+			return 1
+		}
+		return -1
+	}
+	if a.Tier != b.Tier {
+		if a.Tier < b.Tier {
+			return 1
+		}
+		return -1
+	}
+	if a.ID != b.ID {
+		if a.ID > b.ID {
+			return 1
+		}
+		return -1
+	}
+	return 0
+}
+
 // FormatCompactedBlocks formats active compaction blocks into structured <pebble_compacted_block> XML tags
 // bounded by maxRunes (defaulting to 8000 runes). Newest blocks are prioritized if the budget is exceeded,
 // and selected blocks are emitted chronologically (oldest to newest).
@@ -1800,24 +1860,10 @@ func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string 
 	isDesc := true
 	isAsc := true
 	for i := 1; i < n; i++ {
-		a, b := &blocks[i-1], &blocks[i]
-		var cmp int
-		if a.CreatedAt != b.CreatedAt {
-			if a.CreatedAt > b.CreatedAt {
-				cmp = 1
-			} else {
-				cmp = -1
-			}
-		} else if a.ID != b.ID {
-			if a.ID > b.ID {
-				cmp = 1
-			} else {
-				cmp = -1
-			}
-		}
-		if cmp < 0 {
+		cmpVal := compareCompactionBlockRecency(&blocks[i-1], &blocks[i])
+		if cmpVal < 0 {
 			isDesc = false
-		} else if cmp > 0 {
+		} else if cmpVal > 0 {
 			isAsc = false
 		}
 		if !isDesc && !isAsc {
@@ -1837,11 +1883,7 @@ func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string 
 			order[i] = i
 		}
 		sort.SliceStable(order, func(i, j int) bool {
-			ai, aj := &blocks[order[i]], &blocks[order[j]]
-			if ai.CreatedAt != aj.CreatedAt {
-				return ai.CreatedAt > aj.CreatedAt
-			}
-			return ai.ID > aj.ID
+			return compareCompactionBlockRecency(&blocks[order[i]], &blocks[order[j]]) > 0
 		})
 	}
 
@@ -1944,7 +1986,7 @@ func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string 
 			}
 		}
 		if len(omittedIDs) > 0 {
-			omittedStub = fmt.Sprintf(`<pebble_omitted_compacted_blocks count="%d" ids="%s">Older compacted blocks omitted for budget. Call search_history or expand_compacted_block to inspect.</pebble_omitted_compacted_blocks>`, omittedCount, strings.Join(omittedIDs, ","))
+			omittedStub = fmt.Sprintf(`<pebble_omitted_compacted_blocks count="%d" ids="%s">Older compacted blocks omitted for budget. Call search_history or expand_compact to inspect.</pebble_omitted_compacted_blocks>`, omittedCount, strings.Join(omittedIDs, ","))
 		} else {
 			omittedStub = fmt.Sprintf(`<pebble_omitted_compacted_blocks count="%d">Older compacted blocks omitted for budget. Call search_history to inspect.</pebble_omitted_compacted_blocks>`, omittedCount)
 		}
@@ -2305,7 +2347,11 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	handoffNote := appendCarryoverToHandoffNote(formatCompactionHandoffNote(block), carryover)
 
 	if timing == "on_cold" {
-		lane.compact.setOnColdHandoff(handoffNote)
+		lane.compact.setOnColdHandoffForSession(sess.ID, handoffNote)
+		if lane.busy.Load() {
+			lane.compact.setPendingFinalizeBlock(sess.ID, block.ID)
+		}
+		_ = h.store.SetActiveSessionHandoffNote(sess.ID, handoffNote)
 		return &CheckpointSessionResult{
 			Block:     block,
 			Deferred:  false,
@@ -2315,7 +2361,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	}
 
 	if timing == "after_turn" && lane.busy.Load() {
-		lane.compact.setPendingRotate(handoffNote, "compacted", gate.ContextTokens)
+		lane.compact.setPendingRotateWithBlock(handoffNote, "compacted", gate.ContextTokens, sess.ID, block.ID)
 		return &CheckpointSessionResult{
 			Block:     block,
 			Deferred:  true,
@@ -2324,18 +2370,11 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		}, nil
 	}
 
-	h.cancelIdleCompactTimer(lane, "session_compacted")
-	lane.sessionGen.Add(1)
-	lane.compact.clearAllRotateState()
-	lane.clearInjectedProjectContext()
-	lane.clearInFlightSeedContext()
-	h.CancelApprovalsByBot(targetBotID)
-	h.clearSessionAllow(targetBotID)
-
 	prev, existed, err := h.store.ArchiveActive(targetBotID, "compacted", "", handoffNote)
 	if err != nil {
 		return nil, err
 	}
+	h.cleanupArchivedMainSessionState(lane, targetBotID, "session_compacted")
 	nowStr := h.now().UTC().Format(time.RFC3339Nano)
 	if existed {
 		target := cachewindow.NormalizeTarget(bot.Harness, prev.Provider, prev.Model, bot.Model)
@@ -2358,7 +2397,6 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		h.rotationLedger().RecordPostTurnRotation(rotRec, prev.ID, prev.TurnCount, h.now())
 	}
 	h.InvalidateBotStatusCache(targetBotID)
-	_ = h.store.DismissPendingReceipts(targetBotID)
 	h.emitStatus(lane)
 
 	return &CheckpointSessionResult{

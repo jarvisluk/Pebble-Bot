@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -8,39 +9,42 @@ import (
 // TurnOutcomeCommit describes all state mutations for a single completed turn
 // to be committed atomically in one SQLite transaction.
 type TurnOutcomeCommit struct {
-	BotID                        string
-	SessionID                    string
-	TurnUpdate                   *TurnRecordUpdate
-	UpdateTurnMetaID             string
-	UpdateTurnMeta               *MessageTurnMeta
-	AppendMessages               []ChatMessage
-	TurnTelemetry                *TurnTelemetryRow
-	CompleteRotationNewSessionID string
-	CompleteRotationActualTokens int
-	InsertRotation               *ContextRotationRecord
-	InjectedReceiptIDs           []string
-	Binding                      *HarnessBinding
-	AdvanceBindingSeq            bool
-	DeferHandoffSync             bool
-	ArchiveAfterTurn             bool
-	ArchiveStatus                string
-	ArchiveLastError             string
-	ArchiveHandoffNote           string
-	DeleteInFlightRunID          string
-	SetPendingColdReason         ColdReason
-	EmitOutboxKind               string
-	EmitOutboxPayload            string
+	BotID                         string
+	SessionID                     string
+	TurnUpdate                    *TurnRecordUpdate
+	UpdateTurnMetaID              string
+	UpdateTurnMeta                *MessageTurnMeta
+	AppendMessages                []ChatMessage
+	TurnTelemetry                 *TurnTelemetryRow
+	FinalizeCompactionBlockID     string
+	FinalizeCompactionTokenBefore int
+	CompleteRotationNewSessionID  string
+	CompleteRotationActualTokens  int
+	InsertRotation                *ContextRotationRecord
+	InjectedReceiptIDs            []string
+	Binding                       *HarnessBinding
+	AdvanceBindingSeq             bool
+	DeferHandoffSync              bool
+	ArchiveAfterTurn              bool
+	ArchiveStatus                 string
+	ArchiveLastError              string
+	ArchiveHandoffNote            string
+	DeleteInFlightRunID           string
+	SetPendingColdReason          ColdReason
+	EmitOutboxKind                string
+	EmitOutboxPayload             string
 }
 
 // TurnOutcomeResult captures the persisted records produced by CommitTurnOutcome.
 type TurnOutcomeResult struct {
-	Session           *SessionRecord
-	UpdatedMessage    *ChatMessage
-	AppendedMessages  []ChatMessage
-	CompletedRotation *ContextRotationRecord
-	InsertedRotation  *ContextRotationRecord
-	ArchivedSession   *SessionRecord
-	OutboxSeq         int64
+	Session                *SessionRecord
+	UpdatedMessage         *ChatMessage
+	AppendedMessages       []ChatMessage
+	UpdatedCompactionBlock *CompactionBlock
+	CompletedRotation      *ContextRotationRecord
+	InsertedRotation       *ContextRotationRecord
+	ArchivedSession        *SessionRecord
+	OutboxSeq              int64
 }
 
 // CommitTurnOutcome executes all turn outcome mutations in a single SQLite
@@ -146,6 +150,22 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 		}
 	}
 
+	// (b3) Optional compaction block boundary backfill after final turn messages are appended.
+	var updatedCompactionBlock *CompactionBlock
+	var updatedCompactionRowID int64
+	if strings.TrimSpace(in.FinalizeCompactionBlockID) != "" && sessionID != "" {
+		tokenBefore := in.FinalizeCompactionTokenBefore
+		if in.TurnUpdate != nil && in.TurnUpdate.ContextTokens > tokenBefore {
+			tokenBefore = in.TurnUpdate.ContextTokens
+		}
+		var cbErr error
+		updatedCompactionBlock, updatedCompactionRowID, cbErr = finalizeCompactionBlockBoundaryTx(tx, in.FinalizeCompactionBlockID, sessionID, tokenBefore)
+		if cbErr != nil {
+			return TurnOutcomeResult{}, cbErr
+		}
+		out.UpdatedCompactionBlock = updatedCompactionBlock
+	}
+
 	// (c) Complete pending context rotation and/or insert a new rotation record.
 	if newSessID := strings.TrimSpace(in.CompleteRotationNewSessionID); newSessID != "" {
 		actualTokens := in.CompleteRotationActualTokens
@@ -199,7 +219,8 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 		}
 	}
 
-	// (f) Optional post-turn archive + dismiss pending receipts.
+	// (f) Optional post-turn archive + dismiss pending receipts (only on explicit reset/clear).
+	dismissReceipts := in.ArchiveAfterTurn && shouldDismissPendingReceiptsOnArchiveStatus(in.ArchiveStatus)
 	if in.ArchiveAfterTurn {
 		if sessionID != "" {
 			archived, ok, err := archiveSessionByIDTx(tx, sessionID, in.ArchiveStatus, in.ArchiveLastError, in.ArchiveHandoffNote, now)
@@ -213,7 +234,7 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 				}
 			}
 		}
-		if botID != "" {
+		if botID != "" && dismissReceipts {
 			if err := dismissPendingReceiptsTx(tx, botID); err != nil {
 				return TurnOutcomeResult{}, err
 			}
@@ -274,6 +295,18 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 	}
 	_ = appendedBots
 
+	if updatedCompactionBlock != nil {
+		c := &s.compactionCache
+		c.mu.Lock()
+		if c.hydrated.Load() {
+			c.upsertLocked(newCompactionBlockEntry(*updatedCompactionBlock, updatedCompactionRowID))
+		}
+		c.mu.Unlock()
+		c.evictMessages(updatedCompactionBlock.ID)
+		if bridge := s.compactionCache.eventBridge.Load(); bridge != nil {
+			_, _ = bridge.RecordCompactionBlock(context.Background(), *updatedCompactionBlock)
+		}
+	}
 	if in.TurnUpdate != nil || in.ArchiveAfterTurn || len(in.AppendMessages) > 0 {
 		s.activeSessionCache.bump()
 	}
@@ -281,7 +314,7 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 		s.bindingCache.bump()
 		s.bindingListCache.bump()
 	}
-	if len(in.InjectedReceiptIDs) > 0 || in.ArchiveAfterTurn {
+	if len(in.InjectedReceiptIDs) > 0 || dismissReceipts {
 		s.bumpTaskVersion()
 		s.latestRoutineRunCache.bump()
 		s.routineSlotDoneCache.bump()

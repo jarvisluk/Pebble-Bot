@@ -32,6 +32,8 @@ const (
 	MaxSessionSoftCompactThresholdPct     = 85
 	DefaultSessionIdleCompactGraceSec     = 0
 	MaxSessionIdleCompactGraceSec         = 300
+	DefaultCompactedRecentMessages        = 4
+	DefaultCompactedSeedMaxChars          = 4000
 )
 
 type ScheduleConfig struct {
@@ -1244,6 +1246,13 @@ func (s *SessionContextConfig) EffectiveRecentMessages() int {
 	}
 	return n
 }
+func (s *SessionContextConfig) EffectiveCompactedRecentMessages() int {
+	n := s.EffectiveRecentMessages()
+	if n > DefaultCompactedRecentMessages {
+		return DefaultCompactedRecentMessages
+	}
+	return n
+}
 func (s *SessionContextConfig) EffectiveMinRotateTokens() int {
 	if s == nil || s.MinRotateTokens <= 0 {
 		return DefaultSessionMinRotateTokens
@@ -1255,6 +1264,13 @@ func (s *SessionContextConfig) EffectiveSeedMaxChars() int {
 		return DefaultSessionSeedMaxChars
 	}
 	return s.SeedMaxChars
+}
+func (s *SessionContextConfig) EffectiveCompactedSeedMaxChars() int {
+	n := s.EffectiveSeedMaxChars()
+	if n > DefaultCompactedSeedMaxChars {
+		return DefaultCompactedSeedMaxChars
+	}
+	return n
 }
 func (s *SessionContextConfig) EffectiveFallbackTTLSec() int {
 	if s == nil || s.FallbackTTLSec <= 0 {

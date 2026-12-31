@@ -400,3 +400,24 @@ func TestMCPCompactContextStructuredFields(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactContextSchemaWarnsAgainstLowContextHotRotation(t *testing.T) {
+	t.Parallel()
+	var desc, timingDesc string
+	for _, def := range contextToolDefinitions() {
+		if def["name"] != "compact_context" {
+			continue
+		}
+		desc, _ = def["description"].(string)
+		schema, _ := def["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		timing, _ := props["timing"].(map[string]any)
+		timingDesc, _ = timing["description"].(string)
+	}
+	if !strings.Contains(desc, ">=50%") || !strings.Contains(desc, "<50%") || !strings.Contains(desc, "on_cold") {
+		t.Fatalf("compact_context description must steer >=50%% to after_turn and <50%% to on_cold, got %q", desc)
+	}
+	if !strings.Contains(timingDesc, ">=50%") || !strings.Contains(timingDesc, "<50%") {
+		t.Fatalf("compact_context timing description must specify >=50%% vs <50%% guidance, got %q", timingDesc)
+	}
+}

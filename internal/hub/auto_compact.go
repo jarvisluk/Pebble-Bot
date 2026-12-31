@@ -34,7 +34,12 @@ type laneCompactState struct {
 	pendingHandoff            string
 	pendingRotateStatus       string
 	pendingRotateBeforeTokens int
+	pendingRotateSessionID    string
+	pendingRotateBlockID      string
 	onColdHandoffNote         string
+	onColdSessionID           string
+	pendingFinalizeSessionID  string
+	pendingFinalizeBlockID    string
 
 	lastSessionID   string
 	lastHarness     string
@@ -53,45 +58,101 @@ func (s *laneCompactState) clearPendingRotate() {
 	s.mu.Lock()
 	s.pendingRotate, s.pendingHandoff, s.pendingRotateStatus = false, "", ""
 	s.pendingRotateBeforeTokens = 0
+	s.pendingRotateSessionID, s.pendingRotateBlockID = "", ""
 	s.mu.Unlock()
 }
 
 func (s *laneCompactState) clearAllRotateState() {
 	s.mu.Lock()
 	s.pendingRotate, s.pendingHandoff, s.pendingRotateStatus = false, "", ""
-	s.pendingRotateBeforeTokens, s.onColdHandoffNote = 0, ""
+	s.pendingRotateBeforeTokens = 0
+	s.pendingRotateSessionID, s.pendingRotateBlockID = "", ""
+	s.onColdHandoffNote, s.onColdSessionID = "", ""
+	s.pendingFinalizeSessionID, s.pendingFinalizeBlockID = "", ""
 	s.mu.Unlock()
 }
 
 func (s *laneCompactState) setPendingRotate(handoff, status string, beforeTokens int) {
+	s.setPendingRotateWithBlock(handoff, status, beforeTokens, "", "")
+}
+
+func (s *laneCompactState) setPendingRotateWithBlock(handoff, status string, beforeTokens int, sessionID, blockID string) {
 	s.mu.Lock()
 	s.pendingRotate = true
 	s.pendingHandoff = handoff
 	s.pendingRotateStatus = status
 	s.pendingRotateBeforeTokens = beforeTokens
+	s.pendingRotateSessionID = strings.TrimSpace(sessionID)
+	s.pendingRotateBlockID = strings.TrimSpace(blockID)
 	s.mu.Unlock()
 }
 
 func (s *laneCompactState) takePendingRotate() (pending bool, handoff, status string, beforeTokens int) {
-	s.mu.Lock()
-	pending, handoff, status, beforeTokens = s.pendingRotate, s.pendingHandoff, s.pendingRotateStatus, s.pendingRotateBeforeTokens
-	s.pendingRotate, s.pendingHandoff, s.pendingRotateStatus, s.pendingRotateBeforeTokens = false, "", "", 0
-	s.mu.Unlock()
+	pending, handoff, status, beforeTokens, _, _ = s.takePendingRotateWithBlock()
 	return pending, handoff, status, beforeTokens
 }
 
-func (s *laneCompactState) setOnColdHandoff(note string) {
+func (s *laneCompactState) takePendingRotateWithBlock() (pending bool, handoff, status string, beforeTokens int, sessionID, blockID string) {
 	s.mu.Lock()
+	pending, handoff, status, beforeTokens = s.pendingRotate, s.pendingHandoff, s.pendingRotateStatus, s.pendingRotateBeforeTokens
+	sessionID, blockID = s.pendingRotateSessionID, s.pendingRotateBlockID
+	s.pendingRotate, s.pendingHandoff, s.pendingRotateStatus, s.pendingRotateBeforeTokens = false, "", "", 0
+	s.pendingRotateSessionID, s.pendingRotateBlockID = "", ""
+	s.mu.Unlock()
+	return pending, handoff, status, beforeTokens, sessionID, blockID
+}
+
+func (s *laneCompactState) setOnColdHandoff(note string) {
+	s.setOnColdHandoffForSession("", note)
+}
+
+func (s *laneCompactState) setOnColdHandoffForSession(sessionID, note string) {
+	s.mu.Lock()
+	s.onColdSessionID = strings.TrimSpace(sessionID)
 	s.onColdHandoffNote = note
 	s.mu.Unlock()
 }
 
 func (s *laneCompactState) takeOnColdHandoff() string {
+	return s.takeOnColdHandoffForSession("")
+}
+
+func (s *laneCompactState) takeOnColdHandoffForSession(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
 	s.mu.Lock()
 	note := s.onColdHandoffNote
+	stagedSID := s.onColdSessionID
 	s.onColdHandoffNote = ""
+	s.onColdSessionID = ""
 	s.mu.Unlock()
+	if stagedSID != "" && sessionID != "" && stagedSID != sessionID {
+		return ""
+	}
 	return note
+}
+
+func (s *laneCompactState) setPendingFinalizeBlock(sessionID, blockID string) {
+	s.mu.Lock()
+	s.pendingFinalizeSessionID = strings.TrimSpace(sessionID)
+	s.pendingFinalizeBlockID = strings.TrimSpace(blockID)
+	s.mu.Unlock()
+}
+
+func (s *laneCompactState) takePendingFinalizeBlock(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	stagedSID := s.pendingFinalizeSessionID
+	blockID := s.pendingFinalizeBlockID
+	s.pendingFinalizeSessionID = ""
+	s.pendingFinalizeBlockID = ""
+	s.mu.Unlock()
+	if blockID == "" {
+		return ""
+	}
+	if stagedSID != "" && sessionID != "" && stagedSID != sessionID {
+		return ""
+	}
+	return blockID
 }
 
 func (s *laneCompactState) recordFailure(sessionID, harnessKind string, turnCount int, now time.Time) {
@@ -116,6 +177,7 @@ func (s *laneCompactState) recordSuccess(sessionID, harnessKind string, turnCoun
 
 func (s *laneCompactState) recordStageOnCold(handoffNote, sessionID, harnessKind string, turnCount int, now time.Time, afterTokens int, lowGain bool) {
 	s.mu.Lock()
+	s.onColdSessionID = strings.TrimSpace(sessionID)
 	s.onColdHandoffNote = handoffNote
 	s.lastSessionID = sessionID
 	s.lastHarness = harnessKind

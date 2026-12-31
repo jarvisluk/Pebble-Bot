@@ -613,9 +613,13 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			prevSess := pt.sess
 			archiveStatus := "cache_rotated"
 			archiveHandoff := ""
-			if dec.Reason == "cold_turn_compact" {
+			stagedHandoff := lane.compact.takeOnColdHandoffForSession(prevSess.ID)
+			if stagedHandoff == "" {
+				stagedHandoff = strings.TrimSpace(prevSess.HandoffNote)
+			}
+			if dec.Reason == "cold_turn_compact" || stagedHandoff != "" {
 				archiveStatus = "compacted"
-				archiveHandoff = lane.compact.takeOnColdHandoff()
+				archiveHandoff = stagedHandoff
 			}
 			archiveHandoff = appendCarryoverToHandoffNote(archiveHandoff, h.buildUnclosedDeliverablesCarryover(ctx, bot))
 			if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, archiveStatus, "", archiveHandoff); archived {
@@ -2042,11 +2046,20 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 	if res.DurationMs > 0 {
 		lane.lastTurnDurationSec.Store((res.DurationMs + 500) / 1000)
 	}
-	doRotate, handoff, rotateStatus, pendingRotateBeforeTok := lane.compact.takePendingRotate()
+	doRotate, handoff, rotateStatus, pendingRotateBeforeTok, pendingRotateSessID, pendingRotateBlockID := lane.compact.takePendingRotateWithBlock()
+	pendingFinalizeBlockID := lane.compact.takePendingFinalizeBlock(pt.sess.ID)
 	if rotateStatus == "" {
 		rotateStatus = "reset"
 	}
 	willArchive := doRotate && h.store != nil && pt.gen == lane.sessionGen.Load()
+	finalizeBlockID := ""
+	if pt.gen == lane.sessionGen.Load() && pt.sess.ID != "" {
+		if pendingRotateBlockID != "" && (pendingRotateSessID == "" || pendingRotateSessID == pt.sess.ID) {
+			finalizeBlockID = pendingRotateBlockID
+		} else if pendingFinalizeBlockID != "" {
+			finalizeBlockID = pendingFinalizeBlockID
+		}
+	}
 	boundRuntimeID := strings.TrimSpace(res.SessionID)
 	if boundRuntimeID == "" {
 		boundRuntimeID = pt.effectiveRuntimeSessionID
@@ -2241,6 +2254,11 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 			commitIn.AdvanceBindingSeq = !pt.deferHandoffSync
 			commitIn.DeferHandoffSync = pt.deferHandoffSync
 		}
+		if finalizeBlockID != "" && pt.sess.ID != "" {
+			finalizeBeforeTok := max(actualContextTokens, pendingRotateBeforeTok, pt.sess.LastContextTokens)
+			commitIn.FinalizeCompactionBlockID = finalizeBlockID
+			commitIn.FinalizeCompactionTokenBefore = finalizeBeforeTok
+		}
 		if willArchive {
 			commitIn.ArchiveAfterTurn = true
 			commitIn.ArchiveStatus = rotateStatus
@@ -2420,10 +2438,12 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 	if !pt.isSlashCmd && pt.sess.ID != "" {
 		h.indexSessionTurnsAsync(bot.ID, pt.sess.ID)
 	}
+	if ct.commitRes.UpdatedCompactionBlock != nil {
+		h.expandedFileCache.evictBlock(ct.commitRes.UpdatedCompactionBlock.ID)
+	}
 	if ct.willArchive {
-		h.cancelIdleCompactTimer(lane, "session_rotated")
 		if ct.commitRes.ArchivedSession != nil {
-			h.clearSessionAllow(bot.ID)
+			h.cleanupArchivedMainSessionState(lane, bot.ID, "session_rotated")
 			beforeTok := ct.pendingRotateBeforeTok
 			if ct.actualContextTokens > beforeTok {
 				beforeTok = ct.actualContextTokens
@@ -2454,6 +2474,8 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 			if ct.handoff == "" && pt.turnNum >= 3 {
 				h.triggerSessionFlushAsync(bot.ID, pt.sess.ID, "session_rotate")
 			}
+		} else {
+			h.cancelIdleCompactTimer(lane, "session_rotated")
 		}
 	} else if pt.gen == lane.sessionGen.Load() {
 		reportedWindow := res.Usage.ContextWindowTokens
