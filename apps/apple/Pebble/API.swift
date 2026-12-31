@@ -1268,7 +1268,25 @@ enum Tunnel {
     static func stop() async { await Task.detached { BothubStopTunnel() }.value }
     static func notifyNetworkChanged() { Task.detached(priority: .utility) { PebbleNotifyNetworkChanged() } }
     private static var defaultTailscaleDir: String { let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory; return base.appendingPathComponent("tsnet", isDirectory: true).path }
-    static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { triggerCellularProbeOnce(); let dir = defaultTailscaleDir; let json: String = await Task.detached { let d = strdup(dir), h = strdup(hostname), c = strdup(controlUrl), k = strdup(authKey); defer { free(d); free(h); free(c); free(k) }; guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed") }
+    static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus {
+        triggerCellularProbeOnce()
+        let dir = defaultTailscaleDir
+        let trimmedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHost: String
+        if trimmedHost.isEmpty {
+            resolvedHost = await MainActor.run { platformMobileTailscaleHostname() }
+        } else {
+            resolvedHost = TailscaleMobileHostname.normalizeExplicit(trimmedHost)
+        }
+        let json: String = await Task.detached {
+            let d = strdup(dir), h = strdup(resolvedHost), c = strdup(controlUrl), k = strdup(authKey)
+            defer { free(d); free(h); free(c); free(k) }
+            guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }
+            defer { BothubFreeString(r) }
+            return String(cString: r)
+        }.value
+        return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed")
+    }
     static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleStatus(includePeers ? 1 : 0) else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     static func tailscaleLogout() async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleLogout() else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     #else

@@ -39,6 +39,34 @@ func TestDefaultTailscaleHostname(t *testing.T) {
 	tbFailIf(t, len(got) == 0 || len(got) > 63, "unexpected hostname length: %q", got)
 	tbFailIf(t, got != "pebble" && !strings.HasPrefix(got, "pebble-"), "expected default hostname to start with pebble, got %q", got)
 	tbGotEq(t, sanitizeDNSLabel("  My_Host!!Name--01  "), "my-host-name-01", "sanitizeDNSLabel = %q, want my-host-name-01")
+
+	origHostnameFn := osHostnameFn
+	t.Cleanup(func() { osHostnameFn = origHostnameFn })
+
+	// Mobile/Linux fallback: os.Hostname() == "localhost" must NEVER produce pebble-mobile-localhost.
+	for _, host := range []string{"localhost", "localhost.localdomain", "LOCALHOST", "ip6-localhost", "127.0.0.1", "unknown"} {
+		osHostnameFn = func() (string, error) { return host, nil }
+		tbFailIf(t, DefaultTailscaleHostname("pebble-mobile") != "pebble-mobile", "DefaultTailscaleHostname(%q) = %q, want pebble-mobile", host, DefaultTailscaleHostname("pebble-mobile"))
+		tbFailIf(t, NormalizeTailscaleHostname(host, "pebble-mobile") != "pebble-mobile", "NormalizeTailscaleHostname(%q) = %q, want pebble-mobile", host, NormalizeTailscaleHostname(host, "pebble-mobile"))
+	}
+
+	// Explicitly rejecting pebble-mobile-localhost or Chinese-only empty slug falls back safely.
+	osHostnameFn = func() (string, error) { return "localhost", nil }
+	tbGotEq(t, NormalizeTailscaleHostname("pebble-mobile-localhost", "pebble-mobile"), "pebble-mobile", "reject pebble-mobile-localhost: got %q")
+	tbGotEq(t, NormalizeTailscaleHostname("骏荣的手机", "pebble-mobile"), "pebble-mobile", "non-ascii-only falls back without localhost: got %q") // i18n:allow-cjk
+
+	// Valid real hostnames are normalized, deduplicated, and capped at 63 chars without trailing dash.
+	osHostnameFn = func() (string, error) { return "Mac-Mini.local", nil }
+	tbGotEq(t, DefaultTailscaleHostname("pebble"), "pebble-mac-mini", "real hostname appended: got %q")
+	tbGotEq(t, NormalizeTailscaleHostname("  Pebble__iPhone--Air!!.local  ", "pebble-mobile"), "pebble-iphone-air", "explicit device hostname sanitized: got %q")
+	longRaw := "pebble-" + strings.Repeat("abcd-", 20)
+	normLong := NormalizeTailscaleHostname(longRaw, "pebble-mobile")
+	tbFailIf(t, len(normLong) == 0 || len(normLong) > 63 || strings.HasSuffix(normLong, "-"), "invalid truncated hostname %q (len=%d)", normLong, len(normLong))
+
+	// NewTailscaleNode normalizes invalid/localhost hostnames automatically.
+	osHostnameFn = func() (string, error) { return "localhost", nil }
+	node := NewTailscaleNode(TailscaleOptions{Hostname: "pebble-mobile-localhost"})
+	tbGotEq(t, node.Options().Hostname, "pebble", "NewTailscaleNode hostname = %q, want pebble")
 }
 func TestIsPebbleHostname(t *testing.T) {
 	for _, match := range []string{"pebble", "pebble-mac-mini", "bothub", "bothub-mac"} {

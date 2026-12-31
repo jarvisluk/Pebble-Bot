@@ -41,7 +41,12 @@ object PebbleTunnel {
     private fun defaultTailscaleDir(context: Context): String { val dir = File(context.filesDir, "tsnet"); if (!dir.exists()) dir.mkdirs(); return dir.absolutePath }
     suspend fun tailscaleStart(context: Context, hostname: String = "", controlUrl: String = "", authKey: String = ""): MobileTailscaleStatus = withContext(Dispatchers.IO) {
         val dir = defaultTailscaleDir(context)
-        val raw = runCatching { BothubTunnelModule.nativeTailscaleStart(dir, hostname, controlUrl, authKey) }
+        val resolvedHost = if (hostname.isBlank()) {
+            PebbleTailscaleHostname.resolve(context)
+        } else {
+            PebbleTailscaleHostname.normalizeExplicit(hostname, fallback = PebbleTailscaleHostname.resolve(context))
+        }
+        val raw = runCatching { BothubTunnelModule.nativeTailscaleStart(dir, resolvedHost, controlUrl, authKey) }
             .getOrElse { return@withContext MobileTailscaleStatus(state = "error", error = it.message ?: "start failed") }
         runCatching { HubJson.decodeFromString<MobileTailscaleStatus>(raw) }
             .getOrElse { MobileTailscaleStatus(state = "error", error = "decode failed") }

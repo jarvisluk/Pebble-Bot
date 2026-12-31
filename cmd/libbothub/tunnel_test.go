@@ -349,6 +349,11 @@ func TestStartTunnelValidationAndTailscaleLifecycle(t *testing.T) {
 	tsSt = tunnel.TailscaleState{}
 	tbMustf(t, json.Unmarshal([]byte(tailscaleStartJSON(reuseDir, "pebble-mobile-test", "", "")), &tsSt), "unmarshal reuse state: %v")
 	tbFailIf(t, tsSt.State != "starting", "expected reused node starting state, got %+v", tsSt)
+	tbFailIf(t, tsSt.Hostname != "pebble-mobile-test", "expected preserved hostname pebble-mobile-test, got %+v", tsSt)
+	// Reuse still works when caller passes an unnormalized equivalent of the same device hostname.
+	tsSt = tunnel.TailscaleState{}
+	tbMustf(t, json.Unmarshal([]byte(tailscaleStartJSON(reuseDir, "  Pebble__Mobile--Test!! ", "", "")), &tsSt), "unmarshal normalized reuse state: %v")
+	tbFailIf(t, tsSt.State != "starting" || tsSt.Hostname != "pebble-mobile-test", "expected normalized reuse match, got %+v", tsSt)
 	_ = os.MkdirAll(reuseDir, 0o700)
 	_ = tailscaleLogoutJSON("")
 	if _, err := os.Stat(reuseDir); !os.IsNotExist(err) {
