@@ -163,10 +163,100 @@ struct TravelTimezoneBanner: View {
     }
 }
 
+private struct RoutineTemplateCardButtonStyle: ButtonStyle {
+    @Environment(\.palette) private var p
+    var selected: Bool
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let fill: Color = {
+            if configuration.isPressed { return p.sel }
+            if selected { return p.sel }
+            if hovering { return p.s1 }
+            return p.formCard
+        }()
+        let borderColor: Color = selected ? p.accent : (hovering ? p.s3 : p.s2)
+        let borderWidth: CGFloat = selected ? 1.5 : 0.75
+        configuration.label
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+            .contentShape(shape)
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.14), value: selected)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct RoutineTemplateStrip: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var selectedTemplateId: String?
+    var onSelect: (RoutineTemplate) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(RoutineTemplate.builtIn) { tpl in
+                    let isSelected = selectedTemplateId == tpl.id
+                    let name = hub.t(tpl.nameKey)
+                    let desc = hub.t(tpl.descKey)
+                    Button {
+                        onSelect(tpl)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .center, spacing: 6) {
+                                Image(systemName: tpl.symbol)
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(isSelected ? p.accent : p.text2)
+                                    .accessibilityHidden(true)
+                                Text(name)
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 2)
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.accent)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            Text(desc)
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 2)
+                            Text(tpl.cron)
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(minWidth: 212, maxWidth: 212, minHeight: platformMinHitTarget, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .buttonStyle(RoutineTemplateCardButtonStyle(selected: isSelected))
+                    .accessibilityLabel("\(name), \(desc), Cron \(tpl.cron)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .help(desc)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 1)
+            .padding(.vertical, 2)
+        }
+    }
+}
+
 struct RoutineEditor: View {
     @Environment(HubStore.self) private var hub; @Environment(\.dismiss) private var dismiss; @Environment(\.palette) private var p; var botId: String
     var routine: RoutineItem?
-    var allowBotSelection: Bool = false; @State private var selectedBotId: String; @State private var draft: RoutineFormDraft; @State private var showAdvanced = false; @State private var saving = false; @State private var err = ""; @State private var saveFeedback = 0; init(botId: String, routine: RoutineItem?, allowBotSelection: Bool = false) { self.botId = botId; self.routine = routine; self.allowBotSelection = allowBotSelection; _selectedBotId = State(initialValue: botId); _draft = State(initialValue: RoutineFormDraft.from(routine)) }; private func modeLabel(_ m: RoutineTriggerMode) -> String { switch m { case .interval: return hub.t("rtModeInterval"); case .daily: return hub.t("rtModeDaily"); case .cron: return hub.t("rtModeCron"); case .once: return hub.t("rtModeOnce"); case .webhook: return hub.t("rtModeWebhook") } }; private var activeBotId: String { (routine == nil && allowBotSelection ? selectedBotId : botId).trimmingCharacters(in: .whitespacesAndNewlines) }
+    var allowBotSelection: Bool = false; @State private var selectedBotId: String; @State private var draft: RoutineFormDraft; @State private var selectedTemplateId: String? = nil; @State private var showAdvanced = false; @State private var saving = false; @State private var err = ""; @State private var saveFeedback = 0; @State private var templateFeedback = 0; init(botId: String, routine: RoutineItem?, allowBotSelection: Bool = false) { self.botId = botId; self.routine = routine; self.allowBotSelection = allowBotSelection; _selectedBotId = State(initialValue: botId); _draft = State(initialValue: RoutineFormDraft.from(routine)) }; private func modeLabel(_ m: RoutineTriggerMode) -> String { switch m { case .interval: return hub.t("rtModeInterval"); case .daily: return hub.t("rtModeDaily"); case .cron: return hub.t("rtModeCron"); case .once: return hub.t("rtModeOnce"); case .webhook: return hub.t("rtModeWebhook") } }; private var activeBotId: String { (routine == nil && allowBotSelection ? selectedBotId : botId).trimmingCharacters(in: .whitespacesAndNewlines) }
     private var advancedConfiguredCount: Int {
         var n = 0
         if draft.mode.supportsTimezone && !draft.timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
@@ -208,6 +298,14 @@ struct RoutineEditor: View {
         HubSheetScaffold(title: routine == nil ? hub.t("routines") : (routine?.name ?? hub.t("routines")), closeTitle: hub.t("cancel"), onClose: { dismiss() }, actionTitle: hub.t("rtSaveBtn"), loading: saving, onAction: { save() }) {
             Form {
                 if !err.isEmpty { Section { StatusText(text: err) } }
+                if routine == nil {
+                    Section {
+                        RoutineTemplateStrip(selectedTemplateId: selectedTemplateId, onSelect: selectTemplate)
+                            .hubChromelessFormRow()
+                    } header: {
+                        Text(hub.t("rtTplSectionTitle"))
+                    }
+                }
                 Section {
                     if allowBotSelection && routine == nil {
                         HubMenuPicker(
@@ -340,7 +438,7 @@ struct RoutineEditor: View {
                     VaultEnvRefsSection(selectedRefs: $draft.envRefs)
                 }
             }.hubForm()
-        }.interactiveDismissDisabled(saving).hubClearInitialFocus().sensoryFeedback(.success, trigger: saveFeedback)
+        }.interactiveDismissDisabled(saving).hubClearInitialFocus().sensoryFeedback(.success, trigger: saveFeedback).sensoryFeedback(.selection, trigger: templateFeedback)
         .onAppear {
             if selectedBotId.isEmpty, let first = hub.bots.first?.id { selectedBotId = first }
         }
@@ -348,7 +446,20 @@ struct RoutineEditor: View {
             if hub.settings == nil { _ = try? await hub.loadSettings() }
             if hub.clusterStatus == nil { _ = try? await hub.fetchClusterStatus() }
             if !effectiveHarness.isEmpty && (hub.models[effectiveHarness] ?? []).isEmpty { _ = try? await hub.loadModels(effectiveHarness) }
-        }.onChange(of: routine?.id) { _, _ in selectedBotId = botId; draft = RoutineFormDraft.from(routine); showAdvanced = false; err = "" }
+        }.onChange(of: routine?.id) { _, _ in selectedBotId = botId; draft = RoutineFormDraft.from(routine); selectedTemplateId = nil; showAdvanced = false; err = "" }
+    }
+    private func selectTemplate(_ tpl: RoutineTemplate) {
+        let name = hub.t(tpl.nameKey)
+        let prompt = hub.t(tpl.promptKey)
+        if selectedTemplateId == tpl.id && draft.matchesTemplate(tpl, name: name, prompt: prompt) {
+            selectedTemplateId = nil
+            draft.resetTemplateFields()
+        } else {
+            selectedTemplateId = tpl.id
+            draft.applyTemplate(tpl, name: name, prompt: prompt)
+        }
+        err = ""
+        templateFeedback += 1
     }
     private func save() { let targetBotId = (routine == nil && allowBotSelection ? selectedBotId : botId).trimmingCharacters(in: .whitespacesAndNewlines); if targetBotId.isEmpty { err = hub.t("rtBotRequired"); return }; let result = draft.buildPayload(); if let errKey = result.errorKey { err = hub.t(errKey); return }; guard let body = result.body else { return }; err = ""; saving = true; Task { do { if let id = routine?.id { try await hub.updateRoutine(targetBotId, id, body) } else { try await hub.createRoutine(targetBotId, body) }; saveFeedback += 1; dismiss() } catch { err = errText(error, hub.t("rtSaveFailed")) }; saving = false } }
 }

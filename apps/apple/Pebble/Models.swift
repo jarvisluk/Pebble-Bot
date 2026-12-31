@@ -1389,11 +1389,73 @@ enum RoutineTriggerMode: String, CaseIterable {
     var supportsTimezone: Bool { self == .daily || self == .cron || self == .once }; var supportsWatch: Bool { self != .webhook }
     static func detect(from rt: RoutineItem?) -> RoutineTriggerMode { let hasEvery = (rt?.everyMinutes ?? 0) > 0; let hasDaily = !(rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasCron = !(rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasRunAt = !(rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; if hasCron { return .cron }; if hasDaily && !hasEvery { return .daily }; if hasRunAt && !hasEvery { return .once }; if !hasEvery && !hasDaily && !hasRunAt && rt?.webhookTrigger == true { return .webhook }; return .interval }
 }
+struct RoutineTemplate: Identifiable, Hashable, Sendable {
+    let id: String
+    let cron: String
+    let symbol: String
+    let nameKey: String
+    let descKey: String
+    let promptKey: String
+
+    static let builtIn: [RoutineTemplate] = [
+        RoutineTemplate(
+            id: "daily_branch_cleanup",
+            cron: "0 21 * * *",
+            symbol: "arrow.triangle.branch",
+            nameKey: "rtTplDailyBranchCleanupName",
+            descKey: "rtTplDailyBranchCleanupSummary",
+            promptKey: "rtTplDailyBranchCleanupPrompt"
+        ),
+        RoutineTemplate(
+            id: "cross_bot_reconcile",
+            cron: "30 12,20 * * *",
+            symbol: "checklist",
+            nameKey: "rtTplCrossBotReconcileName",
+            descKey: "rtTplCrossBotReconcileSummary",
+            promptKey: "rtTplCrossBotReconcilePrompt"
+        ),
+        RoutineTemplate(
+            id: "fleet_health_sentinel",
+            cron: "0 */2 * * *",
+            symbol: "heart.text.square",
+            nameKey: "rtTplFleetHealthSentinelName",
+            descKey: "rtTplFleetHealthSentinelSummary",
+            promptKey: "rtTplFleetHealthSentinelPrompt"
+        ),
+        RoutineTemplate(
+            id: "morning_briefing",
+            cron: "30 8 * * 1-5",
+            symbol: "sun.horizon",
+            nameKey: "rtTplMorningBriefingName",
+            descKey: "rtTplMorningBriefingSummary",
+            promptKey: "rtTplMorningBriefingPrompt"
+        ),
+    ]
+}
 struct RoutineFormDraft {
     var name = ""; var mode: RoutineTriggerMode = .interval; var every = "60"; var daily = "09:00"; var cron = "0 9 * * 1-5"; var runAt = ""; var timezone = ""; var watchCommand = ""; var watchTimeoutSec = "30"; var webhookTrigger = false; var secret = ""; var secretSet = false; var clearSecret = false; var webhookUrl = ""; var delivery = "receipt"; var permMode = ""; var targetDevice = ""; var failoverPolicy = "auto"; var envRefs: [String] = []; var requiresBinsText = ""; var setupCommand = ""; var workloadKey = ""; var onError = "notify"; var harness = ""; var model = ""; var prompt = ""; var enabled = true
     static func from(_ rt: RoutineItem?) -> RoutineFormDraft {
         let hasEvery = (rt?.everyMinutes ?? 0) > 0; let dailyTrimmed = (rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronTrimmed = (rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAtTrimmed = (rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let mode = RoutineTriggerMode.detect(from: rt); let perm = (rt?.permissionMode == "auto" || rt?.permissionMode == "plan") ? (rt?.permissionMode ?? "") : ""; let rawTargetDev = (rt?.targetDevice ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let rawFailover = (rt?.failoverPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); let failover = rawFailover == "primary_only" ? "primary_only" : "auto"; let rawOnErr = (rt?.onError ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let onErr = (rawOnErr == "triage" || rawOnErr == "auto_heal") ? rawOnErr : "notify"; let timeout = (rt?.watchTimeoutSec ?? 0) > 0 ? "\(rt!.watchTimeoutSec!)" : "30"
         return RoutineFormDraft(name: rt?.name ?? "", mode: mode, every: hasEvery ? "\(rt!.everyMinutes!)" : "60", daily: dailyTrimmed.isEmpty ? "09:00" : dailyTrimmed, cron: cronTrimmed.isEmpty ? "0 9 * * 1-5" : cronTrimmed, runAt: runAtTrimmed, timezone: (rt?.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines), watchCommand: rt?.watchCommand ?? "", watchTimeoutSec: timeout, webhookTrigger: rt?.webhookTrigger == true || mode == .webhook, secret: "", secretSet: rt?.webhookSecretSet ?? false, clearSecret: false, webhookUrl: rt?.webhookUrl ?? "", delivery: rt?.mainDelivery ?? "receipt", permMode: perm, targetDevice: rawTargetDev, failoverPolicy: failover, envRefs: normalizeVaultEnvRefs(rt?.envRefs ?? []), requiresBinsText: formatRequiredBinsCSV(rt?.requiresBins ?? []), setupCommand: (rt?.setupCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines), workloadKey: (rt?.workloadKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines), onError: onErr, harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines), model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines), prompt: rt?.prompt ?? "", enabled: rt?.enabled ?? true)
+    }
+    mutating func applyTemplate(_ template: RoutineTemplate, name: String, prompt: String) {
+        self.name = name
+        self.mode = .cron
+        self.cron = template.cron
+        self.webhookTrigger = false
+        self.prompt = prompt
+    }
+    func matchesTemplate(_ template: RoutineTemplate, name: String, prompt: String) -> Bool {
+        self.name == name && self.prompt == prompt && self.mode == .cron && self.cron == template.cron
+    }
+    mutating func resetTemplateFields() {
+        self.name = ""
+        self.mode = .interval
+        self.every = "60"
+        self.daily = "09:00"
+        self.cron = "0 9 * * 1-5"
+        self.runAt = ""
+        self.prompt = ""
     }
     static func isASCIITimeHHMM(_ s: String) -> Bool {
         let u = s.utf8
