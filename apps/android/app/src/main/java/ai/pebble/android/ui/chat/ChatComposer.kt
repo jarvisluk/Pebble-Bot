@@ -37,7 +37,7 @@ internal fun resolveComposerThinkingLabel(
 
 @OptIn(ExperimentalFoundationApi::class) @Composable
 internal fun BoxScope.ChatComposer(
-    store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
+    store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onAttachImages: ((List<Uri>) -> Unit)? = null, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
     replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null,
     pendingForward: ai.pebble.android.data.PendingForward? = null, onCancelForward: (() -> Unit)? = null,
     wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
@@ -67,6 +67,70 @@ internal fun BoxScope.ChatComposer(
             pal = pal,
             initialPrompt = textFieldState.text.toString().trim(),
             onDismiss = { wakeupSheetOpen = false },
+        )
+    }
+    var pendingCameraUri by remember(botId) { mutableStateOf<Uri?>(null) }
+    val latestOnAttachImages by rememberUpdatedState(onAttachImages ?: onPasteUris)
+    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (captured && uri != null) {
+            latestOnAttachImages?.invoke(listOf(uri))
+        }
+    }
+    fun launchCameraAfterPermission() {
+        val uri = createCameraCaptureUri(context)
+        if (uri == null) {
+            onError(store.t("attachCameraUnavailable"))
+            return
+        }
+        pendingCameraUri = uri
+        runCatching { takePictureLauncher.launch(uri) }.onFailure {
+            pendingCameraUri = null
+            onError(store.t("attachCameraUnavailable"))
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            launchCameraAfterPermission()
+        } else {
+            onError(store.t("attachCameraPermissionDenied"))
+        }
+    }
+    fun startCameraCapture() {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            onError(store.t("attachCameraUnavailable"))
+            return
+        }
+        val hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasCameraPerm) {
+            launchCameraAfterPermission()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+    if (attachMenuOpen) {
+        AttachmentBottomSheet(
+            store = store,
+            pal = pal,
+            canPasteClipboard = canPasteClipboard && onPasteUris != null,
+            onDismiss = { attachMenuOpen = false },
+            onPickPhotos = onPickPhotos,
+            onTakePhoto = { startCameraCapture() },
+            onAddRecentPhotos = { uris ->
+                if (uris.isNotEmpty()) {
+                    latestOnAttachImages?.invoke(uris)
+                }
+            },
+            onPasteClipboard = {
+                val uris = readClipboardUris(context)
+                if (uris.isNotEmpty()) {
+                    onPasteUris?.invoke(uris)
+                }
+            },
+            onPickFiles = onPickFiles,
+            onScheduleWakeup = { wakeupSheetOpen = true },
         )
     }
     val inputFocus = remember(botId) { FocusRequester() }; val keyboardController = LocalSoftwareKeyboardController.current
@@ -661,40 +725,13 @@ onRemoveAttachment(att.id) },
                         val haptic = LocalHapticFeedback.current
                         Box {
                             IconButton(
-                                onClick = { canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context); attachMenuOpen = true },
+                                onClick = {
+                                    keyboardController?.hide()
+                                    canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context)
+                                    attachMenuOpen = true
+                                },
+                                modifier = Modifier.testTag("chat.composer.attach"),
                             ) { Icon(painter = painterResource(PebbleIcons.Add), contentDescription = store.t("composerMoreActions"), tint = p.text2, modifier = Modifier.size(scaledIconDp(20.dp))) }
-                            if (attachMenuOpen) {
-                                DropdownMenu(expanded = true, onDismissRequest = { attachMenuOpen = false }, containerColor = p.card) {
-                                    DropdownMenuItem(
-                                        text = { Text(store.t("photoLibrary"), color = p.text, fontSize = PebbleFont.body) },
-                                        leadingIcon = { Icon(painterResource(PebbleIcons.PhotoLibrary), contentDescription = null, tint = p.text2) },
-                                        onClick = { attachMenuOpen = false; onPickPhotos() },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(store.t("chooseFile"), color = p.text, fontSize = PebbleFont.body) },
-                                        leadingIcon = { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2) },
-                                        onClick = { attachMenuOpen = false; onPickFiles() },
-                                    )
-                                    if (canPasteClipboard && onPasteUris != null) {
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("pasteClipboard"), color = p.text, fontSize = PebbleFont.body) },
-                                            leadingIcon = { Icon(painterResource(PebbleIcons.ContentPaste), contentDescription = null, tint = p.text2) },
-                                            onClick = { attachMenuOpen = false; val uris = readClipboardUris(context); if (uris.isNotEmpty()) { onPasteUris(uris) } },
-                                        )
-                                    }
-                                    HorizontalDivider(color = p.s2)
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(store.t("wakeupMenuLabel"), color = p.text, fontSize = PebbleFont.body)
-                                                Text(store.t("wakeupMenuDesc"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        },
-                                        leadingIcon = { Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2) },
-                                        onClick = { attachMenuOpen = false; wakeupSheetOpen = true },
-                                    )
-                                }
-                            }
                         }
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
                             if (showContextRing && store.resolvedUIMode.chatFlag("contextCache")) { ComposerContextRing(store = store, botId = botId, bot = bot, contextBotId = contextBotId, running = running, onCompactNow = onCompactNow, allowRotate = allowRotate, onError = onError) }

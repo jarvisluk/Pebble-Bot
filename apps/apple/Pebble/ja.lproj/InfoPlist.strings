@@ -1,5 +1,5 @@
 "NSLocalNetworkUsageDescription" = "ローカルネットワーク上の Pebble ホストに接続します。";
-"NSCameraUsageDescription" = "Pebble ホストのペアリング用 QR コードをスキャンして接続します。";
+"NSCameraUsageDescription" = "チャットへの写真添付や、Pebble ホストのペアリング用 QR コードのスキャンにカメラを使用します。";
 "NSFaceIDUsageDescription" = "Face ID で認証して Pebble Vault 内のシークレットを表示します。";
 "NSAppleEventsUsageDescription" = "リモートコンピュータ制御が有効なときにこの Mac 上のアプリを制御するため、Pebble にはオートメーション権限が必要です。";
 "NSDesktopFolderUsageDescription" = "リモートコンピュータ制御が有効なときにファイルを読み書きするため、Pebble にはデスクトップフォルダへのアクセスが必要です。";
@@ -7,4 +7,5 @@
 "NSDownloadsFolderUsageDescription" = "リモートコンピュータ制御が有効なときにファイルを読み書きするため、Pebble にはダウンロードフォルダへのアクセスが必要です。";
 "NSMicrophoneUsageDescription" = "Pebble はチャット内の内蔵音声入力のためにマイクを使用します。";
 "NSSpeechRecognitionUsageDescription" = "Pebble は音声をチャットメッセージに変換するため、オンデバイス音声認識を使用します。";
+"NSPhotoLibraryUsageDescription" = "チャットに画像を素早く添付するため、最近の写真にアクセスします。";
 "NSPhotoLibraryAddUsageDescription" = "チャット内の画像を写真ライブラリに保存するために使用します。";

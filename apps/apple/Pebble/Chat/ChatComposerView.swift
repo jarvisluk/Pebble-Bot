@@ -550,22 +550,42 @@ struct ChatComposerView: View {
             HStack(alignment: .center, spacing: 6) {
                 HubAttachmentMenuButton(
                     inDesktopSidebar: inDesktopSidebar,
+                    accentColor: pal.accent,
+                    accentTextColor: pal.text,
                     attachLabel: hub.t("composerMoreActions"),
                     helpLabel: hub.t("composerMoreActions"),
-                    photoLibraryLabel: hub.t("photoLibrary"),
+                    photosCardLabel: hub.t("attachPhotosCard"),
+                    cameraCardLabel: hub.t("attachCameraCard"),
                     chooseFileLabel: hub.t("chooseFile"),
+                    chooseFileDesc: hub.t("chooseFileDesc"),
                     pasteClipboardLabel: hub.t("pasteClipboard"),
+                    pasteClipboardDesc: hub.t("pasteClipboardDesc"),
                     wakeupLabel: hub.t("wakeupMenuLabel"),
+                    wakeupDesc: hub.t("wakeupMenuDesc"),
                     onPickPhotos: { anchor in
                         if !sendErr.isEmpty { sendErr = "" }
                         hubPresentPhotoPicker(from: anchor, maxSelectionCount: 5, onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) }, onItemReady: { localId, photo, preview in completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview) }, onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) }, onError: { msg in sendErr = msg })
+                    },
+                    onTakePhoto: { anchor in
+                        if !sendErr.isEmpty { sendErr = "" }
+                        hubPresentCameraPicker(from: anchor, onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) }, onItemReady: { localId, photo, preview in completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview) }, onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) }, onError: { msg in sendErr = msg })
                     },
                     onPickFiles: { anchor in
                         if !sendErr.isEmpty { sendErr = "" }
                         hubPresentFilePicker(from: anchor, allowsMultipleSelection: true) { urls in importFileURLs(urls) } onError: { msg in sendErr = msg }
                     },
                     onPasteClipboard: { pasteFromClipboard() },
-                    onScheduleWakeup: { showWakeupSheet = true }
+                    onScheduleWakeup: { showWakeupSheet = true },
+                    onRecentPhotosStarted: { placeholders in
+                        if !sendErr.isEmpty { sendErr = "" }
+                        beginPickedPhotoPlaceholders(placeholders)
+                    },
+                    onRecentPhotoReady: { localId, photo, preview in
+                        completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview)
+                    },
+                    onRecentPhotoFailed: { localId, msg in
+                        failLoadedAttachment(localId: localId, message: msg)
+                    }
                 )
                 .sheet(isPresented: $showWakeupSheet) {
                     WakeupSheetView(
