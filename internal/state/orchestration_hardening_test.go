@@ -473,8 +473,8 @@ func TestCommitTurnOutcomeAtomicityAndRollback(t *testing.T) {
 		AdvanceBindingSeq:   true,
 		DeferHandoffSync:    false,
 		ArchiveAfterTurn:    true,
-		ArchiveStatus:       "cache_rotated",
-		ArchiveHandoffNote:  "rotated after turn",
+		ArchiveStatus:       "reset",
+		ArchiveHandoffNote:  "reset after turn",
 		DeleteInFlightRunID: "run_1",
 		EmitOutboxKind:      "turn_completed",
 		EmitOutboxPayload:   `{"turn":1}`,
@@ -497,7 +497,7 @@ func TestCommitTurnOutcomeAtomicityAndRollback(t *testing.T) {
 	if res.InsertedRotation == nil || res.InsertedRotation.ID != "rot_next_1" {
 		t.Fatalf("unexpected inserted rotation: %+v", res.InsertedRotation)
 	}
-	if res.ArchivedSession == nil || res.ArchivedSession.Status != "cache_rotated" {
+	if res.ArchivedSession == nil || res.ArchivedSession.Status != "reset" {
 		t.Fatalf("unexpected archived session: %+v", res.ArchivedSession)
 	}
 	if res.OutboxSeq <= 0 {
@@ -526,6 +526,81 @@ func TestCommitTurnOutcomeAtomicityAndRollback(t *testing.T) {
 	}
 	if _, verAfter := st.BotMessageVersion("coder"); verAfter <= verBefore {
 		t.Fatalf("expected message version bumped after commit: before=%d after=%d", verBefore, verAfter)
+	}
+}
+
+func TestCommitTurnOutcomeCompactedPreservesPendingReceipts(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for _, status := range []string{"compacted", "cache_rotated"} {
+		botID := "bot_" + status
+		sess, err := st.EnsureActiveSession(botID, "claude", "claude-sonnet-4-6")
+		if err != nil {
+			t.Fatalf("EnsureActiveSession(%s): %v", status, err)
+		}
+		if _, err := st.RecordRoutineRun(RoutineRun{
+			ID: "rr_" + status, BotID: botID, RoutineID: "r1", RoutineName: "Daily",
+			Status: "ok", Delivery: "receipt", Output: "ok", FinishedAt: "2026-12-31T01:00:00Z",
+		}); err != nil {
+			t.Fatalf("RecordRoutineRun(%s): %v", status, err)
+		}
+		if _, err := st.CreateBotTask(BotTask{
+			ID: "tsk_" + status, BotID: botID, Prompt: "bg job", Delivery: "receipt",
+			Status: TaskStatusCompleted, Output: "done", FinishedAt: "2026-12-31T01:01:00Z",
+		}); err != nil {
+			t.Fatalf("CreateBotTask(%s): %v", status, err)
+		}
+
+		res, err := st.CommitTurnOutcome(TurnOutcomeCommit{
+			BotID:              botID,
+			SessionID:          sess.ID,
+			ArchiveAfterTurn:   true,
+			ArchiveStatus:      status,
+			ArchiveHandoffNote: "handoff",
+		})
+		if err != nil {
+			t.Fatalf("CommitTurnOutcome(%s): %v", status, err)
+		}
+		if res.ArchivedSession == nil || res.ArchivedSession.Status != status {
+			t.Fatalf("expected archived status=%q, got %+v", status, res.ArchivedSession)
+		}
+
+		var rrInj, taskInj string
+		_ = st.DB().QueryRow(`SELECT injected_at FROM routine_runs WHERE id = ?`, "rr_"+status).Scan(&rrInj)
+		_ = st.DB().QueryRow(`SELECT injected_at FROM bot_tasks WHERE id = ?`, "tsk_"+status).Scan(&taskInj)
+		if rrInj != "" || taskInj != "" {
+			t.Fatalf("status=%q must preserve pending receipts, got routine=%q task=%q", status, rrInj, taskInj)
+		}
+	}
+
+	// Explicit "cleared" archive still dismisses pending receipts.
+	clearedSess, err := st.EnsureActiveSession("bot_cleared", "claude", "claude-sonnet-4-6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordRoutineRun(RoutineRun{
+		ID: "rr_cleared", BotID: "bot_cleared", RoutineID: "r1", RoutineName: "Daily",
+		Status: "ok", Delivery: "receipt", Output: "ok", FinishedAt: "2026-12-31T01:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CommitTurnOutcome(TurnOutcomeCommit{
+		BotID:            "bot_cleared",
+		SessionID:        clearedSess.ID,
+		ArchiveAfterTurn: true,
+		ArchiveStatus:    "cleared",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var clearedInj string
+	_ = st.DB().QueryRow(`SELECT injected_at FROM routine_runs WHERE id = 'rr_cleared'`).Scan(&clearedInj)
+	if clearedInj != "dismissed" {
+		t.Fatalf("expected cleared status to dismiss pending receipt, got %q", clearedInj)
 	}
 }
 

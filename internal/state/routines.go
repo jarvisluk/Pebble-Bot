@@ -705,6 +705,18 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 	s.routineSlotDoneCache.bump()
 	return nil
 }
+// shouldDismissPendingReceiptsOnArchiveStatus reports whether archiving a session
+// with status represents an explicit user reset/clear that should discard pending
+// background receipts, rather than a lossless continuous-work checkpoint/rotation
+// (such as "compacted" or "cache_rotated").
+func shouldDismissPendingReceiptsOnArchiveStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "reset", "cleared":
+		return true
+	default:
+		return false
+	}
+}
 func dismissPendingReceiptsTx(tx *sql.Tx, botID string) error {
 	if _, err := tx.Exec(
 		`

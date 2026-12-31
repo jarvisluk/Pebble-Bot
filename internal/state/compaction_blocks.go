@@ -373,6 +373,10 @@ func entryLessAsc(a, b *compactionBlockEntry) bool {
 	if a.block.CreatedAt != b.block.CreatedAt {
 		return a.block.CreatedAt < b.block.CreatedAt
 	}
+	if a.block.Tier != b.block.Tier {
+		// Higher-tier distilled blocks (e.g. T2) summarize older history than T1 at the same timestamp.
+		return a.block.Tier > b.block.Tier
+	}
 	return a.rowID < b.rowID
 }
 
@@ -791,6 +795,121 @@ func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error
 	}
 
 	return b, nil
+}
+
+// finalizeCompactionBlockBoundaryTx updates a compaction block's message range
+// (from_msg_id, to_msg_id, msg_count) and token_before inside an existing SQLite
+// transaction after the turn's final messages have been appended.
+func finalizeCompactionBlockBoundaryTx(tx *sql.Tx, blockID, sessionID string, tokenBefore int) (*CompactionBlock, int64, error) {
+	blockID = strings.TrimSpace(blockID)
+	sessionID = strings.TrimSpace(sessionID)
+	if blockID == "" || sessionID == "" {
+		return nil, 0, nil
+	}
+
+	var rowID int64
+	var b CompactionBlock
+	var keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDsJSON string
+	err := tx.QueryRow(
+		`SELECT rowid, `+compactionBlockSelectCols+` FROM compaction_blocks WHERE id = ? AND session_id = ? LIMIT 1`,
+		blockID, sessionID,
+	).Scan(
+		&rowID,
+		&b.ID,
+		&b.BotID,
+		&b.SessionID,
+		&b.Tier,
+		&b.Topic,
+		&b.Summary,
+		&keyFilesJSON,
+		&openTasksJSON,
+		&b.Goal,
+		&confirmedJSON,
+		&activeErrorsJSON,
+		&b.FromMsgID,
+		&b.ToMsgID,
+		&b.MsgCount,
+		&b.TokenBefore,
+		&b.TokenAfter,
+		&childIDsJSON,
+		&b.SupersededBy,
+		&b.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	b.KeyFiles = decodeJSONSlice[string](keyFilesJSON)
+	b.OpenTasks = decodeJSONSlice[string](openTasksJSON)
+	b.ConfirmedDecisions = decodeJSONSlice[string](confirmedJSON)
+	b.ActiveErrors = decodeJSONSlice[string](activeErrorsJSON)
+	b.ChildBlockIDs = decodeJSONSlice[string](childIDsJSON)
+	b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
+
+	rows, err := tx.Query(
+		`SELECT msg_uid FROM messages WHERE session_id = ?`+sessionContextFilterSQL+` ORDER BY created_at ASC, id ASC`,
+		sessionID,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	var uids []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			_ = rows.Close()
+			return nil, 0, err
+		}
+		if uid != "" {
+			uids = append(uids, uid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, 0, err
+	}
+	_ = rows.Close()
+
+	changed := false
+	if len(uids) > 0 {
+		newFrom := strings.TrimSpace(b.FromMsgID)
+		startIdx := 0
+		if newFrom == "" {
+			newFrom = uids[0]
+		} else {
+			for i, uid := range uids {
+				if uid == newFrom {
+					startIdx = i
+					break
+				}
+			}
+		}
+		newTo := uids[len(uids)-1]
+		newCount := len(uids) - startIdx
+		if newFrom != b.FromMsgID || newTo != b.ToMsgID || newCount != b.MsgCount {
+			b.FromMsgID = newFrom
+			b.ToMsgID = newTo
+			b.MsgCount = newCount
+			changed = true
+		}
+	}
+	if tokenBefore > b.TokenBefore {
+		b.TokenBefore = tokenBefore
+		changed = true
+	}
+	if !changed {
+		return nil, 0, nil
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE compaction_blocks SET from_msg_id = ?, to_msg_id = ?, msg_count = ?, token_before = ? WHERE id = ? AND session_id = ?`,
+		b.FromMsgID, b.ToMsgID, b.MsgCount, b.TokenBefore, b.ID, sessionID,
+	); err != nil {
+		return nil, 0, err
+	}
+	return &b, rowID, nil
 }
 
 // DistillCompactionBlocks atomically inserts parent and marks childIDs as superseded by parent.ID

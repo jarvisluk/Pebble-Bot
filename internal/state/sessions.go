@@ -756,10 +756,10 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 	if _, err := tx.Exec(`
 		UPDATE sessions
 		SET status = ?, last_error = CASE WHEN ? != '' THEN ? ELSE last_error END,
-		    handoff_note = CASE WHEN ? != '' THEN ? ELSE handoff_note END,
+		    handoff_note = CASE WHEN ? IN ('cleared', 'reset') THEN ? WHEN ? != '' THEN ? ELSE handoff_note END,
 		    ended_at = ?
 		WHERE id = ?
-	`, status, lastError, lastError, handoffNote, handoffNote, now, prev.ID); err != nil {
+	`, status, lastError, lastError, status, handoffNote, handoffNote, handoffNote, now, prev.ID); err != nil {
 		return SessionRecord{}, false, err
 	}
 	if _, err := tx.Exec(`
@@ -776,11 +776,32 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 	if prev.Status = status; lastError != "" {
 		prev.LastError = lastError
 	}
-	if handoffNote != "" {
+	if status == "cleared" || status == "reset" || handoffNote != "" {
 		prev.HandoffNote = handoffNote
 	}
 	prev.EndedAt = now
 	return prev, true, nil
+}
+func (s *Store) SetActiveSessionHandoffNote(sessionID, handoffNote string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	res, err := s.db.Exec(`
+		UPDATE sessions
+		SET handoff_note = ?
+		WHERE id = ? AND status = 'active'
+	`, handoffNote, sessionID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.activeSessionCache.bump()
+	}
+	return nil
 }
 func archiveSessionByIDTx(tx *sql.Tx, sessionID, status, lastError, handoffNote, now string) (SessionRecord, bool, error) {
 	if status == "" || status == "active" {
@@ -800,16 +821,16 @@ func archiveSessionByIDTx(tx *sql.Tx, sessionID, status, lastError, handoffNote,
 	if _, err := tx.Exec(`
 		UPDATE sessions
 		SET status = ?, last_error = CASE WHEN ? != '' THEN ? ELSE last_error END,
-		    handoff_note = CASE WHEN ? != '' THEN ? ELSE handoff_note END,
+		    handoff_note = CASE WHEN ? IN ('cleared', 'reset') THEN ? WHEN ? != '' THEN ? ELSE handoff_note END,
 		    ended_at = ?
 		WHERE id = ? AND status = 'active'
-	`, status, lastError, lastError, handoffNote, handoffNote, now, prev.ID); err != nil {
+	`, status, lastError, lastError, status, handoffNote, handoffNote, handoffNote, now, prev.ID); err != nil {
 		return SessionRecord{}, false, err
 	}
 	if prev.Status = status; lastError != "" {
 		prev.LastError = lastError
 	}
-	if handoffNote != "" {
+	if status == "cleared" || status == "reset" || handoffNote != "" {
 		prev.HandoffNote = handoffNote
 	}
 	prev.EndedAt = now

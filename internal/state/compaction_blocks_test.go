@@ -1146,3 +1146,79 @@ func TestDistillCompactionBlocksRollbackLeavesChildrenActive(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitTurnOutcomeFinalizesCompactionBlockBoundaryAndCache(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	if err != nil {
+		t.Fatalf("EnsureActiveSession: %v", err)
+	}
+	userMsg, err := store.AppendMessage(ChatMessage{
+		BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "web", Text: "fix compaction boundary",
+	})
+	if err != nil {
+		t.Fatalf("AppendMessage user: %v", err)
+	}
+	blk, err := store.CreateCompactionBlock(CompactionBlock{
+		BotID:       "coder",
+		SessionID:   sess.ID,
+		Tier:        1,
+		Topic:       "Boundary",
+		Summary:     "Mid-turn block",
+		FromMsgID:   userMsg.ID,
+		ToMsgID:     userMsg.ID,
+		MsgCount:    1,
+		TokenBefore: 0,
+		TokenAfter:  200,
+	})
+	if err != nil {
+		t.Fatalf("CreateCompactionBlock: %v", err)
+	}
+	// Prime immutable message cache before commit to ensure CommitTurnOutcome evicts stale cached messages.
+	_, preMsgs, preTotal, err := store.GetCompactionBlockMessages(blk.ID, 0, 10)
+	if err != nil || preTotal != 1 || len(preMsgs) != 1 {
+		t.Fatalf("pre-commit GetCompactionBlockMessages: total=%d len=%d err=%v", preTotal, len(preMsgs), err)
+	}
+
+	commitRes, err := store.CommitTurnOutcome(TurnOutcomeCommit{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		TurnUpdate: &TurnRecordUpdate{
+			Harness:       "claude",
+			Model:         "claude-sonnet-4-6",
+			ContextTokens: 128000,
+			IncrementTurn: true,
+		},
+		AppendMessages: []ChatMessage{{
+			BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "assistant", From: "bot:coder",
+			Text: "Final assistant answer persisted at commit.",
+		}},
+		FinalizeCompactionBlockID:     blk.ID,
+		FinalizeCompactionTokenBefore: 128000,
+		ArchiveAfterTurn:              true,
+		ArchiveStatus:                 "compacted",
+	})
+	if err != nil {
+		t.Fatalf("CommitTurnOutcome: %v", err)
+	}
+	if commitRes.UpdatedCompactionBlock == nil {
+		t.Fatalf("expected UpdatedCompactionBlock in TurnOutcomeResult")
+	}
+	got, ok := store.GetCompactionBlock(blk.ID)
+	if !ok {
+		t.Fatalf("GetCompactionBlock not found")
+	}
+	if got.TokenBefore != 128000 || got.MsgCount != 2 || got.ToMsgID != commitRes.AppendedMessages[0].ID {
+		t.Fatalf("unexpected finalized block: %+v (assistant msg=%q)", got, commitRes.AppendedMessages[0].ID)
+	}
+	_, postMsgs, postTotal, err := store.GetCompactionBlockMessages(blk.ID, 0, 10)
+	if err != nil || postTotal != 2 || len(postMsgs) != 2 || postMsgs[1].Text != "Final assistant answer persisted at commit." {
+		t.Fatalf("post-commit GetCompactionBlockMessages failed to include final reply: total=%d msgs=%+v err=%v", postTotal, postMsgs, err)
+	}
+}

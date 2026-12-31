@@ -11,7 +11,7 @@ func contextToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "compact_context",
-			"description": "Fold a completed milestone into a reversible block. Default timing='after_turn' (slim next turn); use 'on_cold' only for warm cache.",
+			"description": "Fold completed work into a reversible block. Use timing='after_turn' only at >=50% context or long sessions; at <50% use 'on_cold' to keep warm cache.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -54,7 +54,7 @@ func contextToolDefinitions() []map[string]any {
 					"timing": map[string]any{
 						"type":        "string",
 						"enum":        []string{"after_turn", "on_cold", "now"},
-						"description": "Default 'after_turn' (after this turn); 'on_cold' (warm cache); 'now'.",
+						"description": "'after_turn' (default, >=50%/long), 'on_cold' (<50%/keep warm cache), or 'now'.",
 					},
 					"defer": map[string]any{
 						"type":        "boolean",
