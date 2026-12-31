@@ -1816,6 +1816,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
     var replyToBotId: String? = nil; var replyDelivery: String? = nil
+    var projectId: String? = nil; var targetBranch: String? = nil; var landToMain: Bool? = nil; var dependsOnAliases: [String]? = nil; var waitingOnDeps: [String]? = nil
     private static func stripTaskDisplayWrappers(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
@@ -1885,6 +1886,7 @@ struct TaskLandResult: Codable, Hashable { var taskId: String; var landed: Bool;
 struct Ripple: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var title: String?; var goal: String?; var status: String; var workdir: String?; var repoRoot: String?; var targetBranch: String?; var targetWorktreePath: String?; var setupCmd: String?; var coordinatorReadSeq: Int64?; var maxTurns: Int?; var totalTurns: Int?; var totalCostUsd: Double?; var stallTimeoutSec: Int?; var postCount: Int?; var activeCount: Int?; var waitingCount: Int?; var pausedCount: Int?
     var retiredCount: Int?; var latestPost: RipplePost?; var members: [BotTask]?; var createdAt: String?; var updatedAt: String?; var finishedAt: String?
+    var projectId: String? = nil; var landToMain: Bool? = nil; var waitingDepsCount: Int? = nil
     var displayTitle: String { let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { return t }; let g = (goal ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !g.isEmpty { let line = g.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? g; return line.count > 48 ? String(line.prefix(48)) + "…" : line }; return id }
     var isActive: Bool { status == "active" || status == "paused" }
 }

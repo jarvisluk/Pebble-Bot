@@ -22,6 +22,43 @@ private fun canLandMember(m: BotTask): Boolean =
         !m.worktreePath.isNullOrBlank() &&
         (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
 
+internal fun isMemberWaitingOnDeps(m: BotTask): Boolean =
+    m.status == "queued" &&
+        (!m.waitingOnDeps.isNullOrEmpty() || m.currentAction?.trim() == "waiting_deps")
+
+internal fun formatWaitingOnDepsSummary(m: BotTask, baseLabel: String): String {
+    val deps = m.waitingOnDeps.orEmpty()
+        .map { it.trim().trimStart('@') }
+        .filter { it.isNotEmpty() }
+    return if (deps.isEmpty()) baseLabel else "$baseLabel: ${deps.joinToString(", ") { "@$it" }}"
+}
+
+internal fun rippleMemberRepoBadge(member: BotTask, ripple: Ripple?): String {
+    fun trimPath(raw: String?): String = raw.orEmpty().trim().trimEnd('/', '\\')
+    fun baseName(path: String): String =
+        if (path.isEmpty()) "" else path.split('/', '\\').lastOrNull { it.isNotEmpty() } ?: path
+    val mProj = member.projectId.orEmpty().trim()
+    val rProj = ripple?.projectId.orEmpty().trim()
+    val mWorkdir = trimPath(member.workdir)
+    val rWorkdir = trimPath(ripple?.workdir ?: ripple?.repoRoot)
+    val mTarget = member.targetBranch.orEmpty().trim()
+    val rTarget = ripple?.targetBranch.orEmpty().trim()
+    val diffProj = mProj.isNotEmpty() && mProj != rProj
+    val diffWorkdir = mWorkdir.isNotEmpty() && mWorkdir != rWorkdir
+    val diffTarget = mTarget.isNotEmpty() && mTarget != rTarget
+    val repoLabel = when {
+        diffProj -> mProj
+        diffWorkdir -> baseName(mWorkdir)
+        else -> ""
+    }
+    return when {
+        repoLabel.isNotEmpty() && diffTarget -> "$repoLabel · $mTarget"
+        repoLabel.isNotEmpty() -> repoLabel
+        diffTarget -> mTarget
+        else -> ""
+    }
+}
+
 @Immutable
 internal data class RippleMembersSummary(
     val workers: List<BotTask>,
@@ -55,7 +92,7 @@ internal fun summarizeRippleMembers(members: List<BotTask>): RippleMembersSummar
     for (i in 0 until members.size) {
         val m = members[i]
         val reviewer = isReviewerRole(m.role)
-        val running = isSubBotRunning(m.status)
+        val running = !isMemberWaitingOnDeps(m) && isSubBotRunning(m.status)
         if (reviewer) {
             reviews.add(m)
             if (running) runningReviews++
@@ -128,7 +165,7 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
         "system" -> store.t("rippleAuthorSystem")
         else -> post.authorAlias.orEmpty().trim().ifEmpty { post.authorKind }
     }
-    fun memberSummaryLine(m: BotTask): String { if (m.status == "failed" && !m.error.isNullOrBlank()) { return firstReadableLine(m.error) }; val activeTool = store.taskTools[m.id].orEmpty().trim(); if (isSubBotRunning(m.status)) { if (activeTool.isNotEmpty()) { return store.t("callingTool", mapOf("tool" to activeTool)) }; if (!m.liveText.isNullOrBlank()) { return firstReadableLine(m.liveText) } }; if (!m.output.isNullOrBlank()) { return firstReadableLine(m.output) }; val prompt = firstReadableLine(m.prompt); if (prompt.isNotEmpty() && !prompt.startsWith("[Ripple Member Session]")) { return prompt }; return store.t("rippleNoSummary") }
+    fun memberSummaryLine(m: BotTask): String { if (m.status == "failed" && !m.error.isNullOrBlank()) { return firstReadableLine(m.error) }; if (isMemberWaitingOnDeps(m)) { return formatWaitingOnDepsSummary(m, store.t("taskActionWaitingDeps")) }; val activeTool = store.taskTools[m.id].orEmpty().trim(); if (isSubBotRunning(m.status)) { if (activeTool.isNotEmpty()) { return store.t("callingTool", mapOf("tool" to activeTool)) }; if (!m.liveText.isNullOrBlank()) { return firstReadableLine(m.liveText) } }; if (!m.output.isNullOrBlank()) { return firstReadableLine(m.output) }; val prompt = firstReadableLine(m.prompt); if (prompt.isNotEmpty() && !prompt.startsWith("[Ripple Member Session]")) { return prompt }; return store.t("rippleNoSummary") }
     fun sendBoardPost() {
         val text = postDraft.trim(); if (text.isEmpty()) return; postDraft = ""; store.setChatDraft(draftKey, ""); err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null
         store.submitRipplePost(rippleId = rippleId, body = text, onSuccess = { timelineOpen = true })
@@ -184,7 +221,7 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
                 }
             }
             if (members.isEmpty()) { item(key = "empty", contentType = "ripple_empty") { Box(modifier = Modifier .fillMaxWidth() .widthIn(max = 760.dp) .clip(sectionShape) .background(sectionBg) .padding(vertical = 24.dp, horizontal = 16.dp), contentAlignment = Alignment.Center) { Text(text = store.t("rippleMembersEmpty"), color = p.mute, fontSize = PebbleFont.secondary) } } } else { Unit;
-                if (workers.isNotEmpty()) { item(key = "workers_group", contentType = "ripple_group") { RippleTaskGroupCard(title = store.t("rippleSectionWorkers"), items = workers, store = store, botId = botId, accent = pal.collabInk, sectionBg = sectionBg, sectionShape = sectionShape, busyAction = busyAction, summaryOf = ::memberSummaryLine, onOpenTask = onOpenTask, onRequestLand = { m -> landMemberRemoveWorktree = true; landMemberTarget = m }) } }; if (reviews.isNotEmpty()) { item(key = "reviews_group", contentType = "ripple_group") { RippleTaskGroupCard(title = store.t("rippleSectionReviews"), items = reviews, store = store, botId = botId, accent = pal.collabInk, sectionBg = sectionBg, sectionShape = sectionShape, busyAction = busyAction, summaryOf = ::memberSummaryLine, onOpenTask = onOpenTask, onRequestLand = { m -> landMemberRemoveWorktree = true; landMemberTarget = m }) } }
+                if (workers.isNotEmpty()) { item(key = "workers_group", contentType = "ripple_group") { RippleTaskGroupCard(title = store.t("rippleSectionWorkers"), items = workers, ripple = ripple, store = store, botId = botId, accent = pal.collabInk, sectionBg = sectionBg, sectionShape = sectionShape, busyAction = busyAction, summaryOf = ::memberSummaryLine, onOpenTask = onOpenTask, onRequestLand = { m -> landMemberRemoveWorktree = true; landMemberTarget = m }) } }; if (reviews.isNotEmpty()) { item(key = "reviews_group", contentType = "ripple_group") { RippleTaskGroupCard(title = store.t("rippleSectionReviews"), items = reviews, ripple = ripple, store = store, botId = botId, accent = pal.collabInk, sectionBg = sectionBg, sectionShape = sectionShape, busyAction = busyAction, summaryOf = ::memberSummaryLine, onOpenTask = onOpenTask, onRequestLand = { m -> landMemberRemoveWorktree = true; landMemberTarget = m }) } }
             }
             item(key = "timeline", contentType = "ripple_timeline") {
                 Column(modifier = Modifier .fillMaxWidth() .widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
@@ -375,19 +412,21 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
         }
     }
 }
-@Composable private fun RippleTaskGroupCard(title: String, items: List<BotTask>, store: PebbleStore, botId: String, accent: Color, sectionBg: Color, sectionShape: RoundedCornerShape, busyAction: Boolean, summaryOf: (BotTask) -> String, onOpenTask: (BotTask) -> Unit, onRequestLand: (BotTask) -> Unit) {
+@Composable private fun RippleTaskGroupCard(title: String, items: List<BotTask>, ripple: Ripple?, store: PebbleStore, botId: String, accent: Color, sectionBg: Color, sectionShape: RoundedCornerShape, busyAction: Boolean, summaryOf: (BotTask) -> String, onOpenTask: (BotTask) -> Unit, onRequestLand: (BotTask) -> Unit) {
     val p = LocalPalette.current
     Column(modifier = Modifier .fillMaxWidth() .widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
         Row(modifier = Modifier .fillMaxWidth() .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = title, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); Text(text = "${items.size}", color = p.mute, fontSize = PebbleFont.caption) }
         Column(modifier = Modifier .fillMaxWidth() .clip(sectionShape) .background(sectionBg)) { Unit;
             items.forEachIndexed { idx, member -> if (idx > 0) { HorizontalDivider(modifier = Modifier.padding(start = 52.dp, end = 14.dp), thickness = 0.5.dp, color = p.s2) }
-                val running = isSubBotRunning(member.status); val blocked = isSubBotBlocked(member.status)
+                val waitingDeps = isMemberWaitingOnDeps(member); val running = !waitingDeps && isSubBotRunning(member.status); val blocked = isSubBotBlocked(member.status)
                 val statusColor = when {
+                    waitingDeps -> p.mute
                     running -> p.sageInk; blocked -> p.busyInk
                     member.status == "failed" || member.status == "cancelled" -> p.danger
                     else -> p.mute
                 }
-                val showLand = canLandMember(member); val isRev = isReviewerRole(member.role)
+                val statusLabel = if (waitingDeps) store.t("taskActionWaitingDeps") else taskStatusText(member.status, store)
+                val showLand = canLandMember(member); val isRev = isReviewerRole(member.role); val repoBadge = rippleMemberRepoBadge(member, ripple)
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit;
                     Row(
                         modifier = Modifier.weight(1f)
@@ -397,8 +436,8 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) { Unit;
                         BotAvatar(id = subBotAvatarSeed(member), size = 28.dp, color = parentBotColorHex(member.botId.ifEmpty { botId }, store.bots), busy = running, subBot = true)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = memberDisplayName(member), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (isRev) { Text(text = if (member.role == "verifier") { store.t("rippleRoleVerifier") } else { store.t("rippleRoleReviewer") }, color = accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1) } }; Text(text = summaryOf(member), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { if (running || blocked) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(if (blocked) p.busy else p.sageInk)) }; Text(text = taskStatusText(member.status, store), color = statusColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = memberDisplayName(member), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (isRev) { Text(text = if (member.role == "verifier") { store.t("rippleRoleVerifier") } else { store.t("rippleRoleReviewer") }, color = accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1) }; if (repoBadge.isNotEmpty()) { Text(text = repoBadge, color = p.mute, fontFamily = MonoFont, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }; Text(text = summaryOf(member), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { if (running || blocked) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(if (blocked) p.busy else p.sageInk)) }; Text(text = statusLabel, color = statusColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                     }
                     if (showLand) { TextButton(onClick = { onRequestLand(member) }, enabled = !busyAction, modifier = Modifier.padding(end = 6.dp)) { Text(text = store.t("taskLandBtn"), color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
                 }

@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotTask; import ai.pebble.android.data.HubException; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.TaskLandResult; import ai.pebble.android.data.parseHubErrorDetails; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.desktop.formatLandSuccessMessage; import ai.pebble.android.ui.desktop.isUnlandedWorktreeError; import ai.pebble.android.ui.desktop.taskCanLand; import ai.pebble.android.ui.desktop.taskCanRollback; import ai.pebble.android.ui.desktop.taskHasWorktreeInfo; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotTask; import ai.pebble.android.data.HubException; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.TaskLandResult; import ai.pebble.android.data.parseHubErrorDetails; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.desktop.formatLandSuccessMessage; import ai.pebble.android.ui.desktop.formatWaitingOnDepsSummary; import ai.pebble.android.ui.desktop.isMemberWaitingOnDeps; import ai.pebble.android.ui.desktop.isUnlandedWorktreeError; import ai.pebble.android.ui.desktop.rippleMemberRepoBadge; import ai.pebble.android.ui.desktop.summarizeRippleMembers; import ai.pebble.android.ui.desktop.taskCanLand; import ai.pebble.android.ui.desktop.taskCanRollback; import ai.pebble.android.ui.desktop.taskHasWorktreeInfo; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class WorktreeContractTest {
     @Test fun botTaskDecodesWorktreeBranchAndResolvesEffectiveBranch() {
         val modern = HubJson.decodeFromString<BotTask>(
@@ -81,5 +81,39 @@ class WorktreeContractTest {
         val activeWorktree = BotTask(id = "t1", botId = "b1", kind = "worker", status = "waiting", isolation = "worktree", worktreePath = "/tmp/wt/t1"); assertTrue(taskHasWorktreeInfo(activeWorktree)); assertTrue(taskCanLand(activeWorktree)); assertFalse(taskCanRollback(activeWorktree, null)); val retiredWorktree = activeWorktree.copy(status = "completed", worktreePath = ""); assertFalse(taskHasWorktreeInfo(retiredWorktree)); assertFalse(taskCanLand(retiredWorktree)); assertFalse(taskCanRollback(retiredWorktree, null)); val tempDirTask = BotTask(id = "t2", botId = "b1", kind = "worker", status = "completed", isolation = "temp_dir", worktreePath = "/tmp/task-dirs/t2"); assertFalse(taskHasWorktreeInfo(tempDirTask)); assertFalse(taskCanLand(tempDirTask)); assertFalse(taskCanRollback(tempDirTask, null)); val terminalWorktreeNoCheckpoint = activeWorktree.copy(status = "failed", checkpointRef = null); assertTrue(taskHasWorktreeInfo(terminalWorktreeNoCheckpoint)); assertFalse(taskCanLand(terminalWorktreeNoCheckpoint)); assertTrue(taskCanRollback(terminalWorktreeNoCheckpoint, null)); val currentWithCheckpoint = BotTask(id = "t3", botId = "b1", kind = "worker", status = "completed", isolation = "current", checkpointRef = "refs/pebble/checkpoints/t3"); assertTrue(taskHasWorktreeInfo(currentWithCheckpoint))
         assertFalse(taskCanLand(currentWithCheckpoint)); assertTrue(taskCanRollback(currentWithCheckpoint, null)); val prevLang = L.lang
         try { L.lang = "en"; assertEquals("No changes to land", formatLandSuccessMessage(TaskLandResult(taskId = "t1", landed = true, clean = true), L::t)); assertEquals("Landed 2 file(s) to feat/worktree", formatLandSuccessMessage(TaskLandResult(taskId = "t1", landed = true, appliedFiles = listOf("a.kt", "b.kt"), targetBranch = "feat/worktree"), L::t)); assertEquals("Landed 3 file(s) to main workspace", formatLandSuccessMessage(TaskLandResult(taskId = "t1", landed = true, appliedFiles = listOf("a.kt", "b.kt", "c.kt")), L::t)) } finally { L.lang = prevLang }
+    }
+    @Test fun rippleDecodesWaitingDepsAndCrossRepoFieldsAndFormatsHints() {
+        val ripple = HubJson.decodeFromString<Ripple>(
+            """{
+                "id":"rpl_dag",
+                "botId":"b1",
+                "title":"Cross-repo DAG",
+                "status":"active",
+                "projectId":"bot-hub",
+                "workdir":"/srv/bot-hub",
+                "targetBranch":"pebble/dag-1",
+                "landToMain":false,
+                "waitingDepsCount":1,
+                "members":[
+                    {"id":"t_up","botId":"b1","kind":"worker","status":"running","alias":"kit","projectId":"pebble-kit","workdir":"/srv/pebble-kit","targetBranch":"feat/kit"},
+                    {"id":"t_dn","botId":"b1","kind":"worker","status":"queued","alias":"verify","role":"verifier","currentAction":"waiting_deps","dependsOnAliases":["kit"],"waitingOnDeps":["kit"]}
+                ]
+            }""",
+        )
+        assertEquals("bot-hub", ripple.projectId)
+        assertEquals(false, ripple.landToMain)
+        assertEquals(1, ripple.waitingDepsCount)
+        val members = ripple.members.orEmpty()
+        assertEquals(2, members.size)
+        val up = members[0]
+        val dn = members[1]
+        assertFalse(isMemberWaitingOnDeps(up))
+        assertTrue(isMemberWaitingOnDeps(dn))
+        assertEquals("Waiting on prerequisites: @kit", formatWaitingOnDepsSummary(dn, "Waiting on prerequisites"))
+        assertEquals("pebble-kit · feat/kit", rippleMemberRepoBadge(up, ripple))
+        assertEquals("", rippleMemberRepoBadge(dn, ripple))
+        val summary = summarizeRippleMembers(members)
+        assertEquals(1, summary.runningAnyCount)
+        assertEquals(0, summary.runningReviewsCount)
     }
 }
