@@ -815,8 +815,9 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
             val assistantHasActionMenu = !multiSelectMode && (hasActionMenu || onViewSubsession != null)
             val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
-            val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
-            val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
+            val showCtxStats = ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)
+            val showDevChips = ai.pebble.android.data.ChatDetailVisibility.showRotationDebugTelemetry(store.resolvedUIMode)
+            val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, showDevChips, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
             val modelFallbackHint = remember(msg.modelFallback, store.settings?.harnesses, store.modelsGeneration, store.langRevision) {
                 ai.pebble.android.data.formatModelFallbackNotice(
@@ -1034,7 +1035,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 MarkdownText(text = msg.body, selectable = !hasActionMenu)
                             }
                             if (clock.isNotEmpty()) {
-                                Text(text = clock, color = p.mute, fontSize = PebbleFont.secondary)
+                                Text(text = clock, color = p.mute, fontSize = PebbleFont.caption)
                             }
                         }
                     }
@@ -1136,7 +1137,7 @@ private fun AssistantMetaFooter(
             Text(
                 text = metaText,
                 color = p.mute,
-                fontSize = PebbleFont.secondary,
+                fontSize = PebbleFont.caption,
                 modifier = modifier,
             )
         }
@@ -1187,7 +1188,7 @@ private fun AssistantMetaFooter(
         text = annotated,
         inlineContent = inlineContent,
         color = p.mute,
-        fontSize = PebbleFont.secondary,
+        fontSize = PebbleFont.caption,
         modifier = modifier,
     )
 }
@@ -1246,8 +1247,9 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
         }
         AnimatedVisibility(visible = expanded) {
             val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
-            val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
-            val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) {
+            val showCtxStats = ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)
+            val showDevChips = ai.pebble.android.data.ChatDetailVisibility.showRotationDebugTelemetry(store.resolvedUIMode)
+            val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, showDevChips, store.langRevision) {
                 val clock = formatClockTime(msg.createdAt); val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""
                 buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) }
             }
