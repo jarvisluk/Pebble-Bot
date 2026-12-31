@@ -1,6 +1,31 @@
 import Foundation
 extension HubStore {
-    func applySettings(_ s: SettingsData) { settings = s; if let m = s.mesh { meshStatus = m }; if let vp = s.voicePrefs { VoiceSettings.shared.applySyncedPrefs(vp) }; reconcilePinnedBotsFromSettings(s) }; func reconcilePinnedBotsFromSettings(_ s: SettingsData) { if pinnedSyncTask != nil || pendingPinnedSync != nil { return }; let migratedKey = "bothub_pinned_bots_migrated"; if let ts = s.pinnedBotsUpdatedAt, !ts.isEmpty { if !ephemeralPrefs { UserDefaults.standard.set(true, forKey: migratedKey) }; let serverPinned = s.pinnedBots ?? []; if pinnedBotIds != serverPinned { pinnedBotIds = serverPinned; if !ephemeralPrefs { UserDefaults.standard.set(serverPinned, forKey: BotListLayoutState.pinnedDefaultsKey) } }; return }; guard !ephemeralPrefs, !bots.isEmpty else { return }; if UserDefaults.standard.bool(forKey: migratedKey) { return }; UserDefaults.standard.set(true, forKey: migratedKey); let validSet = Set(bots.map(\.id)); let seed = pinnedBotIds.filter { validSet.contains($0) }; if !seed.isEmpty { syncPinnedBotsToServer(seed) } }
+    func applySettings(_ s: SettingsData) {
+        let hadSettings = settings != nil
+        let prevEnabled = settings?.composerPredictionsEnabled ?? true
+        let prevBgConfigured = ComposerPredictionLogic.isBackgroundModelConfigured(settings?.backgroundModel)
+        settings = s
+        if let m = s.mesh { meshStatus = m }
+        if let vp = s.voicePrefs { VoiceSettings.shared.applySyncedPrefs(vp) }
+        reconcilePinnedBotsFromSettings(s)
+        let nextEnabled = s.composerPredictionsEnabled ?? true
+        let nextBgConfigured = ComposerPredictionLogic.isBackgroundModelConfigured(s.backgroundModel)
+        if !nextEnabled {
+            for i in bots.indices where bots[i].composerPrediction != nil {
+                bots[i].composerPrediction = nil
+            }
+            cancelPendingComposerPredictionTrigger()
+            composerPredTriggerTracker.clearAttempted()
+        } else if !hadSettings || !prevEnabled || (!prevBgConfigured && nextBgConfigured) {
+            if hadSettings && !prevEnabled {
+                composerPredTriggerTracker.clearAttempted()
+            }
+            if let bid = effectiveVisibleActiveChatId {
+                scheduleComposerPredictionTrigger(for: bid, debounceMs: 0, resetHold: false)
+            }
+        }
+    }
+    func reconcilePinnedBotsFromSettings(_ s: SettingsData) { if pinnedSyncTask != nil || pendingPinnedSync != nil { return }; let migratedKey = "bothub_pinned_bots_migrated"; if let ts = s.pinnedBotsUpdatedAt, !ts.isEmpty { if !ephemeralPrefs { UserDefaults.standard.set(true, forKey: migratedKey) }; let serverPinned = s.pinnedBots ?? []; if pinnedBotIds != serverPinned { pinnedBotIds = serverPinned; if !ephemeralPrefs { UserDefaults.standard.set(serverPinned, forKey: BotListLayoutState.pinnedDefaultsKey) } }; return }; guard !ephemeralPrefs, !bots.isEmpty else { return }; if UserDefaults.standard.bool(forKey: migratedKey) { return }; UserDefaults.standard.set(true, forKey: migratedKey); let validSet = Set(bots.map(\.id)); let seed = pinnedBotIds.filter { validSet.contains($0) }; if !seed.isEmpty { syncPinnedBotsToServer(seed) } }
     func syncPinnedBotsToServer(_ nextPinned: [String]) { if pinnedBotIds != nextPinned { pinnedBotIds = nextPinned }; if !ephemeralPrefs { UserDefaults.standard.set(nextPinned, forKey: BotListLayoutState.pinnedDefaultsKey) }; guard !baseURL.isEmpty else { return }; pendingPinnedSync = nextPinned; guard pinnedSyncTask == nil else { return }; let seq = connSeq; let runID = UUID(); pinnedSyncTaskID = runID; pinnedSyncTask = Task { [weak self] in guard let self else { return }; defer { if self.pinnedSyncTaskID == runID { self.pinnedSyncTask = nil; self.pinnedSyncTaskID = nil } }; while let batch = self.pendingPinnedSync { self.pendingPinnedSync = nil; guard seq == self.connSeq, !self.baseURL.isEmpty, !Task.isCancelled else { break }; if let updated: SettingsData = try? await self.callAPI("/api/settings", method: "PATCH", body: ["pinnedBots": batch]) { if seq == self.connSeq, self.pendingPinnedSync == nil { self.settings = updated; if let m = updated.mesh { self.meshStatus = m }; let serverPinned = updated.pinnedBots ?? batch; if self.pinnedBotIds != serverPinned { self.pinnedBotIds = serverPinned; if !self.ephemeralPrefs { UserDefaults.standard.set(serverPinned, forKey: BotListLayoutState.pinnedDefaultsKey) } } } } } } }
     @discardableResult func loadSettings(fresh: Bool = false) async throws -> SettingsData { let s: SettingsData = try await callAPI(fresh ? "/api/settings?fresh=1" : "/api/settings"); applySettings(s); return s }; @discardableResult func refreshMeshStatus() async throws -> MeshStatus { let st = try await performAPI { try await $0.fetchMeshStatus() }; meshStatus = st; return st }; @discardableResult func saveLocalNodePriority(tier: String, weight: Int? = nil) async throws -> SettingsData { let normTier = NodePriorityTiers.normalize(tier); var nodeBody: [String: Any] = ["priorityTier": normTier]; if let weight { nodeBody["priorityWeight"] = weight }; let updated: SettingsData = try await callAPI("/api/settings", method: "PUT", body: ["node": nodeBody]); settings = updated; if let m = updated.mesh { meshStatus = m }; return updated }; @discardableResult func updateDesktopSharing(allowPeerView: Bool? = nil, allowPeerControl: Bool? = nil) async throws -> SettingsData { var deskBody: [String: Any] = [:]; if let allowPeerView { deskBody["allowPeerView"] = allowPeerView }; if let allowPeerControl { deskBody["allowPeerControl"] = allowPeerControl }; let updated: SettingsData = try await callAPI("/api/settings", method: "PUT", body: ["desktop": deskBody]); settings = updated; return updated }
     @discardableResult func loadModels(_ harness: String, force: Bool = false) async throws -> [String] { guard !harness.isEmpty else { return [] }; if !force, let cached = models[harness], !cached.isEmpty { return cached }; if force { modelLoadTasks[harness]?.1.cancel(); modelLoadTasks.removeValue(forKey: harness) } else if let existing = modelLoadTasks[harness] { return try await existing.1.value }; let token = UUID(); let task = Task<[String], Error> { let d: ModelsResp = try await self.callAPI("/api/models?harness=\(enc(harness))"); if let names = d.modelNames, !names.isEmpty { self.modelNames[harness] = names } else if force { self.modelNames.removeValue(forKey: harness) }; return d.models ?? [] }; modelLoadTasks[harness] = (token, task); defer { if modelLoadTasks[harness]?.0 == token { modelLoadTasks.removeValue(forKey: harness) } }; let list = try await task.value; if !list.isEmpty || force || models[harness] == nil { models[harness] = list; groupedModelsCache.removeValue(forKey: harness); modelCatalogRowsCache.removeValue(forKey: harness); modelCatalogIndexCache.removeValue(forKey: harness); compactModelDisplayCache.removeAll(keepingCapacity: true) }; return models[harness] ?? list }
@@ -48,7 +73,232 @@ extension HubStore {
             _ = try? await fetchAllRoutines()
         }
     }
-    func setStrictHarnessIsolation(_ enabled: Bool) async throws { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["strictHarnessIsolation": enabled]); settings = updated }; func setComposerPredictionsEnabled(_ enabled: Bool) async throws { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["composerPredictionsEnabled": enabled]); settings = updated; if !enabled { for i in bots.indices where bots[i].composerPrediction != nil { bots[i].composerPrediction = nil } } }; func dismissComposerPrediction(_ botId: String) { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }; _ = ComposerPredictionLogic.optimisticClear(botId: trimmed, in: &bots, epochs: &composerPredEpochs); Task { [weak self] in guard let self else { return }; struct Resp: Decodable { let epoch: UInt64? }; if let res: Resp = try? await self.callAPI("/api/bots/\(enc(trimmed))/composer-prediction/clear", method: "POST"), let ep = res.epoch, ep > 0 { ComposerPredictionLogic.recordEpoch(botId: trimmed, epoch: ep, epochs: &self.composerPredEpochs) } } }; func setPrimaryBot(_ botId: String) async throws { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }; let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["primaryBotId": trimmed]); settings = updated; try? await refreshBots() }
+    func setStrictHarnessIsolation(_ enabled: Bool) async throws { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["strictHarnessIsolation": enabled]); settings = updated }
+    func setComposerPredictionsEnabled(_ enabled: Bool) async throws {
+        let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["composerPredictionsEnabled": enabled])
+        applySettings(updated)
+    }
+    func dismissComposerPrediction(_ botId: String) {
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let targetBot = bot(for: trimmed),
+           let key = ComposerPredictionLogic.dismissKey(
+               bot: targetBot,
+               latestVisibleMessage: ComposerPredictionLogic.findLatestVisibleMessage(msgs[trimmed])
+           ) {
+            composerPredTriggerTracker.markDismissed(key)
+        }
+        cancelPendingComposerPredictionTrigger(for: trimmed)
+        _ = ComposerPredictionLogic.optimisticClear(botId: trimmed, in: &bots, epochs: &composerPredEpochs)
+        Task { [weak self] in
+            guard let self else { return }
+            struct Resp: Decodable { let epoch: UInt64? }
+            if let res: Resp = try? await self.callAPI("/api/bots/\(enc(trimmed))/composer-prediction/clear", method: "POST"),
+               let ep = res.epoch, ep > 0 {
+                ComposerPredictionLogic.recordEpoch(botId: trimmed, epoch: ep, epochs: &self.composerPredEpochs)
+            }
+        }
+    }
+    func handleVisibleActiveChatChanged(from prevVisible: String?, to nextVisible: String?) {
+        let prev = (prevVisible ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = (nextVisible ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard prev != next else { return }
+        cancelPendingComposerPredictionTrigger()
+        if next.isEmpty {
+            composerPredHoldUntil = nil
+            return
+        }
+        scheduleComposerPredictionTrigger(
+            for: next,
+            debounceMs: ComposerPredictionLogic.onDemandDebounceMs,
+            resetHold: true
+        )
+    }
+    func setComposerLiveInputEmpty(_ isEmpty: Bool, for botId: String) {
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let prev = composerLiveEmptyByBot[trimmed]
+        composerLiveEmptyByBot[trimmed] = isEmpty
+        guard prev != isEmpty else { return }
+        if !isEmpty {
+            if effectiveVisibleActiveChatId == trimmed {
+                cancelPendingComposerPredictionTrigger()
+            }
+        } else if effectiveVisibleActiveChatId == trimmed {
+            scheduleComposerPredictionTrigger(for: trimmed, debounceMs: 0, resetHold: false)
+        }
+    }
+    func clearComposerLiveInputState(for botId: String) {
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        composerLiveEmptyByBot.removeValue(forKey: trimmed)
+    }
+    func isComposerInputEmpty(for botId: String) -> Bool {
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let liveEmpty = composerLiveEmptyByBot[trimmed] {
+            return liveEmpty
+        }
+        let key = Self.botDraftKey(trimmed)
+        if !chatDraft(for: key).isEmpty { return false }
+        if !chatDraftAttachments(for: key).isEmpty { return false }
+        if chatDraftPendingForward(for: key) != nil { return false }
+        if let session = composerSessions[key] {
+            if !session.pendingAttachments.isEmpty || session.voiceController.isBusy {
+                return false
+            }
+        }
+        return true
+    }
+    func cancelPendingComposerPredictionTrigger(for botId: String? = nil) {
+        if let botId {
+            let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                composerPredRequestTasks.removeValue(forKey: trimmed)?.1.cancel()
+            }
+            if effectiveVisibleActiveChatId == trimmed {
+                composerPredDebounceTask?.cancel()
+                composerPredDebounceTask = nil
+                composerPredDebounceToken = nil
+            }
+        } else {
+            composerPredDebounceTask?.cancel()
+            composerPredDebounceTask = nil
+            composerPredDebounceToken = nil
+        }
+    }
+    func resetComposerPredictionTriggerState() {
+        composerPredDebounceTask?.cancel()
+        composerPredDebounceTask = nil
+        composerPredDebounceToken = nil
+        composerPredHoldUntil = nil
+        for (_, entry) in composerPredRequestTasks {
+            entry.1.cancel()
+        }
+        composerPredRequestTasks.removeAll(keepingCapacity: false)
+        composerPredTriggerTracker.reset()
+        composerLiveEmptyByBot.removeAll(keepingCapacity: false)
+    }
+    func scheduleComposerPredictionTrigger(
+        for botId: String? = nil,
+        debounceMs: Int = 0,
+        resetHold: Bool = false
+    ) {
+        let targetRaw = botId ?? effectiveVisibleActiveChatId
+        let target = (targetRaw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty,
+              effectiveVisibleActiveChatId == target,
+              isConnected,
+              !baseURL.isEmpty,
+              isAppActive,
+              isMainWindowOpen,
+              !unsupportedCaps.contains("composer_prediction.trigger")
+        else {
+            if botId == nil || botId == effectiveVisibleActiveChatId {
+                cancelPendingComposerPredictionTrigger()
+            }
+            return
+        }
+
+        let now = ContinuousClock.Instant.now
+        if resetHold && debounceMs > 0 {
+            composerPredHoldUntil = now.advanced(by: .milliseconds(debounceMs))
+        }
+        let holdRemainingMs: Int = {
+            guard let holdUntil = composerPredHoldUntil, holdUntil > now else { return 0 }
+            let remaining = now.duration(to: holdUntil)
+            let comps = remaining.components
+            let ms = comps.seconds * 1_000 + comps.attoseconds / 1_000_000_000_000_000
+            return ms > 0 ? Int(min(ms, Int64(ComposerPredictionLogic.onDemandDebounceMs))) : 0
+        }()
+        let effectiveDelayMs = max(debounceMs, holdRemainingMs)
+
+        composerPredDebounceTask?.cancel()
+        let token = UUID()
+        composerPredDebounceToken = token
+        let seqAtStart = connSeq
+        composerPredDebounceTask = Task { @MainActor [weak self] in
+            if effectiveDelayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(effectiveDelayMs))
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.composerPredDebounceToken == token,
+                  self.connSeq == seqAtStart
+            else { return }
+            self.composerPredDebounceTask = nil
+            self.composerPredDebounceToken = nil
+            self.executeComposerPredictionTriggerIfEligible(for: target)
+        }
+    }
+    func executeComposerPredictionTriggerIfEligible(for botId: String) {
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              isConnected,
+              !baseURL.isEmpty,
+              !unsupportedCaps.contains("composer_prediction.trigger")
+        else { return }
+
+        let latest = ComposerPredictionLogic.findLatestVisibleMessage(msgs[trimmed])
+        let pendingOutbox = !(botOutbox[trimmed] ?? []).isEmpty
+        guard let key = ComposerPredictionLogic.evaluateTrigger(
+            isConnected: isConnected,
+            isAppActive: isAppActive,
+            isMainWindowOpen: isMainWindowOpen,
+            visibleActiveBotId: effectiveVisibleActiveChatId,
+            isDetachedHistoryWindow: messageWindow(for: trimmed).isDetachedHistoryWindow,
+            settings: settings,
+            bot: bot(for: trimmed),
+            hasLiveTurn: liveTurns[trimmed] != nil,
+            hasPendingOutbox: pendingOutbox,
+            isComposerEmpty: isComposerInputEmpty(for: trimmed),
+            latestVisibleMessage: latest,
+            tracker: composerPredTriggerTracker
+        ) else { return }
+
+        composerPredTriggerTracker.beginRequest(key)
+        composerPredRequestTasks.removeValue(forKey: trimmed)?.1.cancel()
+        let reqToken = UUID()
+        let seqAtStart = connSeq
+        let sessionIdParam: String? = key.sessionId.isEmpty ? nil : key.sessionId
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.composerPredRequestTasks[trimmed]?.0 == reqToken {
+                    self.composerPredRequestTasks.removeValue(forKey: trimmed)
+                }
+            }
+            do {
+                let resp = try await self.performAPI {
+                    try await $0.triggerComposerPrediction(botId: trimmed, sessionId: sessionIdParam)
+                }
+                guard !Task.isCancelled, self.connSeq == seqAtStart else {
+                    if self.connSeq == seqAtStart {
+                        self.composerPredTriggerTracker.finishRequest(key, allowRetry: true)
+                    }
+                    return
+                }
+                let currentLatest = ComposerPredictionLogic.findLatestVisibleMessage(self.msgs[trimmed])
+                _ = ComposerPredictionLogic.applyTriggerResponse(
+                    resp,
+                    for: key,
+                    latestVisibleMessage: currentLatest,
+                    to: &self.bots,
+                    epochs: &self.composerPredEpochs,
+                    tracker: &self.composerPredTriggerTracker
+                )
+            } catch let err as HubError where err.isUnsupportedCapability {
+                guard self.connSeq == seqAtStart else { return }
+                self.markUnsupported("composer_prediction.trigger")
+                self.composerPredTriggerTracker.finishRequest(key, allowRetry: false)
+            } catch {
+                guard self.connSeq == seqAtStart else { return }
+                self.composerPredTriggerTracker.finishRequest(key, allowRetry: true)
+            }
+        }
+        composerPredRequestTasks[trimmed] = (reqToken, task)
+    }
+    func setPrimaryBot(_ botId: String) async throws { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }; let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["primaryBotId": trimmed]); settings = updated; try? await refreshBots() }
     var resolvedUIMode: ResolvedUIMode { settings?.resolvedUiMode ?? .focusDefault }
     var visibleSettingsTabs: Set<SettingsTab> {
         Set(SettingsTab.allCases)

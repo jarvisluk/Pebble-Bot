@@ -253,6 +253,9 @@ extension HubStore {
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }
             messageSyncSeq[botId, default: 0] += 1; persistBotCacheImmediate(botId: botId, messages: merged, etag: effectiveEtag)
         }
+        if effectiveVisibleActiveChatId == botId {
+            scheduleComposerPredictionTrigger(for: botId, debounceMs: 0, resetHold: false)
+        }
     }
     func loadCollabMessages(_ botId: String, peerId: String, limit: Int = 200) async throws -> [ChatMessage] {
         guard !baseURL.isEmpty else { return [] }; let d: MessagesResp = try await callAPI("/api/bots/\(enc(botId))/collab/\(enc(peerId))?limit=\(limit)"); return d.messages ?? []

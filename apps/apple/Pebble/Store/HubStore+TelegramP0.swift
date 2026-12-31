@@ -601,8 +601,10 @@ extension HubStore {
 
     func setMainChatOccludedByStage(_ occluded: Bool) {
         guard isMainChatOccludedByStage != occluded else { return }
+        let prevVisible = effectiveVisibleActiveChatId
         isMainChatOccludedByStage = occluded
         refreshPresence()
+        handleVisibleActiveChatChanged(from: prevVisible, to: effectiveVisibleActiveChatId)
     }
 
     func refreshPresence(force: Bool = false) {

@@ -493,6 +493,7 @@ extension HubStore {
             _ = messageOutbox.upsertEntry(entry)
         }
         upsertLocalBotBubble(entry)
+        cancelPendingComposerPredictionTrigger(for: botId)
         Task { @MainActor [weak self] in
             await self?.executeBotOutboxSend(entry: entry)
         }
