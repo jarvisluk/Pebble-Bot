@@ -541,15 +541,29 @@ extension HubStore {
             entry: initialEntry,
             send: { cur -> BotOutboxSendAck in
                 if let fwd = cur.forward {
-                    let resp = try await self.forwardMessage(
-                        sourceBotId: fwd.sourceBotId,
-                        messageId: fwd.messageId,
-                        targetBotId: cur.botId,
-                        note: cur.text.isEmpty ? nil : cur.text,
-                        mediaIds: cur.mediaIds,
-                        mode: cur.mode,
-                        clientMsgId: cur.clientMsgId
-                    )
+                    let resp: ForwardMessageResp
+                    if fwd.isMerged || !(fwd.messageIds?.isEmpty ?? true) {
+                        let ids = (fwd.messageIds?.isEmpty == false) ? fwd.messageIds! : [fwd.messageId]
+                        resp = try await self.forwardMessages(
+                            sourceBotId: fwd.sourceBotId,
+                            messageIds: ids,
+                            targetBotId: cur.botId,
+                            note: cur.text.isEmpty ? nil : cur.text,
+                            mediaIds: cur.mediaIds,
+                            mode: cur.mode,
+                            clientMsgId: cur.clientMsgId
+                        )
+                    } else {
+                        resp = try await self.forwardMessage(
+                            sourceBotId: fwd.sourceBotId,
+                            messageId: fwd.messageId,
+                            targetBotId: cur.botId,
+                            note: cur.text.isEmpty ? nil : cur.text,
+                            mediaIds: cur.mediaIds,
+                            mode: cur.mode,
+                            clientMsgId: cur.clientMsgId
+                        )
+                    }
                     return BotOutboxSendAck(
                         accepted: resp.accepted,
                         appliedMode: resp.appliedMode,

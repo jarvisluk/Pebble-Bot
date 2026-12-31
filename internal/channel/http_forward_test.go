@@ -255,3 +255,122 @@ func TestHTTPForwardMessageWarmRoutePreservesStructuredPromptAndRemapsMediaIDs(t
 	_, stillStaged, _ := hubB.Store().GetAttachment(commentAtt.Media.ID)
 	tbFailIf(t, !stillStaged, "expected host-b user-staged comment attachment to remain intact after warm-route")
 }
+
+func TestHTTPForwardMergedMessagesAndWarmRouteRemapsItemMediaIDs(t *testing.T) {
+	t.Parallel()
+
+	hAImpl := &recordingWarmHarness{kind: "agy", host: "host-a"}
+	hBImpl := &recordingWarmHarness{kind: "agy", host: "host-b"}
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "agy", "model": "gemini-4-neon-medium"},
+    {"id": "beta", "name": "Beta", "workspace": "./workspaces/beta", "harness": "agy", "model": "gemini-4-neon-medium"}
+  ],
+  "sync": {"autoSync": true}
+}`
+	hubA, _, tsA := setupLiveSyncNode(t, "host-a", rawA, hAImpl)
+
+	rawB := fmt.Sprintf(`{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "agy", "model": "gemini-4-neon-medium"},
+    {"id": "beta", "name": "Beta", "workspace": "./workspaces/beta", "harness": "agy", "model": "gemini-4-neon-medium"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": %q, "label": "Host A", "url": %q, "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`, hubA.HostID(), tsA.URL)
+	hubB, _, tsB := setupLiveSyncNode(t, "host-b", rawB, hBImpl)
+
+	// Warm up beta on Host A and sync to Host B
+	warmReq, err := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/beta/message", bytes.NewBufferString(`{"message":"warm beta","source":"web","async":false}`))
+	tbMust(t, err)
+	warmReq.Header.Set("Authorization", "Bearer sync-tok")
+	warmReq.Header.Set("Content-Type", "application/json")
+	warmResp, err := http.DefaultClient.Do(warmReq)
+	tbMust(t, err)
+	_ = warmResp.Body.Close()
+	tbFailIf(t, warmResp.StatusCode != http.StatusOK, "warm up failed: %d", warmResp.StatusCode)
+
+	expSess, _, err := hubA.Store().ExportSessionsSince("", 100)
+	tbMust(t, err)
+	expMsgs, _, err := hubA.Store().ExportMessagesSince(0, 100)
+	tbMust(t, err)
+	_, err = hubB.Store().ImportSessions(expSess)
+	tbMust(t, err)
+	_, err = hubB.Store().ImportMessages(expMsgs)
+	tbMust(t, err)
+
+	// Seed 2 messages on Host B alpha (one with attachment) + comment attachment on beta
+	att1, err := hubB.SaveInboundAttachment("alpha", "notes.txt", []byte("merged-item-file"))
+	tbMust(t, err)
+	m1, err := hubB.Store().AppendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		Role:      "user",
+		Text:      "First message",
+		Media:     []state.MessageMedia{att1.Media},
+		CreatedAt: "2026-12-30T11:00:00Z",
+	})
+	tbMust(t, err)
+	m2, err := hubB.Store().AppendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		Role:      "assistant",
+		Text:      "Second message",
+		CreatedAt: "2026-12-30T11:01:00Z",
+	})
+	tbMust(t, err)
+	commentAtt, err := hubB.SaveInboundAttachment("beta", "extra.txt", []byte("merged-comment-file"))
+	tbMust(t, err)
+
+	// 1. Unauthenticated request rejected with 401
+	unauthReq, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/bots/alpha/messages/forward", bytes.NewBufferString(`{"messageIds":["a"],"targetBotId":"beta"}`))
+	tbMust(t, err)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	tbMust(t, err)
+	_ = unauthResp.Body.Close()
+	tbFailIf(t, unauthResp.StatusCode != http.StatusUnauthorized, "expected 401, got %d", unauthResp.StatusCode)
+
+	// 2. Merged forward warm-routed to Host A
+	body := fmt.Sprintf(`{"messageIds":[%q,%q],"targetBotId":"beta","note":"Review both","mediaIds":[%q],"source":"web","async":false}`, m2.ID, m1.ID, commentAtt.Media.ID)
+	fwdReq, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/bots/alpha/messages/forward", bytes.NewBufferString(body))
+	tbMust(t, err)
+	fwdReq.Header.Set("Authorization", "Bearer sync-tok")
+	fwdReq.Header.Set("Content-Type", "application/json")
+	fwdResp, err := http.DefaultClient.Do(fwdReq)
+	tbMust(t, err)
+	defer fwdResp.Body.Close()
+	tbFailIf(t, fwdResp.StatusCode != http.StatusOK, "expected 200 from warm-routed merged forward, got %d", fwdResp.StatusCode)
+	tbFailIf(t, fwdResp.Header.Get(headerWarmRoutedHost) != hubA.HostID(), "expected routed host %q, got %q", hubA.HostID(), fwdResp.Header.Get(headerWarmRoutedHost))
+
+	callsA, _ := hAImpl.snapshotCalls()
+	tbFailIf(t, len(callsA) != 2, "expected 2 turns on host-a, got %d", len(callsA))
+	tbFailIf(t, !strings.Contains(callsA[1].Prompt, "First message") || !strings.Contains(callsA[1].Prompt, "Second message") || !strings.Contains(callsA[1].Prompt, "Review both"), "remote merged prompt incomplete:\n%s", callsA[1].Prompt)
+	tbFailIf(t, len(callsA[1].Attachments) != 2, "expected 2 attachments on remote merged turn, got %d", len(callsA[1].Attachments))
+
+	msgsA, err := hubA.Store().ListMessages("beta", 20)
+	tbMust(t, err)
+	var persisted *state.ChatMessage
+	for i := range msgsA {
+		if msgsA[i].Role == "user" && msgsA[i].ForwardedFrom.IsMerged() {
+			persisted = &msgsA[i]
+			break
+		}
+	}
+	tbFailIf(t, persisted == nil || len(persisted.ForwardedFrom.Items) != 2 || len(persisted.Media) != 2, "unexpected remote persisted merged message: %+v", persisted)
+	tbFailIf(t, len(persisted.ForwardedFrom.Items[0].MediaIDs) != 1 || persisted.ForwardedFrom.Items[0].MediaIDs[0] != persisted.Media[0].ID || persisted.ForwardedFrom.Items[0].MediaIDs[0] == att1.Media.ID, "expected item[0].mediaIds remapped to remote media ID %q, got %+v", persisted.Media[0].ID, persisted.ForwardedFrom.Items)
+
+	// 3. Reject nested re-forwarding of persisted merged card on Host A
+	nestReq, err := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/beta/messages/forward", bytes.NewBufferString(fmt.Sprintf(`{"messageIds":[%q],"targetBotId":"alpha"}`, persisted.ID)))
+	tbMust(t, err)
+	nestReq.Header.Set("Authorization", "Bearer sync-tok")
+	nestReq.Header.Set("Content-Type", "application/json")
+	nestResp, err := http.DefaultClient.Do(nestReq)
+	tbMust(t, err)
+	_ = nestResp.Body.Close()
+	tbFailIf(t, nestResp.StatusCode != http.StatusBadRequest, "expected 400 rejecting nested merged forward, got %d", nestResp.StatusCode)
+}

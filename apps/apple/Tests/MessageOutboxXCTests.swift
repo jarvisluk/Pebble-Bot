@@ -1241,6 +1241,75 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertTrue(ChatMessage(id: "med_1", role: "assistant", text: "", media: [manyMedia[0]]).isForwardable)
     }
 
+    func testMergedForwardAndMultiSelectHelpers() throws {
+        let img = MessageMedia(id: "med_1", kind: "image", url: "/api/media/med_1", name: "chart.png")
+        let m1 = ChatMessage(id: "m1", role: "user", text: "First question", media: [img], createdAt: "2026-12-30T10:00:00Z")
+        let m2 = ChatMessage(id: "m2", role: "assistant", text: "Line 1\nLine 2", createdAt: "2026-12-30T10:01:00Z")
+
+        let pending = MessageForwardLogic.buildMergedPendingForward(
+            sourceBotId: "alpha",
+            sourceBotName: "Alpha",
+            messages: [m1, m2],
+            youLabel: "You",
+            attachmentFallback: "[Attachment]"
+        )
+        XCTAssertTrue(pending.isMerged)
+        XCTAssertEqual(pending.messageIds, ["m1", "m2"])
+        XCTAssertEqual(pending.items?.count, 2)
+        XCTAssertEqual(pending.media?.map(\.id), ["med_1"])
+
+        let commentAtt = MessageMedia(id: "med_comment", kind: "file", url: "/api/media/med_comment", name: "note.txt")
+        let entry = OutboxEntry(
+            clientMsgId: "cli_merged_1",
+            scope: "profile:s1",
+            targetKind: "bot",
+            targetId: "beta",
+            botId: "beta",
+            text: "Review these",
+            mediaIds: ["med_comment"],
+            media: [commentAtt],
+            attachments: [],
+            mode: nil,
+            replyTo: nil,
+            forward: pending,
+            status: .sending,
+            error: nil,
+            createdAt: "2026-12-30T10:05:00Z"
+        )
+        var projected = entry.toChatMessage()
+        XCTAssertEqual(projected.forwardedFrom?.isMerged, true)
+        XCTAssertEqual(projected.forwardedFrom?.items?.count, 2)
+        let parts = MessageForwardLogic.resolveForwardedMessageParts(projected)
+        XCTAssertTrue(parts.isMerged)
+        XCTAssertEqual(parts.mergedItems.count, 2)
+        XCTAssertEqual(parts.mergedItems[0].media.map(\.id), ["med_1"])
+        XCTAssertEqual(parts.commentMedia.map(\.id), ["med_comment"])
+        XCTAssertEqual(parts.commentText, "Review these")
+
+        // Settled merged forward card must NOT be forwardable (no nested re-forwarding)
+        projected.id = "msg_settled_merged"
+        projected.sendStatus = nil
+        XCTAssertFalse(projected.isForwardable)
+
+        // Copy formatting
+        let copyText = MessageForwardLogic.formatSelectedMessagesForCopy(
+            messages: [m1, m2],
+            botName: "Alpha",
+            youLabel: "You",
+            attachmentFallback: "[Attachment]"
+        )
+        XCTAssertEqual(copyText, "You: First question\n\nAlpha:\nLine 1\nLine 2")
+
+        // Multi-select range with Shift+Click and maxCount
+        let ids = ["m1", "m2", "m3", "m4", "m5"]
+        let r1 = MessageForwardLogic.toggleMultiSelectRange(selectableIds: ids, selectedIds: ["m2"], clickedId: "m4", anchorId: "m2", shiftPressed: true, maxCount: 50)
+        XCTAssertEqual(r1.next, Set(["m2", "m3", "m4"]))
+        XCTAssertFalse(r1.hitLimit)
+        let r2 = MessageForwardLogic.toggleMultiSelectRange(selectableIds: ids, selectedIds: ["m1", "m2"], clickedId: "m5", anchorId: "m2", shiftPressed: true, maxCount: 3)
+        XCTAssertEqual(r2.next.count, 3)
+        XCTAssertTrue(r2.hitLimit)
+    }
+
     func testComputeVisibleUserStatusFlagsCollapsesConsecutiveSameStatusAndPreservesBoundaries() {
         // 1. Consecutive same-status user messages only show subscript on the latest bubble
         let sameReplied: [UserStatusVisibilityItem] = [

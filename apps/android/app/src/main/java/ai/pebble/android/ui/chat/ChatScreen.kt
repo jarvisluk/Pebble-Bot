@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.chat
-import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.core.Animatable; import androidx.compose.animation.core.LinearEasing; import androidx.compose.animation.core.animateDpAsState; import androidx.compose.animation.core.tween; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.gestures.animateScrollBy; import androidx.compose.foundation.gestures.scrollBy; import androidx.compose.foundation.layout.padding; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.snapshotFlow; import androidx.compose.runtime.withFrameNanos; import androidx.compose.ui.Alignment; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalFocusManager; import androidx.compose.ui.platform.LocalHapticFeedback; import ai.pebble.android.data.HistoryHit; import ai.pebble.android.data.MessageWindowState; import ai.pebble.android.data.botDraftKey; import ai.pebble.android.data.buildPendingForward; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.getChatDraftAttachments; import ai.pebble.android.data.getChatDraftPendingForward; import ai.pebble.android.data.newestDurableMessageId; import ai.pebble.android.data.resolveFirstUnreadMessageId; import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import ai.pebble.android.data.setChatDraftPendingForward; import ai.pebble.android.data.shouldLoadNewerOnScroll; import ai.pebble.android.data.shouldLoadOlderOnScroll; import ai.pebble.android.data.shouldReportReadCursor; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.Job; import kotlinx.coroutines.flow.first; import kotlinx.coroutines.withTimeoutOrNull
+import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.core.Animatable; import androidx.compose.animation.core.LinearEasing; import androidx.compose.animation.core.animateDpAsState; import androidx.compose.animation.core.tween; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.gestures.animateScrollBy; import androidx.compose.foundation.gestures.scrollBy; import androidx.compose.foundation.layout.padding; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.snapshotFlow; import androidx.compose.runtime.withFrameNanos; import androidx.compose.ui.Alignment; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalFocusManager; import androidx.compose.ui.platform.LocalHapticFeedback; import ai.pebble.android.data.HistoryHit; import ai.pebble.android.data.MAX_MULTI_SELECT_MESSAGES; import ai.pebble.android.data.MessageWindowState; import ai.pebble.android.data.botDraftKey; import ai.pebble.android.data.buildMergedPendingForward; import ai.pebble.android.data.buildPendingForward; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.formatSelectedMessagesForCopy; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.getChatDraftAttachments; import ai.pebble.android.data.getChatDraftPendingForward; import ai.pebble.android.data.newestDurableMessageId; import ai.pebble.android.data.resolveFirstUnreadMessageId; import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import ai.pebble.android.data.setChatDraftPendingForward; import ai.pebble.android.data.shouldLoadNewerOnScroll; import ai.pebble.android.data.shouldLoadOlderOnScroll; import ai.pebble.android.data.shouldReportReadCursor; import ai.pebble.android.data.toggleMultiSelectItem; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.Job; import kotlinx.coroutines.flow.first; import kotlinx.coroutines.withTimeoutOrNull
 import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.background; import androidx.compose.foundation.draganddrop.dragAndDropTarget; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyListState; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd; import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Modifier; import androidx.compose.ui.draganddrop.mimeTypes; import androidx.compose.ui.draganddrop.toAndroidDragEvent; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveLoopbackBrowserTab; import ai.pebble.android.ui.nav.ChatScrollRequest; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
@@ -24,7 +24,7 @@ internal fun filterSlashCommands(commands: List<SlashCommandItem>, slashQuery: S
 fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSidebar: Boolean = false, showSidebarHeader: Boolean = true, onBack: (() -> Unit)? = null, onOpenDesktop: (String, String?) -> Unit = { _, _ -> }, onOpenStage: (String) -> Unit = {}, onOpenStageRef: (String, StageRef) -> Unit = { _, _ -> }, hasUnreadLatestStage: Boolean = false, onToggleDetail: (() -> Unit)? = null, onOpenBotInfo: (() -> Unit)? = null, onSelectBot: ((String) -> Unit)? = null, onCloseSidebar: (() -> Unit)? = null, onOpenModelsSettings: (() -> Unit)? = null, scrollRequest: ChatScrollRequest? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val density = LocalDensity.current; val scope = rememberCoroutineScope()
     val listState = remember(botId) { val startIdx = if (scrollRequest?.botId == botId && scrollRequest.position == "top") { 0 } else { (store.msgs[botId]?.size ?: 0).coerceAtLeast(0) }; LazyListState(firstVisibleItemIndex = startIdx) }
-    var didInitialScroll by remember(botId) { mutableStateOf(false) }; var replyingTo by remember(botId) { mutableStateOf<ai.pebble.android.data.MessageReplyTo?>(null) }; var selectTextMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; var forwardMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; var isPinnedToBottom by remember(botId) { mutableStateOf(true) }; var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }; var isProgrammaticScroll by remember(botId) { mutableStateOf(false) }; var userSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledMsgId by remember(botId) { mutableStateOf<String?>(null) }; var lastHandledSyncSeq by remember(botId) { mutableIntStateOf(store.messageSyncSeq[botId] ?: 0) }; var syncBaselineIds by remember(botId) { mutableStateOf(store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }) }; var layoutSettledSeq by remember(botId) { mutableStateOf(0) }; var composerHeightPx by remember(botId) { mutableStateOf(0) }; var showSyncIndicator by remember(botId) { mutableStateOf(false) }; val draftKey = botDraftKey(botId); val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }; var sending by remember(botId) { mutableStateOf(false) }; var sendErr by remember(botId) { mutableStateOf("") }; var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }; var previewMedia by remember(botId) { mutableStateOf<MessageMedia?>(null) }; var previewStagedAttachmentId by remember(botId) { mutableStateOf<String?>(null) }; var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(store.cachedCommands(botId)) }
+    var didInitialScroll by remember(botId) { mutableStateOf(false) }; var replyingTo by remember(botId) { mutableStateOf<ai.pebble.android.data.MessageReplyTo?>(null) }; var selectTextMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; var forwardRequest by remember(botId) { mutableStateOf<Pair<List<ai.pebble.android.data.ChatMessage>, Boolean>?>(null) }; var mergedDetailMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; var multiSelectMode by remember(botId) { mutableStateOf(false) }; var selectedMessageIds by remember(botId) { mutableStateOf<Set<String>>(emptySet()) }; var isPinnedToBottom by remember(botId) { mutableStateOf(true) }; var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }; var isProgrammaticScroll by remember(botId) { mutableStateOf(false) }; var userSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledMsgId by remember(botId) { mutableStateOf<String?>(null) }; var lastHandledSyncSeq by remember(botId) { mutableIntStateOf(store.messageSyncSeq[botId] ?: 0) }; var syncBaselineIds by remember(botId) { mutableStateOf(store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }) }; var layoutSettledSeq by remember(botId) { mutableStateOf(0) }; var composerHeightPx by remember(botId) { mutableStateOf(0) }; var showSyncIndicator by remember(botId) { mutableStateOf(false) }; val draftKey = botDraftKey(botId); val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }; var sending by remember(botId) { mutableStateOf(false) }; var sendErr by remember(botId) { mutableStateOf("") }; var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }; var previewMedia by remember(botId) { mutableStateOf<MessageMedia?>(null) }; var previewStagedAttachmentId by remember(botId) { mutableStateOf<String?>(null) }; var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(store.cachedCommands(botId)) }
     val activeChatOwner = remember { Any() }; var mentions by remember(botId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }; var dismissedForText by remember(botId) { mutableStateOf<String?>(null) }
     val pendingAttachments = remember(draftKey) { mutableStateListOf<PendingAttachment>().apply { addAll(store.getChatDraftAttachments(draftKey)) } }
     LaunchedEffect(draftKey, textFieldState) {
@@ -317,7 +317,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
         val orderedMessages = orderMessagesForDisplay(messages)
         val gallery = buildChatImageGallery(orderedMessages, allowForward = allowForward, fallbackName = fallback)
         val forwardCb: ((String) -> Unit)? = if (allowForward) {
-            { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.let { forwardMessage = it } }
+            { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.takeIf { it.isForwardable }?.let { forwardRequest = listOf(it) to false } }
         } else {
             null
         }
@@ -338,7 +338,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
         val orderedMessages = orderMessagesForDisplay(messages)
         val gallery = buildChatImageGallery(orderedMessages, allowForward = allowForward, fallbackName = fallback)
         val forwardCb: ((String) -> Unit)? = if (allowForward) {
-            { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.let { forwardMessage = it } }
+            { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.takeIf { it.isForwardable }?.let { forwardRequest = listOf(it) to false } }
         } else {
             null
         }
@@ -468,7 +468,37 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             val onPreviewMediaMemo = remember(botId) { { media: MessageMedia -> previewMedia = media } }
             val onOpenStageRefMemo = remember(botId, onOpenStageRef) { { ref: StageRef -> onOpenStageRef(botId, ref) } }
             val onReplyMessageMemo = remember(botId, botName, store, draftKey) { { target: ai.pebble.android.data.ChatMessage, quote: String? -> store.setChatDraftPendingForward(draftKey, null); replyingTo = buildMessageReplyTarget(target, botName, store, quote) } }
-            val onForwardMessageMemo: ((ai.pebble.android.data.ChatMessage) -> Unit)? = remember(botId, store.bots.size) { if (store.bots.size > 1) { { target: ai.pebble.android.data.ChatMessage -> forwardMessage = target } } else { null } }
+            BackHandler(enabled = multiSelectMode) {
+                multiSelectMode = false
+                selectedMessageIds = emptySet()
+            }
+            val selectedMessagesChronological = remember(multiSelectMode, selectedMessageIds, messages) {
+                if (!multiSelectMode || selectedMessageIds.isEmpty()) emptyList()
+                else orderMessagesForDisplay(messages).filter { it.id in selectedMessageIds && it.isForwardable }
+            }
+            val onForwardMessageMemo: ((ai.pebble.android.data.ChatMessage) -> Unit)? = remember(botId, store.bots.size) { if (store.bots.size > 1) { { target: ai.pebble.android.data.ChatMessage -> if (target.isForwardable) { forwardRequest = listOf(target) to false } } } else { null } }
+            val onStartMultiSelectMemo: (ai.pebble.android.data.ChatMessage) -> Unit = remember(botId) {
+                { target: ai.pebble.android.data.ChatMessage ->
+                    if (target.isForwardable) {
+                        multiSelectMode = true
+                        selectedMessageIds = setOf(target.id)
+                    }
+                }
+            }
+            val onOpenMergedForwardMemo: (ai.pebble.android.data.ChatMessage) -> Unit = remember(botId) {
+                { target: ai.pebble.android.data.ChatMessage -> mergedDetailMessage = target }
+            }
+            val onToggleSelectMessageMemo: (ai.pebble.android.data.ChatMessage) -> Unit = remember(botId, store) {
+                { target: ai.pebble.android.data.ChatMessage ->
+                    if (target.isForwardable) {
+                        val (next, hitLimit) = toggleMultiSelectItem(selectedMessageIds, target.id, MAX_MULTI_SELECT_MESSAGES)
+                        selectedMessageIds = next
+                        if (hitLimit) {
+                            store.showToast(store.t("msgMultiSelectLimit", mapOf("max" to MAX_MULTI_SELECT_MESSAGES)))
+                        }
+                    }
+                }
+            }
             val onSelectTextMessageMemo = remember(botId) { { target: ai.pebble.android.data.ChatMessage -> selectTextMessage = target } }
             val onRetryFailedMessageMemo = remember(store, botId) { { target: ai.pebble.android.data.ChatMessage -> val cid = target.clientMsgId?.takeIf { it.isNotBlank() } ?: target.id.removePrefix("local_"); if (cid.isNotBlank()) store.retryFailedMessage(botId, cid) } }
             val onDeleteFailedMessageMemo = remember(store, botId) { { target: ai.pebble.android.data.ChatMessage -> val cid = target.clientMsgId?.takeIf { it.isNotBlank() } ?: target.id.removePrefix("local_"); if (cid.isNotBlank()) store.deleteFailedMessage(botId, cid) } }
@@ -479,8 +509,46 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             val currentJumpToMessage by rememberUpdatedState<(String) -> Unit>(::jumpToMessageById)
             val onJumpToMessageMemo = remember(botId) { { targetId: String -> currentJumpToMessage(targetId) } }
             androidx.compose.runtime.CompositionLocalProvider(LocalRunCodeBlock provides runCodeBlockHandler) {
-                ChatMessageList(store = store, botId = botId, bot = bot, index = index, botName = botName, pal = pal, inDesktopSidebar = inDesktopSidebar, compact = compact, listState = listState, timelineEntries = timelineEntries, botApprovals = botApprovals, botQuestions = botQuestions, botSecrets = botSecrets, sendErr = sendErr, isEmptyMessages = timelineEntries.isEmpty(), isSyncingMessages = isSyncingMessages, showSyncIndicator = showSyncIndicator, isLoadingOlder = messageWindow.loadingOlder, isLoadingNewer = messageWindow.loadingNewer, unreadDividerEntryId = unreadDividerEntryId, onCollabClick = onCollabClickMemo, onPreviewMedia = onPreviewMediaMemo, onOpenStageRef = onOpenStageRefMemo, onOpenDesktop = onOpenDesktop, onReplyMessage = onReplyMessageMemo, onForwardMessage = onForwardMessageMemo, onSelectTextMessage = onSelectTextMessageMemo, onJumpToMessage = onJumpToMessageMemo, onRetryFailedMessage = onRetryFailedMessageMemo, onDeleteFailedMessage = onDeleteFailedMessageMemo, onDismissKeyboard = onDismissKeyboardMemo, highlightEntryId = flashEntryId, highlightAlpha = highlightAlphaMemo, bottomContentPadding = bottomPad, onLayoutSettled = onLayoutSettledMemo, onQueueError = onQueueErrorMemo)
+                ChatMessageList(store = store, botId = botId, bot = bot, index = index, botName = botName, pal = pal, inDesktopSidebar = inDesktopSidebar, compact = compact, listState = listState, timelineEntries = timelineEntries, botApprovals = botApprovals, botQuestions = botQuestions, botSecrets = botSecrets, sendErr = sendErr, isEmptyMessages = timelineEntries.isEmpty(), isSyncingMessages = isSyncingMessages, showSyncIndicator = showSyncIndicator, isLoadingOlder = messageWindow.loadingOlder, isLoadingNewer = messageWindow.loadingNewer, unreadDividerEntryId = unreadDividerEntryId, onCollabClick = onCollabClickMemo, onPreviewMedia = onPreviewMediaMemo, onOpenStageRef = onOpenStageRefMemo, onOpenDesktop = onOpenDesktop, onReplyMessage = onReplyMessageMemo, onForwardMessage = onForwardMessageMemo, onStartMultiSelect = onStartMultiSelectMemo, onOpenMergedForward = onOpenMergedForwardMemo, multiSelectMode = multiSelectMode, selectedMessageIds = selectedMessageIds, onToggleSelectMessage = onToggleSelectMessageMemo, onSelectTextMessage = onSelectTextMessageMemo, onJumpToMessage = onJumpToMessageMemo, onRetryFailedMessage = onRetryFailedMessageMemo, onDeleteFailedMessage = onDeleteFailedMessageMemo, onDismissKeyboard = onDismissKeyboardMemo, highlightEntryId = flashEntryId, highlightAlpha = highlightAlphaMemo, bottomContentPadding = bottomPad, onLayoutSettled = onLayoutSettledMemo, onQueueError = onQueueErrorMemo)
             }
+            if (multiSelectMode) {
+                ChatMultiSelectActionBar(
+                    store = store,
+                    selectedCount = selectedMessagesChronological.size,
+                    canForward = store.bots.size > 1,
+                    accentColor = pal.accent,
+                    accentTextColor = pal.onAccent,
+                    compact = compact,
+                    inDesktopSidebar = inDesktopSidebar,
+                    onCancel = {
+                        multiSelectMode = false
+                        selectedMessageIds = emptySet()
+                    },
+                    onCopy = {
+                        if (selectedMessagesChronological.isNotEmpty()) {
+                            val copiedText = formatSelectedMessagesForCopy(
+                                messages = selectedMessagesChronological,
+                                botName = botName,
+                                youLabel = store.t("msgSenderYou"),
+                                attachmentFallback = store.t("msgForwardAttachmentOnly"),
+                            )
+                            if (copiedText.isNotEmpty()) {
+                                copyToClipboard(context, copiedText)
+                                store.showToast(store.t("msgMultiCopied", mapOf("count" to selectedMessagesChronological.size)))
+                            }
+                            multiSelectMode = false
+                            selectedMessageIds = emptySet()
+                        }
+                    },
+                    onForward = {
+                        if (selectedMessagesChronological.isNotEmpty() && store.bots.size > 1) {
+                            forwardRequest = selectedMessagesChronological to true
+                        }
+                    },
+                    onHeightPxChanged = { h -> if (h > 0 && h != composerHeightPx) { composerHeightPx = h } },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            } else {
             ChatComposer(
                 store = store,
                 botId = botId,
@@ -531,6 +599,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                 allowComposerPrediction = true,
                 onOpenModelsSettings = onOpenModelsSettings,
             )
+            }
             val searchOverlayVisible = searchActive && searchListVisible && searchQuery.isNotBlank(); val jumpBottomOffset by animateDpAsState(targetValue = with(density) { composerHeightPx.toDp() } + 4.dp, animationSpec = tween(durationMillis = 160), label = "jumpBtnOffset"); JumpToLatestButton(store = store, visible = didInitialScroll && !searchOverlayVisible && !isJumpingToLatest && (messageWindow.hasMoreAfter || shouldShowJumpToLatest(entriesBelow, newCount)), count = newCount, onClick = ::jumpToLatest, modifier = Modifier .align(Alignment.BottomEnd) .padding(end = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar), bottom = jumpBottomOffset))
             androidx.compose.animation.AnimatedVisibility(visible = searchOverlayVisible, enter = fadeIn(tween(150)), exit = fadeOut(tween(120))) { ChatSearchResults(store = store, botName = botName, query = searchQuery.trim(), status = searchStatus, hits = searchHits, current = searchCurrent, allowRemoteJump = allowRemoteSearchJump, onSelect = ::jumpToHit) }
             ChatDropOverlay(visible = dragTargeted, hint = store.t("dropFilesHint"), accent = pal.accent)
@@ -544,18 +613,41 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             onDismiss = { selectTextMessage = null },
         )
     }
-    forwardMessage?.let { targetMsg ->
+    forwardRequest?.let { (targetMsgs, isMerged) ->
         MessageForwardSheet(
             store = store,
             sourceBotId = botId,
-            message = targetMsg,
-            onDismiss = { forwardMessage = null },
+            sourceBotName = botName,
+            messages = targetMsgs,
+            merged = isMerged,
+            onDismiss = { forwardRequest = null },
             onSelectTarget = { targetBot ->
-                val pending = buildPendingForward(botId, botName, targetMsg)
+                val pending = if (isMerged) {
+                    buildMergedPendingForward(
+                        sourceBotId = botId,
+                        sourceBotName = botName,
+                        messages = targetMsgs,
+                        youLabel = store.t("msgSenderYou"),
+                        attachmentFallback = store.t("msgForwardAttachmentOnly"),
+                    )
+                } else {
+                    buildPendingForward(botId, botName, targetMsgs.first())
+                }
                 store.setChatDraftPendingForward(botDraftKey(targetBot.id), pending)
-                forwardMessage = null
+                forwardRequest = null
+                multiSelectMode = false
+                selectedMessageIds = emptySet()
                 onSelectBot?.invoke(targetBot.id)
             },
+        )
+    }
+    mergedDetailMessage?.let { detailMsg ->
+        MergedForwardDetailSheet(
+            store = store,
+            message = detailMsg,
+            onPreviewMedia = { media -> previewMedia = media },
+            onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
+            onDismiss = { mergedDetailMessage = null },
         )
     }
     }

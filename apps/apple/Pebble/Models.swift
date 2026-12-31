@@ -358,13 +358,21 @@ struct MessageReplyTo: Codable, Hashable, Sendable {
     var displayExcerpt: String { let q = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !q.isEmpty { return q }; return (excerpt ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var jsonDictionary: [String: Any] { var d: [String: Any] = ["messageId": messageId]; if let role, !role.isEmpty { d["role"] = role }; if let senderName, !senderName.isEmpty { d["senderName"] = senderName }; if let excerpt, !excerpt.isEmpty { d["excerpt"] = excerpt }; if let quote, !quote.isEmpty { d["quote"] = quote }; return d }
 }
-struct MessageForwardedFrom: Codable, Hashable, Sendable {
-    var botId: String; var botName: String? = nil; var messageId: String; var role: String? = nil; var senderName: String? = nil; var createdAt: String? = nil
-    var text: String? = nil; var mediaIds: [String]? = nil; var comment: String? = nil; var hasPayload: Bool? = nil
+struct ForwardedMessageItem: Codable, Hashable, Sendable {
+    var messageId: String? = nil
+    var role: String? = nil
+    var senderName: String? = nil
+    var createdAt: String? = nil
+    var text: String? = nil
+    var mediaIds: [String]? = nil
 }
-struct PendingForward: Codable, Equatable, Hashable, Sendable {
-    var sourceBotId: String
-    var sourceBotName: String
+struct MessageForwardedFrom: Codable, Hashable, Sendable {
+    var botId: String; var botName: String? = nil; var messageId: String = ""; var role: String? = nil; var senderName: String? = nil; var createdAt: String? = nil
+    var text: String? = nil; var mediaIds: [String]? = nil; var comment: String? = nil; var hasPayload: Bool? = nil
+    var merged: Bool? = nil; var items: [ForwardedMessageItem]? = nil
+    var isMerged: Bool { merged == true || !(items?.isEmpty ?? true) }
+}
+struct PendingForwardItem: Codable, Equatable, Hashable, Sendable {
     var messageId: String
     var role: String
     var senderName: String? = nil
@@ -372,8 +380,28 @@ struct PendingForward: Codable, Equatable, Hashable, Sendable {
     var text: String
     var media: [MessageMedia]? = nil
 }
+struct PendingForward: Codable, Equatable, Hashable, Sendable {
+    var sourceBotId: String
+    var sourceBotName: String
+    var messageId: String
+    var messageIds: [String]? = nil
+    var role: String
+    var senderName: String? = nil
+    var createdAt: String? = nil
+    var text: String
+    var media: [MessageMedia]? = nil
+    var merged: Bool? = nil
+    var items: [PendingForwardItem]? = nil
+    var isMerged: Bool { merged == true || !(items?.isEmpty ?? true) }
+}
+struct ResolvedMergedForwardItem: Equatable, Sendable {
+    var item: ForwardedMessageItem
+    var media: [MessageMedia]
+}
 struct ForwardedMessageParts: Equatable, Sendable {
     var isStructured: Bool
+    var isMerged: Bool = false
+    var mergedItems: [ResolvedMergedForwardItem] = []
     var forwardedText: String
     var forwardedMedia: [MessageMedia]
     var commentText: String
@@ -525,10 +553,145 @@ enum MessageForwardLogic {
         )
     }
 
+    static let maxMultiSelectMessages = 50
+
+    static func resolveMergedItemSpeaker(
+        _ item: ForwardedMessageItem,
+        botName: String,
+        youLabel: String
+    ) -> String {
+        if (item.role ?? "").lowercased() == "user" { return youLabel }
+        let explicit = fastTrimWhitespace(item.senderName ?? "")
+        if !explicit.isEmpty && explicit.lowercased() != "user" { return explicit }
+        return botName.isEmpty ? "Bot" : botName
+    }
+
+    static func buildMergedPendingForward(
+        sourceBotId: String,
+        sourceBotName: String,
+        messages: [ChatMessage],
+        youLabel: String,
+        attachmentFallback: String
+    ) -> PendingForward {
+        let cleanBotId = sourceBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBotName = sourceBotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedBotName = cleanBotName.isEmpty ? cleanBotId : cleanBotName
+        var items: [PendingForwardItem] = []
+        items.reserveCapacity(messages.count)
+        var messageIds: [String] = []
+        messageIds.reserveCapacity(messages.count)
+        var allMedia: [MessageMedia] = []
+        var previewLines: [String] = []
+
+        for m in messages {
+            let cleanRole = m.role.trimmingCharacters(in: .whitespacesAndNewlines)
+            let role = cleanRole.isEmpty ? "assistant" : cleanRole
+            let senderName = role.lowercased() == "user" ? "user" : normalizedBotName
+            let trimmedText = m.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            let media = (m.media?.isEmpty == false) ? m.media : nil
+            if let media { allMedia.append(contentsOf: media) }
+            messageIds.append(m.id)
+            items.append(PendingForwardItem(
+                messageId: m.id,
+                role: role,
+                senderName: senderName,
+                createdAt: m.createdAt,
+                text: trimmedText,
+                media: media
+            ))
+            if previewLines.count < 3 {
+                let speaker = role.lowercased() == "user" ? youLabel : normalizedBotName
+                let snippet = previewSnippet(trimmedText, maxLen: 80)
+                let resolved = snippet.isEmpty ? (media != nil ? attachmentFallback : "") : snippet
+                if !resolved.isEmpty {
+                    previewLines.append("\(speaker): \(resolved)")
+                }
+            }
+        }
+        return PendingForward(
+            sourceBotId: cleanBotId,
+            sourceBotName: normalizedBotName,
+            messageId: items.first?.messageId ?? "",
+            messageIds: messageIds,
+            role: "merged",
+            senderName: normalizedBotName,
+            createdAt: items.first?.createdAt,
+            text: previewLines.joined(separator: "\n"),
+            media: allMedia.isEmpty ? nil : allMedia,
+            merged: true,
+            items: items
+        )
+    }
+
+    static func formatSelectedMessagesForCopy(
+        messages: [ChatMessage],
+        botName: String,
+        youLabel: String,
+        attachmentFallback: String
+    ) -> String {
+        let resolvedBot = botName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Bot" : botName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var blocks: [String] = []
+        blocks.reserveCapacity(messages.count)
+        for m in messages {
+            let speaker = m.role.lowercased() == "user" ? youLabel : resolvedBot
+            var body = m.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.isEmpty, let media = m.media, !media.isEmpty {
+                let names = media.compactMap { ($0.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                body = names.isEmpty ? attachmentFallback : "[\(names.joined(separator: ", "))]"
+            }
+            guard !body.isEmpty else { continue }
+            if body.contains("\n") {
+                blocks.append("\(speaker):\n\(body)")
+            } else {
+                blocks.append("\(speaker): \(body)")
+            }
+        }
+        return blocks.joined(separator: "\n\n")
+    }
+
+    static func toggleMultiSelectRange(
+        selectableIds: [String],
+        selectedIds: Set<String>,
+        clickedId: String,
+        anchorId: String?,
+        shiftPressed: Bool,
+        maxCount: Int = maxMultiSelectMessages
+    ) -> (next: Set<String>, anchorId: String, hitLimit: Bool) {
+        var next = selectedIds
+        var hitLimit = false
+        if shiftPressed, let anchorId, anchorId != clickedId,
+           let aIdx = selectableIds.firstIndex(of: anchorId),
+           let bIdx = selectableIds.firstIndex(of: clickedId) {
+            let lo = min(aIdx, bIdx)
+            let hi = max(aIdx, bIdx)
+            for idx in lo...hi {
+                let id = selectableIds[idx]
+                if !next.contains(id) {
+                    if next.count >= maxCount {
+                        hitLimit = true
+                        break
+                    }
+                    next.insert(id)
+                }
+            }
+            return (next, clickedId, hitLimit)
+        }
+        if next.contains(clickedId) {
+            next.remove(clickedId)
+        } else if next.count >= maxCount {
+            hitLimit = true
+        } else {
+            next.insert(clickedId)
+        }
+        return (next, clickedId, hitLimit)
+    }
+
     static func resolveForwardedMessageParts(_ msg: ChatMessage) -> ForwardedMessageParts {
-        guard let fwd = msg.forwardedFrom, fwd.hasPayload == true else {
+        guard let fwd = msg.forwardedFrom, fwd.hasPayload == true || fwd.isMerged else {
             return ForwardedMessageParts(
                 isStructured: false,
+                isMerged: false,
+                mergedItems: [],
                 forwardedText: "",
                 forwardedMedia: [],
                 commentText: "",
@@ -537,77 +700,76 @@ enum MessageForwardLogic {
         }
         let forwardedText = fastTrimWhitespace(fwd.text ?? "")
         let commentText = fastTrimWhitespace(fwd.comment ?? "")
-        guard let media = msg.media, !media.isEmpty else {
+        let allMedia = msg.media ?? []
+        let merged = fwd.isMerged && !(fwd.items?.isEmpty ?? true)
+
+        var mediaById: [String: MessageMedia] = [:]
+        if !allMedia.isEmpty {
+            mediaById.reserveCapacity(allMedia.count)
+            for m in allMedia { mediaById[m.id] = m }
+        }
+
+        var fwdIdSet = Set<String>()
+        if let rawIds = fwd.mediaIds {
+            for raw in rawIds {
+                let t = fastTrimWhitespace(raw)
+                if !t.isEmpty { fwdIdSet.insert(t) }
+            }
+        }
+
+        var mergedItems: [ResolvedMergedForwardItem] = []
+        if merged, let rawItems = fwd.items {
+            mergedItems.reserveCapacity(rawItems.count)
+            for it in rawItems {
+                var itemMedia: [MessageMedia] = []
+                if let mids = it.mediaIds {
+                    for raw in mids {
+                        let t = fastTrimWhitespace(raw)
+                        if t.isEmpty { continue }
+                        fwdIdSet.insert(t)
+                        if let found = mediaById[t] { itemMedia.append(found) }
+                    }
+                }
+                mergedItems.append(ResolvedMergedForwardItem(item: it, media: itemMedia))
+            }
+        }
+
+        guard !allMedia.isEmpty else {
             return ForwardedMessageParts(
                 isStructured: true,
+                isMerged: merged,
+                mergedItems: mergedItems,
                 forwardedText: forwardedText,
                 forwardedMedia: [],
                 commentText: commentText,
                 commentMedia: []
             )
         }
-        guard let rawIds = fwd.mediaIds, !rawIds.isEmpty else {
+        guard !fwdIdSet.isEmpty else {
             return ForwardedMessageParts(
                 isStructured: true,
+                isMerged: merged,
+                mergedItems: mergedItems,
                 forwardedText: forwardedText,
                 forwardedMedia: [],
                 commentText: commentText,
-                commentMedia: media
+                commentMedia: allMedia
             )
         }
         var forwardedMedia: [MessageMedia] = []
         var commentMedia: [MessageMedia] = []
-        if rawIds.count <= 4 {
-            var smallIds: [String] = []
-            smallIds.reserveCapacity(rawIds.count)
-            for raw in rawIds {
-                let t = fastTrimWhitespace(raw)
-                if !t.isEmpty { smallIds.append(t) }
-            }
-            guard !smallIds.isEmpty else {
-                return ForwardedMessageParts(
-                    isStructured: true,
-                    forwardedText: forwardedText,
-                    forwardedMedia: [],
-                    commentText: commentText,
-                    commentMedia: media
-                )
-            }
-            forwardedMedia.reserveCapacity(min(media.count, smallIds.count))
-            for item in media {
-                if smallIds.contains(item.id) {
-                    forwardedMedia.append(item)
-                } else {
-                    commentMedia.append(item)
-                }
-            }
-        } else {
-            var fwdIdSet = Set<String>()
-            fwdIdSet.reserveCapacity(rawIds.count)
-            for raw in rawIds {
-                let t = fastTrimWhitespace(raw)
-                if !t.isEmpty { fwdIdSet.insert(t) }
-            }
-            guard !fwdIdSet.isEmpty else {
-                return ForwardedMessageParts(
-                    isStructured: true,
-                    forwardedText: forwardedText,
-                    forwardedMedia: [],
-                    commentText: commentText,
-                    commentMedia: media
-                )
-            }
-            forwardedMedia.reserveCapacity(min(media.count, fwdIdSet.count))
-            for item in media {
-                if fwdIdSet.contains(item.id) {
-                    forwardedMedia.append(item)
-                } else {
-                    commentMedia.append(item)
-                }
+        forwardedMedia.reserveCapacity(min(allMedia.count, fwdIdSet.count))
+        for item in allMedia {
+            if fwdIdSet.contains(item.id) {
+                forwardedMedia.append(item)
+            } else {
+                commentMedia.append(item)
             }
         }
         return ForwardedMessageParts(
             isStructured: true,
+            isMerged: merged,
+            mergedItems: mergedItems,
             forwardedText: forwardedText,
             forwardedMedia: forwardedMedia,
             commentText: commentText,
@@ -648,6 +810,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var isForwardable: Bool {
         guard sendStatus == nil, !isLocalOutboxPlaceholder else { return false }
         guard role == "user" || role == "assistant" else { return false }
+        if forwardedFrom?.isMerged == true { return false }
         if !(media?.isEmpty ?? true) { return true }
         return MessageForwardLogic.hasNonWhitespace(body)
     }

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotPermissionModeValue, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, APIError, formatSendError, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment, type ForwardBotMessageResponse, type SendBotMessageResponse } from '../lib/api'; import { forwardBotMessage } from '../lib/apiExtra'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
+import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotPermissionModeValue, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, APIError, formatSendError, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment, type ForwardBotMessageResponse, type SendBotMessageResponse } from '../lib/api'; import { forwardBotMessage, forwardBotMessages } from '../lib/apiExtra'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
 export interface UseHubActionsOpts {
   t: (k: string, vars?: Record<string, string | number>) => string; showToast: (msg: string) => void; activeBotId: string | null; bots?: BotStatus[]; activeBotIdRef: React.MutableRefObject<string | null>; deskOpenRef: React.MutableRefObject<boolean>; viewRef: React.MutableRefObject<'chat' | 'settings'>; settingsDirtyRef: React.MutableRefObject<boolean>; botInfoOpenRef: React.MutableRefObject<boolean>; botInfoDirtyRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; inputRef: React.RefObject<HTMLTextAreaElement | null>; serverSupportsReadSyncRef?: React.MutableRefObject<boolean>; onBeforeSelectBot?: (id: string) => void; closeAllOverlays: () => void; confirmLeaveSettingsThen: (proceed: () => void, isTabSwitch?: boolean) => void; confirmLeaveBotInfoThen: (proceed: () => void) => void; loadMessages: (id: string, initial?: boolean, opts?: { force?: boolean; }) => Promise<void>; loadBotTasks: (id: string) => Promise<void>; loadBotRipples: (id: string) => Promise<void>; loadBots: () => Promise<void>; loadSettings?: () => Promise<unknown>; refreshApprovals: () => Promise<void>; refreshQuestions: () => Promise<void>; refreshSecrets: () => Promise<void>; setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'settings'>>; setBotInfoOpen: React.Dispatch<React.SetStateAction<boolean>>; setPanelDetail: React.Dispatch<React.SetStateAction<BotDetail | null>>; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>; setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>; setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>; setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
@@ -38,20 +38,37 @@ export function useHubActions(opts: UseHubActionsOpts) {
           attachments: latestItem.attachments,
           send: (mediaIds) =>
             latestItem.forward
-              ? forwardBotMessage(
-                  latestItem.forward.sourceBotId,
-                  latestItem.forward.messageId,
-                  {
-                    targetBotId: botId,
-                    note: latestItem.text || undefined,
-                    mediaIds,
-                    source: 'web',
-                    async: true,
-                    mode: latestItem.mode,
-                    clientMsgId,
-                  },
-                  { timeoutMs: SEND_MESSAGE_TIMEOUT_MS }
-                )
+              ? (latestItem.forward.merged || (latestItem.forward.messageIds && latestItem.forward.messageIds.length > 0)
+                  ? forwardBotMessages(
+                      latestItem.forward.sourceBotId,
+                      latestItem.forward.messageIds && latestItem.forward.messageIds.length > 0
+                        ? latestItem.forward.messageIds
+                        : [latestItem.forward.messageId],
+                      {
+                        targetBotId: botId,
+                        note: latestItem.text || undefined,
+                        mediaIds,
+                        source: 'web',
+                        async: true,
+                        mode: latestItem.mode,
+                        clientMsgId,
+                      },
+                      { timeoutMs: SEND_MESSAGE_TIMEOUT_MS }
+                    )
+                  : forwardBotMessage(
+                      latestItem.forward.sourceBotId,
+                      latestItem.forward.messageId,
+                      {
+                        targetBotId: botId,
+                        note: latestItem.text || undefined,
+                        mediaIds,
+                        source: 'web',
+                        async: true,
+                        mode: latestItem.mode,
+                        clientMsgId,
+                      },
+                      { timeoutMs: SEND_MESSAGE_TIMEOUT_MS }
+                    ))
               : sendBotMessage(
                   botId,
                   {

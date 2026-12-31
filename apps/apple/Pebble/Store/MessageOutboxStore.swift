@@ -119,21 +119,61 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
             } else {
                 resolvedText = !commentText.isEmpty ? commentText : fwdText
             }
-            let fwdMedia = fwd.media ?? []
-            let mergedMedia = fwdMedia + media
-            resolvedMedia = mergedMedia.isEmpty ? nil : mergedMedia
-            resolvedForwardedFrom = MessageForwardedFrom(
-                botId: fwd.sourceBotId,
-                botName: fwd.sourceBotName,
-                messageId: fwd.messageId,
-                role: fwd.role,
-                senderName: fwd.senderName,
-                createdAt: fwd.createdAt,
-                text: fwdText,
-                mediaIds: fwdMedia.map(\.id).filter { !$0.isEmpty },
-                comment: commentText,
-                hasPayload: true
-            )
+            if fwd.isMerged, let pendingItems = fwd.items, !pendingItems.isEmpty {
+                var allFwdMedia: [MessageMedia] = []
+                var seenMedia = Set<String>()
+                var projectedItems: [ForwardedMessageItem] = []
+                projectedItems.reserveCapacity(pendingItems.count)
+                for it in pendingItems {
+                    var itemMediaIds: [String] = []
+                    for m in it.media ?? [] where !m.id.isEmpty {
+                        itemMediaIds.append(m.id)
+                        if seenMedia.insert(m.id).inserted {
+                            allFwdMedia.append(m)
+                        }
+                    }
+                    projectedItems.append(ForwardedMessageItem(
+                        messageId: it.messageId,
+                        role: it.role,
+                        senderName: it.senderName,
+                        createdAt: it.createdAt,
+                        text: it.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                        mediaIds: itemMediaIds.isEmpty ? nil : itemMediaIds
+                    ))
+                }
+                let mergedMedia = allFwdMedia + media
+                resolvedMedia = mergedMedia.isEmpty ? nil : mergedMedia
+                resolvedForwardedFrom = MessageForwardedFrom(
+                    botId: fwd.sourceBotId,
+                    botName: fwd.sourceBotName,
+                    messageId: fwd.messageId.isEmpty ? (projectedItems.first?.messageId ?? "") : fwd.messageId,
+                    role: "merged",
+                    senderName: fwd.sourceBotName,
+                    createdAt: fwd.createdAt ?? projectedItems.first?.createdAt,
+                    text: fwdText,
+                    mediaIds: allFwdMedia.map(\.id).filter { !$0.isEmpty },
+                    comment: commentText,
+                    hasPayload: true,
+                    merged: true,
+                    items: projectedItems
+                )
+            } else {
+                let fwdMedia = fwd.media ?? []
+                let mergedMedia = fwdMedia + media
+                resolvedMedia = mergedMedia.isEmpty ? nil : mergedMedia
+                resolvedForwardedFrom = MessageForwardedFrom(
+                    botId: fwd.sourceBotId,
+                    botName: fwd.sourceBotName,
+                    messageId: fwd.messageId,
+                    role: fwd.role,
+                    senderName: fwd.senderName,
+                    createdAt: fwd.createdAt,
+                    text: fwdText,
+                    mediaIds: fwdMedia.map(\.id).filter { !$0.isEmpty },
+                    comment: commentText,
+                    hasPayload: true
+                )
+            }
         } else {
             resolvedText = text
             resolvedMedia = media.isEmpty ? nil : media

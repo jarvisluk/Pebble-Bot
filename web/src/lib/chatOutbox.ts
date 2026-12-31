@@ -234,24 +234,68 @@ export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
   let media = commentMedia;
   let forwardedFrom: ChatMessage['forwardedFrom'];
   if (fwd) {
-    const fwdText = (fwd.text || '').trim();
     const commentText = (item.text || '').trim();
-    text = commentText && fwdText ? `${commentText}\n\n${fwdText}` : (commentText || fwdText);
-    const fwdMedia = fwd.media && fwd.media.length > 0 ? fwd.media : [];
-    const mergedMedia = [...fwdMedia, ...(commentMedia || [])];
-    media = mergedMedia.length > 0 ? mergedMedia : undefined;
-    forwardedFrom = {
-      botId: fwd.sourceBotId,
-      botName: fwd.sourceBotName,
-      messageId: fwd.messageId,
-      role: fwd.role,
-      senderName: fwd.senderName,
-      createdAt: fwd.createdAt,
-      text: fwdText,
-      mediaIds: fwdMedia.map((m) => m.id).filter(Boolean),
-      comment: commentText,
-      hasPayload: true,
-    };
+    const isMerged = Boolean(fwd.merged || (fwd.items && fwd.items.length > 0));
+    if (isMerged && fwd.items && fwd.items.length > 0) {
+      const fwdText = (fwd.text || '').trim();
+      text = commentText && fwdText ? `${commentText}\n\n${fwdText}` : (commentText || fwdText);
+      const allFwdMedia: MessageMedia[] = [];
+      const seenMedia = new Set<string>();
+      const projectedItems = fwd.items.map((it) => {
+        const itemMediaIds: string[] = [];
+        for (const m of it.media || []) {
+          if (m.id) {
+            itemMediaIds.push(m.id);
+            if (!seenMedia.has(m.id)) {
+              seenMedia.add(m.id);
+              allFwdMedia.push(m);
+            }
+          }
+        }
+        return {
+          messageId: it.messageId,
+          role: it.role,
+          senderName: it.senderName,
+          createdAt: it.createdAt,
+          text: (it.text || '').trim(),
+          mediaIds: itemMediaIds.length > 0 ? itemMediaIds : undefined,
+        };
+      });
+      const mergedMedia = [...allFwdMedia, ...(commentMedia || [])];
+      media = mergedMedia.length > 0 ? mergedMedia : undefined;
+      forwardedFrom = {
+        botId: fwd.sourceBotId,
+        botName: fwd.sourceBotName,
+        messageId: fwd.messageId || projectedItems[0]?.messageId || '',
+        role: 'merged',
+        senderName: fwd.sourceBotName,
+        createdAt: fwd.createdAt || projectedItems[0]?.createdAt,
+        text: fwdText,
+        mediaIds: allFwdMedia.map((m) => m.id).filter(Boolean),
+        comment: commentText,
+        hasPayload: true,
+        merged: true,
+        items: projectedItems,
+      };
+    } else {
+      const fwdText = (fwd.text || '').trim();
+      text = commentText && fwdText ? `${commentText}\n\n${fwdText}` : (commentText || fwdText);
+      const fwdMedia = fwd.media && fwd.media.length > 0 ? fwd.media : [];
+      const mergedMedia = [...fwdMedia, ...(commentMedia || [])];
+      media = mergedMedia.length > 0 ? mergedMedia : undefined;
+      forwardedFrom = {
+        botId: fwd.sourceBotId,
+        botName: fwd.sourceBotName,
+        messageId: fwd.messageId,
+        role: fwd.role,
+        senderName: fwd.senderName,
+        createdAt: fwd.createdAt,
+        text: fwdText,
+        mediaIds: fwdMedia.map((m) => m.id).filter(Boolean),
+        comment: commentText,
+        hasPayload: true,
+      };
+    }
   }
   return {
     id: (accepted && item.serverMsgId) ? item.serverMsgId : (item.id || localOutboxMessageId(item.clientMsgId)),
@@ -2032,20 +2076,23 @@ export class ChatOutboxStore {
   }
 }
 
-export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward' | 'copy' | 'delete_failed' | 'view_subsession';
+export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward' | 'select' | 'copy' | 'delete_failed' | 'view_subsession';
 
 export function isForwardableChatMessage(
-  msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'>,
+  msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'> & Partial<Pick<ChatMessage, 'forwardedFrom'>>,
 ): boolean {
   if (msg.sendStatus === 'sending' || msg.sendStatus === 'failed' || msg.sendStatus === 'accepted_queued') return false;
   if (msg.role !== 'user' && msg.role !== 'assistant') return false;
+  if (msg.forwardedFrom && (msg.forwardedFrom.merged || (msg.forwardedFrom.items && msg.forwardedFrom.items.length > 0))) {
+    return false;
+  }
   return Boolean((msg.text || '').trim() || (msg.media && msg.media.length > 0));
 }
 
 export function getMessageContextMenuActions(
-  msg: Pick<ChatMessage, 'sendStatus' | 'text'> & Partial<Pick<ChatMessage, 'role' | 'media'>>,
+  msg: Pick<ChatMessage, 'sendStatus' | 'text'> & Partial<Pick<ChatMessage, 'role' | 'media' | 'forwardedFrom'>>,
   selectedText = '',
-  opts?: { canForward?: boolean; canViewSubsession?: boolean },
+  opts?: { canForward?: boolean; canSelect?: boolean; canViewSubsession?: boolean },
 ): MessageContextMenuActionId[] {
   const hasCopy = Boolean((selectedText || msg.text || '').trim());
   if (msg.sendStatus === 'failed') {
@@ -2060,8 +2107,18 @@ export function getMessageContextMenuActions(
   const actions: MessageContextMenuActionId[] = [];
   if (selectedText) actions.push('quote');
   actions.push('reply');
-  if (opts?.canForward && isForwardableChatMessage({ role: msg.role ?? 'assistant', sendStatus: msg.sendStatus, text: msg.text, media: msg.media })) {
+  const forwardable = isForwardableChatMessage({
+    role: msg.role ?? 'assistant',
+    sendStatus: msg.sendStatus,
+    text: msg.text,
+    media: msg.media,
+    forwardedFrom: msg.forwardedFrom,
+  });
+  if (opts?.canForward && forwardable) {
     actions.push('forward');
+  }
+  if (opts?.canSelect && forwardable) {
+    actions.push('select');
   }
   if (hasCopy) actions.push('copy');
   if (opts?.canViewSubsession && msg.role === 'assistant') {

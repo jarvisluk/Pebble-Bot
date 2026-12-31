@@ -16,7 +16,9 @@ import { BotAvatar } from '../BotAvatar';
 export interface ForwardMessageModalProps {
   open: boolean;
   sourceBotId: string;
-  message: ChatMessage;
+  sourceBotName?: string;
+  messages: ChatMessage[];
+  merged?: boolean;
   bots: BotStatus[];
   layout?: BotListLayoutState;
   lastTimestamps?: Record<string, string>;
@@ -28,7 +30,9 @@ export interface ForwardMessageModalProps {
 export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   open,
   sourceBotId,
-  message,
+  sourceBotName,
+  messages,
+  merged = false,
   bots,
   layout,
   lastTimestamps,
@@ -42,6 +46,8 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
 
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const firstMsg = messages[0];
+  const resolvedSourceName = sourceBotName || bots.find((b) => b.id === sourceBotId)?.name || sourceBotId;
 
   const sharedLayout = useSyncExternalStore(
     subscribeBotListLayout,
@@ -98,10 +104,25 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   }, [candidates, indexedCandidates, query]);
 
   const previewText = useMemo(
-    () => (open ? buildForwardPreviewSnippet(message.text) : ''),
-    [open, message.text],
+    () => (open && !merged && firstMsg ? buildForwardPreviewSnippet(firstMsg.text) : ''),
+    [open, merged, firstMsg],
   );
 
+  const mergedPreviewLines = useMemo(() => {
+    if (!open || !merged) return [] as string[];
+    const youLabel = translate(lang, 'msgSenderYou');
+    const attFallback = translate(lang, 'msgForwardAttachmentOnly');
+    const out: string[] = [];
+    for (let i = 0; i < messages.length && out.length < 3; i += 1) {
+      const m = messages[i];
+      const speaker = (m.role || '').toLowerCase() === 'user' ? youLabel : resolvedSourceName;
+      const snippet = buildForwardPreviewSnippet(m.text, 90) || (m.media && m.media.length > 0 ? attFallback : '');
+      if (snippet) out.push(`${speaker}: ${snippet}`);
+    }
+    return out;
+  }, [open, merged, messages, lang, resolvedSourceName]);
+
+  const resetKey = messages.map((m) => m.id).join(',');
   useEffect(() => {
     if (!open) return;
     setQuery('');
@@ -109,7 +130,7 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
       searchRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [open, message.id, sourceBotId]);
+  }, [open, resetKey, sourceBotId]);
 
   useEffect(() => {
     if (!open) return;
@@ -124,9 +145,9 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || messages.length === 0) return null;
 
-  const attachmentCount = message.media?.length ?? 0;
+  const attachmentCount = messages.reduce((sum, m) => sum + (m.media?.length ?? 0), 0);
 
   return (
     <div
@@ -160,9 +181,18 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
         </div>
 
         <div className="dlg-b">
-          {(previewText || attachmentCount > 0) && (
+          {(merged || previewText || attachmentCount > 0) && (
             <div className="fwd-preview" data-testid="chat.forward.preview">
-              {previewText ? (
+              {merged ? (
+                <>
+                  <div className="fwd-preview-title">
+                    {t('msgMergedForwardTitle', { bot: resolvedSourceName, count: messages.length })}
+                  </div>
+                  {mergedPreviewLines.map((line, idx) => (
+                    <div key={idx} className="fwd-preview-line">{line}</div>
+                  ))}
+                </>
+              ) : previewText ? (
                 <div className="fwd-preview-text">{previewText}</div>
               ) : null}
               {attachmentCount > 0 ? (

@@ -41,7 +41,7 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
         IconButton(onClick = onCancel) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("msgCancelReply"), tint = p.mute, modifier = Modifier.size(18.dp)) }
     }
 }
-@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null, onSteerQueued: (() -> Unit)? = null, steerQueuedLabel: String? = null, onDeleteQueued: (() -> Unit)? = null, onViewSubsession: (() -> Unit)? = null, viewSubsessionSubtitle: String? = null) {
+@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onStartMultiSelect: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null, onSteerQueued: (() -> Unit)? = null, steerQueuedLabel: String? = null, onDeleteQueued: (() -> Unit)? = null, onViewSubsession: (() -> Unit)? = null, viewSubsessionSubtitle: String? = null) {
     val p = LocalPalette.current
     val isQueuedOnly = onSteerQueued != null || onDeleteQueued != null
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = p.card) {
@@ -83,6 +83,14 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
                 onClick = { onDismiss(); onForward() },
             )
         }
+        if (onStartMultiSelect != null && onRetryFailed == null) {
+            DropdownMenuItem(
+                text = { Text(store.t("msgMultiSelect"), color = p.text, fontSize = PebbleFont.body) },
+                leadingIcon = { Icon(painter = painterResource(PebbleIcons.CheckCircle), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); onStartMultiSelect() },
+                modifier = Modifier.testTag("chat.ctx.multiSelect"),
+            )
+        }
         if (hasText && onCopy != null) {
             DropdownMenuItem(
                 text = { Text(store.t("copy"), color = p.text, fontSize = PebbleFont.body) },
@@ -105,7 +113,7 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
             )
         }
         if (onViewSubsession != null && onRetryFailed == null) {
-            val hasPrimaryBefore = onReply != null || onForward != null || (hasText && onCopy != null) || (hasText && onSelectText != null)
+            val hasPrimaryBefore = onReply != null || onForward != null || onStartMultiSelect != null || (hasText && onCopy != null) || (hasText && onSelectText != null)
             if (hasPrimaryBefore) {
                 HorizontalDivider(
                     color = p.s2,

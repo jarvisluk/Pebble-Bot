@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, DesktopTarget, HarnessInfo, MessageMedia, NodeInfo, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef, TakeoverRequest } from '../../types'; import { bubbleExpandKey, getSelectionTextInContainer, shouldCollapseMessage, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
 import { isForwardableChatMessage, resolveUserSendStatusView } from '../../lib/chatOutbox';
-import { resolveForwardedMessageParts } from '../../lib/forwardMessage';
+import { buildForwardPreviewSnippet, resolveForwardedMessageParts, resolveMergedItemSpeaker } from '../../lib/forwardMessage';
 import { resolveCollabParticipants, summarizeCollabGroup, type CollabGroupStatus, type DurableUserMessageStatus } from '../../lib/chatTimeline';
 import { localizeRoutineReceiptText } from '../../lib/chatError';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { isCrossBotTask, resolveSubtaskMessageOrigin } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => Promise.all([import('../ActionCard'), ensureI18nNamespaces(['bot', 'desktop', 'routines', 'tasks'])]).then(([m]) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => Promise.all([import('./ChatErrorCard'), ensureI18nNamespaces(['routines'])]).then(([m]) => ({ default: m.ChatErrorCard }))); const CollabInlineBody = lazy(() => import('./CollabInlineBody').then((m) => ({ default: m.CollabInlineBody }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => Promise.all([import('../stage/StageJumpCard'), ensureI18nNamespaces(['stage'])]).then(([m]) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => Promise.all([import('./SubBotCard'), ensureI18nNamespaces(['tasks'])]).then(([m]) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
@@ -149,6 +149,11 @@ interface MessageRowProps {
   onPreviewTextAttachment?: (media: MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
   onForwardMessage?: (msg: ChatMessage) => void;
+  onStartMultiSelect?: (msg: ChatMessage) => void;
+  onOpenMergedForward?: (msg: ChatMessage) => void;
+  multiSelectMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (msg: ChatMessage, shiftKey: boolean) => void;
   onRetryFailedMessage?: (msg: ChatMessage) => void;
   onJumpToMessage?: (messageId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
@@ -181,7 +186,7 @@ interface MessageRowProps {
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   forwardedBotName?: string;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, userStatus, showUserStatus = true, onToggleReply, onPreviewImage, onPreviewTextAttachment, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, onOpenDesktopTarget, bots, stageTask, stageRipple, tasks, takeovers, desktopTargets, nodes, selfDeviceName, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, userStatus, showUserStatus = true, onToggleReply, onPreviewImage, onPreviewTextAttachment, onReplyMessage, onForwardMessage, onStartMultiSelect, onOpenMergedForward, multiSelectMode = false, isSelected = false, onToggleSelect, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, onOpenDesktopTarget, bots, stageTask, stageRipple, tasks, takeovers, desktopTargets, nodes, selfDeviceName, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -210,7 +215,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const showSubagents = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
   const showDevChips = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.devChips ?? false);
   const isLegacyTextOnlyAgentReply = m.role === 'agent_reply' && (!m.tools || !m.tools.some(Boolean)) && hasNonWhitespace(m.text);
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const fwdParts = useMemo(() => (m.role === 'user' && m.forwardedFrom?.hasPayload ? resolveForwardedMessageParts(m) : null), [m]); const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const hasCommentImages = useMemo(() => (fwdParts ? fwdParts.commentMedia.some(isImageMedia) : false), [fwdParts]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && (isReplyOpen || (!showTools && isLegacyTextOnlyAgentReply)) && Boolean(m.text)) || (!fwdParts && (m.role === 'user' && hasNonWhitespace(m.text) && !hasUserImages)); const needsFwdMarkdown = Boolean(fwdParts && hasNonWhitespace(fwdParts.forwardedText)); const needsCommentMarkdown = Boolean(fwdParts && hasNonWhitespace(fwdParts.commentText) && !hasCommentImages); const hasFencedCode = (needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~')))) || (needsFwdMarkdown && Boolean(fwdParts?.forwardedText && (fwdParts.forwardedText.includes('```') || fwdParts.forwardedText.includes('~~~')))) || (needsCommentMarkdown && Boolean(fwdParts?.commentText && (fwdParts.commentText.includes('```') || fwdParts.commentText.includes('~~~')))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]); const fwdRenderedHtml = useMemo(() => { if (!needsFwdMarkdown || !fwdParts) return ''; return renderMarkdownHtml(fwdParts.forwardedText, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsFwdMarkdown, fwdParts, lang, canUseTerminal, hlVer]); const commentRenderedHtml = useMemo(() => { if (!needsCommentMarkdown || !fwdParts) return ''; return renderMarkdownHtml(fwdParts.commentText, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsCommentMarkdown, fwdParts, lang, canUseTerminal, hlVer]);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const fwdParts = useMemo(() => (m.role === 'user' && (m.forwardedFrom?.hasPayload || m.forwardedFrom?.merged || (m.forwardedFrom?.items && m.forwardedFrom.items.length > 0)) ? resolveForwardedMessageParts(m) : null), [m]); const isSelectable = isForwardableChatMessage(m); const wrapSelectable = (rowEl: React.ReactNode) => { if (!multiSelectMode || !isSelectable) return rowEl; return (<div className={`msg-select-shell${isSelected ? ' is-selected' : ''}`} data-testid={`chat.select.row.${m.id}`} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggleSelect?.(m, e.shiftKey); }}><button type="button" role="checkbox" aria-checked={isSelected} aria-label={t('msgMultiSelectToggle')} className={`msg-select-check${isSelected ? ' is-checked' : ''}`} data-testid={`chat.select.check.${m.id}`} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggleSelect?.(m, e.shiftKey); }}>{isSelected ? (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7" /></svg>) : null}</button><div className="msg-select-content">{rowEl}</div></div>); }; const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const hasCommentImages = useMemo(() => (fwdParts ? fwdParts.commentMedia.some(isImageMedia) : false), [fwdParts]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && (isReplyOpen || (!showTools && isLegacyTextOnlyAgentReply)) && Boolean(m.text)) || (!fwdParts && (m.role === 'user' && hasNonWhitespace(m.text) && !hasUserImages)); const needsFwdMarkdown = Boolean(fwdParts && !fwdParts.isMerged && hasNonWhitespace(fwdParts.forwardedText)); const needsCommentMarkdown = Boolean(fwdParts && hasNonWhitespace(fwdParts.commentText) && !hasCommentImages); const hasFencedCode = (needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~')))) || (needsFwdMarkdown && Boolean(fwdParts?.forwardedText && (fwdParts.forwardedText.includes('```') || fwdParts.forwardedText.includes('~~~')))) || (needsCommentMarkdown && Boolean(fwdParts?.commentText && (fwdParts.commentText.includes('```') || fwdParts.commentText.includes('~~~')))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]); const fwdRenderedHtml = useMemo(() => { if (!needsFwdMarkdown || !fwdParts) return ''; return renderMarkdownHtml(fwdParts.forwardedText, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsFwdMarkdown, fwdParts, lang, canUseTerminal, hlVer]); const commentRenderedHtml = useMemo(() => { if (!needsCommentMarkdown || !fwdParts) return ''; return renderMarkdownHtml(fwdParts.commentText, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsCommentMarkdown, fwdParts, lang, canUseTerminal, hlVer]);
   const metaFoot = useMemo(() => {
     if (m.role !== 'assistant' && m.role !== 'agent_reply') { return { toolCount: 0, durText: '', baseFoot: '', ctxFoot: '', costFoot: '' }; } const toolCount = countToolCalls(m.tools); const durText = formatDurationMs(m.durationMs); const tpsText = formatTokenSpeed(m.outputTokens, m.durationMs, m.generationDurationMs); const clockTime = formatClockTime(m.createdAt); const baseFoot = showUsageMetrics ? [clockTime, toolCount > 0 ? translate(lang, 'msgToolCalls', { count: toolCount }) : '', durText ? translate(lang, 'msgDuration', { dur: durText }) : '', tpsText ? translate(lang, 'msgTps', { tps: tpsText }) : ''] .filter(Boolean) .join(' · ') : clockTime; const ctxParts: string[] = []; if (showContextStats && showContextCache) { if ((m.contextTokens || 0) > 0) { ctxParts.push(translate(lang, 'msgCtxTokens', { tokens: formatTokenCount(m.contextTokens) })); } const hitPct = clampPercent(m.cacheHitRate); if (hitPct !== null) { if (hitPct > 0) { ctxParts.push(translate(lang, 'msgCacheHitPct', { pct: hitPct })); } else { const coldKey = showDevChips ? coldReasonKey(m.coldReason) : null; ctxParts.push(coldKey ? `${translate(lang, 'msgCacheCold')} · ${translate(lang, coldKey)}` : translate(lang, 'msgCacheCold')); } } } const ctxFoot = ctxParts.join(' · '); const costFoot = showUsageMetrics && m.costUsd ? `$${Number(m.costUsd).toFixed(4)}` : '';
     return { toolCount, durText, baseFoot, ctxFoot, costFoot };
@@ -316,7 +321,8 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
         }
       }
     }
-    const hasFwdText = Boolean(fwdParts && hasNonWhitespace(fwdParts.forwardedText));
+    const isMergedFwd = Boolean(fwdParts && fwdParts.isMerged);
+    const hasFwdText = Boolean(fwdParts && !isMergedFwd && hasNonWhitespace(fwdParts.forwardedText));
     const hasCommentText = Boolean(fwdParts && hasNonWhitespace(fwdParts.commentText));
     const hasStructuredComment = Boolean(fwdParts && (hasCommentText || fwdParts.commentMedia.length > 0));
     const hasText = fwdParts ? hasFwdText || hasCommentText : hasNonWhitespace(m.text);
@@ -324,15 +330,18 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const structuredFoldText = fwdParts ? (hasStructuredComment ? fwdParts.commentText : fwdParts.forwardedText) : '';
     const structuredCollapsible = Boolean(fwdParts && hasNonWhitespace(structuredFoldText) && shouldCollapseMessage(m.role, structuredFoldText));
     const collapsed = (fwdParts ? structuredCollapsible : collapsible) && !effectiveBubbleExpanded;
-    const showBubble = fwdParts
-      ? hasStructuredComment || hasFwdText || fwdFiles.length > 0 || Boolean(m.replyTo)
-      : hasText || userFiles.length > 0 || Boolean(m.replyTo);
-    const topThumbsMedia = fwdParts ? (hasStructuredComment ? commentImages : fwdImages) : m.media;
+    const showBubble = isMergedFwd
+      ? true
+      : fwdParts
+        ? hasStructuredComment || hasFwdText || fwdFiles.length > 0 || Boolean(m.replyTo)
+        : hasText || userFiles.length > 0 || Boolean(m.replyTo);
+    const topThumbsMedia = isMergedFwd ? commentImages : (fwdParts ? (hasStructuredComment ? commentImages : fwdImages) : m.media);
     const sendView = resolveUserSendStatusView(m);
     const isSending = sendView.kind === 'sending';
     const isFailed = sendView.kind === 'failed';
     const isQueued = sendView.kind === 'queued';
     const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
+    const canSelect = Boolean(onStartMultiSelect && isSelectable);
     const fwdBotName = m.forwardedFrom
       ? (forwardedBotName ?? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId))
       : '';
@@ -360,10 +369,16 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
         </svg>
       </button>
     ) : null;
-    return (
-      <>
-        {stampEl}
-        <div className={`msg me${freshClass}${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`} data-mid={m.id} data-msg-role={m.role} data-send-status={m.sendStatus || undefined}>
+    const mergedPreviewLines = isMergedFwd && fwdParts
+      ? fwdParts.mergedItems.slice(0, 3).map(({ item, media: itemMedia }) => {
+          const speaker = resolveMergedItemSpeaker(item, fwdBotName || 'Bot', t('msgSenderYou'));
+          const snippet = buildForwardPreviewSnippet(item.text || '', 80) || (itemMedia.length > 0 || (item.mediaIds && item.mediaIds.length > 0) ? t('msgForwardAttachmentOnly') : '');
+          return `${speaker}: ${snippet}`;
+        })
+      : [];
+    const mergedAttachmentCount = isMergedFwd && fwdParts ? fwdParts.forwardedMedia.length : 0;
+    const userRow = (
+      <div className={`msg me${freshClass}${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`} data-mid={m.id} data-msg-role={m.role} data-send-status={m.sendStatus || undefined}>
           {via}
           {!showBubble && fwdTag}
           {!showBubble && isFailed ? (
@@ -377,8 +392,13 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           {showBubble && (
             <div className="msg-bubble-row is-me">
               {retryIconBtn}
-              {sendView.showHoverReply && (onReplyMessage || canForward) && (
+              {!multiSelectMode && sendView.showHoverReply && (onReplyMessage || canForward || canSelect) && (
                 <div className="msg-hover-acts">
+                  {canSelect && (
+                    <button type="button" className="msg-hover-reply" aria-label={t('msgMultiSelect')} title={t('msgMultiSelect')} onClick={() => onStartMultiSelect?.(m)}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m9 12 2 2 4-4" /></svg>
+                    </button>
+                  )}
                   {canForward && (
                     <button type="button" className="msg-hover-reply" aria-label={t('msgForward')} title={t('msgForward')} onClick={() => onForwardMessage?.(m)}>
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 0 1 4-4h12" /></svg>
@@ -392,7 +412,54 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
                 </div>
               )}
               <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}${isQueued ? ' is-queued-user' : ''}`}>
-                {fwdParts && hasStructuredComment ? (
+                {isMergedFwd && fwdParts ? (
+                  <>
+                    <button
+                      type="button"
+                      className={`msg-merged-fwd-card${hasStructuredComment ? ' has-comment' : ''}`}
+                      data-testid="chat.message.mergedForwardCard"
+                      onClick={() => onOpenMergedForward?.(m)}
+                    >
+                      <span className="msg-merged-fwd-head">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <polyline points="15 17 20 12 15 7" />
+                          <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+                        </svg>
+                        <span>{t('msgMergedForwardTitle', { bot: fwdBotName || 'Bot', count: fwdParts.mergedItems.length })}</span>
+                      </span>
+                      {mergedPreviewLines.length > 0 && (
+                        <span className="msg-merged-fwd-lines">
+                          {mergedPreviewLines.map((line, idx) => (
+                            <span key={idx} className="msg-merged-fwd-line">{line}</span>
+                          ))}
+                        </span>
+                      )}
+                      <span className="msg-merged-fwd-foot">
+                        {mergedAttachmentCount > 0 ? (
+                          <span>{t('msgForwardAttachments', { count: mergedAttachmentCount })}</span>
+                        ) : null}
+                        <span className="msg-merged-fwd-open">
+                          <span>{t('msgMergedForwardOpen')}</span>
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m9 18 6-6-6-6" />
+                          </svg>
+                        </span>
+                      </span>
+                    </button>
+                    {hasCommentText && (
+                      <div className="msg-fwd-comment" data-testid="chat.message.forwardedComment">
+                        {hasCommentImages ? (
+                          <UserMessageText text={fwdParts.commentText} media={fwdParts.commentMedia} lang={lang} onPreviewImage={onPreviewImage} />
+                        ) : (
+                          <div dangerouslySetInnerHTML={{ __html: commentRenderedHtml }} />
+                        )}
+                      </div>
+                    )}
+                    {commentFiles.length > 0 && (
+                      <MessageAttachments media={commentFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />
+                    )}
+                  </>
+                ) : fwdParts && hasStructuredComment ? (
                   <>
                     <div className="msg-fwd-card is-me" data-testid="chat.message.forwardedCard">
                       <span className="msg-fwd-card-bar" aria-hidden="true" />
@@ -525,6 +592,11 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
             </div>
           ))}
         </div>
+    );
+    return (
+      <>
+        {stampEl}
+        {wrapSelectable(userRow)}
       </>
     );
   }
@@ -535,21 +607,21 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const collapsible = hasText && shouldCollapseMessage(m.role, displayText);
     const collapsed = collapsible && !effectiveBubbleExpanded;
     const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
+    const canSelect = Boolean(onStartMultiSelect && isSelectable);
     const fwdBotName = m.forwardedFrom
       ? (forwardedBotName ?? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId))
       : '';
-    return (
-      <>
-        {stampEl}
+    const botRow = (
         <div className={`msg bot${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
           {rt}
           {hasBubbleContent && (
             <div className="msg-bubble-row is-bot">
               <div className="bubble">{fwdBotName && (<div className="msg-fwd-tag" data-testid="chat.message.forwardedTag"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 0 1 4-4h12" /></svg><span>{t('msgForwardedFrom', { bot: fwdBotName })}</span></div>)}{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {displayText ? (collapsible ? (<div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}><div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} /><button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}><span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span></button></div>) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}{assistantFiles.length > 0 && (<MessageAttachments media={assistantFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}</div>
-              {(onReplyMessage || canForward) && (
+              {!multiSelectMode && (onReplyMessage || canForward || canSelect) && (
                 <div className="msg-hover-acts">
                   {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
                   {canForward && (<button type="button" className="msg-hover-reply" aria-label={t('msgForward')} title={t('msgForward')} onClick={() => onForwardMessage?.(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 0 1 4-4h12" /></svg></button>)}
+                  {canSelect && (<button type="button" className="msg-hover-reply" aria-label={t('msgMultiSelect')} title={t('msgMultiSelect')} onClick={() => onStartMultiSelect?.(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m9 12 2 2 4-4" /></svg></button>)}
                 </div>
               )}
             </div>
@@ -599,6 +671,11 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           })()}
           {m.nextSteps && (<Suspense fallback={null}><NextStepCard messageId={m.id} card={m.nextSteps} isLatestActive={Boolean(isLatestActiveAssistant)} lang={lang} onSelect={onSelectNextStep} /></Suspense>)}
         </div>
+    );
+    return (
+      <>
+        {stampEl}
+        {wrapSelectable(botRow)}
       </>
     );
   }

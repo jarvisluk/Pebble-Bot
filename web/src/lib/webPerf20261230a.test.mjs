@@ -165,7 +165,7 @@ test('static perf contracts for MessageReplyUi, ForwardMessageModal, and SubBotC
 
   const modalSrc = readFileSync(new URL('../components/chat/ForwardMessageModal.tsx', import.meta.url), 'utf8');
   assert.ok(modalSrc.includes('indexedCandidates'));
-  assert.ok(modalSrc.includes('useMemo(\n    () => (open ? buildForwardPreviewSnippet(message.text) : \'\')'));
+  assert.ok(modalSrc.includes('useMemo(\n    () => (open && !merged && firstMsg ? buildForwardPreviewSnippet(firstMsg.text) : \'\')'));
 
   const subCardSrc = readFileSync(new URL('../components/chat/SubBotCard.tsx', import.meta.url), 'utf8');
   assert.ok(!subCardSrc.includes('effectiveMembers.filter('));

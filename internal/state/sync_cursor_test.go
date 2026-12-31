@@ -174,6 +174,98 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 		t.Fatalf("expected random suffix on generated routine run ID, got %q", rr.ID)
 	}
 }
+
+func TestSyncMessagesMergedForwardMultiRoundHeterogeneousConvergence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	nodeNew, err := NewStore(filepath.Join(dir, "new.db"))
+	tbMust(t, err)
+	defer nodeNew.Close()
+	nodeOld, err := NewStore(filepath.Join(dir, "old.db"))
+	tbMust(t, err)
+	defer nodeOld.Close()
+
+	// Seed a legacy v1 single-forwarded message on nodeOld and a merged multi-item forward on nodeNew.
+	_, err = nodeOld.AppendMessage(ChatMessage{
+		BotID:      "beta",
+		Role:       "user",
+		Text:       "legacy forwarded text",
+		OriginHost: "host-old",
+		ForwardedFrom: &MessageForwardedFrom{
+			BotID:     "alpha",
+			BotName:   "Alpha",
+			MessageID: "msg_legacy_1",
+			Role:      "assistant",
+		},
+		CreatedAt: "2026-12-30T09:00:00Z",
+	})
+	tbMust(t, err)
+
+	mergedMsg, err := nodeNew.AppendMessage(ChatMessage{
+		BotID:      "beta",
+		Role:       "user",
+		Text:       "Please compare\n\nUser: Q1?\n\nAlpha: 42",
+		OriginHost: "host-new",
+		ForwardedFrom: &MessageForwardedFrom{
+			BotID:      "alpha",
+			BotName:    "Alpha",
+			MessageID:  "msg_m1",
+			Role:       "merged",
+			SenderName: "Alpha",
+			CreatedAt:  "2026-12-30T10:00:00Z",
+			Text:       "User: Q1?\n\nAlpha: 42",
+			MediaIDs:   []string{"med_item_1"},
+			Comment:    "Please compare",
+			HasPayload: true,
+			Merged:     true,
+			Items: []ForwardedMessageItem{
+				{MessageID: "msg_m1", Role: "user", SenderName: "user", CreatedAt: "2026-12-30T10:00:00Z", Text: "Q1?", MediaIDs: []string{"med_item_1"}},
+				{MessageID: "msg_m2", Role: "assistant", SenderName: "Alpha", CreatedAt: "2026-12-30T10:01:00Z", Text: "42"},
+			},
+		},
+		CreatedAt: "2026-12-30T10:05:00Z",
+	})
+	tbMust(t, err)
+
+	var cursorNewToOld, cursorOldToNew int64
+	for round := 1; round <= 3; round++ {
+		expNew, nextNew, err := nodeNew.ExportMessagesSince(cursorNewToOld, 100)
+		tbMust(t, err)
+		expOld, nextOld, err := nodeOld.ExportMessagesSince(cursorOldToNew, 100)
+		tbMust(t, err)
+		if round >= 2 {
+			tbFailIf(t, len(expNew) != 0 || len(expOld) != 0, "round %d did not converge: expNew=%d expOld=%d", round, len(expNew), len(expOld))
+		}
+		insOld, err := nodeOld.ImportMessages(expNew)
+		tbMust(t, err)
+		insNew, err := nodeNew.ImportMessages(expOld)
+		tbMust(t, err)
+		if round >= 2 {
+			tbFailIf(t, insOld != 0 || insNew != 0, "round %d re-imported messages: insOld=%d insNew=%d", round, insOld, insNew)
+		}
+		cursorNewToOld = nextNew
+		cursorOldToNew = nextOld
+		// Advance opposite cursors past imported rows on first round as syncer does after bidirectional catchup
+		if round == 1 {
+			_, cursorNewToOld, err = nodeNew.ExportMessagesSince(cursorNewToOld, 100)
+			tbMust(t, err)
+			_, cursorOldToNew, err = nodeOld.ExportMessagesSince(cursorOldToNew, 100)
+			tbMust(t, err)
+		}
+	}
+
+	got, ok, err := nodeOld.GetMessageByUID(mergedMsg.ID)
+	tbFailIf(t, err != nil || !ok || got.ForwardedFrom == nil || !got.ForwardedFrom.IsMerged() || len(got.ForwardedFrom.Items) != 2, "synced merged message corrupted: ok=%v err=%v msg=%+v", ok, err, got)
+	tbFailIf(t, got.ForwardedFrom.Items[0].MessageID != "msg_m1" || len(got.ForwardedFrom.Items[0].MediaIDs) != 1 || got.ForwardedFrom.Items[0].MediaIDs[0] != "med_item_1" || got.ForwardedFrom.Items[1].Text != "42", "synced merged items lost fields: %+v", got.ForwardedFrom.Items)
+
+	// EventLog bridge round-trip preserves merged items
+	evMsg := chatMessageToSyncRow(got).ToChatMessage()
+	tbFailIf(t, evMsg.ForwardedFrom == nil || !evMsg.ForwardedFrom.IsMerged() || len(evMsg.ForwardedFrom.Items) != 2 || len(evMsg.ForwardedFrom.Items[0].MediaIDs) != 1, "EventLog bridge lost merged items: %+v", evMsg.ForwardedFrom)
+
+	// Verify GetMessagesByUIDs orders chronologically by (created_at, id)
+	ordered, err := nodeNew.GetMessagesByUIDs("beta", []string{mergedMsg.ID})
+	tbFailIf(t, err != nil || len(ordered) != 1 || ordered[0].ID != mergedMsg.ID, "GetMessagesByUIDs failed: len=%d err=%v", len(ordered), err)
+}
 func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "hub.db")

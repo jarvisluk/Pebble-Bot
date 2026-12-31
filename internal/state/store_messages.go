@@ -753,6 +753,54 @@ func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
 	}
 	return msg, true, nil
 }
+
+func (s *Store) GetMessagesByUIDs(botID string, msgUIDs []string) ([]ChatMessage, error) {
+	botID = strings.TrimSpace(botID)
+	if s == nil || s.reader() == nil || botID == "" || len(msgUIDs) == 0 {
+		return nil, nil
+	}
+	clean := make([]string, 0, len(msgUIDs))
+	seen := make(map[string]struct{}, len(msgUIDs))
+	for _, raw := range msgUIDs {
+		uid := strings.TrimSpace(raw)
+		if uid == "" {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		clean = append(clean, uid)
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(clean))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(clean)+1)
+	args = append(args, botID)
+	for _, uid := range clean {
+		args = append(args, uid)
+	}
+	query := `SELECT ` + messageSelectCols + ` FROM messages WHERE bot_id = ? AND msg_uid IN (` + placeholders + `) ORDER BY created_at ASC, id ASC`
+	rows, err := s.reader().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ChatMessage, 0, len(clean))
+	for rows.Next() {
+		msg, serr := scanMessageRow(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, msg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bool, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(msgUID) == "" {
 		return ChatMessage{}, false, nil

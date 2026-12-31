@@ -418,6 +418,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PUT /api/bots/{id}/read", s.handleBotReadPut)
 	mux.HandleFunc("PUT /api/presence", s.handlePresencePut)
 	mux.HandleFunc("GET /api/search/messages", s.handleSearchMessages)
+	mux.HandleFunc("POST /api/bots/{id}/messages/forward", s.handleForwardMessages)
 	mux.HandleFunc("POST /api/bots/{id}/messages/{msgId}/forward", s.handleForwardMessage)
 	mux.HandleFunc("GET /api/bots/{id}/collab/{peerId}", s.handleBotCollabMessages)
 	mux.HandleFunc("POST /api/bots/{id}/message", s.handleMessage)
