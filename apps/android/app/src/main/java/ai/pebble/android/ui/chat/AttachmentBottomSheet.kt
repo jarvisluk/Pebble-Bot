@@ -295,9 +295,9 @@ internal fun AttachmentBottomSheet(
         dragHandle = {
             Box(
                 modifier = Modifier
+                    .testTag("chat.attach.dragHandle")
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 14.dp)
-                    .testTag("chat.attach.dragHandle"),
+                    .padding(top = 10.dp, bottom = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

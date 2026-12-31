@@ -140,7 +140,7 @@ class AttachmentBottomSheetTest {
         }
 
         composeRule.onNodeWithTag("chat.attach.sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("chat.attach.dragHandle").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat.attach.dragHandle", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("chat.attach.recentStrip").assertDoesNotExist()
         composeRule.onNodeWithTag("chat.attach.recentPermission").assertDoesNotExist()
         composeRule.onNodeWithTag("chat.attach.paste").assertDoesNotExist()
