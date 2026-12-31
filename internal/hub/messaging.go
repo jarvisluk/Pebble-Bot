@@ -1560,6 +1560,54 @@ type MessageBotOptions struct {
 	ReplyDelivery string
 	NotifyUser    bool
 	Audience      string
+	ClientMsgID   string
+}
+
+func crossBotOutClientMsgID(clientMsgID string) string {
+	if clientMsgID = strings.TrimSpace(clientMsgID); clientMsgID == "" {
+		return ""
+	}
+	prefixed := "cbout:" + clientMsgID
+	if len(prefixed) <= MaxClientMsgIDLen {
+		return prefixed
+	}
+	return "cbout:" + HashScopedTokenHex(clientMsgID)[:32]
+}
+
+func (h *Hub) findExistingCrossBotAsyncTask(toBotID, fromBotID, message, replyMode, clientMsgID string) (*state.BotTask, bool) {
+	if h == nil || h.store == nil || clientMsgID == "" {
+		return nil, false
+	}
+	existing, ok, err := h.store.GetMessageByClientMsgID(toBotID, clientMsgID)
+	if err != nil || !ok {
+		return nil, false
+	}
+	tid := strings.TrimSpace(existing.TaskID)
+	if tid == "" {
+		return nil, false
+	}
+	if tk, found, tErr := h.store.GetBotTask(tid); tErr == nil && found {
+		return &tk, true
+	}
+	originHost := strings.TrimSpace(existing.OriginHost)
+	localHost := strings.TrimSpace(h.HostID())
+	if originHost == "" || localHost == "" || strings.EqualFold(originHost, localHost) {
+		return nil, false
+	}
+	title := state.CleanAutoTitle(message, 80)
+	if title == "" {
+		title = fmt.Sprintf("Message from %s", fromBotID)
+	}
+	return &state.BotTask{
+		ID:            tid,
+		BotID:         toBotID,
+		Kind:          state.TaskKindWorker,
+		Title:         title,
+		Status:        state.TaskStatusRunning,
+		ReplyToBotID:  strings.TrimSpace(fromBotID),
+		ReplyDelivery: replyMode,
+		CreatedAt:     existing.CreatedAt,
+	}, true
 }
 
 func (h *Hub) MarkBotUserOutbound(botID string) {
@@ -1631,6 +1679,10 @@ func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, mes
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return nil, err
+	}
 	notifyUser, err := resolveCrossBotNotifyUser(opts)
 	if err != nil {
 		return nil, err
@@ -1646,6 +1698,11 @@ func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, mes
 	if _, ok := h.GetBot(toBotID); !ok {
 		return nil, fmt.Errorf("target bot %q not found", toBotID)
 	}
+	if clientMsgID != "" {
+		if _, found := h.findExistingBotClientMsg(toBotID, clientMsgID); found {
+			return &harness.TurnResult{BotID: toBotID}, nil
+		}
+	}
 	if err := h.enterSyncCall(fromBotID, toBotID); err != nil {
 		return nil, err
 	}
@@ -1659,16 +1716,16 @@ func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, mes
 					fromSessID, fromTurn = rec.ID, rec.TurnCount+1
 				}
 			}
-			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
+			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: crossBotOutClientMsgID(clientMsgID)})
 		}
 	}
 	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
-	res, err := h.Send(ctx, toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, displayText: message})
+	res, err := h.Send(ctx, toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, ClientMsgID: clientMsgID, displayText: message})
 	if err != nil {
 		return nil, err
 	}
 	if fromBotID != "" {
-		if _, ok := h.GetBot(fromBotID); ok && !isNoReplyMarker(res.Text) {
+		if _, ok := h.GetBot(fromBotID); ok && !isNoReplyMarker(res.Text) && (strings.TrimSpace(res.Text) != "" || res.SessionID != "") {
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_in", From: "bot:" + toBotID, To: "bot:" + fromBotID, Text: res.Text, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD})
 		}
 	}
@@ -1680,6 +1737,10 @@ func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message s
 func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (SendReceipt, error) {
 	if fromBotID == toBotID {
 		return SendReceipt{}, fmt.Errorf("bot %q cannot message itself", fromBotID)
+	}
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return SendReceipt{}, err
 	}
 	notifyUser, err := resolveCrossBotNotifyUser(opts)
 	if err != nil {
@@ -1695,6 +1756,11 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 	if _, ok := h.GetBot(toBotID); !ok {
 		return SendReceipt{}, fmt.Errorf("target bot %q not found", toBotID)
 	}
+	if clientMsgID != "" {
+		if dupReceipt, found := h.findExistingBotClientMsg(toBotID, clientMsgID); found {
+			return dupReceipt, nil
+		}
+	}
 	if fromBotID != "" {
 		h.clearBotDirectUserTurn(toBotID)
 	}
@@ -1707,11 +1773,11 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 					fromSessID, fromTurn = rec.ID, rec.TurnCount+1
 				}
 			}
-			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
+			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: crossBotOutClientMsgID(clientMsgID)})
 		}
 	}
 	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
-	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, displayText: message, asyncReply: true, replyDelivery: replyMode})
+	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, ClientMsgID: clientMsgID, displayText: message, asyncReply: true, replyDelivery: replyMode})
 }
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
 	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{})
@@ -1720,8 +1786,15 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{ReplyDelivery: replyDelivery})
 }
 func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (*state.BotTask, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
+	}
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return nil, err
 	}
 	notifyUser, err := resolveCrossBotNotifyUser(opts)
 	if err != nil {
@@ -1730,12 +1803,32 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return nil, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
-	if _, ok := h.GetBot(toBotID); !ok {
+	h.lanesMu.RLock()
+	toLane, ok := h.lanes[toBotID]
+	h.lanesMu.RUnlock()
+	if !ok || toLane == nil {
 		return nil, fmt.Errorf("target bot %q not found", toBotID)
 	}
 	replyMode, err := NormalizeTaskReplyDelivery(opts.ReplyDelivery)
 	if err != nil {
 		return nil, err
+	}
+	if h.isClosed() {
+		return nil, ErrHubClosed
+	}
+	fromActive := fromBotID != "" && h.isBotActiveForDrain(fromBotID)
+	if h.IsDraining() && hop == 0 && !fromActive {
+		return nil, ErrHubDraining
+	}
+	if clientMsgID != "" {
+		releaseFlight, ferr := toLane.acquireClientMsgFlight(ctx, clientMsgID)
+		if ferr != nil {
+			return nil, ferr
+		}
+		defer releaseFlight()
+		if existingTask, found := h.findExistingCrossBotAsyncTask(toBotID, fromBotID, message, replyMode, clientMsgID); found {
+			return existingTask, nil
+		}
 	}
 	var taskID string
 	if h.store != nil {
@@ -1750,7 +1843,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 					fromSessID, fromTurn = rec.ID, rec.TurnCount+1
 				}
 			}
-			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, TaskID: taskID})
+			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: crossBotOutClientMsgID(clientMsgID), TaskID: taskID})
 		}
 		var toSessID string
 		var toTurn int
@@ -1759,7 +1852,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 				toSessID, toTurn = rec.ID, rec.TurnCount
 			}
 		}
-		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, TaskID: taskID})
+		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: clientMsgID, TaskID: taskID})
 	}
 	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
 	title := state.CleanAutoTitle(message, 80)

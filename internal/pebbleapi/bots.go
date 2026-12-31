@@ -2,6 +2,8 @@ package pebbleapi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -28,6 +30,7 @@ type BotMessageRequest struct {
 	Audience       string
 	Mode           string
 	ReplyDelivery  string
+	ClientMsgID    string
 	Hop            *int
 }
 type StageOpenRequest struct {
@@ -133,6 +136,16 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	}
 	if replyDelivery := strings.ToLower(strings.TrimSpace(req.ReplyDelivery)); replyDelivery != "" {
 		payload["replyDelivery"] = replyDelivery
+	}
+	clientMsgID := strings.TrimSpace(req.ClientMsgID)
+	if clientMsgID == "" {
+		var rnd [12]byte
+		if _, rerr := rand.Read(rnd[:]); rerr == nil {
+			clientMsgID = "cb_" + hex.EncodeToString(rnd[:])
+		}
+	}
+	if clientMsgID != "" {
+		payload["clientMsgId"] = clientMsgID
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
 }

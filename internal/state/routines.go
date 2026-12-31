@@ -738,7 +738,7 @@ func dismissPendingReceiptsTx(tx *sql.Tx, botID string) error {
 		`
 		UPDATE bot_tasks
 		SET injected_at = 'dismissed'
-		WHERE bot_id = ? AND delivery = 'receipt' AND status = 'completed' AND injected_at = ''
+		WHERE bot_id = ? AND delivery = 'receipt' AND status = 'completed' AND injected_at = '' AND reply_to_bot_id = ''
 	`,
 		botID,
 	); err != nil {

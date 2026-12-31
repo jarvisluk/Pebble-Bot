@@ -565,7 +565,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		        AND m2.role = 'assistant'
 		        AND TRIM(m2.text) != ''
 		    )
-		  )
+		  )` + asyncCrossBotOwnedFilterSQL + `
 		  AND (created_at, id) < (?, ?)
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
@@ -706,7 +706,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		        AND m2.role = 'assistant'
 		        AND TRIM(m2.text) != ''
 		    )
-		  )
+		  )` + asyncCrossBotOwnedFilterSQL + `
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, isRead: true},

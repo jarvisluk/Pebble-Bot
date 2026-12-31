@@ -803,7 +803,7 @@ func (h *Hub) buildTurnPromptForSessionWithMetricsAndProjCtx(ctx context.Context
 						}
 						totalBefore, _ = h.store.CountSessionContextMessagesBefore(prev.ID, excludeMsgID)
 					}
-					if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: prev.ID, AnchorFirst: anchorFirst, Messages: recentMsgs, TotalBefore: totalBefore, MaxChars: seedMaxChars, Loc: h.DefaultLocation()}); block != "" {
+					if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: prev.ID, AnchorFirst: anchorFirst, Messages: recentMsgs, TotalBefore: totalBefore, MaxChars: seedMaxChars, Loc: h.DefaultLocation(), AnnotateMessage: h.handoffMessageAnnotation}); block != "" {
 						prefixParts = append(prefixParts, block)
 					}
 				} else {
@@ -837,7 +837,7 @@ func (h *Hub) buildTurnPromptForSessionWithMetricsAndProjCtx(ctx context.Context
 				}
 			} else if len(recentMsgs) > 0 {
 				prefixParts = append(prefixParts, "[System Note: Cross-host session handoff — fresh runtime session seeded with recent conversation. Search older history with search_history and expand sessions with recall_session.]")
-				if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", Messages: recentMsgs, MaxChars: sc.EffectiveSeedMaxChars(), Loc: h.DefaultLocation()}); block != "" {
+				if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", Messages: recentMsgs, MaxChars: sc.EffectiveSeedMaxChars(), Loc: h.DefaultLocation(), AnnotateMessage: h.handoffMessageAnnotation}); block != "" {
 					prefixParts = append(prefixParts, block)
 				}
 			}
@@ -970,10 +970,45 @@ func formatMessageTimestamp(t time.Time, loc *time.Location) string {
 	}
 	return t.In(loc).Format("01-02 15:04 MST")
 }
+func (h *Hub) handoffMessageAnnotation(m state.ChatMessage) string {
+	if m.Role != "bot_in" {
+		return ""
+	}
+	tid := strings.TrimSpace(m.TaskID)
+	if tid == "" {
+		return ""
+	}
+	if h != nil && h.store != nil {
+		if tk, ok, err := h.store.GetBotTask(tid); err == nil && ok {
+			if strings.EqualFold(strings.TrimSpace(tk.BotID), strings.TrimSpace(m.BotID)) {
+				status := strings.TrimSpace(tk.Status)
+				if status == "" {
+					status = state.TaskStatusRunning
+				}
+				return fmt.Sprintf("[handled by async task %s (%s) — DO NOT re-accept or spawn duplicate tasks]", tid, status)
+			}
+			return fmt.Sprintf("[async reply, task=%s]", tid)
+		}
+		if h.store.HasPriorBotOutForTask(m.BotID, tid, m.CreatedAt) {
+			return fmt.Sprintf("[async reply, task=%s]", tid)
+		}
+	}
+	return fmt.Sprintf("[handled by async task %s — DO NOT re-accept or spawn duplicate tasks]", tid)
+}
+
 func formatSeedMessageLine(m state.ChatMessage) string {
 	return formatSeedMessageLineInLocation(m, time.Local)
 }
 func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) string {
+	note := ""
+	if m.Role == "bot_in" {
+		if tid := strings.TrimSpace(m.TaskID); tid != "" {
+			note = fmt.Sprintf("[handled by async task %s — DO NOT re-accept or spawn duplicate tasks]", tid)
+		}
+	}
+	return formatSeedMessageLineWithNoteInLocation(m, loc, note)
+}
+func formatSeedMessageLineWithNoteInLocation(m state.ChatMessage, loc *time.Location, note string) string {
 	var tsBuf [32]byte
 	var tsBytes []byte
 	if parsed, ok := parseTimestamp(m.CreatedAt); ok {
@@ -997,6 +1032,7 @@ func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) st
 			speaker = m.To
 		}
 	}
+	note = strings.TrimSpace(note)
 	toolSummary := formatCompactToolSummary(m.Tools)
 	rawText := strings.TrimSpace(m.Text)
 	if m.Role == "card" && m.Card != nil {
@@ -1011,6 +1047,9 @@ func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) st
 	n := 4 + len(speakerPrefix) + len(speaker) + len(text)
 	if len(tsBytes) > 0 {
 		n += 3 + len(tsBytes)
+	}
+	if note != "" {
+		n += 1 + len(note)
 	}
 	if toolSummary != "" {
 		n += 10 + len(toolSummary)
@@ -1027,6 +1066,10 @@ func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) st
 		b.WriteString(speakerPrefix)
 	}
 	b.WriteString(speaker)
+	if note != "" {
+		b.WriteByte(' ')
+		b.WriteString(note)
+	}
 	if toolSummary != "" {
 		b.WriteString(" [tools: ")
 		b.WriteString(toolSummary)
@@ -1843,7 +1886,7 @@ func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, pr
 	}
 	var prefixParts []string
 	prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Resuming your %s session on continuous logical session %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]", bot.Harness, sessionID))
-	if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Delta conversation since your last turn]", SessionID: sessionID, Messages: deltaMsgs, MaxChars: maxChars, Loc: h.DefaultLocation()}); block != "" {
+	if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Delta conversation since your last turn]", SessionID: sessionID, Messages: deltaMsgs, MaxChars: maxChars, Loc: h.DefaultLocation(), AnnotateMessage: h.handoffMessageAnnotation}); block != "" {
 		prefixParts = append(prefixParts, block)
 	}
 	if strings.TrimSpace(workspaceNote) != "" {
@@ -1890,7 +1933,7 @@ func (h *Hub) buildCrossHarnessSeedPromptWithProjCtx(bot config.BotConfig, sessi
 	if strings.ToLower(strings.TrimSpace(bot.Harness)) == "opencode" {
 		prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
 	}
-	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars, Loc: h.DefaultLocation()}); isModelSwitchOnly {
+	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars, Loc: h.DefaultLocation(), AnnotateMessage: h.handoffMessageAnnotation}); isModelSwitchOnly {
 		modelLabel := strings.TrimSpace(bot.Model)
 		if modelLabel == "" {
 			modelLabel = "default"
