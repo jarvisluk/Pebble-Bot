@@ -54,12 +54,11 @@ func (h *Hub) IsLocalAlwaysOnPrimary() bool {
 		return false
 	}
 	h.lanesMu.RLock()
-	cfg := h.cfg
-	h.lanesMu.RUnlock()
-	if cfg == nil || cfg.Node == nil {
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil || h.cfg.Node == nil {
 		return false
 	}
-	return cfg.Node.IsAlwaysOnPrimary()
+	return h.cfg.Node.IsAlwaysOnPrimary()
 }
 
 // SetPrimaryHostOfflineAlertDelay overrides the offline duration threshold
@@ -103,10 +102,8 @@ func (h *Hub) lookupPeerAlwaysOnRole(hostID string) (displayName, priorityTier s
 	}
 	// 2. Check configured Sync peers.
 	h.lanesMu.RLock()
-	cfg := h.cfg
-	h.lanesMu.RUnlock()
-	if cfg != nil && cfg.Sync != nil {
-		for _, p := range cfg.Sync.Peers {
+	if h.cfg != nil && h.cfg.Sync != nil {
+		for _, p := range h.cfg.Sync.Peers {
 			if strings.EqualFold(strings.TrimSpace(p.ID), target) {
 				if displayName == "" {
 					displayName = strings.TrimSpace(p.Label)
@@ -123,6 +120,7 @@ func (h *Hub) lookupPeerAlwaysOnRole(hostID string) (displayName, priorityTier s
 			}
 		}
 	}
+	h.lanesMu.RUnlock()
 	// 3. Check cluster manifest hosts if still missing role info.
 	if h.store != nil {
 		if raw := h.getClusterManifestMeta(); raw != "" {

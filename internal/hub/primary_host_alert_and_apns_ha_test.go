@@ -405,3 +405,42 @@ func TestAPNsVaultHASyncRelayAndLaptopIsolation(t *testing.T) {
 		t.Fatal("expected portable laptop push to remain unconfigured")
 	}
 }
+
+func TestLookupPeerAlwaysOnRoleConcurrentWithRemoveClusterHost(t *testing.T) {
+	dir := t.TempDir()
+	st, err := state.NewStore(filepath.Join(dir, "sessions.json"))
+	if err != nil {
+		t.Fatalf("state.NewStore: %v", err)
+	}
+	defer st.Close()
+	alwaysOn := true
+	cfg := &config.HubConfig{
+		StateFile: filepath.Join(dir, "sessions.json"),
+		Node:      &config.NodeConfig{ID: "local-primary", Name: "Local Primary", PriorityTier: protocol.PeerPriorityPrimary},
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{
+				{ID: "peer-a", Label: "Peer A", AlwaysOn: &alwaysOn, PriorityTier: protocol.PeerPriorityPrimary},
+				{ID: "peer-b", Label: "Peer B", PriorityTier: protocol.PeerPriorityStandard},
+			},
+		},
+	}
+	h := New(cfg, st, nil, harness.NewRegistry())
+	defer h.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_ = h.IsPeerAlwaysOnPrimary("peer-a")
+			_ = h.IsLocalAlwaysOnPrimary()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			_ = h.RemoveClusterHost("peer-b")
+		}
+	}()
+	wg.Wait()
+}
