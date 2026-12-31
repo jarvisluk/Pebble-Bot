@@ -25,6 +25,7 @@ export interface LiveTurnState {
   sessionId?: string;
   turn?: number;
   text: string;
+  textOffset?: number;
   steps: LiveTurnToolStep[];
   lastTool: string;
   toolCount: number;
@@ -33,6 +34,7 @@ export interface LiveTurnState {
   segmentSeq: number;
   interimKind: '' | 'prose' | 'thought';
   interimText: string;
+  interimOffset?: number;
   interimOrder?: number;
   segments: LiveTurnSegment[];
   plan?: LiveTurnPlan;
@@ -82,9 +84,11 @@ export interface LiveTurnFromStatus {
   toolCount?: number;
   lastTool?: string;
   text?: string;
+  textOffset?: number;
   segmentSeq?: number;
   interimKind?: string;
   interimText?: string;
+  interimOffset?: number;
   interimOrder?: number;
   segments?: Array<{
     seq?: number;
@@ -116,6 +120,7 @@ export interface ToolUsePayload {
   segmentSeq?: number;
   interimKind?: string;
   interimText?: string;
+  interimOffset?: number;
   interimOrder?: number;
   segments?: LiveTurnFromStatus['segments'];
   plan?: LiveTurnFromStatus['plan'];
@@ -127,11 +132,13 @@ export interface TurnChunkPayload {
   sessionId?: string;
   turn?: number;
   chunk?: string;
+  textOffset?: number;
   startedAt?: number | string;
   afterMessageId?: string;
   segmentSeq?: number;
   interimKind?: string;
   interimText?: string;
+  interimOffset?: number;
   interimOrder?: number;
   segments?: LiveTurnFromStatus['segments'];
 }
@@ -171,6 +178,10 @@ function posNum(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
 }
 
+function nonNegNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+}
+
 function toEpochMs(v: unknown, fallback = 0): number {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
   if (typeof v === 'string' && v.trim()) {
@@ -189,8 +200,49 @@ function normalizeInterimKind(v: unknown): '' | 'prose' | 'thought' {
   return '';
 }
 
-function trimText(text: string): string {
-  return text.length > MAX_LIVE_TEXT_CHARS ? text.slice(-MAX_LIVE_TEXT_CHARS) : text;
+function trimText(text: string, maxChars = MAX_LIVE_TEXT_CHARS): string {
+  return text.length > maxChars ? text.slice(-maxChars) : text;
+}
+
+export function mergeChunkByOffset(
+  existingText: string,
+  existingOffset: number | undefined,
+  chunk: string,
+  chunkOffset: number | undefined,
+  maxChars = MAX_LIVE_TEXT_CHARS
+): { text: string; offset: number | undefined; appended: string } {
+  if (!chunk) {
+    return { text: existingText, offset: existingOffset, appended: '' };
+  }
+  const off = nonNegNum(chunkOffset);
+  if (off === undefined) {
+    const nextText = trimText(existingText + chunk, maxChars);
+    const nextOffset =
+      existingOffset !== undefined ? existingOffset + chunk.length : undefined;
+    return { text: nextText, offset: nextOffset, appended: chunk };
+  }
+  const currentEnd = Math.max(nonNegNum(existingOffset) ?? 0, existingText.length);
+  const chunkEnd = off + chunk.length;
+  if (chunkEnd <= currentEnd) {
+    return { text: existingText, offset: currentEnd, appended: '' };
+  }
+  if (off <= currentEnd) {
+    const overlap = currentEnd - off;
+    const suffix = overlap > 0 ? chunk.slice(overlap) : chunk;
+    if (!suffix) {
+      return { text: existingText, offset: currentEnd, appended: '' };
+    }
+    return {
+      text: trimText(existingText + suffix, maxChars),
+      offset: chunkEnd,
+      appended: suffix,
+    };
+  }
+  return {
+    text: trimText(existingText + chunk, maxChars),
+    offset: chunkEnd,
+    appended: chunk,
+  };
 }
 
 function trimSteps(steps: LiveTurnToolStep[]): LiveTurnToolStep[] {
@@ -367,16 +419,19 @@ function mergeInterimFields(
     segmentSeq?: number;
     interimKind?: string;
     interimText?: string;
+    interimOffset?: number;
     interimOrder?: number;
     segments?: LiveTurnFromStatus['segments'];
     plan?: LiveTurnFromStatus['plan'];
   },
   fallbackTs: number,
-  deltaChunk = ''
+  deltaChunk = '',
+  legacyDeltaChunk?: string
 ): {
   segmentSeq: number;
   interimKind: '' | 'prose' | 'thought';
   interimText: string;
+  interimOffset?: number;
   interimOrder?: number;
   segments: LiveTurnSegment[];
   plan?: LiveTurnPlan;
@@ -384,31 +439,72 @@ function mergeInterimFields(
   const inSegSeq = num(incoming.segmentSeq, 0);
   const inKind = normalizeInterimKind(incoming.interimKind);
   const inText = str(incoming.interimText);
+  const inOffset = nonNegNum(incoming.interimOffset);
   const inOrder = posNum(incoming.interimOrder);
   let segmentSeq = existing.segmentSeq;
   let interimKind = existing.interimKind;
   let interimText = existing.interimText;
+  let interimOffset = existing.interimOffset;
   let interimOrder = existing.interimOrder;
 
   if (inSegSeq > existing.segmentSeq) {
     segmentSeq = inSegSeq;
     interimKind = inKind || interimKind;
-    interimText = inText || (interimKind === 'prose' && deltaChunk ? trimText(deltaChunk.trimStart()) : '');
+    if (inText) {
+      interimText = inText;
+      interimOffset = inOffset !== undefined ? Math.max(inOffset, inText.length) : undefined;
+    } else if (interimKind === 'prose' && deltaChunk) {
+      interimText = trimText(deltaChunk.trimStart());
+      interimOffset = inOffset !== undefined ? inOffset + deltaChunk.length : undefined;
+    } else {
+      interimText = '';
+      interimOffset = inOffset;
+    }
     interimOrder = inOrder;
   } else if (inSegSeq === existing.segmentSeq && inSegSeq > 0) {
     if (inKind && !interimKind) interimKind = inKind;
     if (inOrder !== undefined && interimOrder !== inOrder) interimOrder = inOrder;
-    if (inText.length >= existing.interimText.length && inText !== existing.interimText) {
-      interimText = inText;
-    } else if (inKind === 'thought' && inText && inText !== existing.interimText) {
-      interimText = inText;
-    } else if (interimKind === 'prose' && !inText && deltaChunk) {
-      interimText = trimText(existing.interimText + deltaChunk);
+    if (inText) {
+      const curOff = nonNegNum(existing.interimOffset);
+      const acceptByOffset =
+        inOffset !== undefined && curOff !== undefined
+          ? inOffset > curOff ||
+            (inOffset === curOff && inText.length >= existing.interimText.length && inText !== existing.interimText) ||
+            (inKind === 'thought' && inText !== existing.interimText)
+          : (inText.length >= existing.interimText.length && inText !== existing.interimText) ||
+            (inKind === 'thought' && inText !== existing.interimText);
+      if (acceptByOffset) {
+        interimText = inText;
+        interimOffset = inOffset !== undefined ? Math.max(inOffset, inText.length) : existing.interimOffset;
+      } else if (inOffset !== undefined) {
+        const nextOff = Math.max(curOff ?? 0, inOffset, interimText.length);
+        if (nextOff !== existing.interimOffset) interimOffset = nextOff;
+      }
+    } else if (interimKind === 'prose' && deltaChunk) {
+      if (inOffset !== undefined) {
+        const merged = mergeChunkByOffset(existing.interimText, existing.interimOffset, deltaChunk, inOffset);
+        interimText = merged.text;
+        interimOffset = merged.offset;
+      } else {
+        const effectiveDelta = legacyDeltaChunk !== undefined ? legacyDeltaChunk : deltaChunk;
+        if (effectiveDelta) {
+          interimText = trimText(existing.interimText + effectiveDelta);
+          if (existing.interimOffset !== undefined) {
+            interimOffset = existing.interimOffset + effectiveDelta.length;
+          }
+        }
+      }
     }
   } else if (existing.segmentSeq === 0 && (inText || deltaChunk)) {
     segmentSeq = inSegSeq || 1;
     interimKind = inKind || 'prose';
-    interimText = inText || trimText(deltaChunk.trimStart());
+    if (inText) {
+      interimText = inText;
+      interimOffset = inOffset !== undefined ? Math.max(inOffset, inText.length) : undefined;
+    } else {
+      interimText = trimText(deltaChunk.trimStart());
+      interimOffset = inOffset !== undefined ? inOffset + deltaChunk.length : undefined;
+    }
     interimOrder = inOrder ?? interimOrder;
   } else if (inOrder !== undefined && interimOrder === undefined && segmentSeq > 0) {
     interimOrder = inOrder;
@@ -424,10 +520,12 @@ function mergeInterimFields(
     segmentSeq: number;
     interimKind: '' | 'prose' | 'thought';
     interimText: string;
+    interimOffset?: number;
     interimOrder?: number;
     segments: LiveTurnSegment[];
     plan?: LiveTurnPlan;
   } = { segmentSeq, interimKind, interimText, segments, plan };
+  if (interimOffset !== undefined) out.interimOffset = interimOffset;
   if (interimOrder !== undefined) out.interimOrder = interimOrder;
   return out;
 }
@@ -592,7 +690,11 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
   const startedAt = toEpochMs(live.startedAt, nowMs);
   const steps = stepsFromStatus(live, startedAt);
   const text = trimText(str(live.text));
+  const rawTextOffset = nonNegNum(live.textOffset);
+  const textOffset = rawTextOffset !== undefined ? Math.max(rawTextOffset, text.length) : undefined;
   const interimText = str(live.interimText) || text.trim();
+  const rawInterimOffset = nonNegNum(live.interimOffset);
+  const interimOffset = rawInterimOffset !== undefined ? Math.max(rawInterimOffset, interimText.length) : undefined;
   const interimKind = normalizeInterimKind(live.interimKind) || (interimText ? 'prose' : '');
   const segmentSeq = num(live.segmentSeq, interimText ? 1 : 0);
   const interimOrder = posNum(live.interimOrder);
@@ -613,6 +715,8 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
     segments: parseSegments(live.segments, startedAt),
     plan: parsePlan(live.plan),
   };
+  if (textOffset !== undefined) state.textOffset = textOffset;
+  if (interimOffset !== undefined) state.interimOffset = interimOffset;
   if (interimOrder !== undefined) state.interimOrder = interimOrder;
   return state;
 }
@@ -752,11 +856,25 @@ export function mergeLiveTurnFromStatus(
     const incomingSteps = Array.isArray(live.steps) || Array.isArray(live.tools) ? stepsFromStatus(live, startedAt) : [];
     const steps = mergeStepsMonotonic(existing.steps, incomingSteps);
     const incomingText = typeof live.text === 'string' ? trimText(live.text) : '';
-    const text =
+    const inTextOff = nonNegNum(live.textOffset);
+    const curTextOff = nonNegNum(existing.textOffset);
+    let text = existing.text;
+    let textOffset = existing.textOffset;
+    if (inTextOff !== undefined) {
+      const incomingEnd = Math.max(inTextOff, incomingText.length);
+      const currentEnd = Math.max(curTextOff ?? 0, existing.text.length);
+      if (incomingEnd > currentEnd || (incomingEnd === currentEnd && incomingText.length > existing.text.length)) {
+        text = incomingText || existing.text;
+        textOffset = incomingEnd;
+      } else if (curTextOff === undefined) {
+        textOffset = currentEnd;
+      }
+    } else if (
       incomingText.length > existing.text.length ||
       (incomingText.length >= MAX_LIVE_TEXT_CHARS && incomingText !== existing.text)
-        ? incomingText
-        : existing.text;
+    ) {
+      text = incomingText;
+    }
     const incomingToolCount = num(live.toolCount, 0);
     const toolCount = Math.max(existing.toolCount, incomingToolCount, steps.length);
     const prevLastSeq = existing.steps.length > 0 ? existing.steps[existing.steps.length - 1].seq : -1;
@@ -777,6 +895,7 @@ export function mergeLiveTurnFromStatus(
       existing.turnId === live.turnId &&
       steps === existing.steps &&
       text === existing.text &&
+      textOffset === existing.textOffset &&
       toolCount === existing.toolCount &&
       lastTool === existing.lastTool &&
       startedAt === existing.startedAt &&
@@ -786,27 +905,30 @@ export function mergeLiveTurnFromStatus(
       interim.segmentSeq === existing.segmentSeq &&
       interim.interimKind === existing.interimKind &&
       interim.interimText === existing.interimText &&
+      interim.interimOffset === existing.interimOffset &&
       interim.interimOrder === existing.interimOrder &&
       interim.segments === existing.segments &&
       plansEqual(interim.plan, existing.plan)
     ) {
       return map;
     }
+    const mergedState: LiveTurnState = {
+      ...existing,
+      turnId: live.turnId,
+      sessionId,
+      turn,
+      steps,
+      text,
+      lastTool,
+      toolCount,
+      startedAt,
+      afterMessageId,
+      ...interim,
+    };
+    if (textOffset !== undefined) mergedState.textOffset = textOffset;
     return {
       ...map,
-      [botId]: {
-        ...existing,
-        turnId: live.turnId,
-        sessionId,
-        turn,
-        steps,
-        text,
-        lastTool,
-        toolCount,
-        startedAt,
-        afterMessageId,
-        ...interim,
-      },
+      [botId]: mergedState,
     };
   }
   return { ...map, [botId]: stateFromStatus(live, nowMs) };
@@ -889,6 +1011,7 @@ export function applyToolUseEvent(
       interim.segmentSeq === existing.segmentSeq &&
       interim.interimKind === existing.interimKind &&
       interim.interimText === existing.interimText &&
+      interim.interimOffset === existing.interimOffset &&
       interim.interimOrder === existing.interimOrder &&
       interim.segments === existing.segments &&
       plansEqual(interim.plan, existing.plan)
@@ -930,6 +1053,8 @@ export function applyToolUseEvent(
   const startedAt = toEpochMs(p.startedAt, createdAt);
   const afterMessageId = str(p.afterMessageId) || undefined;
   const interimText = str(p.interimText);
+  const rawInterimOffset = nonNegNum(p.interimOffset);
+  const interimOffset = rawInterimOffset !== undefined ? Math.max(rawInterimOffset, interimText.length) : undefined;
   const interimOrder = posNum(p.interimOrder);
   const nextState: LiveTurnState = {
     turnId: turnId || '',
@@ -947,14 +1072,15 @@ export function applyToolUseEvent(
     segments: parseSegments(p.segments, startedAt),
     plan: parsePlan(p.plan),
   };
+  if (interimOffset !== undefined) nextState.interimOffset = interimOffset;
   if (interimOrder !== undefined) nextState.interimOrder = interimOrder;
   return { ...map, [botId]: nextState };
 }
 
-function applyTurnChunkState(
+export function applyTurnChunkState(
   existing: LiveTurnState | undefined,
   p: TurnChunkPayload,
-  nowMs: number
+  nowMs = Date.now()
 ): LiveTurnState | undefined {
   const turnId = str(p.turnId);
   const chunk = str(p.chunk);
@@ -964,15 +1090,18 @@ function applyTurnChunkState(
     return existing;
   }
   if (existing && (existing.turnId === turnId || existing.turnId === '')) {
-    const text = chunk ? trimText(existing.text + chunk) : existing.text;
+    const mergedText = mergeChunkByOffset(existing.text, existing.textOffset, chunk, p.textOffset);
+    const text = mergedText.text;
+    const textOffset = mergedText.offset;
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
     const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
-    if (!hasInterim && chunk && !Array.isArray(p.segments)) {
+    if (!hasInterim && chunk && !Array.isArray(p.segments) && nonNegNum(p.interimOffset) === undefined) {
       const nextInterimKind = existing.interimKind || 'prose';
       const nextSegmentSeq = existing.segmentSeq > 0 ? existing.segmentSeq : 1;
       const nextInterimText = nextInterimKind === 'prose' ? text.trim() : existing.interimText;
       if (
         text === existing.text &&
+        textOffset === existing.textOffset &&
         existing.turnId === turnId &&
         startedAt === existing.startedAt &&
         afterMessageId === existing.afterMessageId &&
@@ -982,7 +1111,7 @@ function applyTurnChunkState(
       ) {
         return existing;
       }
-      return {
+      const nextState: LiveTurnState = {
         ...existing,
         turnId,
         sessionId: p.sessionId ?? existing.sessionId,
@@ -994,23 +1123,29 @@ function applyTurnChunkState(
         interimKind: nextInterimKind,
         interimText: nextInterimText,
       };
+      if (textOffset !== undefined) nextState.textOffset = textOffset;
+      return nextState;
     }
-    const fallbackInterim = !hasInterim && chunk ? { interimText: text.trim(), interimKind: 'prose' } : p;
-    const interim = mergeInterimFields(existing, fallbackInterim, startedAt, chunk);
+    const fallbackInterim = !hasInterim && chunk
+      ? { interimText: text.trim(), interimKind: 'prose', interimOffset: p.interimOffset }
+      : p;
+    const interim = mergeInterimFields(existing, fallbackInterim, startedAt, chunk, mergedText.appended);
     if (
       text === existing.text &&
+      textOffset === existing.textOffset &&
       existing.turnId === turnId &&
       startedAt === existing.startedAt &&
       afterMessageId === existing.afterMessageId &&
       interim.segmentSeq === existing.segmentSeq &&
       interim.interimKind === existing.interimKind &&
       interim.interimText === existing.interimText &&
+      interim.interimOffset === existing.interimOffset &&
       interim.interimOrder === existing.interimOrder &&
       interim.segments === existing.segments
     ) {
       return existing;
     }
-    return {
+    const nextState: LiveTurnState = {
       ...existing,
       turnId,
       sessionId: p.sessionId ?? existing.sessionId,
@@ -1020,11 +1155,23 @@ function applyTurnChunkState(
       text,
       ...interim,
     };
+    if (textOffset !== undefined) nextState.textOffset = textOffset;
+    return nextState;
   }
   const startedAt = toEpochMs(p.startedAt, nowMs);
   const afterMessageId = str(p.afterMessageId) || undefined;
   const text = trimText(chunk);
-  const interimText = str(p.interimText) || text.trim();
+  const rawTextOffset = nonNegNum(p.textOffset);
+  const textOffset = rawTextOffset !== undefined ? rawTextOffset + chunk.length : undefined;
+  const rawInterim = str(p.interimText);
+  const interimText = rawInterim || text.trim();
+  const rawInterimOffset = nonNegNum(p.interimOffset);
+  const interimOffset =
+    rawInterimOffset !== undefined
+      ? rawInterim
+        ? Math.max(rawInterimOffset, interimText.length)
+        : rawInterimOffset + chunk.length
+      : undefined;
   const interimKind = normalizeInterimKind(p.interimKind) || (interimText ? 'prose' : '');
   const interimOrder = posNum(p.interimOrder);
   const nextState: LiveTurnState = {
@@ -1043,6 +1190,8 @@ function applyTurnChunkState(
     segments: parseSegments(p.segments, startedAt),
     plan: undefined,
   };
+  if (textOffset !== undefined) nextState.textOffset = textOffset;
+  if (interimOffset !== undefined) nextState.interimOffset = interimOffset;
   if (interimOrder !== undefined) nextState.interimOrder = interimOrder;
   return nextState;
 }
@@ -1091,8 +1240,17 @@ export function applyTurnChunkBatch(
     }
     const firstKind = normalizeInterimKind(first.interimKind);
     const firstOrder = posNum(first.interimOrder);
+    const firstTextOffset = nonNegNum(first.textOffset);
+    const firstInterimOffset = nonNegNum(first.interimOffset);
     let mergedChunk = firstChunk;
     let mergedInterim = firstInterim;
+    let mergedTextEnd = firstTextOffset !== undefined ? firstTextOffset + firstChunk.length : undefined;
+    let mergedInterimEnd =
+      firstInterimOffset !== undefined
+        ? firstInterim
+          ? Math.max(firstInterimOffset, firstInterim.length)
+          : firstInterimOffset + firstChunk.length
+        : undefined;
     let sessionId = first.sessionId;
     let turn = first.turn;
     const startedAt = first.startedAt;
@@ -1117,8 +1275,24 @@ export function applyTurnChunkBatch(
       ) {
         break;
       }
+      const nextTextOffset = nonNegNum(next.textOffset);
+      const nextInterimOffset = nonNegNum(next.interimOffset);
+      const textOffsetCompatible =
+        (firstTextOffset === undefined && nextTextOffset === undefined) ||
+        (mergedTextEnd !== undefined && nextTextOffset === mergedTextEnd);
+      const interimOffsetCompatible =
+        (firstInterimOffset === undefined && nextInterimOffset === undefined) ||
+        (!nextInterim && mergedInterimEnd !== undefined && nextInterimOffset === mergedInterimEnd) ||
+        (Boolean(nextInterim) && nextInterimOffset !== undefined && (mergedInterimEnd === undefined || nextInterimOffset >= mergedInterimEnd));
+      if (!textOffsetCompatible || !interimOffsetCompatible) {
+        break;
+      }
       if (!mergedInterim && !nextInterim) {
-        if (nextChunk) mergedChunk += nextChunk;
+        if (nextChunk) {
+          mergedChunk += nextChunk;
+          if (mergedTextEnd !== undefined) mergedTextEnd += nextChunk.length;
+          if (mergedInterimEnd !== undefined) mergedInterimEnd += nextChunk.length;
+        }
         if (next.sessionId !== undefined) sessionId = next.sessionId;
         if (next.turn !== undefined) turn = next.turn;
         if (next.afterMessageId) afterMessageId = next.afterMessageId;
@@ -1126,8 +1300,14 @@ export function applyTurnChunkBatch(
         continue;
       }
       if (mergedInterim && nextInterim && (nextInterim.length >= mergedInterim.length || firstKind === 'thought')) {
-        if (nextChunk) mergedChunk += nextChunk;
+        if (nextChunk) {
+          mergedChunk += nextChunk;
+          if (mergedTextEnd !== undefined) mergedTextEnd += nextChunk.length;
+        }
         mergedInterim = nextInterim;
+        if (nextInterimOffset !== undefined) {
+          mergedInterimEnd = Math.max(nextInterimOffset, nextInterim.length);
+        }
         if (next.sessionId !== undefined) sessionId = next.sessionId;
         if (next.turn !== undefined) turn = next.turn;
         if (next.afterMessageId) afterMessageId = next.afterMessageId;
@@ -1146,11 +1326,13 @@ export function applyTurnChunkBatch(
           sessionId,
           turn,
           chunk: mergedChunk,
+          textOffset: firstTextOffset,
           startedAt,
           afterMessageId,
           segmentSeq: first.segmentSeq,
           interimKind: first.interimKind,
           interimText: mergedInterim || undefined,
+          interimOffset: mergedInterim ? mergedInterimEnd : firstInterimOffset,
           interimOrder: first.interimOrder,
         },
         nowMs
