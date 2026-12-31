@@ -24,6 +24,11 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 		"task_diff",
 		"task_land",
 		"Real Task Dispatch & Default Landing",
+		"Min granularity",
+		"1 normal feature/fix = 1 sub-task",
+		"NEVER split by backend/Web/Apple/Android+merge",
+		"independent parallel items or massive/cross-repo epics",
+		"1 board, no scatter",
 		"NEVER stop at a memory memo or verbal Wave plan",
 		"`dependsOn`",
 		"created task IDs in handoff receipts",
@@ -84,6 +89,13 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 	rippleSkillRaw := tbVal(os.ReadFile(filepath.Join(ws, ".agents", "skills", PebbleRippleSkillName, "SKILL.md")))(t, "read pebble-ripple SKILL.md: %v")
 	rippleSkill := string(rippleSkillRaw)
 	for _, want := range []string{
+		"Minimum Granularity Principle (Default 1 Feature/Fix = 1 Sub-task)",
+		"Default 1 normal requirement / bug fix = 1 sub-task (`task_spawn`)",
+		"mechanically split one normal feature into separate per-layer/per-client sub-tasks",
+		"multiple independent requirements in parallel",
+		"truly massive or cross-repo epic",
+		"≥3 parallel tasks MUST consolidate into 1 Ripple board",
+		"Minimum Granularity & Mandatory Ripple Consolidation (≥3)",
 		"1–2 parallel sub-tasks",
 		"≥3 parallel sub-tasks",
 		"ripple_start",

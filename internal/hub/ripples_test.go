@@ -722,7 +722,7 @@ func TestRipplePromptsUseCLIToolsNotNonCoreMCP(t *testing.T) {
 		tbFailIf(t, strings.Contains(text, "`ripple_post`") || strings.Contains(text, "`ripple_read`"), "prompt %s must not reference non-core MCP tool ripple_post/ripple_read:\n%s", name, text)
 		tbFailIf(t, !strings.Contains(text, "pebble ripple post"), "prompt %s should instruct accurate CLI `pebble ripple post`, got:\n%s", name, text)
 	}
-	for _, want := range []string{"Never stop at a memory memo or verbal Wave plan", "`dependsOn`", "--remove-worktree", "--cleanup-worktrees", "--land-to-main"} {
+	for _, want := range []string{"Never stop at a memory memo or verbal Wave plan", "1 normal feature/fix = 1 worker", "never split a single routine feature by backend/Web/Apple/Android + batch merge", "`dependsOn`", "--remove-worktree", "--cleanup-worktrees", "--land-to-main"} {
 		tbFailIf(t, !strings.Contains(prompts["coordinator"], want), "coordinator directive prompt missing %q:\n%s", want, prompts["coordinator"])
 	}
 }

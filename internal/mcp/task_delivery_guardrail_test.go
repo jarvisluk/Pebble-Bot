@@ -40,6 +40,8 @@ func TestMCPTaskSpawnSchemaAndAllowNonWakePassthrough(t *testing.T) {
 	}
 	taskSpawnDesc, _ := taskSpawnDef["description"].(string)
 	for _, want := range []string{
+		"1 feature/fix = 1 task (no layer split)",
+		">=3 parallel -> ripple_start",
 		"spawn parallel tasks now (not memo/verbal Waves)",
 		"chain via dependsOn",
 		"return task IDs",
@@ -69,8 +71,18 @@ func TestMCPTaskSpawnSchemaAndAllowNonWakePassthrough(t *testing.T) {
 		t.Fatalf("expected task_land description to guide default landToMain=true and removeWorktree=true, got %q", taskLandDesc)
 	}
 	rippleStartDesc, _ := defsByName["ripple_start"]["description"].(string)
-	if !strings.Contains(rippleStartDesc, "landToMain=true") {
-		t.Fatalf("expected ripple_start description to guide default landToMain=true, got %q", rippleStartDesc)
+	for _, want := range []string{
+		"landToMain=true",
+		">=3 parallel independent/epic tasks",
+		"keep 1 feature in 1 task_spawn",
+	} {
+		if !strings.Contains(rippleStartDesc, want) {
+			t.Fatalf("expected ripple_start description to contain %q, got %q", want, rippleStartDesc)
+		}
+	}
+	rippleAddDesc, _ := defsByName["ripple_add"]["description"].(string)
+	if !strings.Contains(rippleAddDesc, "avoid splitting 1 normal feature by client/layer") {
+		t.Fatalf("expected ripple_add description to include min-granularity guard, got %q", rippleAddDesc)
 	}
 
 	// Verify tools/call forwards allowNonWake=true to Hub API.

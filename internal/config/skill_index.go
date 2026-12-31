@@ -67,7 +67,7 @@ func initDistilledSkillIndex() {
 			},
 			{
 				Name:       PebbleRippleSkillName,
-				Summary:    "Sub-bot (1-2) & default Ripple (>=3 parallel) coordinator playbook.",
+				Summary:    "Min-granularity sub-bot (1-2) & mandatory Ripple (>=3) playbook.",
 				Triggers:   []string{"ripple", "task spawn", "sub-bot", "worktree", "并行", "派发", "拆解"}, // i18n:allow-cjk
 				SHA256:     contentSHA256(PebbleRippleSkillText()),
 				SourcePath: ".agents/skills/pebble-ripple/SKILL.md",
