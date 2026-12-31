@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -809,6 +810,8 @@ func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount i
 					st.Session.LastContextTokens = remote.LiveTurn.ContextTokens
 					if remote.LiveTurn.ContextWindowTokens > 0 {
 						st.Session.LastContextWindowTokens = remote.LiveTurn.ContextWindowTokens
+						modelForWindow := cmp.Or(strings.TrimSpace(snap.bot.Model), strings.TrimSpace(st.Session.Model))
+						st.Session.ContextWindowTokens = effectiveContextWindowTokensForModel(snap.effectiveSC, modelForWindow, st.Session.LastContextWindowTokens)
 					}
 				}
 			}
