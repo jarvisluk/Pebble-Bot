@@ -206,8 +206,6 @@ struct SettingsMemoryTab: View {
                 settingsMaintenanceSection
             case .context:
                 SettingsContextTab(mode: .policy, error: $error, saved: $saved, confirm: $confirm)
-            case .diagnostics:
-                SettingsContextTab(mode: .diagnostics, error: $error, saved: $saved, confirm: $confirm)
             }
         }
         .task(id: hub.isConnected) {
@@ -228,7 +226,7 @@ struct SettingsMemoryTab: View {
             candidateCountOut = candidateCount
             syncUserMd()
             syncMemoryConfig()
-            if router.memorySubTab != .context && router.memorySubTab != .diagnostics {
+            if router.memorySubTab != .context {
                 registerHandlers()
             }
         }
@@ -255,7 +253,7 @@ struct SettingsMemoryTab: View {
             if dirty { registerHandlers() } else { router.updateSettingsDirty(for: .memory, dirty: false) }
         }
         .onChange(of: router.memorySubTab) { _, next in
-            if next != .context && next != .diagnostics {
+            if next != .context {
                 registerHandlers()
             }
         }

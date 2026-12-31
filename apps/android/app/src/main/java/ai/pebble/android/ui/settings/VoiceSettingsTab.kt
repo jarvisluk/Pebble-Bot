@@ -40,6 +40,7 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
+import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.pebbleFieldColors
@@ -96,9 +97,46 @@ fun VoiceSettingsTab(
         }
     }
 
-    SettingsScopeHint(store.t("voicePrefsGlobalScopeHint"))
+    SettingsScopeHint(store.t("scopeHintGlobal"))
 
-    SectionHeader(store.t("voiceRecognitionSection"))
+    // 1. Synced across devices (Language & AI Polish)
+    SectionHeader(store.t("voiceSyncedPrefsSection"))
+    SectionCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(store.t("voiceLanguageLabel"), color = p.text2, fontSize = PebbleFont.secondary)
+            val langs = listOf(
+                VoiceLanguage.AUTO to store.t("voiceLangAuto"),
+                VoiceLanguage.ZH to store.t("voiceLangZh"),
+                VoiceLanguage.EN to store.t("voiceLangEn"),
+            )
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = langs,
+                selected = settings.language,
+                onSelect = { lang ->
+                    voiceSettingsStore.update { it.copy(language = lang) }
+                    pushVoicePrefs(language = lang.storageKey)
+                },
+            )
+            CardDivider()
+            Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("voicePolishToggle"), color = p.text, fontSize = PebbleFont.body)
+                    Text(store.t("voicePolishDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                PebbleSwitch(
+                    checked = settings.polishEnabled,
+                    onCheckedChange = { checked ->
+                        voiceSettingsStore.update { it.copy(polishEnabled = checked) }
+                        pushVoicePrefs(polishEnabled = checked)
+                    },
+                )
+            }
+        }
+    }
+    SectionFooter(store.t("voiceSyncedPrefsHint"))
+
+    // 2. Local dictation interaction (This device only)
+    SectionHeader(store.t("voiceLocalDictationSection"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(store.t("voiceEngineLabel"), color = p.text2, fontSize = PebbleFont.secondary)
@@ -128,22 +166,6 @@ fun VoiceSettingsTab(
             )
 
             CardDivider()
-            Text(store.t("voiceLanguageLabel"), color = p.text2, fontSize = PebbleFont.secondary)
-            val langs = listOf(
-                VoiceLanguage.AUTO to store.t("voiceLangAuto"),
-                VoiceLanguage.ZH to store.t("voiceLangZh"),
-                VoiceLanguage.EN to store.t("voiceLangEn"),
-            )
-            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
-                options = langs,
-                selected = settings.language,
-                onSelect = { lang ->
-                    voiceSettingsStore.update { it.copy(language = lang) }
-                    pushVoicePrefs(language = lang.storageKey)
-                },
-            )
-
-            CardDivider()
             Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(store.t("voiceAutoFallback"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                 PebbleSwitch(
@@ -165,23 +187,10 @@ fun VoiceSettingsTab(
                     onCheckedChange = { checked -> voiceSettingsStore.update { it.copy(autoSendAfterDictate = checked) } },
                 )
             }
-            CardDivider()
-            Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(store.t("voicePolishToggle"), color = p.text, fontSize = PebbleFont.body)
-                    Text(store.t("voicePolishDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                }
-                PebbleSwitch(
-                    checked = settings.polishEnabled,
-                    onCheckedChange = { checked ->
-                        voiceSettingsStore.update { it.copy(polishEnabled = checked) }
-                        pushVoicePrefs(polishEnabled = checked)
-                    },
-                )
-            }
             Text(store.t("voiceSectionDesc"), color = p.mute, fontSize = PebbleFont.caption)
         }
     }
+    SectionFooter(store.t("voiceLocalDictationHint"))
 
     val asr = store.settings?.voiceAsr
     val routePeerName = asr?.routePeerName?.trim().orEmpty()

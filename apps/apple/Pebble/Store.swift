@@ -77,6 +77,7 @@ final class HubStore {
     @ObservationIgnored var composerPredRequestTasks: [String: (UUID, Task<Void, Never>)] = [:]
     @ObservationIgnored var composerLiveEmptyByBot: [String: Bool] = [:]
     var settings: SettingsData?
+    var localChatDetailPref: LocalChatDetailPref? = LocalChatDetailStore.load()
     var botListLayout: BotListLayoutState = BotListLayoutState.load()
     var botSortMode: BotSortMode = BotSortMode(rawValue: UserDefaults.standard.string(forKey: "bothub_bot_sort_mode") ?? "") ?? .recent {
         didSet {

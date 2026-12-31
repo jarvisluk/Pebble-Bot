@@ -3,7 +3,7 @@ enum DeepLinkBotPanel: String, CaseIterable, Equatable, Hashable, Sendable {
     case chat; case detail; case info; case files; case stage; static func parse(_ raw: String?) -> DeepLinkBotPanel { guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !trimmed.isEmpty, let parsed = DeepLinkBotPanel(rawValue: trimmed) else { return .chat }; return parsed }
 }
 enum DeepLinkSettingsTab: String, CaseIterable, Equatable, Hashable, Sendable {
-    case local; case voice; case chat; case models; case memory; case bots; case projects; case routines; case vault; case devices
+    case local; case voice; case chat; case models; case memory; case bots; case projects; case routines; case vault; case devices; case diagnostics
     static func parse(_ raw: String?) -> DeepLinkSettingsTab? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !trimmed.isEmpty else { return nil }
         if let direct = DeepLinkSettingsTab(rawValue: trimmed) { return direct }
@@ -14,6 +14,7 @@ enum DeepLinkSettingsTab: String, CaseIterable, Equatable, Hashable, Sendable {
         case "context": return .memory
         case "remote": return .devices
         case "desktop": return .devices
+        case "developer", "dev": return .diagnostics
         default: return nil
         }
     }
@@ -65,8 +66,14 @@ struct DeepLinkRoute: Equatable, Sendable {
                 case "quota":
                     return (.models, "usage")
                 case "context":
-                    let mappedSub = (rawSub == "diagnostics" || rawSub == "probe") ? "diagnostics" : "context"
-                    return (.memory, mappedSub)
+                    if rawSub == "diagnostics" || rawSub == "probe" {
+                        return (.diagnostics, "cache")
+                    }
+                    return (.memory, "context")
+                case "memory" where rawSub == "diagnostics" || rawSub == "probe":
+                    return (.diagnostics, "cache")
+                case "developer", "dev":
+                    return (.diagnostics, rawSub)
                 case "remote":
                     let mappedSub = (rawSub == "tunnels") ? "network" : "overview"
                     return (.devices, mappedSub)

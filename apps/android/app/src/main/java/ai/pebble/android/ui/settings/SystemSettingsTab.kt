@@ -87,7 +87,6 @@ fun SystemSettingsTab(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
-    val showDev = store.resolvedUIMode.showDeveloperSettings
     val biometricToggleGuard = remember { VaultBiometricToggleGuard() }
     var biometricAuthError by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<ConfirmItem?>(null) }
@@ -188,6 +187,9 @@ fun SystemSettingsTab(
             }
         }
     }
+
+    // 1.2. Per-device Message Detail
+    ChatDetailSettingsCard(store = store)
 
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
 
@@ -562,13 +564,6 @@ fun SystemSettingsTab(
                 if (sha.isNotEmpty() && sha != "unknown") add(sha)
             }.joinToString(" · ")
             val appVerDisplay = if (appMeta.isNotEmpty()) "${BuildConfig.VERSION_NAME} ($appMeta)" else BuildConfig.VERSION_NAME
-            val serverVer = store.serverInfo?.version?.trim().orEmpty()
-            val serverSha = store.serverInfo?.commit?.trim().orEmpty().takeIf { it.isNotEmpty() && it != "unknown" }?.take(8)
-            val serverVerDisplay = when {
-                serverVer.isEmpty() -> "—"
-                !serverSha.isNullOrEmpty() -> "$serverVer ($serverSha)"
-                else -> serverVer
-            }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(store.t("appVersionLbl"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                 Text(appVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
@@ -672,13 +667,6 @@ fun SystemSettingsTab(
                     }
                 }
             }
-            if (showDev) {
-                CardDivider()
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(store.t("serverVersionLbl"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                    Text(serverVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
-                }
-            }
             CardDivider()
             Row(
                 modifier = Modifier
@@ -709,8 +697,6 @@ internal fun HostSoftwareUpdateSection(
     val p = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val showDev = store.resolvedUIMode.showDeveloperSettings
-    val showDevicesNet = store.resolvedUIMode.categories["devicesNet"] == true
     val isSelf = peerId.isNullOrBlank() || peerId == store.effectiveSelfHostId
 
     var hostStatus by remember(peerId) { mutableStateOf(if (isSelf) store.updateStatus else null) }
@@ -736,7 +722,6 @@ internal fun HostSoftwareUpdateSection(
     val autoFollowPeers = st?.config?.autoFollowPeers ?: true
     val interval = st?.config?.interval ?: "6h"
     val channel = st?.config?.channel ?: "stable"
-    val showPeerFollow = store.nodes.size > 1 || showDevicesNet || showDev
 
     SectionHeader(store.t("updateSection"))
     SectionCard {
@@ -927,20 +912,18 @@ internal fun HostSoftwareUpdateSection(
                     }
                     Text(store.t("updateAutoApplyDesc"), color = p.text2, fontSize = PebbleFont.caption)
                 }
-                if (showPeerFollow) {
-                    CardDivider()
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(store.t("updateAutoFollowPeers"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                        PebbleSwitch(
-                            checked = autoFollowPeers,
-                            enabled = !readOnly,
-                            onCheckedChange = { next ->
-                                scope.launch { store.saveUpdateConfig(autoFollowPeers = next, peerId = peerId)?.let { hostStatus = it } }
-                            },
-                        )
-                    }
+                CardDivider()
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(store.t("updateAutoFollowPeers"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                    PebbleSwitch(
+                        checked = autoFollowPeers,
+                        enabled = !readOnly,
+                        onCheckedChange = { next ->
+                            scope.launch { store.saveUpdateConfig(autoFollowPeers = next, peerId = peerId)?.let { hostStatus = it } }
+                        },
+                    )
                 }
-                if (autoCheck && showDev) {
+                if (autoCheck) {
                     CardDivider()
                     Box(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -969,19 +952,17 @@ internal fun HostSoftwareUpdateSection(
                         }
                     }
                 }
-                if (showDev) {
-                    CardDivider()
-                    val channels = listOf("stable" to store.t("updateChannel_stable"), "prerelease" to store.t("updateChannel_prerelease"))
-                    Text(store.t("updateChannel"), color = p.text2, fontSize = PebbleFont.secondary)
-                    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
-                        options = channels,
-                        selected = channel,
-                        enabled = { !readOnly },
-                        onSelect = { key ->
-                            scope.launch { store.saveUpdateConfig(channel = key, peerId = peerId)?.let { hostStatus = it } }
-                        },
-                    )
-                }
+                CardDivider()
+                val channels = listOf("stable" to store.t("updateChannel_stable"), "prerelease" to store.t("updateChannel_prerelease"))
+                Text(store.t("updateChannel"), color = p.text2, fontSize = PebbleFont.secondary)
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                    options = channels,
+                    selected = channel,
+                    enabled = { !readOnly },
+                    onSelect = { key ->
+                        scope.launch { store.saveUpdateConfig(channel = key, peerId = peerId)?.let { hostStatus = it } }
+                    },
+                )
             }
         }
         SectionFooter(store.t("updateScopeNote"))

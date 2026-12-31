@@ -807,12 +807,17 @@ func (h *Hub) SetUIMode(patch *config.UIModeConfig) error {
 	norm := config.NormalizeUIModeConfig(patch)
 	h.lanesMu.Lock()
 	var prevUpdated string
+	var prevMode string
 	if h.cfg.UIMode != nil {
 		prevUpdated = h.cfg.UIMode.UpdatedAt
+		prevMode = h.cfg.UIMode.Mode
 	}
 	updatedAt := nextMonotonicEmbedTimestamp(prevUpdated)
 	if norm == nil {
 		norm = &config.UIModeConfig{}
+	}
+	if norm.Mode == "" && prevMode != "" {
+		norm.Mode = prevMode
 	}
 	norm.UpdatedAt = updatedAt
 	if norm.UpdatedBy == "" {

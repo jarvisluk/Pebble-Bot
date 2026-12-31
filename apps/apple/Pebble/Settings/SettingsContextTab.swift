@@ -199,8 +199,7 @@ struct SettingsContextTab: View {
     }
 
     private var sessionContextSection: some View {
-        let showDev = hub.resolvedUIMode.showDeveloperSettings
-        return Section {
+        Section {
             Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding(\.scAutoRotate)).tint(p.sageInk)
             if !harnessAutoRotateOverrides.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -227,27 +226,25 @@ struct SettingsContextTab: View {
                 }
             }
             Toggle(hub.t("sessionContextShowStats"), isOn: scBinding(\.scShowContextStats)).tint(p.sageInk)
-            if showDev {
-                DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: showAdvancedBinding) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(hub.t("ctxAdvancedSettingsDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
-                        HubInlineField(label: hub.t("sessionContextRecentMessages")) {
-                            TextField(hub.t("sessionContextRecentMessages"), text: scBinding(\.scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard()
+            DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: showAdvancedBinding) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(hub.t("ctxAdvancedSettingsDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+                    HubInlineField(label: hub.t("sessionContextRecentMessages")) {
+                        TextField(hub.t("sessionContextRecentMessages"), text: scBinding(\.scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard()
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        HubInlineField(label: hub.t("sessionContextMinRotateTokens")) {
+                            TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding(\.scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard()
                         }
-                        VStack(alignment: .leading, spacing: 5) {
-                            HubInlineField(label: hub.t("sessionContextMinRotateTokens")) {
-                                TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding(\.scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard()
-                            }
-                            Text(hub.t("sessionContextMinRotateTokensHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
-                        }
-                        HubInlineField(label: hub.t("sessionSeedMaxChars")) {
-                            TextField(hub.t("sessionSeedMaxChars"), text: scBinding(\.scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard()
-                        }
-                        HubInlineField(label: hub.t("sessionContextFallbackTtl")) {
-                            TextField(hub.t("sessionContextFallbackTtl"), text: scBinding(\.scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard()
-                        }
-                    }.padding(.top, 8)
-                }
+                        Text(hub.t("sessionContextMinRotateTokensHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HubInlineField(label: hub.t("sessionSeedMaxChars")) {
+                        TextField(hub.t("sessionSeedMaxChars"), text: scBinding(\.scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard()
+                    }
+                    HubInlineField(label: hub.t("sessionContextFallbackTtl")) {
+                        TextField(hub.t("sessionContextFallbackTtl"), text: scBinding(\.scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard()
+                    }
+                }.padding(.top, 8)
             }
         } header: {
             Text(hub.t("sessionContextTitle"))

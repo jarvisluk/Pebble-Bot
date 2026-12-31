@@ -42,6 +42,7 @@ struct SettingsSystemTab: View {
 
     var body: some View {
         appearanceSection
+        SettingsChatDetailSection()
         if hub.managedMode {
             PlatformDesktopHostModeSection()
         }
@@ -243,7 +244,6 @@ struct SettingsSystemTab: View {
     }
 
     private var localClientAppSection: some View {
-        let showDev = hub.resolvedUIMode.showDeveloperSettings
         let clientTargetVer = hub.clientUpdateTargetVersion
         let isHardGate = hub.isClientHardGatedByUpdate
         let updateAction = hub.clientUpdateAction
@@ -309,13 +309,6 @@ struct SettingsSystemTab: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                     .contentShape(Rectangle())
-                }
-            }
-            if showDev {
-                LabeledContent(hub.t("serverVersionLbl")) {
-                    Text("\(formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit)) · proto v\(ClientProtocol.current)")
-                        .foregroundStyle(p.text2)
-                        .textSelection(.enabled)
                 }
             }
             Link(destination: URL(string: "https://github.com/jarvisluk/Pebble-Bot")!) {
@@ -498,8 +491,6 @@ struct SettingsHostUpdateSection: View {
         let autoFollowPeers = st?.config.autoFollowPeers ?? true
         let interval = st?.config.interval ?? "6h"
         let channel = st?.config.channel ?? "stable"
-        let showDev = hub.resolvedUIMode.showDeveloperSettings
-        let showPeerFollow = hub.nodes.count > 1 || hub.resolvedUIMode.enabled("devicesNet") || showDev
         let minClientVer = (latest?.compat?.minClientVersion ?? latest?.minClientVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let isClientOutdated = !minClientVer.isEmpty && isSemVerNewer(minClientVer, than: platformCurrentShortVersion)
         let isHardCompatGate = isClientOutdated && (latest?.compat?.hardGate == true)
@@ -628,25 +619,23 @@ struct SettingsHostUpdateSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if showPeerFollow {
-                    Toggle(
-                        hub.t("updateAutoFollowPeers"),
-                        isOn: Binding(
-                            get: { autoFollowPeers },
-                            set: { next in
-                                Task {
-                                    if let updated = await hub.saveUpdateConfig(autoFollowPeers: next, peerId: peerId), !isSelfHost {
-                                        remoteStatus = updated
-                                    }
+                Toggle(
+                    hub.t("updateAutoFollowPeers"),
+                    isOn: Binding(
+                        get: { autoFollowPeers },
+                        set: { next in
+                            Task {
+                                if let updated = await hub.saveUpdateConfig(autoFollowPeers: next, peerId: peerId), !isSelfHost {
+                                    remoteStatus = updated
                                 }
                             }
-                        )
+                        }
                     )
-                    .tint(p.sageInk)
-                    .disabled(disabled)
-                }
+                )
+                .tint(p.sageInk)
+                .disabled(disabled)
 
-                if autoCheck && showDev {
+                if autoCheck {
                     HubMenuPicker(
                         title: hub.t("updateInterval"),
                         selection: Binding(
@@ -669,26 +658,24 @@ struct SettingsHostUpdateSection: View {
                     .disabled(disabled)
                 }
 
-                if showDev {
-                    HubMenuPicker(
-                        title: hub.t("updateChannel"),
-                        selection: Binding(
-                            get: { channel },
-                            set: { next in
-                                Task {
-                                    if let updated = await hub.saveUpdateConfig(channel: next, peerId: peerId), !isSelfHost {
-                                        remoteStatus = updated
-                                    }
+                HubMenuPicker(
+                    title: hub.t("updateChannel"),
+                    selection: Binding(
+                        get: { channel },
+                        set: { next in
+                            Task {
+                                if let updated = await hub.saveUpdateConfig(channel: next, peerId: peerId), !isSelfHost {
+                                    remoteStatus = updated
                                 }
                             }
-                        ),
-                        options: [
-                            ("stable", hub.t("updateChannel_stable")),
-                            ("prerelease", hub.t("updateChannel_prerelease")),
-                        ]
-                    )
-                    .disabled(disabled)
-                }
+                        }
+                    ),
+                    options: [
+                        ("stable", hub.t("updateChannel_stable")),
+                        ("prerelease", hub.t("updateChannel_prerelease")),
+                    ]
+                )
+                .disabled(disabled)
             } footer: {
                 Text(hub.t("updateScopeNote"))
             }

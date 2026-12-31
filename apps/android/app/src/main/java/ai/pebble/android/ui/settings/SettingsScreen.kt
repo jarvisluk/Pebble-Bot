@@ -65,10 +65,10 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import kotlinx.coroutines.launch
 
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
-    LOCAL("settingsGroupLocal", listOf(SettingsTab.LOCAL, SettingsTab.VOICE)),
-    GLOBAL("settingsGroupGlobal", listOf(SettingsTab.CHAT, SettingsTab.MODELS, SettingsTab.MEMORY)),
+    LOCAL("settingsGroupLocal", listOf(SettingsTab.LOCAL)),
+    GLOBAL("settingsGroupGlobal", listOf(SettingsTab.CHAT, SettingsTab.VOICE, SettingsTab.MODELS, SettingsTab.MEMORY)),
     WORKSPACE("settingsGroupWorkspaceAssets", listOf(SettingsTab.BOTS, SettingsTab.PROJECTS, SettingsTab.ROUTINES, SettingsTab.VAULT)),
-    DEVICES("settingsGroupDevicesNodes", listOf(SettingsTab.DEVICES)),
+    DEVICES("settingsGroupDevicesNodes", listOf(SettingsTab.DEVICES, SettingsTab.DIAGNOSTICS)),
 }
 
 enum class ModelsSubTab(val key: String) {
@@ -90,8 +90,7 @@ enum class MemorySubTab(val key: String) {
     ITEMS("items"),
     PROFILE("profile"),
     POLICY("policy"),
-    CONTEXT("context"),
-    DIAGNOSTICS("diagnostics");
+    CONTEXT("context");
 
     companion object {
         fun fromKey(raw: String): MemorySubTab? = when (raw.trim().lowercase()) {
@@ -99,7 +98,21 @@ enum class MemorySubTab(val key: String) {
             "profile", "content" -> PROFILE
             "policy", "engine" -> POLICY
             "context" -> CONTEXT
-            "diagnostics", "probe" -> DIAGNOSTICS
+            else -> null
+        }
+    }
+}
+
+enum class DiagnosticsSubTab(val key: String) {
+    LOGS("logs"),
+    CACHE("cache"),
+    EVAL("eval");
+
+    companion object {
+        fun fromKey(raw: String): DiagnosticsSubTab? = when (raw.trim().lowercase()) {
+            "logs", "snapshots" -> LOGS
+            "cache", "probe", "diagnostics" -> CACHE
+            "eval" -> EVAL
             else -> null
         }
     }
@@ -142,6 +155,7 @@ enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     ROUTINES("tabRoutines", PebbleIcons.Schedule),
     VAULT("tabVault", PebbleIcons.VpnKey),
     DEVICES("tabDeviceMgmt", PebbleIcons.Devices),
+    DIAGNOSTICS("tabDeveloperDiag", PebbleIcons.Code),
 }
 
 @Composable
@@ -599,6 +613,13 @@ fun SettingsDetailScreen(
                                     replaceNew = false,
                                 )
                             },
+                            onError = { error = it },
+                            onSaved = { saved = it },
+                            onConfirm = { confirm = it },
+                        )
+                        SettingsTab.DIAGNOSTICS -> DeveloperDiagSettingsTab(
+                            store = store,
+                            router = router,
                             onError = { error = it },
                             onSaved = { saved = it },
                             onConfirm = { confirm = it },
