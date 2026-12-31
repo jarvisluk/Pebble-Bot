@@ -190,11 +190,11 @@ struct ActionCardView: View {
         if isTakeoverProgress || isVaultSaveProposal { return displayTitle }
         return card.title
     }
-    private func terminalDotColor(_ tone: ActionCardTerminalTone) -> Color {
+    private func terminalLeadingIcon(_ tone: ActionCardTerminalTone) -> String {
         switch tone {
-        case .positive: return p.sageInk
-        case .danger: return p.danger
-        case .neutral: return p.mute
+        case .positive: return "checkmark"
+        case .danger: return "exclamationmark.triangle.fill"
+        case .neutral: return "minus"
         }
     }
     private func terminalStatusColor(_ tone: ActionCardTerminalTone) -> Color {
@@ -345,7 +345,7 @@ struct ActionCardView: View {
         }
     }
     var body: some View {
-        let pal = botPalette; let cardSurface = p.card
+        let pal = botPalette
         let copy = sysCardCopy
         let cardEyebrow = eyebrowText(badge: copy.badge)
         let cardTitle = copy.title
@@ -356,72 +356,127 @@ struct ActionCardView: View {
             if isVaultAutoReused {
                 let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "key.fill").font(AppFont.font(.caption)).foregroundStyle(p.mute).accessibilityHidden(true)
-                    Text(vaultAutoReceiptText).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "key.fill")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text(vaultAutoReceiptText)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
                     if !origin.isEmpty {
-                        Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).accessibilityHidden(true)
-                        Text(origin).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+                        Text("· \(origin)")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading)
+                .padding(.vertical, 3)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
             } else if card.kind == "secret_receipt" {
                 let saved = card.resolvedActionId == "saved"
                 let receiptKey: String = {
                     switch card.resolvedActionId { case "saved": return "secretReceiptSaved"; case "declined": return "secretReceiptDeclined"; case "takeover_requested": return "secretReceiptTakeover"; case "timed_out": return "secretReceiptTimedOut"; default: return "secretReceiptCancelled" }
                 }()
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Circle().fill(saved ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(card.title).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                    if let badge = copy.badge { Text(badge).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).padding(.horizontal, 7).padding(.vertical, 1).background(p.s1, in: Capsule()).fixedSize() }
-                    Spacer(minLength: 4)
-                    Text(hub.t(receiptKey)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(saved ? p.sageInk : p.mute).fixedSize()
-                }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: saved ? "checkmark" : "minus")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(saved ? p.sageInk : p.mute)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text(card.title)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                    if let badge = copy.badge {
+                        Text("· \(badge)")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 6)
+                    Text(hub.t(receiptKey))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(saved ? p.sageInk : p.mute)
+                        .fixedSize()
+                }
+                .padding(.vertical, 3)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
             } else if isTerminal {
                 let resolvedStatus = resolvedTerminalState
                 let terminalEyebrow: String? = isTaskSystemCard
                     ? resolvedTaskAttribution
                     : ((isTakeoverProgress || isVaultSaveProposal) ? cardEyebrow : nil)
-                let alignStatusTrailing = isTakeoverProgress || isVaultSaveProposal || isTaskSystemCard
-                VStack(alignment: .leading, spacing: 4) {
-                    if let eyebrow = terminalEyebrow {
-                        Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isTaskSystemCard ? p.text2 : p.mute).lineLimit(1).truncationMode(.tail)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Image(systemName: terminalLeadingIcon(resolvedStatus.tone))
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(terminalStatusColor(resolvedStatus.tone))
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                        Text(cardTitle)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        if let eyebrow = terminalEyebrow, !eyebrow.isEmpty {
+                            Text("· \(eyebrow)")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 6)
+                        Text(hub.t(resolvedStatus.key))
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(terminalStatusColor(resolvedStatus.tone))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(terminalDotColor(resolvedStatus.tone)).frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text(cardTitle).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                        if alignStatusTrailing { Spacer(minLength: 4) }
-                        Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(terminalStatusColor(resolvedStatus.tone)).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, alignStatusTrailing ? 0 : 4)
+                    if let detail = terminalDetail {
+                        Text(detail)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 21)
                     }
-                    if let detail = terminalDetail { Text(detail).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).padding(.leading, 14) }
-                }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .padding(.vertical, 3)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
             } else {
                 let isWarn = cardIsWarn
-                let cardFill = (isWarn && !isTakeoverProgress) ? p.busy.opacity(p.dark ? 0.14 : 0.08) : cardSurface
-                VStack(alignment: .leading, spacing: 8) {
-                    if let eyebrow = cardEyebrow {
-                        HStack(alignment: .center, spacing: 5) {
-                            if isTakeoverProgress {
-                                Image(systemName: "hand.raised.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)
-                            } else if isVaultSaveProposal {
-                                Image(systemName: "lock.shield.fill").font(AppFont.font(.caption)).foregroundStyle(isWarn ? p.busyInk : p.mute).accessibilityHidden(true)
-                            }
-                            Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isWarn ? p.busyInk : p.mute).lineLimit(1).truncationMode(.tail)
-                        }
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(cardTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                        if card.status == "failed" {
-                            Spacer(minLength: 8)
-                            HStack(spacing: 5) {
-                                Circle().fill(p.danger).frame(width: 6, height: 6).accessibilityHidden(true)
-                                Text(hub.t("cardStatusFailed")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.pinkInk).fixedSize()
+                let isFailed = card.status == "failed"
+                let eyebrowLabel = cardEyebrow ?? (isFailed ? hub.t("cardStatusFailed") : nil)
+                ChatL4CardContainer(inSidebar: inSidebar, warning: isWarn && !isTakeoverProgress) {
+                    if let eyebrow = eyebrowLabel {
+                        ChatL4Eyebrow(
+                            text: eyebrow,
+                            dotColor: isFailed && cardEyebrow == nil ? p.danger : (isWarn ? p.busy : p.mute),
+                            textColor: isFailed && cardEyebrow == nil ? p.pinkInk : (isWarn ? p.busyInk : p.text2)
+                        ) {
+                            if isFailed && cardEyebrow != nil {
+                                HStack(spacing: 4) {
+                                    Circle().fill(p.danger).frame(width: 6, height: 6).accessibilityHidden(true)
+                                    Text(hub.t("cardStatusFailed"))
+                                        .font(AppFont.font(.caption, weight: .medium))
+                                        .foregroundStyle(p.pinkInk)
+                                        .fixedSize()
+                                }
                             }
                         }
                     }
+                    Text(cardTitle)
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .fixedSize(horizontal: false, vertical: true)
                     if isVaultSaveOverwrite {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)
@@ -515,7 +570,7 @@ struct ActionCardView: View {
                             FlowLayout(spacing: 6) { actionButtons(pal: pal) }
                         }.padding(.top, 2)
                     }
-                }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 420, alignment: .leading).background(cardFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(isWarn ? p.busy.opacity(0.45) : Color.clear, lineWidth: 0.75))
+                }
             }
         }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = ""; itemErrors = [:] }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(cardA11yLabel)
     }

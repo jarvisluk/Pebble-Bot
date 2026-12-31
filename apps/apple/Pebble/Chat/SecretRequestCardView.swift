@@ -37,16 +37,44 @@ struct SecretRequestCardView: View {
     }
     private var fields: [SecretFieldSpec] { request.fields ?? [] }; private var isMultiField: Bool { !fields.isEmpty }; private var allowAutofill: Bool { request.preset == "website_login" || request.preset == "otp" }; private var resolvedVaultSave: String { Self.resolveVaultSave(for: request) }; private var showSaveToVaultToggle: Bool { resolvedVaultSave != "off" }; private var defaultSaveChecked: Bool { resolvedVaultSave == "default_on" }
     private var canSubmit: Bool { request.canSubmit(singleValue: singleValue, fieldValues: fieldValues) }; private var nodeLabel: String? { if let name = request.nodeName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }; if let nid = request.nodeId?.trimmingCharacters(in: .whitespacesAndNewlines), !nid.isEmpty, nid != "local" { return nid }; return nil }; private var taskOriginLabel: String { if let alias = request.taskAlias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return alias.hasPrefix("@") ? alias : "@\(alias)" }; if let title = request.taskTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }; return request.taskId ?? "" }
+    private var eyebrowText: String {
+        let base = isVaultApproveView ? hub.t("vaultProviderBadge") : hub.t("secretWaitingBadge")
+        let taskLabel: String? = (showTaskOrigin && !(request.taskId ?? "").isEmpty && !taskOriginLabel.isEmpty) ? taskOriginLabel : nil
+        return [base, nodeLabel, taskLabel]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
     var body: some View {
-        let cardSurface = p.card
-        VStack(alignment: .leading, spacing: 10) {
-            if showTaskOrigin, let tid = request.taskId, !tid.isEmpty { taskOriginHeader(taskId: tid) }
+        ChatL4CardContainer(inSidebar: inSidebar, warning: false) {
+            ChatL4Eyebrow(text: eyebrowText, dotColor: p.busy, textColor: p.busyInk) {
+                if showTaskOrigin, let tid = request.taskId, !tid.isEmpty {
+                    let liveTask = hub.task(for: tid, botId: request.botId)
+                    Button {
+                        if let liveTask {
+                            router.openTask(botId: request.botId, task: liveTask)
+                        } else {
+                            router.openStage(botId: request.botId, ref: StageRef(kind: "task", title: taskOriginLabel, taskId: tid))
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(hub.t("secretViewTask"))
+                            Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                        }
+                        .font(AppFont.font(.caption, weight: .medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(p.mute)
+                    .controlSize(platformControlSize)
+                }
+            }
             if isVaultApproveView {
                 vaultApproveContent
             } else {
                 manualInputContent
             }
-        }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).onAppear {
+        }.onAppear {
             saveToVault = defaultSaveChecked
             if selectedCandidateId.isEmpty { selectedCandidateId = vaultCandidates.first?.itemId ?? "" }
             mergeIncomingPrefills()
@@ -65,13 +93,10 @@ struct SecretRequestCardView: View {
         }
     }
     @ViewBuilder private var vaultApproveContent: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "lock.fill").font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk).accessibilityHidden(true)
-            Text(request.label).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-            Tag(text: hub.t("vaultProviderBadge"), bg: p.sage, fg: p.sageInk)
-            Spacer(minLength: 4)
-            if let nodeLabel { Tag(text: nodeLabel, bg: p.lilac, fg: p.lilacInk) }
-        }
+        Text(request.label)
+            .font(AppFont.font(.cardTitle, weight: .semibold))
+            .foregroundStyle(p.text)
+            .fixedSize(horizontal: false, vertical: true)
         VStack(alignment: .leading, spacing: 4) {
             if let reason = request.reason, !reason.isEmpty {
                 Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
@@ -206,12 +231,10 @@ struct SecretRequestCardView: View {
         .disabled(disabled)
     }
     @ViewBuilder private var manualInputContent: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "lock.fill").font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk).accessibilityHidden(true)
-            Text(request.label).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            if let nodeLabel { Tag(text: nodeLabel, bg: p.lilac, fg: p.lilacInk) }
-        }
+        Text(request.label)
+            .font(AppFont.font(.cardTitle, weight: .semibold))
+            .foregroundStyle(p.text)
+            .fixedSize(horizontal: false, vertical: true)
         if !(request.reason ?? "").isEmpty || !(request.url ?? "").isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if let reason = request.reason, !reason.isEmpty { Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true) }
@@ -265,14 +288,6 @@ struct SecretRequestCardView: View {
                 }
             }
         }.padding(.top, 2)
-    }
-    private func taskOriginHeader(taskId: String) -> some View {
-        let liveTask = hub.task(for: taskId, botId: request.botId)
-        return HStack(spacing: 6) {
-            BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(request.botId):\(taskId)", size: 18, color: parentBotColorHex(request.botId, hub: hub), busy: false, subBot: true); Text(taskOriginLabel).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).lineLimit(1); Spacer(minLength: 4)
-            Button { if let liveTask { router.openTask(botId: request.botId, task: liveTask) } else { router.openStage(botId: request.botId, ref: StageRef(kind: "task", title: taskOriginLabel, taskId: taskId)) } } label: { HStack(spacing: 3) { Text(hub.t("secretViewTask")); Image(systemName: "arrow.up.right") }.font(AppFont.font(.caption, weight: .medium)) }.buttonStyle(.borderless).foregroundStyle(p.mute)
-            .controlSize(platformControlSize)
-        }.padding(.bottom, 6).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 1) }
     }
     private func urlChipRow(rawURL: String) -> some View {
         let hostText = (request.host?.isEmpty == false ? request.host! : rawURL)

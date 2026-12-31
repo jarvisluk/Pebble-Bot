@@ -115,6 +115,7 @@ struct BotChatTaskStrip: View {
 }
 private struct SubBotTaskCardContent: View, Equatable {
     @Environment(\.palette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let avatarSeed: String
     let parentColorHex: String
     let title: String
@@ -155,40 +156,89 @@ private struct SubBotTaskCardContent: View, Equatable {
             && lhs.inSidebar == rhs.inSidebar
     }
 
+    private var isL1: Bool {
+        ChatCardTierResolver.subBotTaskTier(status: status, pendingSummary: pendingSummary) == .l1LightRow
+    }
+
     var body: some View {
+        Group {
+            if isL1 {
+                l1RowBody
+            } else {
+                l3CardBody
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isL1)
+    }
+
+    private var l1RowBody: some View {
+        let leadingIcon: String = status == "completed"
+            ? "checkmark"
+            : (status == "failed" ? "exclamationmark.triangle.fill" : "minus")
+        let leadingColor: Color = status == "completed"
+            ? p.sageInk
+            : (status == "failed" ? p.pinkInk : p.mute)
+        let summaryMeta: String = {
+            if status == "failed" || status == "cancelled" {
+                let parts = [statusText, metaLine.isEmpty ? nil : metaLine].compactMap { $0 }
+                return parts.joined(separator: " · ")
+            }
+            return metaLine
+        }()
+        return Button(action: onOpen) {
+            HStack(spacing: 7) {
+                Image(systemName: leadingIcon)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(leadingColor)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                if !summaryMeta.isEmpty {
+                    Text("· \(summaryMeta)")
+                        .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
+                        .foregroundStyle(status == "failed" ? p.pinkInk : p.mute)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 2) {
+                    Text(actionLabel)
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                }
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
+            .hubCompactPillHitTarget()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.subBotCard.task")
+    }
+
+    @ViewBuilder
+    private var l3CardBody: some View {
         let vis = taskStatusVisual(status, stalled: stalled, pendingSummary: pendingSummary, palette: p)
-        let cardBg: Color = (blocked || stalled)
-            ? p.busy.opacity(p.dark ? 0.14 : 0.10)
-            : (terminal && !pendingSummary && status != "failed" ? p.s1 : p.card)
-        let strokeColor: Color = (blocked || stalled)
-            ? p.busy.opacity(0.45)
-            : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal && !pendingSummary ? Color.clear : p.s2))
+        let isWarn = blocked || stalled
+        let cardShape = RoundedRectangle(cornerRadius: ChatStreamMetrics.l3CornerRadius, style: .continuous)
+        let cardBg = ChatStreamMetrics.l3Fill(p, warning: isWarn)
+        let strokeColor = ChatStreamMetrics.l3Border(p, warning: isWarn)
         if let directHandleLabel, let onDirectHandle {
             HStack(spacing: 8) {
                 Button(action: onOpen) {
-                    HStack(spacing: 10) {
-                        BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                                Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                if let clampBadge = clampBadgeText, !clampBadge.isEmpty {
-                                    Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                }
-                            }
-                            if !metaLine.isEmpty {
-                                Text(metaLine)
-                                    .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
-                                    .foregroundStyle(p.text2)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.leading, 10)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: platformMinHitTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+                    l3TaskLabel(vis: vis)
+                        .padding(.leading, 12)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle())
                 Button(action: onDirectHandle) {
@@ -199,44 +249,31 @@ private struct SubBotTaskCardContent: View, Equatable {
                 .hubProminentForeground(activeForeground: p.onBusy)
                 .controlSize(platformControlSize)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, 8)
+                .padding(.trailing, 10)
             }
-            .frame(maxWidth: inSidebar ? .infinity : 460, alignment: .leading)
-            .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(strokeColor, lineWidth: 0.75))
+            .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l3MaxWidth, alignment: .leading)
+            .background(cardBg, in: cardShape)
+            .overlay(cardShape.stroke(strokeColor, lineWidth: 1))
             .transaction { $0.animation = nil }
             .accessibilityIdentifier("chat.subBotCard.task")
         } else {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
-                    BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                            Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            if let clampBadge = clampBadgeText, !clampBadge.isEmpty {
-                                Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            }
-                        }
-                        if !metaLine.isEmpty {
-                            Text(metaLine)
-                                .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
-                                .foregroundStyle(p.text2)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    l3TaskLabel(vis: vis)
                     HStack(spacing: 2) {
                         Text(actionLabel)
                         Image(systemName: "chevron.right").accessibilityHidden(true)
-                    }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                    }
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading)
-                .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(strokeColor, lineWidth: 0.75))
-                .contentShape(Rectangle())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l3MaxWidth, minHeight: platformMinHitTarget, alignment: .leading)
+                .background(cardBg, in: cardShape)
+                .overlay(cardShape.stroke(strokeColor, lineWidth: 1))
+                .contentShape(cardShape)
             }
             .buttonStyle(PressStyle())
             .transaction { $0.animation = nil }
@@ -244,23 +281,60 @@ private struct SubBotTaskCardContent: View, Equatable {
             .accessibilityIdentifier("chat.subBotCard.task")
         }
     }
+
+    private func l3TaskLabel(vis: (fg: Color, bg: Color)) -> some View {
+        HStack(spacing: 10) {
+            BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: 5) {
+                    ChatL3PulseDot(color: vis.fg, animate: running && !stalled)
+                    Text(statusText)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(vis.fg)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if !metaLine.isEmpty {
+                        Text("· \(metaLine)")
+                            .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let clampBadge = clampBadgeText, !clampBadge.isEmpty {
+                        Text("· \(clampBadge)")
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.busyInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 }
 
 struct SubBotTimelineCard: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var botId: String; var stageRef: StageRef? = nil; var task: BotTask? = nil; var inSidebar: Bool = false; var parentColorHexOverride: String? = nil; @State private var closingRipple = false; private var botTasks: [BotTask] { hub.tasks[botId] ?? [] }; private var botRipples: [Ripple] { hub.ripples[botId] ?? [] }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var botId: String; var stageRef: StageRef? = nil; var task: BotTask? = nil; var inSidebar: Bool = false; var parentColorHexOverride: String? = nil; @State private var closingRipple = false; private var botTasks: [BotTask] { hub.tasks[botId] ?? [] }; private var botRipples: [Ripple] { hub.ripples[botId] ?? [] }
     var body: some View {
         let isRippleKind = stageRef?.resolvedKind == .ripple
         if isRippleKind { rippleBody } else { taskBody }
     }
     @ViewBuilder private var rippleBody: some View {
         let rippleId = stageRef?.rippleId ?? ""; let liveRipple = hub.ripple(for: rippleId, botId: botId); let linkedMembers = rippleId.isEmpty ? [] : botTasks.filter { $0.rippleId == rippleId }; let members = linkedMembers.isEmpty ? (liveRipple?.members ?? []) : linkedMembers; let title = (liveRipple?.displayTitle.isEmpty == false ? liveRipple!.displayTitle : nil) ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil) ?? (rippleId.isEmpty ? hub.t("stageRippleTab") : rippleId); let status = liveRipple?.status ?? "active"; let active = liveRipple?.isActive ?? true; let (runningMembers, blockedMembers): ([BotTask], [BotTask]) = { var run: [BotTask] = []; var blk: [BotTask] = []; for m in members { if isSubBotRunning(m.status) { run.append(m) } else if isSubBotBlocked(m.status) { blk.append(m) } }; return (run, blk) }(); let idle: Bool = { guard let r = liveRipple, r.isActive else { return false }; if !runningMembers.isEmpty || !blockedMembers.isEmpty { return false }; if linkedMembers.isEmpty && (r.activeCount ?? 0) > 0 { return false }; return true }()
-        let pill: (text: String, fg: Color, bg: Color, isWarn: Bool, isSettled: Bool) = {
-            if !active { let vis = rippleStatusVisual(status, palette: p); return (rippleStatusText(status, hub: hub), vis.fg, vis.bg, false, true) }
-            if !blockedMembers.isEmpty { return (hub.t("subBotBlockedCount", ["n": "\(blockedMembers.count)"]), p.busyInk, p.busy.opacity(0.16), true, false) }
-            if !runningMembers.isEmpty { return (hub.t("subBotRunningCount", ["n": "\(runningMembers.count)"]), p.sageInk, p.sage, false, false) }
-            if idle { return (hub.t("subBotIdleBadge"), p.text2, p.s1, false, true) }
+        let isL1 = ChatCardTierResolver.rippleTier(isActive: active) == .l1LightRow
+        let statusCue: (text: String, fg: Color, isWarn: Bool, animateDot: Bool) = {
+            if !active { let vis = rippleStatusVisual(status, palette: p); return (rippleStatusText(status, hub: hub), vis.fg, false, false) }
+            if !blockedMembers.isEmpty { return (hub.t("subBotBlockedCount", ["n": "\(blockedMembers.count)"]), p.busyInk, true, false) }
+            if !runningMembers.isEmpty { return (hub.t("subBotRunningCount", ["n": "\(runningMembers.count)"]), p.sageInk, false, true) }
+            if idle { return (hub.t("subBotIdleBadge"), p.mute, false, false) }
             let vis = rippleStatusVisual(status, palette: p)
-            return (rippleStatusText(status, hub: hub), vis.fg, vis.bg, false, false)
+            return (rippleStatusText(status, hub: hub), vis.fg, false, status == "active")
         }()
         let firstTakeoverMember = blockedMembers.first(where: { $0.status == "waiting_takeover" })
         let firstTakeoverRequest = firstTakeoverMember.flatMap { m in matchingTakeoverForTask(m, taskId: m.id, botId: m.botId.isEmpty ? botId : m.botId, hub: hub) }
@@ -281,61 +355,143 @@ struct SubBotTimelineCard: View {
             return stageRef?.subtitle ?? ""
         }()
         let avatarMembers = Array((runningMembers.isEmpty ? members : runningMembers).prefix(3))
-        let cardBg: Color = pill.isWarn
-            ? p.busy.opacity(p.dark ? 0.14 : 0.10)
-            : (pill.isSettled ? p.s1 : p.card)
-        let strokeColor: Color = pill.isWarn
-            ? p.busy.opacity(0.45)
-            : (pill.isSettled ? Color.clear : p.s2)
         let colorHex = parentBotColorHex(botId, hub: hub)
         let hasDirectTakeoverButton = firstTakeoverMember != nil
-        HStack(spacing: 8) {
-            Button {
-                if let liveRipple { router.openRipple(botId: botId, ripple: liveRipple) } else if let ref = stageRef { router.openStage(botId: botId, ref: ref) }
-            } label: {
-                HStack(spacing: 10) {
-                    if !avatarMembers.isEmpty {
-                        HStack(spacing: 2) {
-                            ForEach(avatarMembers) { m in BotAvatar(id: subBotAvatarSeed(m), size: 20, color: colorHex, busy: isSubBotRunning(m.status), subBot: true, mood: isSubBotBlocked(m.status) ? .wait : (isSubBotRunning(m.status) ? pebbleMoodFor(tool: hub.taskLiveChannel(m.id).activeTool, interimKind: nil, waiting: false) : nil)) }
+        let openRippleAction: () -> Void = {
+            if let liveRipple { router.openRipple(botId: botId, ripple: liveRipple) } else if let ref = stageRef { router.openStage(botId: botId, ref: ref) }
+        }
+        Group {
+            if isL1 {
+                let leadingIcon = status == "completed" ? "checkmark" : "minus"
+                let leadingColor = status == "completed" ? p.sageInk : p.mute
+                let l1Meta = [hub.t("stageRippleTab"), detailLine.isEmpty ? nil : detailLine].compactMap { $0 }.joined(separator: " · ")
+                Button(action: openRippleAction) {
+                    HStack(spacing: 7) {
+                        Image(systemName: leadingIcon)
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(leadingColor)
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        if !l1Meta.isEmpty {
+                            Text("· \(l1Meta)")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                    } else { Image(systemName: StageStateOps.symbolName(for: .ripple)).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text2).frame(width: 28, height: 28).background(p.s1, in: Circle()) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                            Text(pill.text).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(pill.fg).padding(.horizontal, 6).padding(.vertical, 2).background(pill.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        }
-                        if !detailLine.isEmpty { Text(detailLine).font(AppFont.font(.caption)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    if !(idle && !rippleId.isEmpty) && !hasDirectTakeoverButton {
+                        Spacer(minLength: 8)
                         HStack(spacing: 2) {
-                            Text(blockedMembers.isEmpty ? hub.t("stageOpenAction") : hub.t("subBotHandleAction"))
+                            Text(hub.t("stageOpenAction"))
                             Image(systemName: "chevron.right").accessibilityHidden(true)
-                        }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle())
-            }.buttonStyle(PressStyle())
-            if let tm = firstTakeoverMember {
-                let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: firstTakeoverRequest, task: tm)
-                Button {
-                    router.openDesktop(resolvedTarget, botId: tm.botId.isEmpty ? botId : tm.botId)
-                } label: {
-                    Text(hub.t("subBotHandleAction")).font(AppFont.font(.caption, weight: .semibold))
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
+                    .hubCompactPillHitTarget()
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.busy)
-                .hubProminentForeground(activeForeground: p.onBusy)
-                .controlSize(platformControlSize)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, 8)
-            } else if idle && !rippleId.isEmpty {
-                Button {
-                    guard !closingRipple else { return }; closingRipple = true
-                    Task { defer { closingRipple = false }; _ = try? await hub.updateRipple(rippleId, status: "completed", cleanupWorktrees: true) }
-                } label: { Text(hub.t("subBotEndAction")).font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(closingRipple).padding(.trailing, 8)
+                .buttonStyle(PressStyle())
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat.subBotCard.ripple")
+            } else {
+                let cardShape = RoundedRectangle(cornerRadius: ChatStreamMetrics.l3CornerRadius, style: .continuous)
+                let cardBg = ChatStreamMetrics.l3Fill(p, warning: statusCue.isWarn)
+                let strokeColor = ChatStreamMetrics.l3Border(p, warning: statusCue.isWarn)
+                HStack(spacing: 8) {
+                    Button(action: openRippleAction) {
+                        HStack(spacing: 10) {
+                            if !avatarMembers.isEmpty {
+                                HStack(spacing: -4) {
+                                    ForEach(avatarMembers) { m in
+                                        BotAvatar(id: subBotAvatarSeed(m), size: 20, color: colorHex, busy: isSubBotRunning(m.status), subBot: true, mood: isSubBotBlocked(m.status) ? .wait : (isSubBotRunning(m.status) ? pebbleMoodFor(tool: hub.taskLiveChannel(m.id).activeTool, interimKind: nil, waiting: false) : nil))
+                                    }
+                                }
+                            } else {
+                                Image(systemName: StageStateOps.symbolName(for: .ripple))
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.text2)
+                                    .frame(width: 26, height: 26)
+                                    .background(p.s1, in: Circle())
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(title)
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                HStack(spacing: 5) {
+                                    ChatL3PulseDot(color: statusCue.fg, animate: statusCue.animateDot)
+                                    Text(statusCue.text)
+                                        .font(AppFont.font(.caption, weight: .medium))
+                                        .foregroundStyle(statusCue.fg)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    if !detailLine.isEmpty {
+                                        Text("· \(detailLine)")
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.mute)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if !(idle && !rippleId.isEmpty) && !hasDirectTakeoverButton {
+                                HStack(spacing: 2) {
+                                    Text(blockedMembers.isEmpty ? hub.t("stageOpenAction") : hub.t("subBotHandleAction"))
+                                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                                }
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.mute)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    if let tm = firstTakeoverMember {
+                        let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: firstTakeoverRequest, task: tm)
+                        Button {
+                            router.openDesktop(resolvedTarget, botId: tm.botId.isEmpty ? botId : tm.botId)
+                        } label: {
+                            Text(hub.t("subBotHandleAction")).font(AppFont.font(.caption, weight: .semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.busy)
+                        .hubProminentForeground(activeForeground: p.onBusy)
+                        .controlSize(platformControlSize)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.trailing, 10)
+                    } else if idle && !rippleId.isEmpty {
+                        Button {
+                            guard !closingRipple else { return }; closingRipple = true
+                            Task { defer { closingRipple = false }; _ = try? await hub.updateRipple(rippleId, status: "completed", cleanupWorktrees: true) }
+                        } label: { Text(hub.t("subBotEndAction")).font(AppFont.font(.caption, weight: .semibold)) }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(closingRipple)
+                        .padding(.trailing, 10)
+                    }
+                }
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l3MaxWidth, alignment: .leading)
+                .background(cardBg, in: cardShape)
+                .overlay(cardShape.stroke(strokeColor, lineWidth: 1))
+                .accessibilityIdentifier("chat.subBotCard.ripple")
             }
-        }.frame(maxWidth: inSidebar ? .infinity : 460, alignment: .leading).background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(strokeColor, lineWidth: 0.75)).accessibilityIdentifier("chat.subBotCard.ripple")
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isL1)
     }
     @ViewBuilder private var taskBody: some View {
         let taskId = task?.id ?? stageRef?.taskId ?? ""

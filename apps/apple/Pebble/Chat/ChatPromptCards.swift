@@ -1,18 +1,53 @@
-import SwiftUI; @MainActor private func cloneAttributionBadgeText(taskAlias: String?, taskTitle: String?, taskId: String?, hub: HubStore) -> String? { let alias = (taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !alias.isEmpty { let clean = alias.hasPrefix("@") ? String(alias.dropFirst()) : alias; if !clean.isEmpty { return hub.t("cloneFromBadge", ["name": clean]) } }; let title = (taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !title.isEmpty { return hub.t("cloneSourceBadge", ["name": title]) }; let tid = (taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !tid.isEmpty { return hub.t("cloneSourceBadge", ["name": tid]) }; return nil }
-private struct CloneAttributionTag: View {
-    @Environment(\.palette) private var p; var text: String; var body: some View { Text(text).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail).padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule()) }
+import SwiftUI
+
+@MainActor
+private func cloneAttributionBadgeText(taskAlias: String?, taskTitle: String?, taskId: String?, hub: HubStore) -> String? {
+    let alias = (taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !alias.isEmpty {
+        let clean = alias.hasPrefix("@") ? String(alias.dropFirst()) : alias
+        if !clean.isEmpty { return hub.t("cloneFromBadge", ["name": clean]) }
+    }
+    let title = (taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !title.isEmpty { return hub.t("cloneSourceBadge", ["name": title]) }
+    let tid = (taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !tid.isEmpty { return hub.t("cloneSourceBadge", ["name": tid]) }
+    return nil
 }
+
 struct QuestionCardView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var question: PendingQuestion; var pal: BotPalette; @State private var singles: [String: String] = [:]; @State private var multis: [String: [String]] = [:]; @State private var bools: [String: Bool] = [:]; @State private var customText: [String: String] = [:]; @State private var customActive: [String: Bool] = [:]; @State private var submitting = false; @State private var replyErr = ""; @State private var submitFeedbackSeq = 0
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var question: PendingQuestion
+    var pal: BotPalette
+    var inSidebar: Bool = false
+    @State private var singles: [String: String] = [:]
+    @State private var multis: [String: [String]] = [:]
+    @State private var bools: [String: Bool] = [:]
+    @State private var customText: [String: String] = [:]
+    @State private var customActive: [String: Bool] = [:]
+    @State private var submitting = false
+    @State private var replyErr = ""
+    @State private var submitFeedbackSeq = 0
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text((question.title ?? "").isEmpty ? hub.t("questionTitle") : question.title!).font(AppFont.font(.cardTitle, weight: .bold)).foregroundStyle(p.text)
-                Spacer()
-                if let devLabel = taskDeviceLabel(question.deviceId, nodes: hub.nodes) { Tag(text: devLabel, bg: p.lilac, fg: p.lilacInk) }
-                Text(hub.t("questionWaitingBadge")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
-            }
-            if let cloneBadge = cloneAttributionBadgeText(taskAlias: question.taskAlias, taskTitle: question.taskTitle, taskId: question.taskId, hub: hub) { CloneAttributionTag(text: cloneBadge) }
+        let eyebrowParts = [
+            hub.t("questionWaitingBadge"),
+            taskDeviceLabel(question.deviceId, nodes: hub.nodes),
+            cloneAttributionBadgeText(taskAlias: question.taskAlias, taskTitle: question.taskTitle, taskId: question.taskId, hub: hub)
+        ]
+        .compactMap { $0 }
+        .filter { !$0.isEmpty }
+
+        ChatL4CardContainer(inSidebar: inSidebar, warning: false) {
+            ChatL4Eyebrow(
+                text: eyebrowParts.joined(separator: " · "),
+                dotColor: p.busy,
+                textColor: p.busyInk
+            )
+            Text((question.title ?? "").isEmpty ? hub.t("questionTitle") : question.title!)
+                .font(AppFont.font(.cardTitle, weight: .semibold))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(question.fields, id: \.key) { f in fieldView(f) }
             if !replyErr.isEmpty { StatusText(text: replyErr) }
             ViewThatFits(in: .horizontal) {
@@ -22,8 +57,11 @@ struct QuestionCardView: View {
                 }
                 FlowLayout(spacing: 8) { questionActionButtons }
             }
-        }.padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .onAppear { seedDefaults() }.onChange(of: question.id) { _, _ in seedDefaults() }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
+            .padding(.top, 2)
+        }
+        .onAppear { seedDefaults() }
+        .onChange(of: question.id) { _, _ in seedDefaults() }
+        .sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
     }
     @ViewBuilder private func fieldView(_ f: QuestionField) -> some View {
         let isMulti = f.type == "multiselect"; let opts = f.options ?? []
@@ -90,6 +128,7 @@ struct ApprovalCardView: View {
     @Environment(\.palette) private var p
     var approval: PendingApproval
     var pal: BotPalette
+    var inSidebar: Bool = false
     @State private var reason = ""
     @State private var showRaw = false
     @State private var submitting = false
@@ -97,15 +136,6 @@ struct ApprovalCardView: View {
     @State private var submitFeedbackSeq = 0
 
     private var isWorkspaceAuth: Bool { approval.isWorkspaceAuth }
-    private var kindColors: (bg: Color, fg: Color) {
-        switch approval.kind ?? "other" {
-        case "shell", "update": return (p.pink, p.pinkInk)
-        case "write": return (p.lilac, p.lilacInk)
-        case "read": return (p.sage, p.sageInk)
-        case "workspace_auth": return (p.busy.opacity(0.16), p.busyInk)
-        default: return (p.s1, p.text2)
-        }
-    }
     private var kindLabel: String {
         if isWorkspaceAuth { return hub.t("permKind_workspace_auth") }
         let k = (approval.kind ?? "").isEmpty ? "other" : approval.kind!
@@ -134,41 +164,44 @@ struct ApprovalCardView: View {
     }
 
     var body: some View {
-        let kc = kindColors
         let actions = resolvedActions
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(kindLabel)
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(kc.fg)
-                    .fixedSize()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(kc.bg, in: Capsule())
-                if showToolName {
-                    Text(approval.toolName)
-                        .font(AppFont.font(.cardTitle, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.text)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
-                if (!isWorkspaceAuth || (wsDetails?.deviceName.isEmpty ?? true)),
-                   let devLabel = taskDeviceLabel(approval.deviceId, nodes: hub.nodes) {
-                    Tag(text: devLabel, bg: p.lilac, fg: p.lilacInk)
-                }
-                Text(hub.t("approvalWaitingBadge"))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(p.busyInk)
-                    .fixedSize()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(p.busy.opacity(0.16), in: Capsule())
-            }
-            if let cloneBadge = cloneAttributionBadgeText(taskAlias: approval.taskAlias, taskTitle: approval.taskTitle, taskId: approval.taskId, hub: hub) {
-                CloneAttributionTag(text: cloneBadge)
-            }
+        let devLabel: String? = (!isWorkspaceAuth || (wsDetails?.deviceName.isEmpty ?? true))
+            ? taskDeviceLabel(approval.deviceId, nodes: hub.nodes)
+            : nil
+        let cloneBadge = cloneAttributionBadgeText(taskAlias: approval.taskAlias, taskTitle: approval.taskTitle, taskId: approval.taskId, hub: hub)
+        let eyebrowParts = [hub.t("approvalWaitingBadge"), kindLabel, devLabel, cloneBadge]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+
+        ChatL4CardContainer(inSidebar: inSidebar, warning: false) {
+            ChatL4Eyebrow(
+                text: eyebrowParts.joined(separator: " · "),
+                dotColor: p.busy,
+                textColor: p.busyInk
+            )
             if let title = resolvedTitle {
-                Text(title).font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showToolName {
+                        Text(approval.toolName)
+                            .font(AppFont.font(.secondary, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(2)
+                    }
+                }
+            } else if showToolName {
+                Text(approval.toolName)
+                    .font(AppFont.font(.cardTitle, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .lineLimit(2)
+            } else {
+                Text(hub.t("approvalTitle"))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let ws = wsDetails, ws.hasDisplayContent {
                 workspaceAuthDetailsBox(ws)
@@ -225,9 +258,8 @@ struct ApprovalCardView: View {
                 }
                 FlowLayout(spacing: 8) { actionButtons(actions) }
             }
+            .padding(.top, 2)
         }
-        .padding(16)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onChange(of: approval.id) { _, _ in
             reason = ""
             showRaw = false

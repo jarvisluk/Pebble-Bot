@@ -74,18 +74,18 @@ struct CollabFoldRow: View {
         let dividerColor: Color = p.s2.opacity(p.dark ? 0.6 : 0.75)
         let hPad: CGFloat = (inSidebar || compact) ? 12 : 14
 
-        ChatBubbleRowLayout(
-            alignment: .leading,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
-            maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
-        ) {
+        Group {
             if expanded {
-                let containerShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                let containerShape = RoundedRectangle(cornerRadius: ChatStreamMetrics.l3CornerRadius, style: .continuous)
                 let botCollab = p.botCollab(botId, botIdx, custom: botObj?.color)
                 let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerObj?.color)
                 VStack(alignment: .leading, spacing: 0) {
                     Button(action: onToggleExpand) {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.lilacInk)
+                                .accessibilityHidden(true)
                             Text(pairLabel)
                                 .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.text2)
@@ -178,13 +178,19 @@ struct CollabFoldRow: View {
                         .padding(.bottom, 12)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
                 .background(expandedBg, in: containerShape)
+                .overlay(containerShape.stroke(dividerColor, lineWidth: hairline))
                 .clipShape(containerShape)
                 .transition(.opacity)
             } else {
                 Button(action: onToggleExpand) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.lilacInk)
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
                         Text(pairLabel)
                             .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.text2)
@@ -219,16 +225,17 @@ struct CollabFoldRow: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                             .layoutPriority(3)
+                        Spacer(minLength: 6)
                         Image(systemName: "chevron.right")
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
                             .fixedSize()
                             .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
                     .hubCompactPillHitTarget()
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle())
                 .hubMacScrollSafeClick(onToggleExpand)
