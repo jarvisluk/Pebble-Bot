@@ -15,16 +15,46 @@ struct SettingsContextTab: View {
     @Binding var error: String
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var scAutoRotate = false
-    @State private var scShowContextStats = false
-    @State private var scRecentMessages = "16"
-    @State private var scMinRotateTokens = "24000"
-    @State private var scSeedMaxChars = "28000"
-    @State private var scFallbackTtlSec = "300"
-    @State private var scContextWindowTokens = ""
-    @State private var scAutoCompactThresholdPct = "\(defaultAutoCompactThresholdPct)"
-    @State private var scTouched = false
-    @State private var showAdvanced = false
+    private var draft: SettingsContextDraft { router.settingsDrafts.context }
+    private var scAutoRotate: Bool {
+        get { draft.scAutoRotate }
+        nonmutating set { draft.scAutoRotate = newValue }
+    }
+    private var scShowContextStats: Bool {
+        get { draft.scShowContextStats }
+        nonmutating set { draft.scShowContextStats = newValue }
+    }
+    private var scRecentMessages: String {
+        get { draft.scRecentMessages }
+        nonmutating set { draft.scRecentMessages = newValue }
+    }
+    private var scMinRotateTokens: String {
+        get { draft.scMinRotateTokens }
+        nonmutating set { draft.scMinRotateTokens = newValue }
+    }
+    private var scSeedMaxChars: String {
+        get { draft.scSeedMaxChars }
+        nonmutating set { draft.scSeedMaxChars = newValue }
+    }
+    private var scFallbackTtlSec: String {
+        get { draft.scFallbackTtlSec }
+        nonmutating set { draft.scFallbackTtlSec = newValue }
+    }
+    private var scContextWindowTokens: String {
+        get { draft.scContextWindowTokens }
+        nonmutating set { draft.scContextWindowTokens = newValue }
+    }
+    private var scAutoCompactThresholdPct: String {
+        get { draft.scAutoCompactThresholdPct }
+        nonmutating set { draft.scAutoCompactThresholdPct = newValue }
+    }
+    private var scTouched: Bool {
+        get { draft.scTouched }
+        nonmutating set { draft.scTouched = newValue }
+    }
+    private var showAdvancedBinding: Binding<Bool> {
+        Binding(get: { draft.showAdvanced }, set: { draft.showAdvanced = $0 })
+    }
     @State private var clearingOverrides = false
 
     @State var probeHarness = ""
@@ -150,13 +180,13 @@ struct SettingsContextTab: View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
                 HubInlineField(label: hub.t("ctxWindowLabel")) {
-                    TextField(hub.t("ctxWindowLabel"), text: scBinding($scContextWindowTokens), prompt: Text(hub.t("ctxWindowPh"))).monoInput().numberPadKeyboard()
+                    TextField(hub.t("ctxWindowLabel"), text: scBinding(\.scContextWindowTokens), prompt: Text(hub.t("ctxWindowPh"))).monoInput().numberPadKeyboard()
                 }
                 Text(hub.t("ctxWindowHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 5) {
                 HubInlineField(label: hub.t("ctxAutoCompactThresholdLabel")) {
-                    TextField(hub.t("ctxAutoCompactThresholdLabel"), text: scBinding($scAutoCompactThresholdPct), prompt: Text(hub.t("ctxAutoCompactThresholdPh"))).monoInput().numberPadKeyboard()
+                    TextField(hub.t("ctxAutoCompactThresholdLabel"), text: scBinding(\.scAutoCompactThresholdPct), prompt: Text(hub.t("ctxAutoCompactThresholdPh"))).monoInput().numberPadKeyboard()
                 }
                 Text(hub.t("ctxAutoCompactThresholdHint", ["tokens": formatCompactTokens(previewAutoCompactTriggerTokens)]))
                     .font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
@@ -171,7 +201,7 @@ struct SettingsContextTab: View {
     private var sessionContextSection: some View {
         let showDev = hub.resolvedUIMode.showDeveloperSettings
         return Section {
-            Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding($scAutoRotate)).tint(p.sageInk)
+            Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding(\.scAutoRotate)).tint(p.sageInk)
             if !harnessAutoRotateOverrides.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -196,25 +226,25 @@ struct SettingsContextTab: View {
                     }
                 }
             }
-            Toggle(hub.t("sessionContextShowStats"), isOn: scBinding($scShowContextStats)).tint(p.sageInk)
+            Toggle(hub.t("sessionContextShowStats"), isOn: scBinding(\.scShowContextStats)).tint(p.sageInk)
             if showDev {
-                DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: $showAdvanced) {
+                DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: showAdvancedBinding) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(hub.t("ctxAdvancedSettingsDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                         HubInlineField(label: hub.t("sessionContextRecentMessages")) {
-                            TextField(hub.t("sessionContextRecentMessages"), text: scBinding($scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard()
+                            TextField(hub.t("sessionContextRecentMessages"), text: scBinding(\.scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard()
                         }
                         VStack(alignment: .leading, spacing: 5) {
                             HubInlineField(label: hub.t("sessionContextMinRotateTokens")) {
-                                TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding($scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard()
+                                TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding(\.scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard()
                             }
                             Text(hub.t("sessionContextMinRotateTokensHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                         }
                         HubInlineField(label: hub.t("sessionSeedMaxChars")) {
-                            TextField(hub.t("sessionSeedMaxChars"), text: scBinding($scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard()
+                            TextField(hub.t("sessionSeedMaxChars"), text: scBinding(\.scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard()
                         }
                         HubInlineField(label: hub.t("sessionContextFallbackTtl")) {
-                            TextField(hub.t("sessionContextFallbackTtl"), text: scBinding($scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard()
+                            TextField(hub.t("sessionContextFallbackTtl"), text: scBinding(\.scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard()
                         }
                     }.padding(.top, 8)
                 }
@@ -226,13 +256,14 @@ struct SettingsContextTab: View {
         }
     }
 
-    private func scBinding<T: Equatable>(_ binding: Binding<T>) -> Binding<T> {
-        Binding(
-            get: { binding.wrappedValue },
+    private func scBinding<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<SettingsContextDraft, T>) -> Binding<T> {
+        let targetDraft = draft
+        return Binding(
+            get: { targetDraft[keyPath: keyPath] },
             set: {
-                guard $0 != binding.wrappedValue else { return }
-                binding.wrappedValue = $0
-                scTouched = true
+                guard $0 != targetDraft[keyPath: keyPath] else { return }
+                targetDraft[keyPath: keyPath] = $0
+                targetDraft.scTouched = true
                 saved = ""
             }
         )

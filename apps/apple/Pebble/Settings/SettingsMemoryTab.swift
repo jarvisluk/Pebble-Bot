@@ -9,34 +9,102 @@ struct SettingsMemoryTab: View {
     @Binding var confirm: ConfirmItem?
     @Binding var candidateCountOut: Int
 
-    @State private var userMd = ""
-    @State private var userMdTouched = false
+    var memDraft: SettingsMemoryDraft { router.settingsDrafts.memory }
+
+    private var userMd: String {
+        get { memDraft.userMd }
+        nonmutating set { memDraft.userMd = newValue }
+    }
+    private var userMdTouched: Bool {
+        get { memDraft.userMdTouched }
+        nonmutating set { memDraft.userMdTouched = newValue }
+    }
     @State private var userMdSaving = false
-    @State private var indexDoc: MemoryIndexDoc?
-    @State private var indexDraft = ""
-    @State private var indexTouched = false
-    @State private var indexExpanded = false
+    private var indexDoc: MemoryIndexDoc? {
+        get { memDraft.indexDoc }
+        nonmutating set { memDraft.indexDoc = newValue }
+    }
+    private var indexDraft: String {
+        get { memDraft.indexDraft }
+        nonmutating set { memDraft.indexDraft = newValue }
+    }
+    private var indexTouched: Bool {
+        get { memDraft.indexTouched }
+        nonmutating set { memDraft.indexTouched = newValue }
+    }
+    private var indexExpanded: Bool {
+        get { memDraft.indexExpanded }
+        nonmutating set { memDraft.indexExpanded = newValue }
+    }
     @State private var indexLoading = false
     @State private var indexSaving = false
 
     @State var memStatus: MemoryStatusResp?
-    @State var cfgEnabled = true
-    @State var cfgCoexistence = "auto"
-    @State var cfgDisableClaudeAuto = true
-    @State var cfgDreamEnabled = true
-    @State var cfgDreamDailyAt = "03:00"
-    @State var cfgDreamMinMsgs = ""
-    @State var cfgEmbedMode = "off"
-    @State var cfgEmbedLocalModel = "embeddinggemma-300m"
-    @State var cfgEmbedPreferredHost = ""
-    @State var cfgEmbedBaseUrl = ""
-    @State var cfgEmbedApiKey = ""
-    @State var cfgEmbedApiKeyTouched = false
-    @State var cfgEmbedModel = ""
-    @State var cfgTouched = false
+    var cfgEnabled: Bool {
+        get { memDraft.cfgEnabled }
+        nonmutating set { memDraft.cfgEnabled = newValue }
+    }
+    var cfgCoexistence: String {
+        get { memDraft.cfgCoexistence }
+        nonmutating set { memDraft.cfgCoexistence = newValue }
+    }
+    var cfgDisableClaudeAuto: Bool {
+        get { memDraft.cfgDisableClaudeAuto }
+        nonmutating set { memDraft.cfgDisableClaudeAuto = newValue }
+    }
+    var cfgDreamEnabled: Bool {
+        get { memDraft.cfgDreamEnabled }
+        nonmutating set { memDraft.cfgDreamEnabled = newValue }
+    }
+    var cfgDreamDailyAt: String {
+        get { memDraft.cfgDreamDailyAt }
+        nonmutating set { memDraft.cfgDreamDailyAt = newValue }
+    }
+    var cfgDreamMinMsgs: String {
+        get { memDraft.cfgDreamMinMsgs }
+        nonmutating set { memDraft.cfgDreamMinMsgs = newValue }
+    }
+    var cfgEmbedMode: String {
+        get { memDraft.cfgEmbedMode }
+        nonmutating set { memDraft.cfgEmbedMode = newValue }
+    }
+    var cfgEmbedLocalModel: String {
+        get { memDraft.cfgEmbedLocalModel }
+        nonmutating set { memDraft.cfgEmbedLocalModel = newValue }
+    }
+    var cfgEmbedPreferredHost: String {
+        get { memDraft.cfgEmbedPreferredHost }
+        nonmutating set { memDraft.cfgEmbedPreferredHost = newValue }
+    }
+    var cfgEmbedBaseUrl: String {
+        get { memDraft.cfgEmbedBaseUrl }
+        nonmutating set { memDraft.cfgEmbedBaseUrl = newValue }
+    }
+    var cfgEmbedApiKey: String {
+        get { memDraft.cfgEmbedApiKey }
+        nonmutating set { memDraft.cfgEmbedApiKey = newValue }
+    }
+    var cfgEmbedApiKeyTouched: Bool {
+        get { memDraft.cfgEmbedApiKeyTouched }
+        nonmutating set { memDraft.cfgEmbedApiKeyTouched = newValue }
+    }
+    var cfgEmbedModel: String {
+        get { memDraft.cfgEmbedModel }
+        nonmutating set { memDraft.cfgEmbedModel = newValue }
+    }
+    var cfgTouched: Bool {
+        get { memDraft.cfgTouched }
+        nonmutating set { memDraft.cfgTouched = newValue }
+    }
     @State var cfgSaving = false
-    @State var embedExpanded = false
-    @State var advExpanded = false
+    var embedExpanded: Bool {
+        get { memDraft.embedExpanded }
+        nonmutating set { memDraft.embedExpanded = newValue }
+    }
+    var advExpanded: Bool {
+        get { memDraft.advExpanded }
+        nonmutating set { memDraft.advExpanded = newValue }
+    }
 
     @State var mem: MemoryList?
     @State private var memLoading = false
@@ -45,23 +113,70 @@ struct SettingsMemoryTab: View {
     @State private var memFilterKind = ""
     @State private var memQuery = ""
     @State private var initialLoaded = false
-    @State private var memAdd = false
+    private var memAdd: Bool {
+        get { memDraft.memAdd }
+        nonmutating set { memDraft.memAdd = newValue }
+    }
     @State private var showImportSheet = false
-    @State private var addTitle = ""
-    @State private var addKind = "fact"
-    @State private var addText = ""
-    @State private var addWhy = ""
-    @State private var addTags = ""
-    @State private var addPin = false
-    @State private var editingId: String? = nil
-    @State private var editTitle = ""
-    @State private var editKind = "fact"
-    @State private var editText = ""
-    @State private var editWhy = ""
-    @State private var editTags = ""
-    @State private var editPin = false
+    private var addTitle: String {
+        get { memDraft.addTitle }
+        nonmutating set { memDraft.addTitle = newValue }
+    }
+    private var addKind: String {
+        get { memDraft.addKind }
+        nonmutating set { memDraft.addKind = newValue }
+    }
+    private var addText: String {
+        get { memDraft.addText }
+        nonmutating set { memDraft.addText = newValue }
+    }
+    private var addWhy: String {
+        get { memDraft.addWhy }
+        nonmutating set { memDraft.addWhy = newValue }
+    }
+    private var addTags: String {
+        get { memDraft.addTags }
+        nonmutating set { memDraft.addTags = newValue }
+    }
+    private var addPin: Bool {
+        get { memDraft.addPin }
+        nonmutating set { memDraft.addPin = newValue }
+    }
+    private var editingId: String? {
+        get { memDraft.editingId }
+        nonmutating set { memDraft.editingId = newValue }
+    }
+    private var editTitle: String {
+        get { memDraft.editTitle }
+        nonmutating set { memDraft.editTitle = newValue }
+    }
+    private var editKind: String {
+        get { memDraft.editKind }
+        nonmutating set { memDraft.editKind = newValue }
+    }
+    private var editText: String {
+        get { memDraft.editText }
+        nonmutating set { memDraft.editText = newValue }
+    }
+    private var editWhy: String {
+        get { memDraft.editWhy }
+        nonmutating set { memDraft.editWhy = newValue }
+    }
+    private var editTags: String {
+        get { memDraft.editTags }
+        nonmutating set { memDraft.editTags = newValue }
+    }
+    private var editPin: Bool {
+        get { memDraft.editPin }
+        nonmutating set { memDraft.editPin = newValue }
+    }
     @State var busy = ""
     @State var saveFeedbackSeq = 0
+
+    private func memBinding<T>(_ keyPath: ReferenceWritableKeyPath<SettingsMemoryDraft, T>) -> Binding<T> {
+        let target = memDraft
+        return Binding(get: { target[keyPath: keyPath] }, set: { target[keyPath: keyPath] = $0 })
+    }
 
     private static let statusFilters = ["active", "candidate", "superseded", "archived", "all"]
 
@@ -191,9 +306,9 @@ struct SettingsMemoryTab: View {
             MemoryIndexEditorBlock(
                 title: hub.t("memIndexTitle"),
                 doc: indexDoc,
-                draft: $indexDraft,
-                touched: $indexTouched,
-                expanded: $indexExpanded,
+                draft: memBinding(\.indexDraft),
+                touched: memBinding(\.indexTouched),
+                expanded: memBinding(\.indexExpanded),
                 loading: indexLoading,
                 saving: indexSaving,
                 defaultMaxLines: 100,
@@ -275,9 +390,9 @@ struct SettingsMemoryTab: View {
                     }
                 }
             }
-            DisclosureGroup(hub.t("addShort"), isExpanded: $memAdd) {
+            DisclosureGroup(hub.t("addShort"), isExpanded: memBinding(\.memAdd)) {
                 VStack(alignment: .leading, spacing: 10) {
-                    MemoryEditorFormFields(title: $addTitle, kind: $addKind, text: $addText, tags: $addTags, why: $addWhy, pin: $addPin, contentPlaceholder: hub.t("globalMemPh"))
+                    MemoryEditorFormFields(title: memBinding(\.addTitle), kind: memBinding(\.addKind), text: memBinding(\.addText), tags: memBinding(\.addTags), why: memBinding(\.addWhy), pin: memBinding(\.addPin), contentPlaceholder: hub.t("globalMemPh"))
                     HStack {
                         Spacer()
                         Button { saveNewMemory() } label: { HubLoadingLabel(loading: busy == "mem:save") { Text(hub.t("saveMemory")) } }
@@ -297,7 +412,7 @@ struct SettingsMemoryTab: View {
     private func inlineEditRow(_ item: MemoryItem) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(hub.t("memEditTitle")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text)
-            MemoryEditorFormFields(title: $editTitle, kind: $editKind, text: $editText, tags: $editTags, why: $editWhy, pin: $editPin, contentPlaceholder: hub.t("globalMemPh"))
+            MemoryEditorFormFields(title: memBinding(\.editTitle), kind: memBinding(\.editKind), text: memBinding(\.editText), tags: memBinding(\.editTags), why: memBinding(\.editWhy), pin: memBinding(\.editPin), contentPlaceholder: hub.t("globalMemPh"))
             HStack(spacing: 8) {
                 Spacer()
                 MemoryChipButton(title: hub.t("cancel"), disabled: busy == "mem:edit") { editingId = nil }

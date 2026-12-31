@@ -34,6 +34,7 @@
 		B0A00000000000000000062A /* TelegramP0XCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000629 /* TelegramP0XCTests.swift */; };
 		B0A00000000000000000062C /* MacWindowFullscreenObservationXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000062B /* MacWindowFullscreenObservationXCTests.swift */; };
 		B0A00000000000000000062E /* StallCardTerminalXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000062D /* StallCardTerminalXCTests.swift */; };
+		B0A000000000000000000630 /* IPhoneDuoAdaptationXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000062F /* IPhoneDuoAdaptationXCTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -113,6 +114,7 @@
 		B0A000000000000000000629 /* TelegramP0XCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TelegramP0XCTests.swift; path = Tests/TelegramP0XCTests.swift; sourceTree = "<group>"; };
 		B0A00000000000000000062B /* MacWindowFullscreenObservationXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacWindowFullscreenObservationXCTests.swift; path = Tests/MacWindowFullscreenObservationXCTests.swift; sourceTree = "<group>"; };
 		B0A00000000000000000062D /* StallCardTerminalXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = StallCardTerminalXCTests.swift; path = Tests/StallCardTerminalXCTests.swift; sourceTree = "<group>"; };
+		B0A00000000000000000062F /* IPhoneDuoAdaptationXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IPhoneDuoAdaptationXCTests.swift; path = Tests/IPhoneDuoAdaptationXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -287,6 +289,7 @@
 				B0A000000000000000000629 /* TelegramP0XCTests.swift */,
 				B0A00000000000000000062B /* MacWindowFullscreenObservationXCTests.swift */,
 				B0A00000000000000000062D /* StallCardTerminalXCTests.swift */,
+				B0A00000000000000000062F /* IPhoneDuoAdaptationXCTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -555,6 +558,7 @@
 				B0A00000000000000000062A /* TelegramP0XCTests.swift in Sources */,
 				B0A00000000000000000062C /* MacWindowFullscreenObservationXCTests.swift in Sources */,
 				B0A00000000000000000062E /* StallCardTerminalXCTests.swift in Sources */,
+				B0A000000000000000000630 /* IPhoneDuoAdaptationXCTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -667,9 +671,10 @@
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Pebble accesses your recent photos so you can quickly attach images in chat.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Pebble host on the local network.";
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				OTHER_LDFLAGS = (
 					"-lresolv",
@@ -705,9 +710,10 @@
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Pebble accesses your recent photos so you can quickly attach images in chat.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Pebble host on the local network.";
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				OTHER_LDFLAGS = (
 					"-lresolv",

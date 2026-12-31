@@ -236,7 +236,11 @@ struct SettingsView: View {
         .onChange(of: hub.visibleSettingsTabs) { _, visible in
             if !visible.contains(tab) { router.settingsTab = .local }
         }
-        .onDisappear { router.clearSettingsHandlers(for: tab) }
+        .onDisappear {
+            if !router.inSettings || router.settingsTab != tab {
+                router.clearSettingsHandlers(for: tab)
+            }
+        }
         .onChange(of: tab) { _, _ in
             error = ""
             saved = ""

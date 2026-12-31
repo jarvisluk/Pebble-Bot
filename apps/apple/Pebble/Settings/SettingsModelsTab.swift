@@ -19,45 +19,121 @@ struct SettingsModelsTab: View {
     @State private var deskHarness = ""
     @State private var deskModel = ""
 
-    @State var bgProvider = "harness"
-    @State var bgHarness = ""
-    @State var bgModel = ""
-    @State var bgBaseUrl = ""
-    @State var bgApiKey = ""
-    @State var bgClearApiKey = false
-    @State var bgTouched = false
+    var modelsDraft: SettingsModelsDraft { router.settingsDrafts.models }
+
+    var bgProvider: String {
+        get { modelsDraft.bgProvider }
+        nonmutating set { modelsDraft.bgProvider = newValue }
+    }
+    var bgHarness: String {
+        get { modelsDraft.bgHarness }
+        nonmutating set { modelsDraft.bgHarness = newValue }
+    }
+    var bgModel: String {
+        get { modelsDraft.bgModel }
+        nonmutating set { modelsDraft.bgModel = newValue }
+    }
+    var bgBaseUrl: String {
+        get { modelsDraft.bgBaseUrl }
+        nonmutating set { modelsDraft.bgBaseUrl = newValue }
+    }
+    var bgApiKey: String {
+        get { modelsDraft.bgApiKey }
+        nonmutating set { modelsDraft.bgApiKey = newValue }
+    }
+    var bgClearApiKey: Bool {
+        get { modelsDraft.bgClearApiKey }
+        nonmutating set { modelsDraft.bgClearApiKey = newValue }
+    }
+    var bgTouched: Bool {
+        get { modelsDraft.bgTouched }
+        nonmutating set { modelsDraft.bgTouched = newValue }
+    }
     @State var bgSaving = false
     @State var bgTesting = false
     @State var bgTestOk: Bool? = nil
     @State var bgTestMessage = ""
 
-    @State var asrProvider = "custom"
-    @State var asrLocalModel = "whisper-large-v3-turbo-q5"
-    @State var asrPreferredHost = ""
-    @State var asrBaseUrl = ""
-    @State var asrModel = ""
-    @State var asrApiKey = ""
-    @State var asrClearApiKey = false
-    @State var asrTouched = false
+    var asrProvider: String {
+        get { modelsDraft.asrProvider }
+        nonmutating set { modelsDraft.asrProvider = newValue }
+    }
+    var asrLocalModel: String {
+        get { modelsDraft.asrLocalModel }
+        nonmutating set { modelsDraft.asrLocalModel = newValue }
+    }
+    var asrPreferredHost: String {
+        get { modelsDraft.asrPreferredHost }
+        nonmutating set { modelsDraft.asrPreferredHost = newValue }
+    }
+    var asrBaseUrl: String {
+        get { modelsDraft.asrBaseUrl }
+        nonmutating set { modelsDraft.asrBaseUrl = newValue }
+    }
+    var asrModel: String {
+        get { modelsDraft.asrModel }
+        nonmutating set { modelsDraft.asrModel = newValue }
+    }
+    var asrApiKey: String {
+        get { modelsDraft.asrApiKey }
+        nonmutating set { modelsDraft.asrApiKey = newValue }
+    }
+    var asrClearApiKey: Bool {
+        get { modelsDraft.asrClearApiKey }
+        nonmutating set { modelsDraft.asrClearApiKey = newValue }
+    }
+    var asrTouched: Bool {
+        get { modelsDraft.asrTouched }
+        nonmutating set { modelsDraft.asrTouched = newValue }
+    }
     @State var asrSaving = false
     @State var asrTesting = false
     @State var asrTestOk: Bool? = nil
     @State var asrTestMessage = ""
     @State var asrError = ""
 
-    @State var vpMode = "followBg"
-    @State var vpProvider = "harness"
-    @State var vpHarness = ""
-    @State var vpModel = ""
-    @State var vpBaseUrl = ""
-    @State var vpApiKey = ""
-    @State var vpClearApiKey = false
-    @State var vpTouched = false
+    var vpMode: String {
+        get { modelsDraft.vpMode }
+        nonmutating set { modelsDraft.vpMode = newValue }
+    }
+    var vpProvider: String {
+        get { modelsDraft.vpProvider }
+        nonmutating set { modelsDraft.vpProvider = newValue }
+    }
+    var vpHarness: String {
+        get { modelsDraft.vpHarness }
+        nonmutating set { modelsDraft.vpHarness = newValue }
+    }
+    var vpModel: String {
+        get { modelsDraft.vpModel }
+        nonmutating set { modelsDraft.vpModel = newValue }
+    }
+    var vpBaseUrl: String {
+        get { modelsDraft.vpBaseUrl }
+        nonmutating set { modelsDraft.vpBaseUrl = newValue }
+    }
+    var vpApiKey: String {
+        get { modelsDraft.vpApiKey }
+        nonmutating set { modelsDraft.vpApiKey = newValue }
+    }
+    var vpClearApiKey: Bool {
+        get { modelsDraft.vpClearApiKey }
+        nonmutating set { modelsDraft.vpClearApiKey = newValue }
+    }
+    var vpTouched: Bool {
+        get { modelsDraft.vpTouched }
+        nonmutating set { modelsDraft.vpTouched = newValue }
+    }
     @State var vpSaving = false
     @State var vpTesting = false
     @State var vpTestOk: Bool? = nil
     @State var vpTestMessage = ""
     @State var vpError = ""
+
+    func modelsBinding<T>(_ keyPath: ReferenceWritableKeyPath<SettingsModelsDraft, T>) -> Binding<T> {
+        let target = modelsDraft
+        return Binding(get: { target[keyPath: keyPath] }, set: { target[keyPath: keyPath] = $0 })
+    }
 
     @State var saveFeedbackSeq = 0
 

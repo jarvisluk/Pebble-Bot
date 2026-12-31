@@ -2,9 +2,57 @@ import SwiftUI
 struct ChatView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var inDesktopSidebar = false; var showSidebarHeader = false; var onSelectBot: ((String) -> Void)? = nil; var onCloseSidebar: (() -> Void)? = nil; @State private var sendErr = ""
     @State private var previewMedia: MessageMedia?
-    @State private var replyingTo: MessageReplyTo? = nil; @State private var selectTextMessage: ChatMessage? = nil; @State private var forwardTargetRequest: ForwardSheetRequest? = nil; @State private var mergedDetailMessage: ChatMessage? = nil; @State private var multiSelectMode: Bool = false; @State private var selectedMessageIds: Set<String> = []; @State private var selectAnchorId: String? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
+    @State private var selectTextMessage: ChatMessage? = nil; @State private var forwardTargetRequest: ForwardSheetRequest? = nil; @State private var mergedDetailMessage: ChatMessage? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
     @State private var pendingDrop: (seq: Int, urls: [URL])?
-    @State private var chatDropTargeted = false; @State private var userSendSeq = 0; @State private var scrollCtl = HubChatScrollController(); @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var searchQuery = ""; @State private var searchPresented = false; @State private var searchFocusSeq = 0; @State private var searchHits: [ChatHistoryHit] = []; @State private var searchPhase: ChatSearchPhase = .idle; @State private var searchCurrent = -1; @State private var searchResultsVisible = true
+    @State private var chatDropTargeted = false; @State private var userSendSeq = 0; @State private var scrollCtl = HubChatScrollController(); @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var searchFocusSeq = 0
+    private var interactionKey: String { inDesktopSidebar ? "sidebar:\(botId)" : botId }
+    private var interaction: ChatInteractionState { router.chatInteractionState(for: interactionKey) }
+    private var replyingTo: MessageReplyTo? {
+        get { interaction.replyingTo }
+        nonmutating set { interaction.replyingTo = newValue }
+    }
+    private var replyingToBinding: Binding<MessageReplyTo?> {
+        Binding(get: { interaction.replyingTo }, set: { interaction.replyingTo = $0 })
+    }
+    private var multiSelectMode: Bool {
+        get { interaction.multiSelectMode }
+        nonmutating set { interaction.multiSelectMode = newValue }
+    }
+    private var selectedMessageIds: Set<String> {
+        get { interaction.selectedMessageIds }
+        nonmutating set { interaction.selectedMessageIds = newValue }
+    }
+    private var selectAnchorId: String? {
+        get { interaction.selectAnchorId }
+        nonmutating set { interaction.selectAnchorId = newValue }
+    }
+    private var searchQuery: String {
+        get { interaction.searchQuery }
+        nonmutating set { interaction.searchQuery = newValue }
+    }
+    private var searchQueryBinding: Binding<String> {
+        Binding(get: { interaction.searchQuery }, set: { interaction.searchQuery = $0 })
+    }
+    private var searchPresented: Bool {
+        get { interaction.searchPresented }
+        nonmutating set { interaction.searchPresented = newValue }
+    }
+    private var searchHits: [ChatHistoryHit] {
+        get { interaction.searchHits }
+        nonmutating set { interaction.searchHits = newValue }
+    }
+    private var searchPhase: ChatSearchPhase {
+        get { interaction.searchPhase }
+        nonmutating set { interaction.searchPhase = newValue }
+    }
+    private var searchCurrent: Int {
+        get { interaction.searchCurrent }
+        nonmutating set { interaction.searchCurrent = newValue }
+    }
+    private var searchResultsVisible: Bool {
+        get { interaction.searchResultsVisible }
+        nonmutating set { interaction.searchResultsVisible = newValue }
+    }
     @State private var searchJump: SearchJump?
     @State private var searchFeedbackSeq = 0
     @State private var flashEntryId: String?
@@ -67,7 +115,7 @@ struct ChatView: View {
         }
     }
     var body: some View {
-        let pal = p.bot(botId, index, custom: bot?.color); let compactSheetSidebar = inDesktopSidebar && compact && onCloseSidebar != nil
+        let pal = p.bot(botId, index, custom: bot?.color); let compactSheetSidebar = inDesktopSidebar && onCloseSidebar != nil
         let base = VStack(spacing: 0) {
             if inDesktopSidebar && showSidebarHeader && !compactSheetSidebar {
                 HStack(spacing: 8) {
@@ -93,7 +141,7 @@ struct ChatView: View {
             Group {
                 if !inDesktopSidebar && searchPresented {
                     ChatSearchBarView(
-                        query: $searchQuery,
+                        query: searchQueryBinding,
                         focusTrigger: searchFocusSeq,
                         phase: searchPhase,
                         hasHits: !searchHits.isEmpty,
@@ -121,8 +169,7 @@ struct ChatView: View {
                 resetDetachedWindowIfNeeded(for: oldBotId)
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
                 hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner), inSidebar: inDesktopSidebar)
-                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardTargetRequest != nil { forwardTargetRequest = nil }; if mergedDetailMessage != nil { mergedDetailMessage = nil }; if multiSelectMode { multiSelectMode = false; selectedMessageIds.removeAll(); selectAnchorId = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if !expandedCollabIds.isEmpty { expandedCollabIds.removeAll() }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
-                resetSearch()
+                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardTargetRequest != nil { forwardTargetRequest = nil }; if mergedDetailMessage != nil { mergedDetailMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if !expandedCollabIds.isEmpty { expandedCollabIds.removeAll() }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
                 cancelJumpToLatest()
                 if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
                 unreadDividerMsgId = nil; unreadDividerResolved = false; unreadScrollJump = nil
@@ -487,7 +534,7 @@ struct ChatView: View {
             commands: commands,
             pendingDrop: pendingDrop,
             sendErr: $sendErr,
-            replyTo: $replyingTo,
+            replyTo: replyingToBinding,
             actions: rowActions
         ).equatable())
     }
@@ -1403,17 +1450,19 @@ struct ChatView: View {
         }
     }
     private func runSearch() async {
-        let q = inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery); guard !q.isEmpty else { searchHits = []; searchPhase = .idle; searchCurrent = -1; searchResultsVisible = true; flashEntryId = nil; return }; searchPhase = .loading; searchResultsVisible = true
+        let q = inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery); guard !q.isEmpty else { interaction.lastSearchedQuery = ""; searchHits = []; searchPhase = .idle; searchCurrent = -1; searchResultsVisible = true; flashEntryId = nil; return }
+        if interaction.lastSearchedQuery == q && searchPhase == .done { return }
+        searchPhase = .loading; searchResultsVisible = true
         try? await Task.sleep(for: .milliseconds(ChatSearchLogic.debounceMilliseconds))
         guard !Task.isCancelled else { return }
         do {
-            let hits = try await hub.searchChatHistory(botId, query: q); guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }; searchHits = hits; searchCurrent = -1
+            let hits = try await hub.searchChatHistory(botId, query: q); guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }; interaction.lastSearchedQuery = q; searchHits = hits; searchCurrent = -1
             searchPhase = .done
         } catch {
-            guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }; searchHits = []; searchCurrent = -1; searchPhase = .failed
+            guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }; interaction.lastSearchedQuery = ""; searchHits = []; searchCurrent = -1; searchPhase = .failed
         }
     }
-    private func resetSearch() { if !searchQuery.isEmpty { searchQuery = "" }; if searchPresented { searchPresented = false }; if !searchHits.isEmpty { searchHits = [] }; if searchPhase != .idle { searchPhase = .idle }; if searchCurrent != -1 { searchCurrent = -1 }; if !searchResultsVisible { searchResultsVisible = true }; if flashEntryId != nil { flashEntryId = nil } }
+    private func resetSearch() { interaction.resetSearch(); if flashEntryId != nil { flashEntryId = nil } }
     private func stepSearch(_ direction: ChatSearchLogic.Direction) {
         let next = ChatSearchLogic.step(searchHits, loaded: searchLoadedIds, current: searchCurrent, direction: direction, allowUnloadedJump: hub.serverSupportsMessagePagination)
         if next >= 0 { jumpToSearchHit(next) }

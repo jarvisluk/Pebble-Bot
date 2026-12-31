@@ -6,7 +6,7 @@ extension HubStore {
     }
     private var draftStorageKey: String { Self.draftStoragePrefix + activeDraftScope }
     func ensureChatDraftsLoaded() {
-        let scope = activeDraftScope; guard chatDraftLoadedScope != scope else { return }; chatDraftLoadedScope = scope; chatDraftPersistTask?.cancel(); chatDraftPersistTask = nil; chatDraftAttachments = [:]; chatDraftPendingForwards = [:]
+        let scope = activeDraftScope; guard chatDraftLoadedScope != scope else { return }; chatDraftLoadedScope = scope; chatDraftPersistTask?.cancel(); chatDraftPersistTask = nil; chatDraftAttachments = [:]; chatDraftPendingForwards = [:]; resetComposerSessionsForScopeChange()
         if !ephemeralPrefs, let dict = UserDefaults.standard.dictionary(forKey: draftStorageKey) as? [String: String] {
             chatDrafts = dict.filter { !$0.key.isEmpty && !$0.value.isEmpty }
         } else { chatDrafts = [:] }
@@ -52,8 +52,37 @@ extension HubStore {
             ch.pendingForward = forward
         }
     }
+    func composerSession(for key: String) -> HubComposerSession {
+        ensureChatDraftsLoaded()
+        let resolved = key.isEmpty ? "__ephemeral__" : key
+        if let existing = composerSessions[resolved] { return existing }
+        let created = HubComposerSession()
+        if !key.isEmpty, let existingAttachments = chatDraftAttachments[key], !existingAttachments.isEmpty {
+            created.pendingAttachments = existingAttachments
+        }
+        composerSessions[resolved] = created
+        return created
+    }
+    func pruneIdleComposerSessions(keeping activeKey: String? = nil) {
+        for (key, session) in composerSessions where key != activeKey && session.isIdleAndEmpty {
+            composerSessions.removeValue(forKey: key)
+        }
+    }
+    private func resetComposerSessionsForScopeChange() {
+        for session in composerSessions.values {
+            session.cancelAllTasks()
+            session.pendingAttachments.removeAll()
+            session.voicePolishAnchor = nil
+        }
+        composerSessions.removeAll()
+    }
     func clearChatDraft(for key: String) {
         guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); let removedText = chatDrafts.removeValue(forKey: key) != nil; chatDraftAttachments.removeValue(forKey: key); chatDraftPendingForwards.removeValue(forKey: key)
+        if let session = composerSessions[key] {
+            session.cancelAllTasks()
+            session.pendingAttachments.removeAll()
+            session.voicePolishAnchor = nil
+        }
         if let ch = draftChannels[key] {
             if !ch.rippleText.isEmpty { ch.rippleText = "" }; if ch.pendingForward != nil { ch.pendingForward = nil }; ch.externalRevision += 1
         }

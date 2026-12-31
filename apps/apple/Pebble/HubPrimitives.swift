@@ -737,6 +737,14 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                 let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
                 guard let beginFrame = note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey] as? CGRect,
                       let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                if let window = KeyboardAvoidanceMonitor.shared.activeWindow() {
+                    let localBegin = window.convert(beginFrame, from: window.screen.coordinateSpace)
+                    let localEnd = window.convert(endFrame, from: window.screen.coordinateSpace)
+                    let beginOverlap = KeyboardDockGeometry.dockedOverlapHeight(keyboardFrameInWindow: localBegin, windowBounds: window.bounds)
+                    let endOverlap = KeyboardDockGeometry.dockedOverlapHeight(keyboardFrameInWindow: localEnd, windowBounds: window.bounds)
+                    // Floating / split / undocked keyboards in Split View do not change the docked overlap height; ignore them.
+                    if beginOverlap <= 0 && endOverlap <= 0 { return }
+                }
                 let now = Date().timeIntervalSinceReferenceDate
                 if endFrame.minY > beginFrame.minY + 1 {
                     let delta = Double(endFrame.minY - beginFrame.minY)

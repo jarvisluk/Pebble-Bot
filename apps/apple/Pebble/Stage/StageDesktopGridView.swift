@@ -1,12 +1,13 @@
 import SwiftUI
 struct StageDesktopGridView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0; @State private var gridWidth: CGFloat = 0
     private struct GridScreenItem: Identifiable, Hashable {
     var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool; var powerState: String?; var owner: String?
     }
-    private var hasSelfScreens: Bool { screens.contains(where: \.selfControl) }; private var hasNonSelfScreens: Bool { screens.contains(where: { !$0.selfControl }) }; private var filteringSelf: Bool { hideSelfScreens && hasSelfScreens && hasNonSelfScreens }; private var visibleScreens: [GridScreenItem] { let base = filteringSelf ? screens.filter { !$0.selfControl } : screens; if !compact && splitMode { return Array(base.prefix(2)) }; return base }; private var columns: [GridItem] { if compact { return [GridItem(.flexible(), spacing: 10)] }; return [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)] }
+    private var useTwoColumns: Bool { AdaptiveWidthLayoutPolicy.shouldShowDesktopGridTwoColumns(compact: compact, availableWidth: gridWidth) }
+    private var hasSelfScreens: Bool { screens.contains(where: \.selfControl) }; private var hasNonSelfScreens: Bool { screens.contains(where: { !$0.selfControl }) }; private var filteringSelf: Bool { hideSelfScreens && hasSelfScreens && hasNonSelfScreens }; private var visibleScreens: [GridScreenItem] { let base = filteringSelf ? screens.filter { !$0.selfControl } : screens; if useTwoColumns && splitMode { return Array(base.prefix(2)) }; return base }; private var columns: [GridItem] { if !useTwoColumns { return [GridItem(.flexible(), spacing: 10)] }; return [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)] }
     var body: some View {
-        let pageBg = inWideStage ? p.card : p.page; let showSelfToggle = hasSelfScreens && hasNonSelfScreens; let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
+        let pageBg = inWideStage ? p.card : p.page; let showSelfToggle = hasSelfScreens && hasNonSelfScreens; let showLayoutPicker = useTwoColumns && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
         let baseGrid = Group {
             if visibleScreens.isEmpty { HubEmptyState(hub.t("stageScreenEmpty"), systemImage: "rectangle.on.rectangle.slash").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
                 ScrollView {
@@ -32,7 +33,12 @@ struct StageDesktopGridView: View {
                     }.padding(.horizontal, 12).padding(.vertical, 8)
                 }
             } else { baseGrid }
-        }.background(pageBg).sensoryFeedback(.selection, trigger: selectionFeedback)
+        }.background(pageBg)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+            guard nextWidth.isFinite, nextWidth > 0 else { return }
+            if abs(nextWidth - gridWidth) >= 2 { gridWidth = nextWidth }
+        }
+        .sensoryFeedback(.selection, trigger: selectionFeedback)
         .task(id: GridStreamTaskKey(isActive: isActive, desktopKeepalive: desktopKeepalive, windowVisible: windowVisible, appActive: appActive)) {
             guard isActive, desktopKeepalive, windowVisible, appActive else { client.disconnect(clearImages: !isActive); return }
             if !visibleScreens.isEmpty { reconnectStream(preserveImages: true) }
