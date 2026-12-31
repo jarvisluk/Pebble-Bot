@@ -10,6 +10,7 @@ import type {
   ConfirmOptions,
   DesktopTarget,
   NodeInfo,
+  PinnedArtifact,
   ProjectSummary,
   ResolvedLang,
   ResolvedUIMode,
@@ -19,6 +20,7 @@ import type {
   VaultItemSummary,
 } from '../types';
 import { api } from '../lib/api';
+import { fetchPinnedArtifacts } from '../lib/apiStage';
 import { fetchProjects } from '../lib/apiProjects';
 import { fetchVaultItems } from '../lib/apiVault';
 import { updateBot } from '../lib/apiExtra';
@@ -75,6 +77,7 @@ import {
   parseBinsCSV,
 } from './bot-detail/BotRuntimeEnvSection';
 import { BotMemorySection } from './bot-detail/BotMemorySection';
+import { BotPinnedArtifactsSection } from './bot-detail/BotPinnedArtifactsSection';
 import { BotRoutinesSection } from './bot-detail/BotRoutinesSection';
 import { BotTasksSection } from './bot-detail/BotTasksSection';
 
@@ -85,6 +88,7 @@ interface BotInfoViewProps {
   detail: BotDetail | null;
   bots: BotStatus[];
   tasks: BotTask[];
+  pinnedArtifacts?: PinnedArtifact[];
   nodes: NodeInfo[];
   settings: SettingsData | null;
   resolvedUiMode?: ResolvedUIMode;
@@ -110,17 +114,22 @@ interface BotInfoViewProps {
   onLoadModels: (harness: string, force?: boolean) => Promise<unknown>;
   onRefreshDetail: (id: string) => Promise<void>;
   onTasksLoaded: (botId: string, tasks: BotTask[]) => void;
+  onArtifactsLoaded?: (botId: string, items: PinnedArtifact[]) => void;
+  onOpenArtifact?: (botId: string, path: string, title?: string) => void;
+  onUnpinArtifact?: (botId: string, path: string) => Promise<void>;
   onInspectTask: (taskId: string) => void;
   onOpenFiles?: (botId: string) => void;
 }
 
 const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+const EMPTY_ARTIFACTS: PinnedArtifact[] = [];
 
 const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   open,
   detail,
   bots,
   tasks,
+  pinnedArtifacts = EMPTY_ARTIFACTS,
   nodes,
   settings,
   resolvedUiMode,
@@ -146,6 +155,9 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   onLoadModels,
   onRefreshDetail,
   onTasksLoaded,
+  onArtifactsLoaded,
+  onOpenArtifact,
+  onUnpinArtifact,
   onInspectTask,
   onOpenFiles,
 }) => {
@@ -253,6 +265,19 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       alive = false;
     };
   }, [open, detail?.id, routineRefreshSeq]);
+
+  useEffect(() => {
+    if (!open || !detail?.id || !onArtifactsLoaded) return;
+    let alive = true;
+    void fetchPinnedArtifacts(detail.id)
+      .then((list) => {
+        if (alive) onArtifactsLoaded(detail.id, list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open, detail?.id, onArtifactsLoaded]);
 
   const featuredRoutine: RoutineItem | null = React.useMemo(() => {
     if (botRoutines.length === 0) return null;
@@ -945,6 +970,22 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                     )}
                   </div>
                 </section>
+
+                {pinnedArtifacts.length > 0 && onOpenArtifact && onUnpinArtifact && (
+                  <section className="set-group">
+                    <div className="set-card bot-info-section-card">
+                      <BotPinnedArtifactsSection
+                        open={open}
+                        botId={detail.id}
+                        artifacts={pinnedArtifacts}
+                        lang={lang}
+                        listId="botInfoPinnedArtifacts"
+                        onOpenArtifact={onOpenArtifact}
+                        onUnpinArtifact={onUnpinArtifact}
+                      />
+                    </div>
+                  </section>
+                )}
 
                 <section className="set-group">
                   <div className="set-card bot-info-section-card">

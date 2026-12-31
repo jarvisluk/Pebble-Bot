@@ -1447,6 +1447,13 @@ extension ToolbarItemPlacement {
         return .automatic
         #endif
     }
+    static var hubChatTitle: ToolbarItemPlacement {
+        #if os(iOS)
+        return .topBarLeading
+        #else
+        return .principal
+        #endif
+    }
     static var hubStageTabs: ToolbarItemPlacement {
         #if os(iOS)
         return .topBarLeading
@@ -1551,6 +1558,27 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
         #endif
     }
 }
+private struct HubMaxWidthHuggingLayout: Layout {
+    var maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let limit = max(0, maxWidth)
+        let proposedW: CGFloat = proposal.width.map { min($0, limit) } ?? limit
+        let size = child.sizeThatFits(ProposedViewSize(width: proposedW, height: proposal.height))
+        return CGSize(width: min(size.width, limit), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let limit = min(bounds.width, max(0, maxWidth))
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: limit, height: bounds.height)
+        )
+    }
+}
 extension View {
     @ViewBuilder func inlineNavTitle() -> some View {
         #if os(iOS)
@@ -1614,6 +1642,19 @@ extension View {
         #else
         self
             .padding(.horizontal, 6).fixedSize(horizontal: true, vertical: false)
+        #endif
+    }
+    @ViewBuilder func hubNavLeadingTitleCap(maxWidth: CGFloat?) -> some View {
+        #if os(iOS)
+        if let maxWidth, maxWidth.isFinite, maxWidth > 0 {
+            HubMaxWidthHuggingLayout(maxWidth: maxWidth) {
+                self
+            }
+        } else {
+            self
+        }
+        #else
+        self
         #endif
     }
     @ViewBuilder func noAutocap() -> some View {

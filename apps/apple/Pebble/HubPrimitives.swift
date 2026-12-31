@@ -790,9 +790,9 @@ extension View {
     }
 }
 struct BotTagBadge: View {
-    @Environment(\.palette) private var p; var tag: String; var onSelected: Bool = false; private var clean: String { tag.trimmingCharacters(in: .whitespacesAndNewlines) }
+    @Environment(\.palette) private var p; var tag: String; var onSelected: Bool = false; var maxWidth: CGFloat = 112; private var clean: String { tag.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
-        if !clean.isEmpty { Text(clean).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail).padding(.horizontal, 6).padding(.vertical, 2).background(onSelected ? p.card : p.s1, in: Capsule()).frame(maxWidth: 112, alignment: .leading).fixedSize(horizontal: true, vertical: false) }
+        if !clean.isEmpty { Text(clean).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail).padding(.horizontal, 6).padding(.vertical, 2).background(onSelected ? p.card : p.s1, in: Capsule()).frame(maxWidth: maxWidth, alignment: .leading).fixedSize(horizontal: true, vertical: false) }
     }
 }
 func clampBotTagInput(_ raw: String) -> String {

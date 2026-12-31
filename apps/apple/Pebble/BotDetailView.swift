@@ -231,17 +231,6 @@ struct BotDetailView: View {
             }
         }
     }
-    private func pinnedArtifactSymbol(_ art: PinnedArtifact) -> String {
-        let ext = fastLowercasedPathExtension(art.path)
-        switch ext {
-        case "xlsx", "csv", "tsv": return "tablecells"
-        case "html", "htm", "xhtml", "svg": return "chevron.left.forwardslash.chevron.right"
-        case "md", "markdown", "mdx": return "doc.richtext"
-        case "pdf": return "doc.richtext.fill"
-        case "png", "jpg", "jpeg", "gif", "webp": return "photo"
-        default: return "doc.text"
-        }
-    }
     private var desktopPreviewCard: some View {
         let img = previewImage; let st = previewState
         let statusIcon: String = switch st { case "locked": "lock.fill"; case "asleep", "frozen", "stopped": "moon.zzz.fill"; default: "display" }

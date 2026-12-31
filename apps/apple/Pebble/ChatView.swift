@@ -3712,6 +3712,8 @@ private func resolveChatHeaderAvatarState(hub: HubStore, botId: String, bot: Bot
 private struct ChatHeaderTitleView: View {
     @Environment(HubStore.self) private var hub
     let botId: String
+    var compact: Bool = false
+    var maxWidth: CGFloat? = nil
     var body: some View {
         let bot = hub.bot(for: botId)
         let index = hub.botIndex(for: botId) ?? -1
@@ -3719,11 +3721,18 @@ private struct ChatHeaderTitleView: View {
         let av = resolveChatHeaderAvatarState(hub: hub, botId: botId, bot: bot, suppressLiveMood: true)
         HStack(spacing: 6) {
             BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
-            Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
-            if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
+                .fixedSize()
+            Text(name)
+                .font(AppFont.font(.cardTitle, weight: .bold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let tag = bot?.trimmedTag, !tag.isEmpty {
+                BotTagBadge(tag: tag, maxWidth: compact ? 64 : 112)
+            }
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .hubNavPrincipalPill()
+        .hubNavLeadingTitleCap(maxWidth: maxWidth)
         .accessibilityElement(children: .ignore)
     }
 }
@@ -3766,14 +3775,16 @@ private struct ChatStageToolbarLabel: View, Equatable {
             HStack(spacing: 4) {
                 Image(systemName: "macwindow").accessibilityHidden(true)
                 Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
-                Text(blockedText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).monospacedDigit()
+                Text(blockedText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).monospacedDigit().lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
         } else if runningCount > 0 {
             HStack(spacing: 4) {
                 Image(systemName: "macwindow").accessibilityHidden(true)
                 Circle().fill(p.sageInk).frame(width: 6, height: 6).accessibilityHidden(true)
-                Text("\(runningCount)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).monospacedDigit()
+                Text("\(runningCount)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).monospacedDigit().lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
         } else {
             ZStack(alignment: .topTrailing) {
                 Label(stageLabel, systemImage: "macwindow").labelStyle(.iconOnly)
@@ -3794,19 +3805,38 @@ private struct ChatWorkspaceToolbarModifier: ViewModifier {
     let toggleSearch: () -> Void
     let openBotDesktop: () -> Void
     let toggleDetailPanel: () -> Void
+    @State private var barWidth: CGFloat = 0
     private var bot: BotStatus? { hub.bot(for: botId) }
     func body(content: Content) -> some View {
-        content.toolbar {
-            if compact || (!router.inSettings && router.botInfoBotId == nil) {
-                ToolbarItem(placement: .principal) {
+        let showToolbar = compact || (!router.inSettings && router.botInfoBotId == nil)
+        let subSummary = showToolbar
+            ? hub.botTaskSummaryChannel(botId).headerSummary
+            : SubBotHeaderSummary(runningCount: 0, blockedCount: 0, firstBlocked: nil, firstRunning: nil)
+        let showingTaskPill = !compact || hub.takeovers.isEmpty
+        let titleMaxWidth = ChatHeaderTitleLayoutPolicy.maxWidth(
+            containerWidth: barWidth,
+            compact: compact,
+            hasRunningTasks: showingTaskPill && subSummary.runningCount > 0,
+            hasBlockedTasks: showingTaskPill && subSummary.blockedCount > 0
+        )
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+                guard nextWidth.isFinite, nextWidth > 0 else { return }
+                if abs(nextWidth - barWidth) >= 2 {
+                    barWidth = nextWidth
+                }
+            }
+            .toolbar {
+            if showToolbar {
+                ToolbarItem(placement: .hubChatTitle) {
                     Button {
                         router.openBotInfo(botId)
-                    } label: { ChatHeaderTitleView(botId: botId) }
+                    } label: { ChatHeaderTitleView(botId: botId, compact: compact, maxWidth: titleMaxWidth) }
                     .buttonStyle(.plain)
                     .contentShape(Capsule()).help(hub.t("botFullInfo")).accessibilityLabel(name).accessibilityHint(hub.t("botFullInfo"))
                 }.hubSharedBackgroundHidden()
                 ToolbarItemGroup(placement: .hubTrailing) {
-                    let hasUnread = router.hasUnreadLatestStage(botId); let subSummary = hub.botTaskSummaryChannel(botId).headerSummary; let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                    let hasUnread = router.hasUnreadLatestStage(botId); let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
                     let blockedText = subSummary.blockedCount > 0 ? hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]) : ""
                     let stageLabel = subSummary.blockedCount > 0
                         ? "\(baseStageLabel) · \(blockedText)"

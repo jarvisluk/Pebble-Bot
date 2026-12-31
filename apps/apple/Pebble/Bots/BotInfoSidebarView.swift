@@ -207,6 +207,8 @@ struct BotInfoSidebarView: View {
                     }
                 }
 
+                BotPinnedArtifactsSection(botId: botId, inList: true)
+
                 Section {
                     ForEach(BotInfoSection.allCases) { section in
                         Button {
@@ -237,7 +239,9 @@ struct BotInfoSidebarView: View {
             .inlineNavTitle()
             .task(id: "\(botId)-\(hub.isConnected)") {
                 guard hub.isConnected else { return }
-                _ = try? await hub.fetchRoutines(botId)
+                async let rtFetch: [RoutineItem]? = try? await hub.fetchRoutines(botId)
+                async let pinFetch: [PinnedArtifact]? = try? await hub.fetchPinnedArtifacts(botId)
+                _ = await (rtFetch, pinFetch)
             }
         } else {
         VStack(spacing: 0) {
