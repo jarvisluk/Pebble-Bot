@@ -222,11 +222,162 @@ private val ACTIVE_COLLAB_TASK_STATUSES: Set<String> = setOf(
     "waiting_confirm",
 )
 
-private val COLLAB_MD_IMAGE_REGEX = Regex("!\\[([^\\]]*)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
-private val COLLAB_MD_LINK_REGEX = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
-private val COLLAB_MD_FENCE_REGEX = Regex("```[a-zA-Z0-9_+.-]*")
-private val COLLAB_MD_INLINE_REGEX = Regex("[#>*`_~\\[\\]]")
-private val COLLAB_WHITESPACE_REGEX = Regex("\\s+")
+private fun isCollabRegexWs(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+
+private fun isCollabFenceLangChar(c: Char): Boolean =
+    c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '+' || c == '.' || c == '-'
+
+private fun isCollabInlineStripChar(c: Char): Boolean =
+    c == '#' || c == '>' || c == '*' || c == '`' || c == '_' || c == '~' || c == '[' || c == ']'
+
+/**
+ * Matches the URL/target portion of `![alt](...)` or `[label](...)` starting at `openParenIdx` (`'('`).
+ * Exact equivalent of `\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)`.
+ * Returns the exclusive end index after `')'`, or `-1` if it does not match.
+ */
+private fun matchCollabMdTargetEnd(s: String, openParenIdx: Int, limit: Int): Int {
+    var p = openParenIdx + 1
+    if (p >= limit) return -1
+    if (s[p] == '<') {
+        p += 1
+        val contentStart = p
+        while (p < limit && s[p] != '>' && s[p] != '\n') p += 1
+        if (p == contentStart || p >= limit || s[p] != '>') return -1
+        return if (p + 1 < limit && s[p + 1] == ')') p + 2 else -1
+    }
+    val urlStart = p
+    while (p < limit && s[p] != ')' && !isCollabRegexWs(s[p])) p += 1
+    if (p == urlStart || p >= limit) return -1
+    if (s[p] == ')') return p + 1
+    if (!isCollabRegexWs(s[p])) return -1
+    while (p < limit && isCollabRegexWs(s[p])) p += 1
+    if (p >= limit || s[p] != '"') return -1
+    p += 1
+    while (p < limit && s[p] != '"') p += 1
+    if (p >= limit) return -1
+    return if (p + 1 < limit && s[p + 1] == ')') p + 2 else -1
+}
+
+private fun appendCleanedCollabRange(
+    s: String,
+    start: Int,
+    end: Int,
+    sb: StringBuilder,
+    pendingSpace: Boolean,
+): Boolean {
+    var space = pendingSpace
+    var i = start
+    while (i < end) {
+        val c = s[i]
+        if (c == '`' && i + 2 < end && s[i + 1] == '`' && s[i + 2] == '`') {
+            i += 3
+            while (i < end && isCollabFenceLangChar(s[i])) i += 1
+            space = true
+            continue
+        }
+        if (isCollabInlineStripChar(c)) {
+            i += 1
+            continue
+        }
+        if (isCollabRegexWs(c)) {
+            space = true
+            i += 1
+            continue
+        }
+        if (space && sb.isNotEmpty()) {
+            sb.append(' ')
+        }
+        space = false
+        sb.append(c)
+        i += 1
+    }
+    return space
+}
+
+/**
+ * Single-pass zero-regex equivalent of `COLLAB_MD_IMAGE_REGEX.replace(s, "$1")`.
+ * Returns `s` unchanged (zero allocation) if no valid `![alt](target)` image span is matched.
+ */
+private fun stripCollabMdImages(s: String): String {
+    val n = s.length
+    var i = s.indexOf("![")
+    if (i < 0) return s
+    var sb: StringBuilder? = null
+    var lastCopied = 0
+    while (i >= 0 && i + 2 < n) {
+        val closeB = s.indexOf(']', i + 2)
+        if (closeB >= 0 && closeB + 1 < n && s[closeB + 1] == '(') {
+            val targetEnd = matchCollabMdTargetEnd(s, closeB + 1, n)
+            if (targetEnd >= 0) {
+                val out = sb ?: StringBuilder(n).also { sb = it }
+                if (i > lastCopied) out.append(s, lastCopied, i)
+                if (closeB > i + 2) out.append(s, i + 2, closeB)
+                lastCopied = targetEnd
+                i = s.indexOf("![", targetEnd)
+                continue
+            }
+        }
+        i = s.indexOf("![", i + 2)
+    }
+    val out = sb ?: return s
+    if (lastCopied < n) out.append(s, lastCopied, n)
+    return out.toString()
+}
+
+/**
+ * Single-pass zero-regex cleaner equivalent to the 5-pass collab markdown summary pipeline:
+ * images `![alt](url) -> alt`, links `[label](url) -> label`, code fences ` ```lang -> ' '`,
+ * inline markers `[#>*`_~[]] -> ''`, and whitespace collapsing/trimming.
+ *
+ * When `"!["` is present, images are stripped first (matching the exact pass order of the
+ * original regex chain) so nested image-in-link cases like `[![alt](img)](url)` stay
+ * 100% character-for-character identical.
+ */
+internal fun cleanCollabSummaryText(stripped: String): String {
+    val src = if (stripped.indexOf("![") >= 0) stripCollabMdImages(stripped) else stripped
+    val n = src.length
+    if (n == 0) return ""
+    val sb = StringBuilder(minOf(n, 256))
+    var space = false
+    var i = 0
+    while (i < n) {
+        val c = src[i]
+        if (c == '[') {
+            val closeB = src.indexOf(']', i + 1)
+            if (closeB > i + 1 && closeB + 1 < n && src[closeB + 1] == '(') {
+                val targetEnd = matchCollabMdTargetEnd(src, closeB + 1, n)
+                if (targetEnd >= 0) {
+                    space = appendCleanedCollabRange(src, i + 1, closeB, sb, space)
+                    i = targetEnd
+                    continue
+                }
+            }
+        }
+        if (c == '`' && i + 2 < n && src[i + 1] == '`' && src[i + 2] == '`') {
+            i += 3
+            while (i < n && isCollabFenceLangChar(src[i])) i += 1
+            space = true
+            continue
+        }
+        if (isCollabInlineStripChar(c)) {
+            i += 1
+            continue
+        }
+        if (isCollabRegexWs(c)) {
+            space = true
+            i += 1
+            continue
+        }
+        if (space && sb.isNotEmpty()) {
+            sb.append(' ')
+        }
+        space = false
+        sb.append(c)
+        i += 1
+    }
+    return sb.toString()
+}
 
 internal fun isFoldableCollabMessage(msg: ChatMessage): Boolean =
     (msg.role == "bot_out" || msg.role == "bot_in") && msg.card == null
@@ -254,11 +405,7 @@ internal fun summarizeCollabGroup(items: List<ChatMessage>, fallback: String): S
         val raw = item.text ?: continue
         val stripped = stripCollabWrapperHeader(raw)
         if (stripped.isEmpty()) continue
-        var cleaned = COLLAB_MD_IMAGE_REGEX.replace(stripped, "$1")
-        cleaned = COLLAB_MD_LINK_REGEX.replace(cleaned, "$1")
-        cleaned = COLLAB_MD_FENCE_REGEX.replace(cleaned, " ")
-        cleaned = COLLAB_MD_INLINE_REGEX.replace(cleaned, "")
-        cleaned = COLLAB_WHITESPACE_REGEX.replace(cleaned, " ").trim()
+        val cleaned = cleanCollabSummaryText(stripped)
         if (cleaned.isNotEmpty()) return cleaned
     }
     return fallback
@@ -304,31 +451,54 @@ internal fun resolveCollabGroupStatus(
     if (items.isEmpty()) return CollabGroupStatus.COMPLETED
 
     // Step 1: collect unique non-blank taskIds (latest item first) and inspect active/peer tasks.
-    val taskIds = LinkedHashSet<String>()
-    for (i in items.lastIndex downTo 0) {
-        val tid = items[i].taskId?.trim().orEmpty()
-        if (tid.isNotEmpty()) taskIds.add(tid)
-    }
-    if (taskIds.isNotEmpty() && (activeTasks.isNotEmpty() || peerTasks.isNotEmpty())) {
-        var latestMatchedStatus: String? = null
-        for (tid in taskIds) {
-            val activeMatch = activeTasks.firstOrNull { it.id == tid }
-            val peerMatch = peerTasks.firstOrNull { it.id == tid }
-            if (activeMatch == null && peerMatch == null) continue
-            val activeNorm = activeMatch?.status?.trim()?.lowercase()
-            val peerNorm = peerMatch?.status?.trim()?.lowercase()
-            if (activeNorm in ACTIVE_COLLAB_TASK_STATUSES || peerNorm in ACTIVE_COLLAB_TASK_STATUSES) {
-                return CollabGroupStatus.RUNNING
+    if (activeTasks.isNotEmpty() || peerTasks.isNotEmpty()) {
+        if (items.size == 1) {
+            val tid = items[0].taskId?.trim().orEmpty()
+            if (tid.isNotEmpty()) {
+                val activeMatch = activeTasks.firstOrNull { it.id == tid }
+                val peerMatch = peerTasks.firstOrNull { it.id == tid }
+                if (activeMatch != null || peerMatch != null) {
+                    val activeNorm = activeMatch?.status?.trim()?.lowercase()
+                    val peerNorm = peerMatch?.status?.trim()?.lowercase()
+                    if (activeNorm in ACTIVE_COLLAB_TASK_STATUSES || peerNorm in ACTIVE_COLLAB_TASK_STATUSES) {
+                        return CollabGroupStatus.RUNNING
+                    }
+                    val statusNorm = activeNorm ?: peerNorm
+                    return when (statusNorm) {
+                        "failed", "cancelled" -> CollabGroupStatus.FAILED
+                        "completed" -> CollabGroupStatus.COMPLETED
+                        else -> CollabGroupStatus.COMPLETED
+                    }
+                }
             }
-            if (latestMatchedStatus == null) {
-                latestMatchedStatus = activeNorm ?: peerNorm
+        } else {
+            val taskIds = LinkedHashSet<String>(minOf(items.size, 8))
+            for (i in items.lastIndex downTo 0) {
+                val tid = items[i].taskId?.trim().orEmpty()
+                if (tid.isNotEmpty()) taskIds.add(tid)
             }
-        }
-        if (latestMatchedStatus != null) {
-            return when (latestMatchedStatus) {
-                "failed", "cancelled" -> CollabGroupStatus.FAILED
-                "completed" -> CollabGroupStatus.COMPLETED
-                else -> CollabGroupStatus.COMPLETED
+            if (taskIds.isNotEmpty()) {
+                var latestMatchedStatus: String? = null
+                for (tid in taskIds) {
+                    val activeMatch = activeTasks.firstOrNull { it.id == tid }
+                    val peerMatch = peerTasks.firstOrNull { it.id == tid }
+                    if (activeMatch == null && peerMatch == null) continue
+                    val activeNorm = activeMatch?.status?.trim()?.lowercase()
+                    val peerNorm = peerMatch?.status?.trim()?.lowercase()
+                    if (activeNorm in ACTIVE_COLLAB_TASK_STATUSES || peerNorm in ACTIVE_COLLAB_TASK_STATUSES) {
+                        return CollabGroupStatus.RUNNING
+                    }
+                    if (latestMatchedStatus == null) {
+                        latestMatchedStatus = activeNorm ?: peerNorm
+                    }
+                }
+                if (latestMatchedStatus != null) {
+                    return when (latestMatchedStatus) {
+                        "failed", "cancelled" -> CollabGroupStatus.FAILED
+                        "completed" -> CollabGroupStatus.COMPLETED
+                        else -> CollabGroupStatus.COMPLETED
+                    }
+                }
             }
         }
     }

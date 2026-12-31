@@ -578,15 +578,21 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 		if len(cacheToks) > 1 {
 			cacheWrite = cacheToks[1]
 		}
-		row = s.db.QueryRow(
-			`
+		if st := s.getLazyStmt(lazyStmtUpdateMessageMetaWithCacheReturning); st != nil {
+			row = st.QueryRow(toolsJSON, durationMs, costUSD, inTok, outTok, cacheRead, cacheWrite, msgID)
+		} else {
+			row = s.db.QueryRow(
+				`
 			UPDATE messages
 			SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
 			    cache_read_tokens = ?, cache_write_tokens = ?
 			WHERE msg_uid = ?
 			RETURNING `+messageSelectCols,
-			toolsJSON, durationMs, costUSD, inTok, outTok, cacheRead, cacheWrite, msgID,
-		)
+				toolsJSON, durationMs, costUSD, inTok, outTok, cacheRead, cacheWrite, msgID,
+			)
+		}
+	} else if st := s.getLazyStmt(lazyStmtUpdateMessageMetaReturning); st != nil {
+		row = st.QueryRow(toolsJSON, durationMs, costUSD, inTok, outTok, msgID)
 	} else {
 		row = s.db.QueryRow(
 			`
@@ -663,7 +669,13 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	if msgID == "" || s == nil || s.db == nil {
 		return ChatMessage{}, false, nil
 	}
-	row := s.db.QueryRow(updateMessageTurnMetaReturningSQL, prepareMessageTurnMetaArgs(msgID, meta)...)
+	args := prepareMessageTurnMetaArgs(msgID, meta)
+	var row *sql.Row
+	if st := s.getLazyStmt(lazyStmtUpdateMessageTurnMetaReturning); st != nil {
+		row = st.QueryRow(args...)
+	} else {
+		row = s.db.QueryRow(updateMessageTurnMetaReturningSQL, args...)
+	}
 	msg, err := scanMessageRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

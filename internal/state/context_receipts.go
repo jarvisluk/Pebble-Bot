@@ -372,7 +372,11 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 	var w DeferredWakeup
 	var waitJSON string
 	var passSummary, attemptCount int
-	err := s.db.QueryRow(`
+	var row *sql.Row
+	if ps := s.getLazyStmt(lazyStmtClaimWakeupDelivery); ps != nil {
+		row = ps.QueryRow(WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr)
+	} else {
+		row = s.db.QueryRow(`
 		UPDATE deferred_wakeups
 		SET status = ?,
 		    attempt_count = attempt_count + 1,
@@ -383,7 +387,9 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 		  AND status = ?
 		  AND (next_retry_at = '' OR next_retry_at <= ?)
 		RETURNING `+deferredWakeupSelectCols+`, attempt_count
-	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr).Scan(
+	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr)
+	}
+	err := row.Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
 		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt, &w.OriginHost,
@@ -415,7 +421,11 @@ func (s *Store) MarkWakeupDeliverySucceeded(id, status, triggerReason string, no
 		now = time.Now().UTC()
 	}
 	nowStr := formatFixedUTC(now.UTC())
-	_, err := s.db.Exec(`
+	var err error
+	if ps := s.getLazyStmt(lazyStmtMarkWakeupDeliverySucceeded); ps != nil {
+		_, err = ps.Exec(status, triggerReason, triggerReason, nowStr, id, WakeupStatusDelivering)
+	} else {
+		_, err = s.db.Exec(`
 		UPDATE deferred_wakeups
 		SET status = ?,
 		    lease_until = '',
@@ -425,6 +435,7 @@ func (s *Store) MarkWakeupDeliverySucceeded(id, status, triggerReason string, no
 		    updated_at = ?
 		WHERE id = ? AND status = ?
 	`, status, triggerReason, triggerReason, nowStr, id, WakeupStatusDelivering)
+	}
 	if err == nil {
 		s.wakeupIdx.mu.Lock()
 		s.wakeupIdx.removePendingLocked(id)

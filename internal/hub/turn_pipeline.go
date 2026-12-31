@@ -582,19 +582,22 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			if lt, ok := parseRotateTouch(); ok {
 				idleSec := int(pt.turnStart.Sub(lt).Seconds())
 				prof := loadCacheProfile()
-				if curCtx >= pt.sc.EffectiveMinRotateTokens() {
+				minRotateTokens := pt.sc.EffectiveMinRotateTokens()
+				// Skip expensive memory snapshot + seed estimation when DecideRotation
+				// will unconditionally exit early on active_session or below_min_rotate_tokens.
+				if idleSec > 0 && curCtx >= minRotateTokens {
 					msT0 := h.now()
 					prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
 					memSnapDur += h.now().Sub(msT0)
 					hasPrebuiltMemSnapshot = true
+					estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, pt.sc, prebuiltMemSnapshot, retryState.userMsgID, prompt, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks)
 				}
-				estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, pt.sc, prebuiltMemSnapshot, retryState.userMsgID, prompt, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks)
 				sessionTTL := pt.sess.LastCacheTTLSec
 				if sessionTTL <= 0 && pt.hasBinding {
 					sessionTTL = pt.binding.LastCacheTTLSec
 				}
 				dec = cachewindow.DecideRotation(cachewindow.RotationInput{
-					Target: target, Profile: prof, IdleSec: idleSec, LastTurnDurationSec: int(lane.lastTurnDurationSec.Load()), CurrentContextTokens: curCtx, ContextWindowTokens: pt.effCtxWindow, EstSeedTokens: estSeedTokens, MinRotateTokens: pt.sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: pt.sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: pt.sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true,
+					Target: target, Profile: prof, IdleSec: idleSec, LastTurnDurationSec: int(lane.lastTurnDurationSec.Load()), CurrentContextTokens: curCtx, ContextWindowTokens: pt.effCtxWindow, EstSeedTokens: estSeedTokens, MinRotateTokens: minRotateTokens, SessionCacheTTLSec: sessionTTL, ManualTTLSec: pt.sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: pt.sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true,
 					ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
 				})
 				if dec.ShouldRotate && isRetiredWarmRotationReason(dec.Reason) {

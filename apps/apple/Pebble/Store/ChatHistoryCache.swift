@@ -122,6 +122,7 @@ func deduplicateDurableMessagesByClientMsgId(_ messages: [ChatMessage]) -> [Chat
               let rawIn = m.clientMsgId, !rawIn.isEmpty else { continue }
         let raw = fastTrimCacheASCIIWS(rawIn)
         guard !raw.isEmpty else { continue }
+        if seen.isEmpty { seen.reserveCapacity(messages.count) }
         if seen[raw] != nil {
             hasDup = true
             break
@@ -167,15 +168,23 @@ func mergeFetchedMessages(
     guard !current.isEmpty else { return (dedupedFetched, false) }
     var fetchedIds = Set<String>(minimumCapacity: dedupedFetched.count)
     var fetchedClientMsgIds = Set<String>()
+    var reservedClientIds = false
     for m in dedupedFetched {
         if !m.id.isEmpty { fetchedIds.insert(m.id) }
         if !isSyntheticLocalMessage(m), let rawCid = m.clientMsgId, !rawCid.isEmpty {
             let cid = fastTrimCacheASCIIWS(rawCid)
-            if !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
+            if !cid.isEmpty {
+                if !reservedClientIds {
+                    fetchedClientMsgIds.reserveCapacity(dedupedFetched.count)
+                    reservedClientIds = true
+                }
+                fetchedClientMsgIds.insert(cid)
+            }
         }
     }
     var currentUpdatedById: [String: ChatMessage] = [:]
     if !updatedIds.isEmpty {
+        currentUpdatedById.reserveCapacity(updatedIds.count)
         for m in current where updatedIds.contains(m.id) { currentUpdatedById[m.id] = m }
     }
     var hasConcurrentDurableChange = false
@@ -300,15 +309,23 @@ func mergeCachedWithInMemory(cached: [ChatMessage], inMemory: [ChatMessage]) -> 
     if inMemory.isEmpty { return (cached, false) }
     if cached.isEmpty { let dirty = inMemory.contains { !isSyntheticLocalMessage($0) }; return (inMemory, dirty) }
     var liveById: [String: ChatMessage] = [:]
+    liveById.reserveCapacity(inMemory.count)
     for m in inMemory where !m.id.isEmpty { liveById[m.id] = m }
     var cachedClientMsgIds = Set<String>()
+    var reservedCachedClientIds = false
     var dirty = false
     var seen = Set<String>(minimumCapacity: cached.count + inMemory.count)
     var out: [ChatMessage] = []
     out.reserveCapacity(cached.count + inMemory.count)
     for m in cached {
         if !m.id.isEmpty { seen.insert(m.id) }
-        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId, !cid.isEmpty { cachedClientMsgIds.insert(cid) }
+        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId, !cid.isEmpty {
+            if !reservedCachedClientIds {
+                cachedClientMsgIds.reserveCapacity(cached.count)
+                reservedCachedClientIds = true
+            }
+            cachedClientMsgIds.insert(cid)
+        }
         if let live = liveById[m.id] {
             let merged = mergeMessageUpdate(existing: m, incoming: live)
             if merged != m && !isSyntheticLocalMessage(merged) { dirty = true }
@@ -365,7 +382,17 @@ func sha256Hex(_ input: String) -> String {
         return hit
     }
     sha256StringCacheLock.unlock()
-    let computed = sha256Hex(Data(input.utf8))
+    let computed: String = input.utf8.withContiguousStorageIfAvailable { buf -> String in
+        let digest = SHA256.hash(data: UnsafeRawBufferPointer(buf))
+        var out = [UInt8](repeating: 0, count: 64)
+        var i = 0
+        for byte in digest {
+            out[i] = hexLowerDigits[Int(byte >> 4)]
+            out[i &+ 1] = hexLowerDigits[Int(byte & 0x0F)]
+            i &+= 2
+        }
+        return String(decoding: out, as: UTF8.self)
+    } ?? sha256Hex(Data(input.utf8))
     sha256StringCacheLock.lock()
     if sha256StringCache.count >= sha256StringCacheLimit {
         sha256StringCache.removeAll(keepingCapacity: true)
