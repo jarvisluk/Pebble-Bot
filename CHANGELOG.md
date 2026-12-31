@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.199] - 2026-12-31
+
+### Features
+- **android**: add inline cross-bot collab fold row and live status (`672d5062c`)
+- **chat**: soften subtask report messages into plain bubbles (scheme B) (`d58a08af9`)
+- **apple**: add inline cross-bot collab fold row with live status and 9-locale strings (`469621369`)
+- **hub**: persist and sync ChatMessage.TaskID for cross-bot async tasks (`4fbbf0dbe`)
+- **web**: add inline collapsible cross-bot collab bar with live status (`5d769482d`)
+- **vault**: add zero-plaintext propose_vault_save approval card across backend and all clients (`07d7277af`)
+- **memory**: upgrade Dreaming pitfall loop with sub-bot/routine lessons, project priority index, and auto global rule notices (`ec48a7442`)
+- **hub**: enforce wake delivery on dev sub-tasks and auto-carryover unclosed deliverables (`bec137c28`)
+- **web**: implement Telegram P0 pagination, read sync, presence, and global search (`e96f273e5`)
+- **apple**: add cursor pagination, read sync with presence, and global search (`09a904df8`)
+- **android**: implement Telegram P0 pagination, read sync, presence, and global search (`456c254b1`)
+
+### Bug Fixes
+- **web**: pause hidden desktop grid reconnects and add jittered backoff (`959452a13`)
+- **channel**: retry stale reused keep-alive conn once in warm-route forwarding (`0d521f593`)
+- **apple**: break macOS standalone desktop @Observable redraw loop (`e427b00f6`)
+- **desktop**: bump pebble-kit to 511472d to stop passive display wake loops (`7011a6eea`)
+- **ios**: flatten Stage/Root/Task views and unify fullScreenCover to prevent iPhone 1MB stack overflow (`04499cbb3`)
+- **sync**: fix multi-device read sync P0/P1 cursor, SSE guard, HTTP fallback, and rollback bugs (`82ffbdfd8`)
+- **android**: reset pagination loading flags on coroutine cancellation (`3b10cc88c`)
+- **web**: compute pagination merge synchronously and rollback failed read cursor (`df1c82770`)
+- **intranet**: eliminate proxy/forward data races and reduce allocations (`f00faa3fa`)
+- **mcp**: slim propose_vault_save schema and update core ceiling (`676ff78e1`)
+- **cli**: wait for status cache prewarm on shutdown and avoid version global mutation in test (`04a3f6f1b`)
+- **browser**: protect live headed sessions and active temp profiles from auto-connect and cleanup (`28060e972`)
+- **eventlog**: eliminate Negentropy infinite loop on superseded durable.lease compaction (`a9d0ac715`)
+- **sync**: prevent eventlog cursor poisoning and disappearing streaming replies (`0b687de3b`)
+- **tunnel**: harden cellular dialing fallback and localize connection errors across clients (`4935b67eb`)
+- **i18n**: normalize and localize thinking levels across all clients and options wire schema (`1bede6de9`)
+- **apple**: avoid duplicate win variable in ChatSearchTests (`8310a999b`)
+
+### Performance
+- **android**: stabilize LocalMarkdownImagePreviewHandler and lazily build gallery lists (`ea6e82c2a`)
+- **apple**: cache ISO8601DateFormatter and avoid UTF-8 copy in normalizeComparableUTC (`125684a98`)
+- **durable**: update SQLite step caches incrementally post-commit (`3f0d215b4`)
+- **hub**: reuse prebuilt project context in prompt builders and skip cfg copy for non-opencode turns (`a93ae5802`)
+- **apple**: hoist ActionCardView sysCardCopy, guard read-state poll writes, fix global search load-more race (`7b699d343`)
+- **storage**: batch suppressed ID writes, fast-path small index removals, precompute dream priority tiers (`93c3e93ab`)
+- **hub**: avoid full vault scan in proposal check and cache carryover git probes (`5d4d61a17`)
+
+### Documentation
+- **prompt**: restore anti-refusal and hard security redlines in PEBBLE.md and pebble-setup (`99aeca140`)
+- **prompt**: sync list_devices/revoke_takeover Core MCP list, global permission & peer folder policy, and positive login wording (`343fa4284`)
+- **rules**: add heterogeneous dual-node multi-round sync convergence gate (`4c3f098f9`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 50def04 (`3ed5f97f6`)
+- **i18n**: sync 7 cross-bot collab keys across canonical i18n and all 3 clients (`761993180`)
+- **apple**: remove stale suppressedFooterTaskId arg in BubbleFoldLayoutXCTests (`6ec46cca5`)
+- **deps**: bump pebble-kit to 8c835b9 (mesh/mediaqueue perf) (`8fefa7d3c`)
+- **pebbleapi**: include CapVaultPropose in computer_use capability test (`9248e4a88`)
+- **android**: update MemoryModelsTest MEMORY_KINDS count for lesson (`197473cbb`)
+- **i18n**: unify Telegram P0 strings across Web, Apple, and Android (`939a9e61d`)
+
 ## [v0.3.183] - 2026-12-30
 
 ### Features
