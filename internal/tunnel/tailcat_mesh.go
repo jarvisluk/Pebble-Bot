@@ -13,11 +13,99 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"time"
 )
 
 const MeshTailcatUDPPort uint16 = 4433
 const TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName, tailcatRecvQueueSize = "tailcat", "tailcat-in", "tailcat-out", 4096
+const tailcatServerStatusCacheTTL = 250 * time.Millisecond
+
+var (
+	_ mesh.UnderlayPathInspector = (*tailcatServerUnderlay)(nil)
+	_ mesh.UnderlayPathInspector = (*tailcatClientUnderlay)(nil)
+)
+
+func isTailcatBenchmarkTUNIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 198 && (ip4[1]&0xFE) == 18
+}
+
+func tailcatPathInfoFromDirectAddr(rawAddr string, rtt time.Duration) mesh.UnderlayPathInfo {
+	addr := strings.TrimSpace(rawAddr)
+	kind := mesh.UnderlayPathDirect
+	host := addr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if zone := strings.IndexByte(host, '%'); zone >= 0 {
+		host = host[:zone]
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isTailcatBenchmarkTUNIP(ip) {
+			return mesh.UnderlayPathInfo{Kind: mesh.UnderlayPathUnknown, RTT: rtt}
+		}
+		if mesh.IsLANIP(ip) {
+			kind = mesh.UnderlayPathLAN
+		}
+	}
+	return mesh.UnderlayPathInfo{
+		Kind:       kind,
+		DirectAddr: addr,
+		RTT:        rtt,
+	}
+}
+
+func tailcatDERPRelayName(regionCode string, regionID tailcfg.DERPRegionID, peerRelay string) string {
+	if code := strings.ToLower(strings.TrimSpace(regionCode)); code != "" {
+		return "derp-" + code
+	}
+	if regionID > 0 {
+		return fmt.Sprintf("derp-%d", regionID)
+	}
+	return strings.TrimSpace(peerRelay)
+}
+
+func tailcatPathInfoFromPeerStatus(ps *ipnstate.PeerStatus) (mesh.UnderlayPathInfo, bool) {
+	if ps == nil {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	peerRelay := strings.TrimSpace(ps.PeerRelay)
+	if curAddr := strings.TrimSpace(ps.CurAddr); curAddr != "" && peerRelay == "" {
+		return tailcatPathInfoFromDirectAddr(curAddr, 0), true
+	}
+	return mesh.UnderlayPathInfo{
+		Kind:      mesh.UnderlayPathRelay,
+		RelayName: tailcatDERPRelayName(ps.Relay, 0, peerRelay),
+	}, true
+}
+
+func tailcatPathInfoFromDiscoPing(res *ipnstate.PingResult) (mesh.UnderlayPathInfo, bool) {
+	if res == nil || strings.TrimSpace(res.Err) != "" {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	var rtt time.Duration
+	if res.LatencySeconds > 0 {
+		rtt = time.Duration(res.LatencySeconds * float64(time.Second))
+	}
+	peerRelay := strings.TrimSpace(res.PeerRelay)
+	if ep := strings.TrimSpace(res.Endpoint); ep != "" && res.DERPRegionID == 0 && peerRelay == "" {
+		return tailcatPathInfoFromDirectAddr(ep, rtt), true
+	}
+	if res.DERPRegionID != 0 || strings.TrimSpace(res.DERPRegionCode) != "" || peerRelay != "" {
+		return mesh.UnderlayPathInfo{
+			Kind:      mesh.UnderlayPathRelay,
+			RelayName: tailcatDERPRelayName(res.DERPRegionCode, res.DERPRegionID, peerRelay),
+			RTT:       rtt,
+		}, true
+	}
+	return mesh.UnderlayPathInfo{}, false
+}
 
 type tailcatUnderlayPacket struct {
 	addr mesh.UnderlayAddr
@@ -28,17 +116,22 @@ type tailcatServerFlow struct {
 	writeMu sync.Mutex
 }
 type tailcatServerUnderlay struct {
-	ln         net.Listener
-	ctx        context.Context
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	closeOnce  sync.Once
-	closedFlag atomic.Bool
-	seq        atomic.Uint64
-	recvCh     chan tailcatUnderlayPacket
-	flowsSnap  atomic.Pointer[map[string]*tailcatServerFlow]
-	mu         sync.RWMutex
-	flows      map[string]*tailcatServerFlow
+	srv             *tailcat.Server
+	ln              net.Listener
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	closeOnce       sync.Once
+	closedFlag      atomic.Bool
+	seq             atomic.Uint64
+	recvCh          chan tailcatUnderlayPacket
+	flowsSnap       atomic.Pointer[map[string]*tailcatServerFlow]
+	mu              sync.RWMutex
+	flows           map[string]*tailcatServerFlow
+	statusMu        sync.Mutex
+	statusVal       *ipnstate.Status
+	statusAt        time.Time
+	inspectStatusFn func(remote net.Addr) (*ipnstate.PeerStatus, bool)
 }
 
 func (u *tailcatServerUnderlay) publishFlowsLocked() {
@@ -49,15 +142,64 @@ func (u *tailcatServerUnderlay) publishFlowsLocked() {
 	u.flowsSnap.Store(&cp)
 }
 
-func newTailcatServerUnderlay(ln net.Listener) *tailcatServerUnderlay {
+func newTailcatServerUnderlay(srv *tailcat.Server, ln net.Listener) *tailcatServerUnderlay {
 	ctx, cancel := context.WithCancel(context.Background())
-	u := &tailcatServerUnderlay{ln: ln, ctx: ctx, cancel: cancel, recvCh: make(chan tailcatUnderlayPacket, tailcatRecvQueueSize), flows: make(map[string]*tailcatServerFlow)}
+	u := &tailcatServerUnderlay{srv: srv, ln: ln, ctx: ctx, cancel: cancel, recvCh: make(chan tailcatUnderlayPacket, tailcatRecvQueueSize), flows: make(map[string]*tailcatServerFlow)}
 	u.wg.Add(1)
 	go u.acceptLoop()
 	return u
 }
 func (u *tailcatServerUnderlay) Name() string       { return TailcatServerUnderlayName }
 func (u *tailcatServerUnderlay) MaxPacketSize() int { return tailcat.MaxUDPPayload }
+func (u *tailcatServerUnderlay) peerStatus(remote net.Addr) (*ipnstate.PeerStatus, bool) {
+	if u == nil || remote == nil {
+		return nil, false
+	}
+	if u.inspectStatusFn != nil {
+		return u.inspectStatusFn(remote)
+	}
+	if u.srv == nil {
+		return nil, false
+	}
+	peerKey, ok := u.srv.PeerKey(remote)
+	if !ok || peerKey.IsZero() {
+		return nil, false
+	}
+	now := time.Now()
+	u.statusMu.Lock()
+	st := u.statusVal
+	if st == nil || now.Sub(u.statusAt) >= tailcatServerStatusCacheTTL {
+		st = u.srv.Status()
+		u.statusVal = st
+		u.statusAt = now
+	}
+	u.statusMu.Unlock()
+	if st == nil || st.Peer == nil {
+		return nil, false
+	}
+	ps := st.Peer[peerKey]
+	if ps == nil {
+		return nil, false
+	}
+	return ps, true
+}
+func (u *tailcatServerUnderlay) InspectPath(addr mesh.UnderlayAddr) (mesh.UnderlayPathInfo, bool) {
+	if u == nil || u.closedFlag.Load() {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	var flow *tailcatServerFlow
+	if snap := u.flowsSnap.Load(); snap != nil {
+		flow = (*snap)[addr.Key]
+	}
+	if flow == nil || flow.conn == nil {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	ps, ok := u.peerStatus(flow.conn.RemoteAddr())
+	if !ok {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	return tailcatPathInfoFromPeerStatus(ps)
+}
 func formatFlowKey(prefix string, seq uint64) string {
 	return prefix + strconv.FormatUint(seq, 10)
 }
@@ -223,7 +365,7 @@ func AttachTailcatMeshUnderlay(ctx context.Context, srv *tailcat.Server, tcAddr 
 		}
 		addr = strings.TrimSpace(string(resolved))
 	}
-	underlay := newTailcatServerUnderlay(udpLn)
+	underlay := newTailcatServerUnderlay(srv, udpLn)
 	node.MagicConn().SetUnderlay(underlay)
 	node.SetAdvertisedTailcatAddr(addr)
 	var detachOnce sync.Once
@@ -285,8 +427,24 @@ type tailcatClientFlow struct {
 	cancel                 context.CancelFunc
 	discoDone              chan struct{}
 	closeClientOnFlowClose bool
+	pathInfo               atomic.Pointer[mesh.UnderlayPathInfo]
 	writeMu                sync.Mutex
 	closeOnce              sync.Once
+}
+
+func (f *tailcatClientFlow) setPathInfo(info mesh.UnderlayPathInfo) {
+	cp := info
+	f.pathInfo.Store(&cp)
+}
+
+func (f *tailcatClientFlow) currentPathInfo() (mesh.UnderlayPathInfo, bool) {
+	if f == nil {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	if p := f.pathInfo.Load(); p != nil {
+		return *p, true
+	}
+	return mesh.UnderlayPathInfo{}, false
 }
 
 func (f *tailcatClientFlow) close() {
@@ -363,6 +521,19 @@ func newTailcatClientUnderlay() mesh.PacketUnderlay {
 }
 func (u *tailcatClientUnderlay) Name() string       { return TailcatClientUnderlayName }
 func (u *tailcatClientUnderlay) MaxPacketSize() int { return tailcat.MaxUDPPayload }
+func (u *tailcatClientUnderlay) InspectPath(addr mesh.UnderlayAddr) (mesh.UnderlayPathInfo, bool) {
+	if u == nil || u.closedFlag.Load() {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	var flow *tailcatClientFlow
+	if snap := u.flowsSnap.Load(); snap != nil {
+		flow = (*snap)[addr.Key]
+	}
+	if flow == nil {
+		return mesh.UnderlayPathInfo{}, false
+	}
+	return flow.currentPathInfo()
+}
 func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Addr, port uint16) (mesh.UnderlayAddr, error) {
 	if _, err := tailcat.ParseAddr(tcAddr); err != nil {
 		return mesh.UnderlayAddr{}, fmt.Errorf("invalid tailcat address: %w", err)
@@ -425,6 +596,13 @@ func (u *tailcatClientUnderlay) dialFlowValidated(ctx context.Context, tcAddr ta
 		}
 	}
 	flow := &tailcatClientFlow{client: cli, conn: flowConn, cancel: flowCancel, discoDone: discoDone, closeClientOnFlowClose: closeOnFlowClose}
+	initRelay := ""
+	if cli != nil {
+		if reg := cli.DERPRegion(); reg != nil {
+			initRelay = tailcatDERPRelayName(reg.RegionCode, reg.RegionID, "")
+		}
+	}
+	flow.setPathInfo(mesh.UnderlayPathInfo{Kind: mesh.UnderlayPathRelay, RelayName: initRelay})
 	u.flows[key] = flow
 	u.publishFlowsLocked()
 	u.mu.Unlock()
@@ -439,7 +617,11 @@ func (u *tailcatClientUnderlay) dialFlowValidated(ctx context.Context, tcAddr ta
 		nudge := func() {
 			pctx, pcancel := context.WithTimeout(flowCtx, 4*time.Second)
 			defer pcancel()
-			_, _ = cli.DiscoPing(pctx)
+			if res, perr := cli.DiscoPing(pctx); perr == nil {
+				if info, ok := tailcatPathInfoFromDiscoPing(res); ok {
+					flow.setPathInfo(info)
+				}
+			}
 		}
 		nudge()
 		retryTimer := time.NewTimer(3 * time.Second)

@@ -282,11 +282,12 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 }
 
 const (
-	peerMeshDirectUpgradeCooldown  = 10 * time.Second
-	peerMeshDirectUpgradeTimeout   = 400 * time.Millisecond
-	meshDgramStallWarningTimeout   = 2500 * time.Millisecond
-	meshDgramFirstFrameTimeout     = 6 * time.Second
-	defaultMeshHIDDatagramCooldown = 10 * time.Second
+	peerMeshDirectUpgradeCooldown    = 10 * time.Second
+	peerMeshDirectUpgradeTimeout     = 400 * time.Millisecond
+	peerMeshSameSubnetUpgradeTimeout = 800 * time.Millisecond
+	meshDgramStallWarningTimeout     = 2500 * time.Millisecond
+	meshDgramFirstFrameTimeout       = 6 * time.Second
+	defaultMeshHIDDatagramCooldown   = 10 * time.Second
 )
 
 type meshHIDTier uint8
@@ -668,20 +669,15 @@ func (s *HTTPServer) meshDgramFirstFrameTimeout() time.Duration {
 }
 
 func classifyMeshPeerRoute(addr net.Addr, node *mesh.Node, peer mesh.PeerID) (route, peerAddr string) {
-	if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
-		addr = mpa.Underlying
-	}
+	addr = mesh.UnwrapMeshPeerAddr(addr)
 	if addr == nil && node != nil && !peer.IsZero() {
-		addr = node.PeerRemoteAddr(peer)
-		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
-			addr = mpa.Underlying
-		}
+		addr = mesh.UnwrapMeshPeerAddr(node.PeerRemoteAddr(peer))
 	}
 	if addr == nil {
 		return "relay", ""
 	}
 	peerAddr = strings.TrimSpace(addr.String())
-	switch tunnel.ClassifyMeshRemoteAddr(addr) {
+	switch tunnel.ClassifyMeshPeer(node, peer, addr) {
 	case tunnel.ClassLoopback, tunnel.ClassLAN:
 		return "lan-direct", peerAddr
 	case tunnel.ClassTailscale, tunnel.ClassWANP2P:
@@ -707,12 +703,37 @@ func hasMeshPeerLANCandidate(mn *mesh.Node, remotePeer mesh.PeerID) bool {
 	return false
 }
 
+func hasMeshPeerSameSubnetLANCandidate(mn *mesh.Node, remotePeer mesh.PeerID) bool {
+	if mn == nil || remotePeer.IsZero() {
+		return false
+	}
+	for _, rawAddr := range mn.PeerAddrs(remotePeer) {
+		udpAddr, err := net.ResolveUDPAddr("udp", rawAddr)
+		if err != nil || udpAddr == nil || udpAddr.IP == nil {
+			continue
+		}
+		if mesh.IsLANIP(udpAddr.IP) && (udpAddr.IP.IsLoopback() || mesh.IsLocalSubnetIP(udpAddr.IP)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HTTPServer) clearPeerMeshUpgradeCooldown(peer mesh.PeerID) {
+	if s == nil || peer.IsZero() {
+		return
+	}
+	s.peerMeshMu.Lock()
+	delete(s.peerMeshUpgradeAt, peer)
+	s.peerMeshMu.Unlock()
+}
+
 func shouldUpgradePeerToDirectLANAsync(curAddr net.Addr) bool {
 	if curAddr == nil || tunnel.IsMeshUnderlayAddr(curAddr) {
 		return false
 	}
 	cls := tunnel.ClassifyMeshRemoteAddr(curAddr)
-	return cls != tunnel.ClassLAN && cls != tunnel.ClassLoopback && cls != tunnel.ClassRelay
+	return cls != tunnel.ClassLAN && cls != tunnel.ClassLoopback && cls != tunnel.ClassRelay && cls != tunnel.ClassTailcat
 }
 
 func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *mesh.Node, remotePeer mesh.PeerID) {
@@ -720,13 +741,17 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 		return
 	}
 	curAddr := mn.PeerRemoteAddr(remotePeer)
-	if curAddr != nil {
-		if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls == tunnel.ClassLAN || cls == tunnel.ClassLoopback {
+	if curAddr != nil && !tunnel.IsMeshUnderlayAddr(curAddr) {
+		if cls := tunnel.ClassifyMeshPeer(mn, remotePeer, curAddr); cls == tunnel.ClassLAN || cls == tunnel.ClassLoopback {
 			return
 		}
 	}
 	if !hasMeshPeerLANCandidate(mn, remotePeer) {
 		return
+	}
+	upgradeTimeout := peerMeshDirectUpgradeTimeout
+	if hasMeshPeerSameSubnetLANCandidate(mn, remotePeer) {
+		upgradeTimeout = peerMeshSameSubnetUpgradeTimeout
 	}
 	runAsync := shouldUpgradePeerToDirectLANAsync(curAddr)
 	now := time.Now()
@@ -766,9 +791,13 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 			s.peerMeshMu.Unlock()
 			close(doneCh)
 		}()
-		uctx, ucancel := context.WithTimeout(parent, peerMeshDirectUpgradeTimeout)
-		_ = mn.UpgradePeerToDirectLAN(uctx, remotePeer)
+		uctx, ucancel := context.WithTimeout(parent, upgradeTimeout)
+		upgraded := mn.UpgradePeerToDirectLAN(uctx, remotePeer)
 		ucancel()
+		if upgraded {
+			s.clearPeerMeshUpgradeCooldown(remotePeer)
+			s.peerPool().evictMeshPeer(remotePeer)
+		}
 	}
 
 	if runAsync {
@@ -796,7 +825,7 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	if !ok || remotePeer.IsZero() || remotePeer == mn.PeerID() || s.hub.IsMeshPeerRevoked(remotePeer) {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
-	upCtx, upCancel := context.WithTimeout(ctx, peerMeshDirectUpgradeTimeout+100*time.Millisecond)
+	upCtx, upCancel := context.WithTimeout(ctx, peerMeshSameSubnetUpgradeTimeout+100*time.Millisecond)
 	s.maybeUpgradePeerToDirectLANSync(upCtx, mn, remotePeer)
 	upCancel()
 	return bridge, mn, p, remotePeer, true

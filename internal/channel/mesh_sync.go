@@ -144,6 +144,14 @@ func isUnspecifiedAddrHost(host string) bool {
 	}
 	return false
 }
+func isBenchmarkTUNHost(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(strings.Trim(host, "[]")))
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 198 && (ip4[1]&0xFE) == 18
+}
 func collectConcretePeerAddrs(peerURL string, listenAddrs []string, meshLink string) []string {
 	var fallbackHost string
 	if u, err := url.Parse(strings.TrimSpace(peerURL)); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) {
@@ -177,10 +185,13 @@ func collectConcretePeerAddrs(peerURL string, listenAddrs []string, meshLink str
 			continue
 		}
 		if !isUnspecifiedAddrHost(host) {
+			if isBenchmarkTUNHost(host) {
+				continue
+			}
 			addUnique(cand)
 			continue
 		}
-		if fallbackHost != "" && !isUnspecifiedAddrHost(fallbackHost) {
+		if fallbackHost != "" && !isUnspecifiedAddrHost(fallbackHost) && !isBenchmarkTUNHost(fallbackHost) {
 			addUnique(net.JoinHostPort(fallbackHost, port))
 		}
 	}
@@ -205,8 +216,12 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		if mn := s.hub.MeshNode(); mn != nil && pid != mn.PeerID() {
 			if len(addrs) > 0 {
 				mn.PreferPeerAddr(pid, addrs...)
+				if hasMeshPeerLANCandidate(mn, pid) {
+					s.clearPeerMeshUpgradeCooldown(pid)
+				}
 				curAddr := mn.PeerRemoteAddr(pid)
-				if curAddr == nil || (tunnel.ClassifyMeshRemoteAddr(curAddr) != tunnel.ClassLAN && tunnel.ClassifyMeshRemoteAddr(curAddr) != tunnel.ClassLoopback) {
+				curClass := tunnel.ClassifyMeshPeer(mn, pid, curAddr)
+				if curAddr == nil || tunnel.IsMeshUnderlayAddr(curAddr) || (curClass != tunnel.ClassLAN && curClass != tunnel.ClassLoopback) {
 					if hasMeshPeerLANCandidate(mn, pid) {
 						go func(nodeRef *mesh.Node, targetPeer mesh.PeerID) {
 							uctx, ucancel := context.WithTimeout(s.serverBaseContext(), 2*time.Second)
@@ -289,9 +304,28 @@ func mergeDiscoveredMeshPeerURL(rawURL string, pid mesh.PeerID, addrs []string, 
 	}
 	return rebuilt
 }
+func (s *HTTPServer) mergeDiscoveredPeerEndpointLocked(mn *mesh.Node, peerID mesh.PeerID, ep peerMeshEndpoint) {
+	if mn == nil || peerID.IsZero() || ep.PeerID != peerID {
+		return
+	}
+	if len(ep.Addrs) > 0 {
+		mn.AddPeer(ep.PeerID, ep.Addrs...)
+	}
+	if ep.TailcatAddr != "" {
+		mn.AddPeerUnderlay(ep.PeerID, tunnel.TailcatUnderlayKind, ep.TailcatAddr)
+	}
+}
 func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerConfig) (mesh.PeerID, bool) {
 	if s == nil {
 		return mesh.ZeroPeerID, false
+	}
+	key := strings.ToLower(strings.TrimSpace(p.ID))
+	var discoveredEp peerMeshEndpoint
+	var hasDiscoveredEp bool
+	if key != "" {
+		s.peerMeshMu.Lock()
+		discoveredEp, hasDiscoveredEp = s.peerMeshEndpoints[key]
+		s.peerMeshMu.Unlock()
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); tunnel.IsMeshURL(cleanURL) {
@@ -304,28 +338,21 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 					if parsed.TailcatAddr != "" {
 						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)
 					}
+					if hasDiscoveredEp {
+						s.mergeDiscoveredPeerEndpointLocked(mn, *parsed.Peer, discoveredEp)
+					}
 				}
 			}
 			return *parsed.Peer, true
 		}
 	}
-	if key := strings.ToLower(strings.TrimSpace(p.ID)); key != "" {
-		s.peerMeshMu.Lock()
-		ep, ok := s.peerMeshEndpoints[key]
-		s.peerMeshMu.Unlock()
-		if ok && !ep.PeerID.IsZero() {
-			if s.hub != nil {
-				if mn := s.hub.MeshNode(); mn != nil {
-					if len(ep.Addrs) > 0 {
-						mn.AddPeer(ep.PeerID, ep.Addrs...)
-					}
-					if ep.TailcatAddr != "" {
-						mn.AddPeerUnderlay(ep.PeerID, tunnel.TailcatUnderlayKind, ep.TailcatAddr)
-					}
-				}
+	if hasDiscoveredEp && !discoveredEp.PeerID.IsZero() {
+		if s.hub != nil {
+			if mn := s.hub.MeshNode(); mn != nil {
+				s.mergeDiscoveredPeerEndpointLocked(mn, discoveredEp.PeerID, discoveredEp)
 			}
-			return ep.PeerID, true
 		}
+		return discoveredEp.PeerID, true
 	}
 	if pr := s.probePeerClusterStatus(ctx, p); pr.meshPeerID != "" {
 		if pid, err := mesh.ParsePeerID(pr.meshPeerID); err == nil && !pid.IsZero() {
@@ -390,6 +417,14 @@ func (s *HTTPServer) resolvePeerMeshIDFast(p config.SyncPeerConfig) (mesh.PeerID
 	if s == nil {
 		return mesh.ZeroPeerID, false
 	}
+	key := strings.ToLower(strings.TrimSpace(p.ID))
+	var discoveredEp peerMeshEndpoint
+	var hasDiscoveredEp bool
+	if key != "" {
+		s.peerMeshMu.Lock()
+		discoveredEp, hasDiscoveredEp = s.peerMeshEndpoints[key]
+		s.peerMeshMu.Unlock()
+	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); tunnel.IsMeshURL(cleanURL) {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
@@ -401,28 +436,21 @@ func (s *HTTPServer) resolvePeerMeshIDFast(p config.SyncPeerConfig) (mesh.PeerID
 					if parsed.TailcatAddr != "" {
 						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)
 					}
+					if hasDiscoveredEp {
+						s.mergeDiscoveredPeerEndpointLocked(mn, *parsed.Peer, discoveredEp)
+					}
 				}
 			}
 			return *parsed.Peer, true
 		}
 	}
-	if key := strings.ToLower(strings.TrimSpace(p.ID)); key != "" {
-		s.peerMeshMu.Lock()
-		ep, ok := s.peerMeshEndpoints[key]
-		s.peerMeshMu.Unlock()
-		if ok && !ep.PeerID.IsZero() {
-			if s.hub != nil {
-				if mn := s.hub.MeshNode(); mn != nil {
-					if len(ep.Addrs) > 0 {
-						mn.AddPeer(ep.PeerID, ep.Addrs...)
-					}
-					if ep.TailcatAddr != "" {
-						mn.AddPeerUnderlay(ep.PeerID, tunnel.TailcatUnderlayKind, ep.TailcatAddr)
-					}
-				}
+	if hasDiscoveredEp && !discoveredEp.PeerID.IsZero() {
+		if s.hub != nil {
+			if mn := s.hub.MeshNode(); mn != nil {
+				s.mergeDiscoveredPeerEndpointLocked(mn, discoveredEp.PeerID, discoveredEp)
 			}
-			return ep.PeerID, true
 		}
+		return discoveredEp.PeerID, true
 	}
 	return mesh.ZeroPeerID, false
 }

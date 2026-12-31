@@ -54,7 +54,7 @@ func (s *HTTPServer) shouldAdvertiseDirectMeshUpgrade(r *http.Request) bool {
 		return true
 	}
 	if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok {
-		return pm.TransportClass == tunnel.ClassRelay || pm.ViaUnderlay
+		return pm.TransportClass == tunnel.ClassRelay || pm.TransportClass == tunnel.ClassTailcat || pm.ViaUnderlay
 	}
 	return false
 }
@@ -285,7 +285,7 @@ func (s *HTTPServer) attachMeshHTTPServer(mn *mesh.Node) {
 			}
 			var pub ed25519.PublicKey
 			zzIf(!pid.IsZero(), func() { pub = ed25519.PublicKey(pid[:]) })
-			return tunnel.WithPeerMeta(ctx, tunnel.PeerMeta{Scheme: "mesh", PeerID: pid, PublicKey: pub, TransportClass: tunnel.ClassifyMeshRemoteAddr(c.RemoteAddr()), ViaUnderlay: tunnel.IsMeshUnderlayAddr(c.RemoteAddr())})
+			return tunnel.WithPeerMeta(ctx, tunnel.PeerMeta{Scheme: "mesh", PeerID: pid, PublicKey: pub, TransportClass: tunnel.ClassifyMeshRemoteAddrOnNode(mn, c.RemoteAddr()), ViaUnderlay: tunnel.IsMeshUnderlayAddr(c.RemoteAddr())})
 		},
 	}
 	done := make(chan struct{})

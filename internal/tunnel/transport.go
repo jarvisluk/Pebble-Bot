@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -18,7 +17,14 @@ import (
 
 type TransportClass string
 
-const ClassLoopback, ClassLAN, ClassTailscale, ClassWANP2P, ClassRelay TransportClass = "loopback", "lan", "tailscale", "wan_p2p", "relay"
+const (
+	ClassLoopback  TransportClass = TransportClass(mesh.ClassLoopback)
+	ClassLAN       TransportClass = TransportClass(mesh.ClassLAN)
+	ClassTailscale TransportClass = TransportClass(mesh.ClassTailscale)
+	ClassWANP2P    TransportClass = TransportClass(mesh.ClassWANP2P)
+	ClassTailcat   TransportClass = TransportClass(mesh.ClassTailcatMesh)
+	ClassRelay     TransportClass = TransportClass(mesh.ClassRelay)
+)
 
 type PeerMeta struct {
 	ClusterID, HostID, DeviceID string
@@ -107,8 +113,8 @@ func isPrivateNonLoopbackAddr(raw string) bool {
 	if err != nil {
 		return false
 	}
-	addr, err := netip.ParseAddr(strings.Trim(h, "[]"))
-	return err == nil && addr.IsPrivate() && !addr.IsLoopback()
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	return ip != nil && !ip.IsLoopback() && mesh.IsLANIP(ip)
 }
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)
@@ -191,77 +197,56 @@ func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions)
 	return tr.DialFunc(cleanLink), tr.Close, nil
 }
 func IsMeshUnderlayAddr(addr net.Addr) bool {
-	for addr != nil {
-		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
-			addr = mpa.Underlying
-			continue
-		}
-		break
-	}
-	switch a := addr.(type) {
-	case mesh.UnderlayAddr, mesh.RelayAddr, *mesh.RelayAddr:
-		return true
-	case *mesh.UnderlayAddr:
-		return a != nil
+	return mesh.IsIndirectAddr(addr)
+}
+
+func transportClassFromMesh(cls mesh.TransportClass) TransportClass {
+	switch cls {
+	case mesh.ClassLoopback:
+		return ClassLoopback
+	case mesh.ClassUSBDirect, mesh.ClassLAN, mesh.ClassNearField:
+		return ClassLAN
+	case mesh.ClassTailscale:
+		return ClassTailscale
+	case mesh.ClassWANP2P, mesh.ClassTCPTLS443:
+		return ClassWANP2P
+	case mesh.ClassTailcatMesh:
+		return ClassTailcat
+	case mesh.ClassRelay, mesh.ClassRelayWSS, mesh.ClassExplicitProxy:
+		return ClassRelay
 	default:
-		return false
+		return ClassRelay
 	}
 }
+
 func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
-	for addr != nil {
-		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
-			addr = mpa.Underlying
-			continue
-		}
-		break
+	return transportClassFromMesh(mesh.ClassifyMeshRemoteAddr(addr))
+}
+
+// ClassifyMeshRemoteAddrOnNode classifies addr using node's registered
+// PacketUnderlay inspectors (e.g. distinguishing Tailcat DERP relay from
+// verified Disco direct P2P/LAN) when node is non-nil.
+func ClassifyMeshRemoteAddrOnNode(node *mesh.Node, addr net.Addr) TransportClass {
+	if node != nil {
+		return transportClassFromMesh(node.ClassifyRemoteAddr(addr))
 	}
-	if addr == nil {
-		return ClassWANP2P
-	}
-	switch a := addr.(type) {
-	case mesh.RelayAddr, *mesh.RelayAddr:
-		return ClassRelay
-	case mesh.UnderlayAddr:
-		switch a.Underlay {
-		case TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName:
-			return ClassWANP2P
-		default:
-			return ClassRelay
+	return ClassifyMeshRemoteAddr(addr)
+}
+
+// ClassifyMeshPeer classifies a mesh peer's active transport path using addr
+// (if non-nil) and node's live underlay/session inspection.
+func ClassifyMeshPeer(node *mesh.Node, peer mesh.PeerID, addr net.Addr) TransportClass {
+	if node != nil {
+		if addr != nil {
+			return transportClassFromMesh(node.ClassifyRemoteAddr(addr))
 		}
-	case *mesh.UnderlayAddr:
-		if a == nil {
-			return ClassRelay
-		}
-		switch a.Underlay {
-		case TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName:
-			return ClassWANP2P
-		default:
-			return ClassRelay
+		if !peer.IsZero() {
+			if cls, ok := node.ClassifyPeerTransport(peer); ok {
+				return transportClassFromMesh(cls)
+			}
 		}
 	}
-	var ip net.IP
-	switch a := addr.(type) {
-	case *net.UDPAddr:
-		ip = a.IP
-	case *net.TCPAddr:
-		ip = a.IP
-	default:
-		host := strings.TrimSpace(addr.String())
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		ip = net.ParseIP(strings.Trim(host, "[]"))
-	}
-	if ip == nil {
-		return ClassWANP2P
-	}
-	if ip.IsLoopback() {
-		return ClassLoopback
-	}
-	if mesh.IsCGNATIP(ip) {
-		return ClassTailscale
-	}
-	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || mesh.IsLocalSubnetIP(ip), ClassLAN, ClassWANP2P)
+	return ClassifyMeshRemoteAddr(addr)
 }
 var proxyCopyBufPool = sync.Pool{
 	New: func() any {

@@ -42,11 +42,28 @@ func TestPeerMetaAndClassifyMeshRemoteAddr(t *testing.T) {
 		name string
 		addr net.Addr
 		want TransportClass
-	}{{name: "loopback", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5000}}, want: ClassLoopback}, {name: "private lan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.1.42"), Port: 5000}}, want: ClassLAN}, {name: "cgnat tailscale", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("100.103.254.44"), Port: 5000}}, want: ClassTailscale}, {name: "public wan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 5000}}, want: ClassWANP2P}, {name: "relay", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.RelayAddr{Peer: pid, RelayURL: "https://relay.example"}}, want: ClassRelay}}
+	}{
+		{name: "loopback", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5000}}, want: ClassLoopback},
+		{name: "private lan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.1.42"), Port: 5000}}, want: ClassLAN},
+		{name: "same subnet lan 192.168.31.86", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.31.86"), Port: 4433}}, want: ClassLAN},
+		{name: "cgnat tailscale", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("100.103.254.44"), Port: 5000}}, want: ClassTailscale},
+		{name: "public wan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 5000}}, want: ClassWANP2P},
+		{name: "clash benchmark tun not lan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("198.18.0.1"), Port: 4433}}, want: ClassWANP2P},
+		{name: "relay", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.RelayAddr{Peer: pid, RelayURL: "https://relay.example"}}, want: ClassRelay},
+		{name: "tailcat server underlay uninspected", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.UnderlayAddr{Underlay: TailcatServerUnderlayName, Key: "in-3"}}, want: ClassTailcat},
+		{name: "tailcat client underlay uninspected", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.UnderlayAddr{Underlay: TailcatClientUnderlayName, Key: "out-1"}}, want: ClassTailcat},
+		{name: "unknown underlay fails safe to relay", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.UnderlayAddr{Underlay: "custom", Key: "k1"}}, want: ClassRelay},
+	}
 	for _, tc := range cases {
 		if got := ClassifyMeshRemoteAddr(tc.addr); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	if !IsMeshUnderlayAddr(mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.UnderlayAddr{Underlay: TailcatServerUnderlayName, Key: "in-3"}}) {
+		t.Error("expected tailcat underlay addr to be reported by IsMeshUnderlayAddr")
+	}
+	if IsMeshUnderlayAddr(mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.31.86"), Port: 4433}}) {
+		t.Error("expected direct LAN UDP addr not to be reported by IsMeshUnderlayAddr")
 	}
 }
 func TestConnectMeshHTTPStreamRoundTrip(t *testing.T) {

@@ -78,7 +78,7 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 			return desktop.TransportLAN
 		case tunnel.ClassTailscale:
 			return desktop.TransportTailscale
-		case tunnel.ClassRelay:
+		case tunnel.ClassRelay, tunnel.ClassTailcat:
 			return desktop.TransportTailcat
 		default:
 			return desktop.TransportWAN

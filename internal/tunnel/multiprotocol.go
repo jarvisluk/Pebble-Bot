@@ -390,7 +390,7 @@ func (d *MultiProtocolDialer) DialSession(ctx context.Context, rawLink string) (
 			if qerr != nil {
 				return nil, qerr
 			}
-			return mesh.NewQUICSessionAdapter(qconn, peer, meshLane, mesh.DefaultQUICCapabilities(mesh.TransportClass(c.Class))), nil
+			return mesh.NewQUICSessionAdapter(qconn, peer, meshLane, mesh.DefaultQUICCapabilities(node.ClassifyRemoteAddr(qconn.RemoteAddr()))), nil
 		}
 
 		peerCopy := peer
@@ -480,11 +480,11 @@ func classifyQUICCandidateClass(hostPort string) pathmgr.TransportClass {
 	if err != nil {
 		return pathmgr.TransportWANP2P
 	}
-	if addr.IsLoopback() {
+	ip := net.IP(addr.AsSlice())
+	if ip.IsLoopback() {
 		return pathmgr.TransportLoopback
 	}
-	ip := net.IP(addr.AsSlice())
-	if addr.IsPrivate() || addr.IsLinkLocalUnicast() || mesh.IsCGNATIP(ip) || mesh.IsLocalSubnetIP(ip) {
+	if mesh.IsLANIP(ip) {
 		return pathmgr.TransportLAN
 	}
 	return pathmgr.TransportWANP2P
