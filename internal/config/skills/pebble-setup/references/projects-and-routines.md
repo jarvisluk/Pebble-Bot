@@ -8,7 +8,7 @@
   - **One-off**: `pebble project context --id <id> [--node <n>] [--path <dir>]`.
   - **Session focus** (default for multi-project bots): `pebble project focus --id <id> [--node <n>]` (inherits to tasks/ripples, expires on rotation).
   - **Persistent focus**: add `--persist` (clear via `--off --scope all` or `/project off`).
-- **Worktree Isolation**: Git workers/Ripples default to isolated worktrees (`pebble/<slug>-<id>`) from clean `HEAD` (`--from-ref refs/nodes/<node>/heads/<branch>`; `--land-to-main` only when requested). `pebble project status|log|diff` works offline via Hub mirror (`refs/upstream/*`, read-only mirror without auto-push).
+- **Worktree Isolation & Default Landing**: Git workers/Ripples run in isolated worktrees (`pebble/<slug>-<id>`) from clean `HEAD` (`--from-ref refs/nodes/<node>/heads/<branch>`). Once verified, land directly to `main` and remove worktrees (`pebble task land --id <taskId> --land-to-main --remove-worktree`, or `pebble ripple start --land-to-main` + `pebble ripple land --remove-worktree` + `pebble ripple close --cleanup-worktrees`) unless explicitly held on a review branch. `pebble project status|log|diff` works offline via Hub mirror (`refs/upstream/*`, read-only mirror without auto-push).
 
 ## Routines & Workloads (Cross-Machine Standard)
 

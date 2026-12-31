@@ -100,8 +100,8 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 		!strings.Contains(string(pebbleMD), "pebble-setup") || strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") || strings.Contains(string(pebbleMD), "node_desktop") {
 		t.Fatalf("unexpected PEBBLE.md content:\n%s", pebbleMD)
 	}
-	if len(pebbleMD) > 1600 {
-		t.Fatalf("PEBBLE.md grew to %d bytes (slim budget <= 1600):\n%s", len(pebbleMD), pebbleMD)
+	if len(pebbleMD) > 2200 {
+		t.Fatalf("PEBBLE.md grew to %d bytes (slim budget <= 2200):\n%s", len(pebbleMD), pebbleMD)
 	}
 	ctxPath := filepath.Join(cfg.Bots[0].Workspace, WorkspaceContextDir, WorkspaceContextFile)
 	ctxInfo, err := os.Stat(ctxPath)
@@ -570,7 +570,8 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	plat := PlatformInstructionsText()
 	tbFailIf(t, !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "Resolve blockers or propose concrete options") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`"), "PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 	tbFailIf(t, !strings.Contains(plat, "IM Reply Style") || !strings.Contains(plat, "plain-language outcome") || !strings.Contains(plat, "2-4 short conversational lines") || !strings.Contains(plat, "Omit internal IDs") || !strings.Contains(plat, "sparingly"), "PlatformInstructionsText missing human-readable IM reply style guidance:\n%s", plat)
-	tbFailIf(t, len(plat) > 1600, "PlatformInstructionsText exceeded 1600-byte slim budget: got %d bytes", len(plat))
+	tbFailIf(t, !strings.Contains(plat, "Real Task Dispatch & Default Landing") || !strings.Contains(plat, "NEVER stop at a memory memo or verbal Wave plan") || !strings.Contains(plat, "`dependsOn`") || !strings.Contains(plat, "task land --land-to-main --remove-worktree") || !strings.Contains(plat, "ripple start --land-to-main") || !strings.Contains(plat, "ripple close --cleanup-worktrees"), "PlatformInstructionsText missing anti-drop and default landing rules:\n%s", plat)
+	tbFailIf(t, len(plat) > 2200, "PlatformInstructionsText exceeded 2200-byte slim budget: got %d bytes", len(plat))
 }
 func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {
 	root := t.TempDir()

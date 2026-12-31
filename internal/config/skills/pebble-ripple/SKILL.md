@@ -7,11 +7,15 @@ description: Coordinator playbook for tiered sub-bot dispatch (1-2 lightweight `
 
 In Pebble, the **main bot session is always the Coordinator**. Keep the main conversation responsive while picking the tier that matches the parallel fan-out.
 
-## 1. Choose the Right Tier
+## 1. Choose the Right Tier & Anti-Drop Dispatch Rules
 
 - **Direct reply (no sub-bot)**: Pure Q&A or conceptual explanation requiring **no** code/log/screenshot lookup, command run, or multi-step search.
 - **1–2 parallel sub-tasks (`task_spawn` / `pebble task spawn --delivery wake`)**: Any single or 2-way read-only investigation, code/log/CI search, screenshot bug diagnosis, command run, small bug fix, or focused edit + test. Dispatch immediately, send a brief ack, and end the main turn so the user's main chat stays unblocked. Each sub-bot runs in isolation (defaulting to a Git worktree on external repos), **finishes automatically**, and wakes you with its result.
 - **≥3 parallel sub-tasks for the same goal → Default to Ripple (`ripple_start` / `pebble ripple start`)**: Whenever dispatching 3 or more parallel sub-tasks toward one goal (multi-slice implementation, concurrent research/audits, staged `dependsOn` pipelines, or cross-repo changes), **default to a Ripple board**. First-screen MCP tools (`ripple_start`, `ripple_status`, `ripple_land`, `ripple_close`) are directly available without discovery; `/ripple <goal>` also opens a Ripple explicitly, and bare `/ripple` prints live status.
+- **Hard Anti-Drop Rule (No Memo-Only / Verbal Wave Planning)**: When receiving approved requirements or an actionable handoff (from the user or another bot), **NEVER** stop at saving a memory memo (`save_memory`) or verbally outlining "Wave 1 / Wave 2" without creating real tasks:
+  - Spawn all non-conflicting items **in parallel in the same turn** via `task_spawn` (`delivery="wake"`) or `ripple_start` / `pebble ripple add`.
+  - Wire sequential dependencies explicitly via `dependsOn` (`--depends-on <taskId>`) so downstream tasks start automatically once upstream tasks complete.
+  - In peer/intake handoff receipts, include the **real spawned task list with actual `taskId`s** (never unspawned placeholders).
 
 ```sh
 # Lightweight single/pair task (auto-completes and wakes Coordinator with summary)
@@ -21,9 +25,18 @@ pebble task spawn \
   --delivery wake \
   --prompt "Fix Enter key submission in LoginForm.tsx, run unit tests, and summarize changed files and results."
 
-# Inspect diff & land once satisfied
+# Chain a dependent follow-up task explicitly via --depends-on (auto-relays when upstream finishes)
+pebble task spawn \
+  --title "Verify login E2E after fix" \
+  --workdir /path/to/project \
+  --delivery wake \
+  --depends-on <upstreamTaskId> \
+  --prompt "Run login E2E suite after the Enter submit fix and report verification results."
+
+# Default landing once verified: inspect diff, land directly to main, and remove worktree
+# (omit --land-to-main ONLY when explicitly asked to hold changes on a feature/review branch)
 pebble task diff --id <taskId>
-pebble task land --id <taskId> --remove-worktree
+pebble task land --id <taskId> --land-to-main --remove-worktree
 ```
 
 ## 2. Ripple Roles & Coordinator-Driven Review
@@ -45,7 +58,7 @@ pebble task land --id <taskId> --remove-worktree
 
 Whenever working on an external or remote codebase (outside the bot's own workspace):
 - **Autonomously load & focus project conventions first**: Check `pebble project list` (`pebble project add|attach` if unregistered). If `[Project Context]` is not already in your session, choose autonomously between `pebble project context --id <projectId> [--node <nodeId>]` (one-off read), `pebble project focus --id <projectId> [--node <nodeId>]` (session-scoped focus — auto-inherits to sub-bots/workers, expires on rotation), or `--persist` for a dedicated single-project bot.
-- **Target the right host and repo**: Pass `workdir` (`--workdir <path>`) for local projects, or `projectId` (`--project <id>`) + optional `deviceId` (`--device <nodeId>`) for remote/synced projects. On Git repos, `ripple_start` creates a readable `pebble/<slug>-<id>` integration branch unless `targetBranch` or `landToMain=true` is passed.
+- **Target the right host and repo**: Pass `workdir` (`--workdir <path>`) for local projects, or `projectId` (`--project <id>`) + optional `deviceId` (`--device <nodeId>`) for remote/synced projects (a bot with a focused `projectTarget` inherits it automatically). Pass `landToMain=true` (`--land-to-main`) by default so verified worktrees merge directly onto `main` without leaving stray integration branches dangling; use `targetBranch` (`--target-branch <branch>`) only when explicitly asked to hold changes on a separate review/PR branch.
 
 ### 4.1 One-Step Batch Spawn + `dependsOn` Auto-Handoff (Preferred)
 
@@ -56,7 +69,7 @@ Use first-screen MCP `ripple_start` with `members` to create the Ripple, spawn p
 {
   "title": "Payment & Auth Refactor",
   "workdir": "/path/to/project",
-  "targetBranch": "feat/payment-auth",
+  "landToMain": true,
   "goal": "Implement order export, RBAC middleware, and refund idempotency in parallel, then verify together",
   "members": [
     {
@@ -88,11 +101,11 @@ Use first-screen MCP `ripple_start` with `members` to create the Ripple, spawn p
 CLI equivalent (one-step `--members-json` / `--members-file`, or incremental `ripple add --depends-on`):
 
 ```sh
-# 1. Start Ripple + batch members in one command
+# 1. Start Ripple + batch members in one command (pass --land-to-main by default so verified edits land on main)
 pebble ripple start \
   --title "Payment & Auth Refactor" \
   --workdir /path/to/project \
-  --target-branch feat/payment-auth \
+  --land-to-main \
   --goal "Implement order export, RBAC, and refund lock in parallel, then verify" \
   --members-json '[
     {"alias":"order-export","role":"worker","brief":"Add CSV order export + tests under internal/order/."},
@@ -112,7 +125,7 @@ pebble ripple post --id <rid> --body "@auth-rbac Please also handle empty-token 
 
 ### 4.2 Cross-Repo Ripple & Clean Closeout
 
-Within a single Ripple board, individual members can override `projectId` or `workdir` (plus optional `targetBranch`, `landToMain`, `deviceId`, `workspaceId`, `fromRef`). Same-repo members share the Ripple's integration branch, while cross-repo members land cleanly onto their own repository's target branch and trigger repo-scoped overlap checks (so identical relative paths in different repos never false-alarm):
+Within a single Ripple board, individual members can override `projectId` or `workdir` (plus optional `targetBranch`, `landToMain`, `deviceId`, `workspaceId`, `fromRef`). Same-repo members share the Ripple's landing target, while cross-repo members land cleanly onto their own repository's `main` (via `landToMain=true`) or `targetBranch` and trigger repo-scoped overlap checks (so identical relative paths in different repos never false-alarm):
 
 ```json
 // MCP tool: ripple_start (cross-repo)
@@ -123,27 +136,27 @@ Within a single Ripple board, individual members can override `projectId` or `wo
     {
       "alias": "kit-core",
       "projectId": "pebble-kit",
-      "targetBranch": "feat/kit-frame-sync",
+      "landToMain": true,
       "brief": "Update desktop frame helper in pebble-kit and run go test ./..."
     },
     {
       "alias": "hub-consumer",
       "projectId": "bot-hub",
-      "targetBranch": "feat/hub-frame-sync",
+      "landToMain": true,
       "dependsOn": ["kit-core"],
       "brief": "Sync updated helper from @kit-core into bot-hub, update callers, and run make check-arch && go test ./internal/desktop/..."
     },
     {
       "alias": "hub-docs",
       "workdir": "/path/to/bot-hub",
-      "targetBranch": "feat/hub-frame-sync",
+      "landToMain": true,
       "brief": "Update architecture docs and changelog notes without touching Go files."
     }
   ]
 }
 ```
 
-Clean landing & closeout (first-screen MCP `ripple_land` / `ripple_close`, or CLI):
+Default landing & closeout once verified (first-screen MCP `ripple_land` / `ripple_close`, or CLI):
 
 ```sh
 # 1. Inspect diffs per member before landing
@@ -151,7 +164,7 @@ pebble ripple diff --id <rid> --alias kit-core
 pebble ripple diff --id <rid> --alias hub-consumer
 pebble ripple diff --id <rid> --alias hub-docs
 
-# 2. Land each verified member onto its own repo's targetBranch (or call MCP ripple_land with removeWorktree=true)
+# 2. Land each verified member directly onto main (or its repo's targetBranch) and remove its worktree
 pebble ripple land --id <rid> --alias kit-core --remove-worktree
 pebble ripple land --id <rid> --alias hub-consumer --remove-worktree
 pebble ripple land --id <rid> --alias hub-docs --remove-worktree
@@ -159,14 +172,15 @@ pebble ripple land --id <rid> --alias hub-docs --remove-worktree
 # 3. Close the Ripple cleanly (or call MCP ripple_close; cleans clean/landed worktrees by default,
 #    while preserving dirty unlanded worktrees unless forceCleanupWorktrees=true)
 pebble ripple close --id <rid> --cleanup-worktrees \
-  --summary "All cross-repo slices verified, landed to their respective target branches, and worktrees cleaned."
+  --summary "All slices verified, landed to main, and worktrees cleaned."
 ```
 
 ## 5. Guardrails
 
+- **No Memo-Only / Verbal Wave Planning**: After receiving approved requirements or an actionable handoff, never stop at `save_memory` or a verbal Wave schedule without creating real tasks. Spawn non-conflicting items in parallel this turn, wire sequential dependencies explicitly with `dependsOn` (`--depends-on`), and attach the real spawned task list (with actual `taskId`s) in your intake/handoff receipt.
 - **End-to-End Delegation & Escalation**: Give workers complete end-to-end goals so they finish everything their tools can handle. Escalate credentials, screen blockers, or consequential/permission decisions to the user via `request_secret`, `request_takeover`, `send_card`, or a pending approval.
 - Always pass `workdir` (`--workdir <project-path>`) or `projectId` (`--project <projectId> [--device <nodeId>]`) when operating on an external project so edits run in isolated worktrees rather than the project root checkout.
 - Standalone dev/worktree/project sub-tasks default to and enforce `--delivery wake` (auto-upgrading accidental `receipt`/`silent` to `wake` unless `--allow-non-wake` is explicitly passed) so unlanded changes never get stranded.
 - Always inspect diffs (`pebble ripple diff` / `pebble task diff`) before landing, and escalate to an independent reviewer whenever changes touch core capabilities or overlap across parallel workers.
 - Retire members without `--force` by default (`409 worktree_unlanded_changes` protects unlanded work); pass `--force` only when intentionally discarding unlanded changes.
-- Always pass `removeWorktree=true` (`--remove-worktree`) on `land` when done, and close finished Ripples via `ripple_close` / `pebble ripple close --cleanup-worktrees` (dirty unlanded worktrees are preserved unless `forceCleanupWorktrees=true`). Use `pebble worktree list` / `pebble worktree prune` for worktree hygiene.
+- **Default Land-to-Main & Worktree Cleanup**: Once verified (and unless explicitly held for review), land directly onto `main` and remove worktrees so branches never stay stranded mid-air: `pebble task land --id <taskId> --land-to-main --remove-worktree` for standalone tasks, or `ripple_start(landToMain=true)` / `pebble ripple start --land-to-main` + `ripple_land(removeWorktree=true)` / `pebble ripple land --remove-worktree` + `ripple_close` / `pebble ripple close --cleanup-worktrees` for Ripples (dirty unlanded worktrees are preserved unless `forceCleanupWorktrees=true`; if a Ripple used an integration branch, merge it to `main` and clean up before closing). Use `pebble worktree list` / `pebble worktree prune` for worktree hygiene.

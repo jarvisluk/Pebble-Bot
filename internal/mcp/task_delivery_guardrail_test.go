@@ -25,19 +25,32 @@ func TestMCPTaskSpawnSchemaAndAllowNonWakePassthrough(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Verify tool schema describes default 'wake' (not 'receipt') and exposes allowNonWake.
+	// Verify tool schemas describe default 'wake' (not 'receipt'), anti-drop real task dispatch,
+	// dependsOn relay, and default land-to-main + worktree cleanup guidance.
 	defs := toolDefinitions()
-	var taskSpawnProps map[string]any
+	defsByName := map[string]map[string]any{}
 	for _, d := range defs {
-		if d["name"] == "task_spawn" {
-			schema, _ := d["inputSchema"].(map[string]any)
-			taskSpawnProps, _ = schema["properties"].(map[string]any)
-			break
+		if name, ok := d["name"].(string); ok {
+			defsByName[name] = d
 		}
 	}
-	if taskSpawnProps == nil {
+	taskSpawnDef := defsByName["task_spawn"]
+	if taskSpawnDef == nil {
 		t.Fatal("task_spawn tool definition not found")
 	}
+	taskSpawnDesc, _ := taskSpawnDef["description"].(string)
+	for _, want := range []string{
+		"spawn parallel tasks now (not memo/verbal Waves)",
+		"chain via dependsOn",
+		"return task IDs",
+		"Land to main+cleanup via task_diff/task_land",
+	} {
+		if !strings.Contains(taskSpawnDesc, want) {
+			t.Fatalf("task_spawn description missing %q: %q", want, taskSpawnDesc)
+		}
+	}
+	schema, _ := taskSpawnDef["inputSchema"].(map[string]any)
+	taskSpawnProps, _ := schema["properties"].(map[string]any)
 	delivProp, _ := taskSpawnProps["delivery"].(map[string]any)
 	delivDesc, _ := delivProp["description"].(string)
 	if !strings.Contains(delivDesc, "default 'wake'") || strings.Contains(delivDesc, "default 'receipt'") {
@@ -45,6 +58,19 @@ func TestMCPTaskSpawnSchemaAndAllowNonWakePassthrough(t *testing.T) {
 	}
 	if _, ok := taskSpawnProps["allowNonWake"]; !ok {
 		t.Fatalf("expected task_spawn schema to expose allowNonWake property, got %#v", taskSpawnProps)
+	}
+	dependsProp, _ := taskSpawnProps["dependsOn"].(map[string]any)
+	dependsDesc, _ := dependsProp["description"].(string)
+	if !strings.Contains(dependsDesc, "auto-relay") || !strings.Contains(dependsDesc, "verbal Waves") {
+		t.Fatalf("expected task_spawn dependsOn description to explain automatic relay vs verbal Waves, got %q", dependsDesc)
+	}
+	taskLandDesc, _ := defsByName["task_land"]["description"].(string)
+	if !strings.Contains(taskLandDesc, "landToMain=true and removeWorktree=true") {
+		t.Fatalf("expected task_land description to guide default landToMain=true and removeWorktree=true, got %q", taskLandDesc)
+	}
+	rippleStartDesc, _ := defsByName["ripple_start"]["description"].(string)
+	if !strings.Contains(rippleStartDesc, "landToMain=true") {
+		t.Fatalf("expected ripple_start description to guide default landToMain=true, got %q", rippleStartDesc)
 	}
 
 	// Verify tools/call forwards allowNonWake=true to Hub API.

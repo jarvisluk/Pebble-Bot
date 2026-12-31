@@ -722,6 +722,9 @@ func TestRipplePromptsUseCLIToolsNotNonCoreMCP(t *testing.T) {
 		tbFailIf(t, strings.Contains(text, "`ripple_post`") || strings.Contains(text, "`ripple_read`"), "prompt %s must not reference non-core MCP tool ripple_post/ripple_read:\n%s", name, text)
 		tbFailIf(t, !strings.Contains(text, "pebble ripple post"), "prompt %s should instruct accurate CLI `pebble ripple post`, got:\n%s", name, text)
 	}
+	for _, want := range []string{"Never stop at a memory memo or verbal Wave plan", "`dependsOn`", "--remove-worktree", "--cleanup-worktrees", "--land-to-main"} {
+		tbFailIf(t, !strings.Contains(prompts["coordinator"], want), "coordinator directive prompt missing %q:\n%s", want, prompts["coordinator"])
+	}
 }
 func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	t.Parallel()
@@ -773,7 +776,7 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	mu.Lock()
 	gotCoordPrompt := coordPrompts[len(coordPrompts)-1]
 	mu.Unlock()
-	tbFailIf(t, !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees") || !strings.Contains(gotCoordPrompt, "plain language"), "expected Coordinator Reminder to include --remove-worktree, --cleanup-worktrees, and plain language guidance, got:\n%s", gotCoordPrompt)
+	tbFailIf(t, !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees") || !strings.Contains(gotCoordPrompt, "--land-to-main") || !strings.Contains(gotCoordPrompt, "plain language"), "expected Coordinator Reminder to include --remove-worktree, --cleanup-worktrees, --land-to-main, and plain language guidance, got:\n%s", gotCoordPrompt)
 	if res, err := h.LandRippleMember(ctx, r.ID, "landedw", false); err != nil || !res.Landed || res.RemovedWorktree {
 		t.Fatalf("LandRippleMember(removeWorktree=false): res=%+v err=%v", res, err)
 	}
