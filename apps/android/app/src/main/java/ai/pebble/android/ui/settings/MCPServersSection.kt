@@ -38,6 +38,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 private data class MCPServerSummaryItem(
     val id: String = "",
+    val endpointKey: String = "",
+    val canonicalEndpoint: String = "",
+    val perHostCredential: Boolean = false,
     val nodeId: String = "",
     val sourceNode: String = "",
     val serverId: String = "",
@@ -178,12 +181,24 @@ fun MCPServersSection(store: PebbleStore) {
                                 busyId = srv.id
                                 scope.launch {
                                     try {
+                                        val reqBody = buildMap<String, Any?> {
+                                            if (srv.endpointKey.isNotBlank()) put("endpointKey", srv.endpointKey)
+                                            put("serverName", displayName)
+                                            if (srv.serverId.isNotBlank()) put("serverId", srv.serverId)
+                                            put("enabled", next)
+                                        }
                                         val resp = store.api.call<MCPServersResponse>(
                                             path = "/api/mcp/servers",
                                             method = "PATCH",
-                                            body = mapOf("serverName" to displayName, "enabled" to next),
+                                            body = reqBody,
                                         )
                                         servers = resp.servers
+                                        store.showToast(
+                                            store.t(
+                                                if (next) "mcpServerEnabledToast" else "mcpServerDisabledToast",
+                                                mapOf("name" to displayName),
+                                            ),
+                                        )
                                     } catch (_: Throwable) {
                                         store.showToast(store.t("mcpServersUpdateFailed"))
                                     } finally {

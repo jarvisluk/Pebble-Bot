@@ -186,18 +186,15 @@ export interface VisibleTabsInput {
  */
 export function getVisibleSettingsTabs(_input: VisibleTabsInput): Set<SettingsTab> {
   return new Set<SettingsTab>([
-    'general',
+    'local',
     'voice',
-    'system',
+    'chat',
     'models',
-    'quota',
-    'context',
     'memory',
     'bots',
     'projects',
     'routines',
     'vault',
-    'remote',
-    'desktop',
+    'devices',
   ]);
 }

@@ -1,4 +1,4 @@
-import { api } from './api.ts';
+import { api, withPeerQuery } from './api.ts';
 import type {
   VaultCreateItemRequest,
   VaultCreateItemResponse,
@@ -23,19 +23,19 @@ import type {
   VaultUpsertInput,
 } from '../types';
 
-export async function fetchVaultStatus(): Promise<VaultStatus> {
-  return api<VaultStatus>('/api/vault/status');
+export async function fetchVaultStatus(peerId?: string): Promise<VaultStatus> {
+  return api<VaultStatus>(withPeerQuery('/api/vault/status', peerId));
 }
 
 export async function updateVaultConfig(patch: {
   externalAgentEnabled?: boolean;
   sshAgentSockEnabled?: boolean;
-}): Promise<VaultStatus> {
-  return api<VaultStatus>('/api/vault/config', { method: 'POST', body: patch });
+}, peerId?: string): Promise<VaultStatus> {
+  return api<VaultStatus>(withPeerQuery('/api/vault/config', peerId), { method: 'POST', body: patch });
 }
 
-export async function installVaultExternalAgent(): Promise<VaultInstallAgentResult> {
-  return api<VaultInstallAgentResult>('/api/vault/install-agent', { method: 'POST', body: {} });
+export async function installVaultExternalAgent(peerId?: string): Promise<VaultInstallAgentResult> {
+  return api<VaultInstallAgentResult>(withPeerQuery('/api/vault/install-agent', peerId), { method: 'POST', body: {} });
 }
 
 export async function fetchVaultItemsWithMeta(kind = '', q = ''): Promise<VaultListResponse> {

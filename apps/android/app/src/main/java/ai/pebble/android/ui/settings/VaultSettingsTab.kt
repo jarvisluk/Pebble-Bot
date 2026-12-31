@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.settings
-import android.net.Uri; import android.os.SystemClock; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Checkbox; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
+import android.net.Uri; import android.os.SystemClock; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.background; import androidx.compose.foundation.clickable; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Checkbox; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableLongStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.VaultDedupMergeResponse; import ai.pebble.android.data.VaultDuplicateDetectedPayload; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultExportResult; import ai.pebble.android.data.VaultOTPCountdownAnchor; import ai.pebble.android.data.canSelectForManualMerge; import ai.pebble.android.data.containsIgnoreCaseAsciiFast; import ai.pebble.android.data.parseVaultDuplicateError
 import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultAccessGate; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
@@ -389,56 +389,8 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
             }
         }
     }
-    val subTabs = remember(store.langRevision) { listOf(VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"), VaultSubTab.BRIDGE to store.t("vaultSubBridge")) }
-    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = subTabs, selected = router.vaultSubTab, onSelect = { router.vaultSubTab = it })
-    if (router.vaultSubTab == VaultSubTab.BRIDGE) {
-        SectionHeader(store.t("vaultExternalTitle"))
-        SectionCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(store.t("vaultExternalToggle"), color = p.text, fontSize = PebbleFont.body); Text(store.t("vaultExternalToggleDesc"), color = p.mute, fontSize = PebbleFont.caption) }
-                    PebbleSwitch(
-                        checked = store.vaultStatus?.externalAgentEnabled ?: true,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                runCatching { store.updateVaultConfig(externalAgentEnabled = enabled) }
-                                    .onFailure { onError(it.message ?: "") }
-                            }
-                        },
-                    )
-                }
-                CardDivider()
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(store.t("vaultSshAgentToggle"), color = p.text, fontSize = PebbleFont.body); val sockPath = store.vaultStatus?.sshAgentSockPath; if (!sockPath.isNullOrBlank() && store.vaultStatus?.sshAgentSockEnabled == true) { Text(text = "SSH_AUTH_SOCK=$sockPath", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont) } else { Text(store.t("vaultSshAgentDesc"), color = p.mute, fontSize = PebbleFont.caption) } }
-                    PebbleSwitch(
-                        checked = store.vaultStatus?.sshAgentSockEnabled ?: false,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                runCatching { store.updateVaultConfig(sshAgentSockEnabled = enabled) }
-                                    .onFailure { onError(it.message ?: "") }
-                            }
-                        },
-                    )
-                }
-                CardDivider()
-                FilledTonalButton(
-                    onClick = {
-                        if (installingAgent) return@FilledTonalButton
-                        installingAgent = true
-                        scope.launch {
-                            runCatching { store.installVaultExternalAgent() }
-                                .onSuccess { res -> agentInstallInfo = res; onError(""); onSaved(store.t("vaultInstallAgentDone")) }
-                                .onFailure { onError(it.message ?: "") }
-                            installingAgent = false
-                        }
-                    },
-                    enabled = !installingAgent,
-                ) { Unit; LoadingContent(loading = installingAgent, color = p.text) { Text(store.t("vaultInstallAgentBtn"), fontSize = PebbleFont.secondary) } }
-                agentInstallInfo?.let { info -> Column(modifier = Modifier .fillMaxWidth() .clip(PebbleDimens.rowShape) .background(p.s1) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(text = store.t("vaultMcpSnippetLabel"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); TextButton(onClick = { copyValue(info.mcpConfigJson) }) { Text(store.t("copy"), fontSize = PebbleFont.caption, color = p.text) } }; SelectionContainer { Text(text = info.mcpConfigJson, color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont) } } }
-            }
-        }
-        Text(text = store.t("vaultExternalDesc"), color = p.mute, fontSize = PebbleFont.caption, lineHeight = PebbleFont.caption * 1.4f, modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)); return
-    }
+    val subTabs = remember(store.langRevision) { emptyList<Pair<String, String>>() }
+    SettingsScopeHint(store.t("scopeHintGlobal"))
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
@@ -700,41 +652,33 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
             }
         }
         SectionCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(text = store.t("vaultSecurityTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(store.t("vaultBiometricLock"), color = p.text, fontSize = PebbleFont.body)
-                        Text(store.t("vaultBiometricLockDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                    }
-                    PebbleSwitch(
-                        checked = store.vaultBiometricLockEnabled,
-                        onCheckedChange = { desired ->
-                            val current = store.vaultBiometricLockEnabled
-                            val reason = store.t(if (desired) "vaultBiometricEnableReason" else "vaultBiometricDisableReason")
-                            biometricToggleGuard.requestToggle(
-                                currentValue = current,
-                                targetValue = desired,
-                                authenticate = { onSuccess, onErr ->
-                                    VaultBiometricAuthHelper.authenticate(
-                                        context = context,
-                                        title = store.t("vaultBiometricLock"),
-                                        subtitle = reason,
-                                        onSuccess = onSuccess,
-                                        onError = onErr,
-                                    )
-                                },
-                                onCommit = { confirmed ->
-                                    store.setVaultBiometricLockEnabled(confirmed)
-                                    biometricAuthError = ""
-                                    if (confirmed) clearAllRevealedItems()
-                                },
-                                onCancelled = { errMsg ->
-                                    biometricAuthError = errMsg.ifBlank { store.t("vaultBiometricCancelled") }
-                                },
-                            )
-                        },
-                    )
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(PebbleDimens.rowShape)
+                        .clickable { router.requestSelectSettingsTab(SettingsTab.LOCAL) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = store.t("vaultBiometricMovedHint"), color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f))
+                    Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
+                }
+                CardDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(PebbleDimens.rowShape)
+                        .clickable { router.openDeviceHost("__self__", DevicesHostSubTab.MAINTENANCE) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = store.t("vaultBridgeMovedHint"), color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f))
+                    Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
                 }
                 if (biometricAuthError.isNotBlank()) {
                     Text(text = biometricAuthError, color = p.danger, fontSize = PebbleFont.caption)
@@ -1501,4 +1445,145 @@ private fun VaultExportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, on
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+@Composable
+internal fun HostVaultBridgeSection(
+    store: PebbleStore,
+    peerId: String?,
+    readOnly: Boolean = false,
+    onError: (String) -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isSelf = peerId.isNullOrBlank() || peerId == store.effectiveSelfHostId
+    var status by remember(peerId) { mutableStateOf(if (isSelf) store.vaultStatus else null) }
+    var installingAgent by remember(peerId) { mutableStateOf(false) }
+    var agentInstallInfo by remember(peerId) { mutableStateOf<VaultInstallAgentResult?>(null) }
+
+    LaunchedEffect(peerId, store.isConnected) {
+        if (!store.isConnected || !store.supports("vault")) return@LaunchedEffect
+        runCatching { store.fetchVaultStatus(peerId) }
+            .onSuccess { status = it }
+    }
+
+    if (!store.supports("vault")) return
+
+    val activeStatus = if (isSelf) (status ?: store.vaultStatus) else status
+
+    SectionHeader(store.t("vaultExternalTitle"))
+    SectionCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("vaultExternalToggle"), color = p.text, fontSize = PebbleFont.body)
+                    Text(store.t("vaultExternalToggleDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                PebbleSwitch(
+                    checked = activeStatus?.externalAgentEnabled ?: true,
+                    enabled = !readOnly,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            runCatching { store.updateVaultConfig(externalAgentEnabled = enabled, peerId = peerId) }
+                                .onSuccess { status = it }
+                                .onFailure { onError(it.message ?: "") }
+                        }
+                    },
+                )
+            }
+            CardDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("vaultSshAgentToggle"), color = p.text, fontSize = PebbleFont.body)
+                    val sockPath = activeStatus?.sshAgentSockPath
+                    if (!sockPath.isNullOrBlank() && activeStatus.sshAgentSockEnabled == true) {
+                        Text(text = "SSH_AUTH_SOCK=$sockPath", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                    } else {
+                        Text(store.t("vaultSshAgentDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                }
+                PebbleSwitch(
+                    checked = activeStatus?.sshAgentSockEnabled ?: false,
+                    enabled = !readOnly,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            runCatching { store.updateVaultConfig(sshAgentSockEnabled = enabled, peerId = peerId) }
+                                .onSuccess { status = it }
+                                .onFailure { onError(it.message ?: "") }
+                        }
+                    },
+                )
+            }
+            CardDivider()
+            FilledTonalButton(
+                onClick = {
+                    if (installingAgent) return@FilledTonalButton
+                    installingAgent = true
+                    scope.launch {
+                        runCatching { store.installVaultExternalAgent(peerId = peerId) }
+                            .onSuccess { res ->
+                                agentInstallInfo = res
+                                onError("")
+                                onSaved(store.t("vaultInstallAgentDone"))
+                            }
+                            .onFailure { onError(it.message ?: "") }
+                        installingAgent = false
+                    }
+                },
+                enabled = !readOnly && !installingAgent,
+            ) {
+                LoadingContent(loading = installingAgent, color = p.text) {
+                    Text(store.t("vaultInstallAgentBtn"), fontSize = PebbleFont.secondary)
+                }
+            }
+            agentInstallInfo?.let { info ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.s1)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = store.t("vaultMcpSnippetLabel"),
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = {
+                            if (info.mcpConfigJson.isNotEmpty()) {
+                                copyToClipboard(context, info.mcpConfigJson)
+                                onSaved(store.t("copied"))
+                            }
+                        }) {
+                            Text(store.t("copy"), fontSize = PebbleFont.caption, color = p.text)
+                        }
+                    }
+                    SelectionContainer {
+                        Text(text = info.mcpConfigJson, color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        text = store.t("vaultExternalDesc"),
+        color = p.mute,
+        fontSize = PebbleFont.caption,
+        lineHeight = PebbleFont.caption * 1.4f,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+    )
 }

@@ -3,6 +3,7 @@ package ai.pebble.android.voice
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.ui.chat.ChatComposer
 import ai.pebble.android.ui.settings.VoiceInputSettingsSection
+import ai.pebble.android.ui.settings.VoicePolishModelCard
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleTheme
 import android.content.Context
@@ -318,15 +319,11 @@ class VoiceComposerRobolectricUiTest {
     @Test
     fun settingsVoicePolishSwitchFollowAndDedicatedModePersistsFields() {
         val store = newStore()
-        val voiceSettingsStore = newVoiceSettingsStore(VoiceSettings(polishEnabled = true))
 
         composeRule.setContent {
             PebbleTheme(dark = false) {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    VoiceInputSettingsSection(
-                        store = store,
-                        voiceSettingsStoreOverride = voiceSettingsStore,
-                    )
+                    VoicePolishModelCard(store = store)
                 }
             }
         }

@@ -5,6 +5,9 @@ import { translate } from '../../lib/i18n';
 
 interface MCPServerSummary {
   id: string;
+  endpointKey?: string;
+  canonicalEndpoint?: string;
+  perHostCredential?: boolean;
   nodeId: string;
   sourceNode: string;
   serverId: string;
@@ -51,12 +54,19 @@ export const MCPServersSection: React.FC<{
 
   const toggle = async (srv: MCPServerSummary, enabled: boolean) => {
     setBusyId(srv.id);
+    const displayName = srv.serverName || srv.serverId;
     try {
       const resp = await api<MCPServersResp>('/api/mcp/servers', {
         method: 'PATCH',
-        body: { serverName: srv.serverName || srv.serverId, enabled },
+        body: {
+          endpointKey: srv.endpointKey || undefined,
+          serverName: displayName,
+          serverId: srv.serverId || undefined,
+          enabled,
+        },
       });
       setServers(resp.servers || []);
+      onToast(t(enabled ? 'mcpServerEnabledToast' : 'mcpServerDisabledToast', { name: displayName }));
     } catch {
       onToast(t('mcpServersUpdateFailed'));
     } finally {

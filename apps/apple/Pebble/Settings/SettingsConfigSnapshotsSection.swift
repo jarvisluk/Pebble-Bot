@@ -15,7 +15,20 @@ struct ConfigSnapshotEntry: Codable, Identifiable, Equatable {
 struct ConfigSnapshotStatusResponse: Codable {
     let enabled: Bool
     let repoDir: String?
+    let rollbackScope: String?
+    let rollbackPropagatesToMesh: Bool?
+    let onlinePeerCount: Int?
+    let onlinePeerNames: [String]?
     let items: [ConfigSnapshotEntry]?
+}
+
+struct ConfigSnapshotImpact: Codable, Equatable {
+    let scope: String?
+    let propagatesToMesh: Bool?
+    let onlinePeerCount: Int?
+    let onlinePeerNames: [String]?
+    let globalFieldsChanged: [String]?
+    let localFieldsPreserved: [String]?
 }
 
 struct ConfigSnapshotBotDiff: Codable, Equatable {
@@ -36,6 +49,10 @@ struct ConfigSnapshotDiffResponse: Codable, Equatable {
     let botsRemoved: [String]?
     let botsChanged: [ConfigSnapshotBotDiff]?
     let unifiedDiff: String?
+    var impact: ConfigSnapshotImpact? = nil
+    var propagatesToMesh: Bool? = nil
+    var onlinePeerCount: Int? = nil
+    var globalImpactSummary: [String]? = nil
 }
 
 struct ConfigSnapshotCreateResponse: Codable {
@@ -56,18 +73,23 @@ struct SettingsConfigSnapshotsSection: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
 
+    var peerId: String? = nil
+    var disabled: Bool = false
+
     @State private var enabled: Bool?
     @State private var items: [ConfigSnapshotEntry] = []
     @State private var loading = false
     @State private var loadFailed = false
     @State private var creating = false
     @State private var rollingRev: String?
+    @State private var preparingRollbackRev: String?
 
     @State private var diffTarget: ConfigSnapshotEntry?
     @State private var diffLoading = false
     @State private var diffError = ""
     @State private var diffData: ConfigSnapshotDiffResponse?
     @State private var confirmTarget: ConfigSnapshotEntry?
+    @State private var confirmDiffData: ConfigSnapshotDiffResponse?
 
     private static let isoFractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -111,17 +133,17 @@ struct SettingsConfigSnapshotsSection: View {
                     Task { await createSnapshot() }
                 }
                 .font(AppFont.font(.caption, weight: .semibold))
-                .disabled(creating || loading || enabled == false)
+                .disabled(disabled || creating || loading || enabled == false)
                 Button(hub.t("cfgSnapRefreshBtn")) {
                     Task { await reload() }
                 }
                 .font(AppFont.font(.caption, weight: .semibold))
-                .disabled(loading)
+                .disabled(disabled || loading)
             }
         } footer: {
             Text(hub.t("cfgSnapDesc"))
         }
-        .task {
+        .task(id: "\(hub.isConnected)|\(peerId ?? "self")|\(disabled)") {
             await reload()
         }
         .sheet(item: $diffTarget) { target in
@@ -129,23 +151,25 @@ struct SettingsConfigSnapshotsSection: View {
                 .hubSheetFrame(width: 680, height: 520)
         }
         .alert(
-            hub.t("cfgSnapRollbackConfirmTitle"),
+            hub.t("cfgSnapGlobalWarnTitle"),
             isPresented: Binding(
                 get: { confirmTarget != nil },
-                set: { if !$0 { confirmTarget = nil } }
+                set: { if !$0 { confirmTarget = nil; confirmDiffData = nil } }
             ),
             presenting: confirmTarget
         ) { target in
             Button(hub.t("cancel"), role: .cancel) {
                 confirmTarget = nil
+                confirmDiffData = nil
             }
             Button(hub.t("cfgSnapRollbackConfirmBtn"), role: .destructive) {
                 let rev = target
                 confirmTarget = nil
+                confirmDiffData = nil
                 Task { await rollback(to: rev) }
             }
         } message: { target in
-            Text(hub.t("cfgSnapRollbackConfirmMsg", ["rev": target.shortRev]))
+            Text(rollbackConfirmMessage(for: target, diff: confirmDiffData))
         }
     }
 
@@ -214,11 +238,11 @@ struct SettingsConfigSnapshotsSection: View {
             .disabled(isRolling)
 
             Button(isRolling ? hub.t("cfgSnapRollingBack") : hub.t("cfgSnapRollbackBtn"), role: .destructive) {
-                confirmTarget = item
+                requestRollback(item, preloadedDiff: nil)
             }
             .buttonStyle(.bordered)
             .controlSize(platformControlSize)
-            .disabled(rollingRev != nil)
+            .disabled(disabled || rollingRev != nil || preparingRollbackRev != nil)
         }
     }
 
@@ -278,14 +302,25 @@ struct SettingsConfigSnapshotsSection: View {
                                     .font(AppFont.font(.caption))
                                     .foregroundStyle(p.text2)
                             }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(hub.t("cfgSnapGlobalWarnTitle"), systemImage: "exclamationmark.triangle.fill")
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.busyInk)
+                                Text(globalWarningBody(for: d))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.text2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.vertical, 2)
+
                             Button(rollingRev == target.rev ? hub.t("cfgSnapRollingBack") : hub.t("cfgSnapRollbackBtn"), role: .destructive) {
-                                confirmTarget = target
+                                requestRollback(target, preloadedDiff: d)
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(p.danger)
                             .foregroundStyle(p.onAccent)
                             .controlSize(platformControlSize)
-                            .disabled(rollingRev != nil)
+                            .disabled(disabled || rollingRev != nil || preparingRollbackRev != nil)
                         }
                         if let patch = d.unifiedDiff, !patch.isEmpty {
                             Section {
@@ -341,13 +376,68 @@ struct SettingsConfigSnapshotsSection: View {
         return Self.timeFormatter.string(from: date)
     }
 
+    private func peerQuerySuffix(leadingAmp: Bool) -> String {
+        guard let trimmed = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return "" }
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        return "\(leadingAmp ? "&" : "?")peerId=\(encoded)"
+    }
+
+    private func globalWarningBody(for diff: ConfigSnapshotDiffResponse?) -> String {
+        let count = diff?.impact?.onlinePeerCount ?? diff?.onlinePeerCount ?? 0
+        let propagates = (diff?.impact?.propagatesToMesh ?? diff?.propagatesToMesh) == true
+        if propagates && count > 0 {
+            return hub.t("cfgSnapGlobalWarnBody", ["count": count])
+        }
+        return hub.t("cfgSnapGlobalWarnLocalBody")
+    }
+
+    private func rollbackConfirmMessage(for target: ConfigSnapshotEntry, diff: ConfigSnapshotDiffResponse?) -> String {
+        var lines: [String] = [
+            hub.t("cfgSnapRollbackConfirmMsg", ["rev": target.shortRev]),
+            globalWarningBody(for: diff),
+        ]
+        if let diff {
+            var areas: [String] = []
+            if diff.settingsChanged { areas.append(hub.t("cfgSnapImpactGlobalSettings")) }
+            if diff.meshScheduleChanged { areas.append(hub.t("cfgSnapImpactMeshSchedule")) }
+            if diff.projectsChanged { areas.append(hub.t("cfgSnapImpactProjects")) }
+            let botCount = (diff.botsAdded?.count ?? 0) + (diff.botsRemoved?.count ?? 0) + (diff.botsChanged?.count ?? 0)
+            if botCount > 0 { areas.append(hub.t("cfgSnapImpactBots", ["count": botCount])) }
+            if let extra = diff.impact?.globalFieldsChanged ?? diff.globalImpactSummary {
+                for item in extra where !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !areas.contains(item) {
+                    areas.append(item)
+                }
+            }
+            if !areas.isEmpty {
+                lines.append(areas.joined(separator: " · "))
+            }
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    private func requestRollback(_ item: ConfigSnapshotEntry, preloadedDiff: ConfigSnapshotDiffResponse?) {
+        if let preloadedDiff {
+            confirmDiffData = preloadedDiff
+            confirmTarget = item
+            return
+        }
+        preparingRollbackRev = item.rev
+        Task {
+            defer { preparingRollbackRev = nil }
+            let encoded = item.rev.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.rev
+            let fetched: ConfigSnapshotDiffResponse? = try? await hub.callAPI("/api/config/snapshots/\(encoded)/diff\(peerQuerySuffix(leadingAmp: false))")
+            confirmDiffData = fetched
+            confirmTarget = item
+        }
+    }
+
     private func reload() async {
-        guard hub.isConnected else { return }
+        guard hub.isConnected, !disabled else { return }
         loading = true
         loadFailed = false
         defer { loading = false }
         do {
-            let resp: ConfigSnapshotStatusResponse = try await hub.callAPI("/api/config/snapshots?limit=20")
+            let resp: ConfigSnapshotStatusResponse = try await hub.callAPI("/api/config/snapshots?limit=20\(peerQuerySuffix(leadingAmp: true))")
             enabled = resp.enabled
             items = resp.items ?? []
         } catch {
@@ -356,12 +446,12 @@ struct SettingsConfigSnapshotsSection: View {
     }
 
     private func createSnapshot() async {
-        guard hub.isConnected else { return }
+        guard hub.isConnected, !disabled else { return }
         creating = true
         defer { creating = false }
         do {
             let resp: ConfigSnapshotCreateResponse = try await hub.callAPI(
-                "/api/config/snapshots",
+                "/api/config/snapshots\(peerQuerySuffix(leadingAmp: false))",
                 method: "POST",
                 body: ["note": ""]
             )
@@ -384,7 +474,7 @@ struct SettingsConfigSnapshotsSection: View {
         Task {
             do {
                 let encoded = item.rev.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.rev
-                let resp: ConfigSnapshotDiffResponse = try await hub.callAPI("/api/config/snapshots/\(encoded)/diff")
+                let resp: ConfigSnapshotDiffResponse = try await hub.callAPI("/api/config/snapshots/\(encoded)/diff\(peerQuerySuffix(leadingAmp: false))")
                 diffData = resp
             } catch {
                 diffError = hub.t("cfgSnapDiffFailed")
@@ -399,7 +489,7 @@ struct SettingsConfigSnapshotsSection: View {
         do {
             let encoded = item.rev.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.rev
             let resp: ConfigRollbackResultResponse = try await hub.callAPI(
-                "/api/config/snapshots/\(encoded)/rollback",
+                "/api/config/snapshots/\(encoded)/rollback\(peerQuerySuffix(leadingAmp: false))",
                 method: "POST",
                 body: ["dryRun": false]
             )

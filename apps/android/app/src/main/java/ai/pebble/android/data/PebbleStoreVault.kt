@@ -1,5 +1,4 @@
 package ai.pebble.android.data
-
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -37,21 +36,33 @@ internal suspend fun PebbleStore.refreshVaultImpl(quiet: Boolean = false) {
     }
 }
 
-internal suspend fun PebbleStore.updateVaultConfigImpl(
-    externalAgentEnabled: Boolean? = null,
-    sshAgentSockEnabled: Boolean? = null,
-): VaultStatus {
+internal suspend fun PebbleStore.fetchVaultStatusImpl(peerId: String? = null): VaultStatus {
     val startSeq = connSeq
-    val st = api.updateVaultConfig(externalAgentEnabled, sshAgentSockEnabled)
-    if (startSeq == connSeq) {
+    val st = api.fetchVaultStatus(peerId)
+    if (startSeq == connSeq && (peerId.isNullOrBlank() || peerId == effectiveSelfHostId)) {
         vaultStatus = st
     }
     return st
 }
 
-internal suspend fun PebbleStore.installVaultExternalAgentImpl(): VaultInstallAgentResult {
-    val res = api.installVaultExternalAgent()
-    runCatching { refreshVault(quiet = true) }
+internal suspend fun PebbleStore.updateVaultConfigImpl(
+    externalAgentEnabled: Boolean? = null,
+    sshAgentSockEnabled: Boolean? = null,
+    peerId: String? = null,
+): VaultStatus {
+    val startSeq = connSeq
+    val st = api.updateVaultConfig(externalAgentEnabled, sshAgentSockEnabled, peerId)
+    if (startSeq == connSeq && (peerId.isNullOrBlank() || peerId == effectiveSelfHostId)) {
+        vaultStatus = st
+    }
+    return st
+}
+
+internal suspend fun PebbleStore.installVaultExternalAgentImpl(peerId: String? = null): VaultInstallAgentResult {
+    val res = api.installVaultExternalAgent(peerId)
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
+        runCatching { refreshVault(quiet = true) }
+    }
     return res
 }
 

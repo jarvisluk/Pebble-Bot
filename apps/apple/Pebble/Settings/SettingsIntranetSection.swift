@@ -1,6 +1,6 @@
 import SwiftUI
 struct SettingsIntranetSection: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var peers: [MeshPeerItem]; @Binding var saved: String; @Binding var error: String; @State private var allowPeerAccess = true; @State private var services: [IntranetServiceItem] = []; @State private var forwards: [IntranetForwardView] = []; @State private var hiddenPorts: [Int] = []; @State private var selfHostId = ""; @State private var selfDeviceName = ""; @State private var loading = false; @State private var busyId = ""; @State private var servicesExpanded = false; @State private var serviceQuery = ""; @State private var showAddSheet = false; @State private var draftTarget = ""; @State private var draftRemotePort = ""; @State private var draftLocalPort = ""; @State private var draftName = ""; @State private var draftErr = ""; @State private var savingDraft = false; private var canManageLocalForwards: Bool { platformCanHostLocalDesktop && hub.effectiveClientSameHost == true }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var peers: [MeshPeerItem]; var peerId: String? = nil; var isConnectedHost: Bool = true; var disabled: Bool = false; var hostSettings: HostSettingsResponse? = nil; var onHostSettingsUpdated: ((HostSettingsResponse) -> Void)? = nil; @Binding var saved: String; @Binding var error: String; @State private var allowPeerAccess = true; @State private var services: [IntranetServiceItem] = []; @State private var forwards: [IntranetForwardView] = []; @State private var hiddenPorts: [Int] = []; @State private var selfHostId = ""; @State private var selfDeviceName = ""; @State private var loading = false; @State private var busyId = ""; @State private var servicesExpanded = false; @State private var serviceQuery = ""; @State private var showAddSheet = false; @State private var draftTarget = ""; @State private var draftRemotePort = ""; @State private var draftLocalPort = ""; @State private var draftName = ""; @State private var draftErr = ""; @State private var savingDraft = false; private var canManageLocalForwards: Bool { !disabled && (!isConnectedHost || (platformCanHostLocalDesktop && hub.effectiveClientSameHost == true)) }
     private var filteredServices: [IntranetServiceItem] {
         let q = serviceQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return services }
@@ -19,20 +19,18 @@ struct SettingsIntranetSection: View {
     var body: some View {
         if hub.isConnected {
             Section {
-                if hub.effectiveClientSameHost == true || hub.managedMode {
-                    Toggle(
-                        hub.t("intranetAllowPeerAccess"),
-                        isOn: Binding(
-                            get: { allowPeerAccess },
-                            set: { next in
-                                allowPeerAccess = next
-                                Task { await saveAllowPeerAccess(next) }
-                            }
-                        )
-                    ).tint(p.sageInk)
-                    .controlSize(platformSwitchControlSize)
-                    .disabled(busyId == "policy")
-                }
+                Toggle(
+                    hub.t("intranetAllowPeerAccess"),
+                    isOn: Binding(
+                        get: { allowPeerAccess },
+                        set: { next in
+                            allowPeerAccess = next
+                            Task { await saveAllowPeerAccess(next) }
+                        }
+                    )
+                ).tint(p.sageInk)
+                .controlSize(platformSwitchControlSize)
+                .disabled(disabled || busyId == "policy")
                 if services.isEmpty {
                     Text(hub.t("intranetNoServices")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
                 } else {
@@ -65,9 +63,10 @@ struct SettingsIntranetSection: View {
                     FlowLayout(spacing: 6) {
                         ForEach(hiddenPorts, id: \.self) { port in
                             Button(":\(port) ×") {
-                                Task { _ = try? await hub.setIntranetPortHidden(port: port, hidden: false); await reload(force: true) }
+                                Task { _ = try? await hub.setIntranetPortHidden(port: port, hidden: false, peerId: peerId); await reload(force: true) }
                             }.buttonStyle(.bordered)
                             .controlSize(platformControlSize)
+                            .disabled(disabled)
                         }
                     }
                 }
@@ -97,7 +96,12 @@ struct SettingsIntranetSection: View {
             }
         }
         Color.clear
-            .frame(width: 0, height: 0).listRowBackground(Color.clear).listRowInsets(EdgeInsets()).accessibilityHidden(true).task(id: "\(hub.isConnected)|\(hub.baseURL)|\(hub.authToken)") { await reload(force: false) }
+            .frame(width: 0, height: 0).listRowBackground(Color.clear).listRowInsets(EdgeInsets()).accessibilityHidden(true).task(id: "\(hub.isConnected)|\(hub.baseURL)|\(hub.authToken)|\(peerId ?? "self")|\(disabled)") { await reload(force: false) }
+            .onChange(of: hostSettings) { _, next in
+                if let allowed = next?.intranet?.allowPeerAccess {
+                    allowPeerAccess = allowed
+                }
+            }
     }
     private func serviceRow(_ svc: IntranetServiceItem) -> some View {
         let titleText = (svc.title?.isEmpty == false)
@@ -136,7 +140,7 @@ struct SettingsIntranetSection: View {
     }
     private func forwardStatusVisual(_ fwd: IntranetForwardView) -> (text: String, color: Color) { switch fwd.status { case "listening": return (hub.t("intranetForwardStatusListening"), p.sageInk); case "port_in_use": return (hub.t("intranetForwardStatusPortInUse", ["port": "\(fwd.localPort)"]), p.danger); case "disabled": return (hub.t("intranetForwardStatusDisabled"), p.mute); default: let msg = (fwd.error?.isEmpty == false) ? fwd.error! : hub.t("intranetForwardStatusError"); return (msg, p.danger) } }
     private var addForwardSheet: some View { let validPorts = (Int(draftRemotePort) ?? 0) > 0 && (Int(draftLocalPort) ?? 0) > 0 && !draftTarget.isEmpty; return HubSheetScaffold(title: hub.t("intranetForwardAdd"), onClose: { showAddSheet = false }, actionTitle: hub.t("save"), actionDisabled: !validPorts, loading: savingDraft, onAction: { Task { await saveNewForward() } }) { Form { Section { Picker(hub.t("intranetForwardRemoteDevice"), selection: $draftTarget) { ForEach(remoteDeviceChoices) { choice in Text(choice.name).tag(choice.target) } }; LabeledContent(hub.t("intranetForwardRemotePort")) { TextField(hub.t("stagePortInputPh"), text: $draftRemotePort).monoInput().multilineTextAlignment(.trailing).onChange(of: draftRemotePort) { oldVal, nextVal in if draftLocalPort.isEmpty || draftLocalPort == oldVal { draftLocalPort = nextVal } } }; LabeledContent(hub.t("intranetForwardLocalPort")) { TextField(hub.t("stagePortInputPh"), text: $draftLocalPort).monoInput().multilineTextAlignment(.trailing) }; TextField(hub.t("intranetForwardNamePh"), text: $draftName) } footer: { if !draftErr.isEmpty { Text(draftErr).foregroundStyle(p.danger) } } }.hubForm() } }
-    private func openInStageBrowser(_ svc: IntranetServiceItem) { let targetBotId = router.selected ?? hub.bots.first?.id ?? ""; guard !targetBotId.isEmpty else { return }; let tab = StageStateOps.browserTab(target: svc.target, port: svc.port, deviceName: svc.deviceName, title: svc.title, path: "/", botId: targetBotId, defaultTitle: hub.t("stageBrowserTab")); router.leaveSettings(); router.openStage(botId: targetBotId, tab: tab, replaceNew: false) }; private func openAddForwardSheet() { draftTarget = remoteDeviceChoices.first?.target ?? ""; draftRemotePort = ""; draftLocalPort = ""; draftName = ""; draftErr = ""; showAddSheet = true }; private func reload(force: Bool) async { guard hub.isConnected else { return }; loading = true; defer { loading = false }; if let res = try? await hub.fetchIntranetServices(force: force) { allowPeerAccess = res.allowPeerAccess ?? hub.settings?.intranet?.allowPeerAccess ?? true; services = res.services ?? []; forwards = res.forwards ?? []; hiddenPorts = res.hiddenPorts ?? []; selfHostId = res.selfHostId ?? ""; selfDeviceName = res.selfDeviceName ?? "" } }
-    private func saveAllowPeerAccess(_ next: Bool) async { busyId = "policy"; error = ""; defer { busyId = "" }; do { _ = try await hub.updateIntranetAllowPeerAccess(next); saved = hub.t("settingsSaved"); await reload(force: false) } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func toggleForward(_ fwd: IntranetForwardView, enabled: Bool) async { busyId = fwd.id; error = ""; defer { busyId = "" }; do { let res = try await hub.upsertIntranetForward(id: fwd.id, name: fwd.name, target: fwd.target, remotePort: fwd.remotePort, localPort: fwd.localPort, enabled: enabled); forwards = res.forwards ?? []; saved = hub.t("intranetForwardSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func removeForward(_ id: String) async { busyId = id; error = ""; defer { busyId = "" }; do { forwards = try await hub.deleteIntranetForward(id: id); saved = hub.t("intranetForwardDeleted") } catch { self.error = errText(error, hub.t("opFailed")) } }
-    private func saveNewForward() async { guard let rp = Int(draftRemotePort), (1...65535).contains(rp), let lp = Int(draftLocalPort), (1...65535).contains(lp), !draftTarget.isEmpty else { return }; savingDraft = true; draftErr = ""; defer { savingDraft = false }; do { let res = try await hub.upsertIntranetForward(name: draftName.trimmingCharacters(in: .whitespacesAndNewlines), target: draftTarget, remotePort: rp, localPort: lp, enabled: true); forwards = res.forwards ?? []; if res.forward?.status == "port_in_use" { draftErr = hub.t("intranetForwardStatusPortInUse", ["port": "\(lp)"]); return }; if res.forward?.status == "error" { draftErr = res.forward?.error ?? hub.t("intranetForwardStatusError"); return }; showAddSheet = false; saved = hub.t("intranetForwardSaved") } catch { draftErr = errText(error, hub.t("saveFailed")) } }
+    private func openInStageBrowser(_ svc: IntranetServiceItem) { let targetBotId = router.selected ?? hub.bots.first?.id ?? ""; guard !targetBotId.isEmpty else { return }; let tab = StageStateOps.browserTab(target: svc.target, port: svc.port, deviceName: svc.deviceName, title: svc.title, path: "/", botId: targetBotId, defaultTitle: hub.t("stageBrowserTab")); router.leaveSettings(); router.openStage(botId: targetBotId, tab: tab, replaceNew: false) }; private func openAddForwardSheet() { draftTarget = remoteDeviceChoices.first?.target ?? ""; draftRemotePort = ""; draftLocalPort = ""; draftName = ""; draftErr = ""; showAddSheet = true }; private func reload(force: Bool) async { guard hub.isConnected, !disabled else { return }; loading = true; defer { loading = false }; if let res = try? await hub.fetchIntranetServices(force: force, peerId: peerId) { allowPeerAccess = hostSettings?.intranet?.allowPeerAccess ?? res.allowPeerAccess ?? hub.settings?.intranet?.allowPeerAccess ?? true; services = res.services ?? []; forwards = res.forwards ?? []; hiddenPorts = res.hiddenPorts ?? []; selfHostId = res.selfHostId ?? ""; selfDeviceName = res.selfDeviceName ?? "" } }
+    private func saveAllowPeerAccess(_ next: Bool) async { busyId = "policy"; error = ""; defer { busyId = "" }; do { let updated = try await hub.patchHostSettings(peerId: peerId, HostSettingsPatch(intranet: HostIntranetSettings(allowPeerAccess: next))); allowPeerAccess = updated.effectiveAllowPeerAccess; onHostSettingsUpdated?(updated); saved = hub.t("nodeSettingsSaved"); await reload(force: false) } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func toggleForward(_ fwd: IntranetForwardView, enabled: Bool) async { busyId = fwd.id; error = ""; defer { busyId = "" }; do { let res = try await hub.upsertIntranetForward(id: fwd.id, name: fwd.name, target: fwd.target, remotePort: fwd.remotePort, localPort: fwd.localPort, enabled: enabled, peerId: peerId); forwards = res.forwards ?? []; saved = hub.t("intranetForwardSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func removeForward(_ id: String) async { busyId = id; error = ""; defer { busyId = "" }; do { forwards = try await hub.deleteIntranetForward(id: id, peerId: peerId); saved = hub.t("intranetForwardDeleted") } catch { self.error = errText(error, hub.t("opFailed")) } }
+    private func saveNewForward() async { guard let rp = Int(draftRemotePort), (1...65535).contains(rp), let lp = Int(draftLocalPort), (1...65535).contains(lp), !draftTarget.isEmpty else { return }; savingDraft = true; draftErr = ""; defer { savingDraft = false }; do { let res = try await hub.upsertIntranetForward(name: draftName.trimmingCharacters(in: .whitespacesAndNewlines), target: draftTarget, remotePort: rp, localPort: lp, enabled: true, peerId: peerId); forwards = res.forwards ?? []; if res.forward?.status == "port_in_use" { draftErr = hub.t("intranetForwardStatusPortInUse", ["port": "\(lp)"]); return }; if res.forward?.status == "error" { draftErr = res.forward?.error ?? hub.t("intranetForwardStatusError"); return }; showAddSheet = false; saved = hub.t("intranetForwardSaved") } catch { draftErr = errText(error, hub.t("saveFailed")) } }
 }

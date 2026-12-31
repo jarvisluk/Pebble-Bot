@@ -701,7 +701,7 @@ struct MemorySemanticStatus: Codable, Hashable {
 struct MemoryList: Codable { var backend: String?; var installed: Bool?; var available: Bool?; var error: String?; var magpie: MemoryMagpieStatus?; var semantic: MemorySemanticStatus?; var counts: MemoryCounts?; var items: [MemoryItem]? }
 struct MemoryIndexDoc: Codable, Hashable { var ok: Bool?; var path: String?; var content: String?; var lines: Int?; var maxLines: Int? }
 struct MemoryDreamConfig: Codable, Equatable, Hashable { var enabled: Bool?; var dailyAt: String?; var model: String?; var minNewMessages: Int? }
-struct MemoryEmbeddingConfig: Codable, Equatable, Hashable { var enabled: Bool?; var provider: String?; var localModel: String?; var idleTimeoutSec: Int?; var mirrorUrl: String?; var baseUrl: String?; var apiKey: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var model: String? }
+struct MemoryEmbeddingConfig: Codable, Equatable, Hashable { var enabled: Bool?; var provider: String?; var localModel: String?; var idleTimeoutSec: Int?; var mirrorUrl: String?; var baseUrl: String?; var apiKey: String?; var hasApiKey: Bool?; var apiKeySynced: Bool? = nil; var apiKeyEnvRef: String?; var model: String? }
 struct MemoryConfig: Codable, Equatable, Hashable { var enabled: Bool?; var coexistence: String?; var snapshotMaxChars: Int?; var disableClaudeAutoMemory: Bool?; var dream: MemoryDreamConfig?; var embedding: MemoryEmbeddingConfig? }
 struct MemoryDreamRecord: Codable, Identifiable, Hashable {
     var botId: String?; var date: String?; var path: String?; var summary: String?; var updatedAt: String?
@@ -855,6 +855,45 @@ struct NodeSettingsSnapshot: Codable, Equatable, Hashable {
     var permissionsExplicit: Bool? = nil
     var maxPermissionMode: String? = nil
 }
+struct HostDesktopSettings: Codable, Equatable, Hashable { var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil }
+struct HostIntranetSettings: Codable, Equatable, Hashable { var allowPeerAccess: Bool? = nil }
+struct HostLocalEmbedSettings: Codable, Equatable, Hashable { var idleTimeoutSec: Int? = nil; var mirrorUrl: String? = nil }
+struct HostSettingsResponse: Codable, Equatable {
+    var hostId: String? = nil
+    var isSelf: Bool? = nil
+    var online: Bool? = nil
+    var name: String? = nil
+    var node: NodeSettingsSnapshot? = nil
+    var desktop: HostDesktopSettings? = nil
+    var intranet: HostIntranetSettings? = nil
+    var localEmbedPrefs: HostLocalEmbedSettings? = nil
+    var localEmbed: HostLocalEmbedSettings? = nil
+    var memory: MemoryConfig? = nil
+    var version: String? = nil
+    var commit: String? = nil
+    var os: String? = nil
+    var arch: String? = nil
+    var effectiveName: String { (node?.name ?? name ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var effectivePriorityTier: String { NodePriorityTiers.normalize(node?.priorityTier) }
+    var effectivePriorityWeight: Int { node?.priorityWeight ?? 100 }
+    var effectiveAllowPeerView: Bool { desktop?.allowPeerView ?? true }
+    var effectiveAllowPeerControl: Bool { desktop?.allowPeerControl ?? effectiveAllowPeerView }
+    var effectiveAllowPeerAccess: Bool { intranet?.allowPeerAccess ?? true }
+    var effectiveEmbedIdleTimeoutSec: Int { localEmbedPrefs?.idleTimeoutSec ?? localEmbed?.idleTimeoutSec ?? memory?.embedding?.idleTimeoutSec ?? 300 }
+    var effectiveEmbedMirrorUrl: String { localEmbedPrefs?.mirrorUrl ?? localEmbed?.mirrorUrl ?? memory?.embedding?.mirrorUrl ?? "" }
+}
+struct HostSettingsPatch: Codable, Equatable {
+    var node: NodeSettingsSnapshot? = nil
+    var desktop: HostDesktopSettings? = nil
+    var intranet: HostIntranetSettings? = nil
+    var localEmbedPrefs: HostLocalEmbedSettings? = nil
+    init(node: NodeSettingsSnapshot? = nil, desktop: HostDesktopSettings? = nil, intranet: HostIntranetSettings? = nil, localEmbed: HostLocalEmbedSettings? = nil, localEmbedPrefs: HostLocalEmbedSettings? = nil) {
+        self.node = node
+        self.desktop = desktop
+        self.intranet = intranet
+        self.localEmbedPrefs = localEmbedPrefs ?? localEmbed
+    }
+}
 struct IPv6DirectWarning: Codable, Equatable, Hashable, Identifiable {
     var code: String
     var severity: String?
@@ -873,7 +912,7 @@ struct MeshLeaveResponse: Codable { var ok: Bool?; var roleState: String?; var d
 struct DesktopSharingSettings: Codable, Equatable, Hashable { var allowPeerView: Bool; var allowPeerControl: Bool }
 struct TrashedBotSummary: Codable, Identifiable, Hashable { var id: String; var name: String; var tag: String?; var description: String?; var avatar: String?; var color: String?; var harness: String?; var model: String?; var workspace: String?; var privateSessions: Bool?; var deletedAt: String; var expiresAt: String; var deletedBy: String?; var remainingSec: Int }
 struct TrashedBotsResp: Codable { var bots: [TrashedBotSummary]?; var retentionDays: Int? }
-struct BackgroundModelConfig: Codable, Equatable { var provider: String?; var harness: String?; var model: String?; var baseUrl: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var configured: Bool?; var effectiveLabel: String?; var legacyDreamModel: String? }
+struct BackgroundModelConfig: Codable, Equatable { var provider: String?; var harness: String?; var model: String?; var baseUrl: String?; var hasApiKey: Bool?; var apiKeySynced: Bool? = nil; var apiKeyEnvRef: String?; var configured: Bool?; var effectiveLabel: String?; var legacyDreamModel: String? }
 struct BackgroundModelTestResp: Codable { var ok: Bool; var provider: String?; var harness: String?; var model: String?; var reply: String?; var latencyMs: Int?; var error: String? }
 struct UIModeNodeOverride: Codable, Equatable {
     var mode: String? = nil

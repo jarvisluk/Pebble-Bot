@@ -23,6 +23,7 @@ export type ContextSubTab = 'policy' | 'diagnostics';
 
 interface ContextTabProps {
   active: boolean;
+  embedded?: boolean;
   subTab: ContextSubTab;
   onSubTabChange: (sub: ContextSubTab) => void;
   showDeveloperSettings: boolean;
@@ -49,6 +50,7 @@ function parseStrictInt(raw: string): number {
 
 export const ContextTab: React.FC<ContextTabProps> = ({
   active,
+  embedded = false,
   subTab,
   onSubTabChange,
   showDeveloperSettings,
@@ -316,11 +318,11 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     };
   }, [saveRef, resetRef, saveAll, resetDrafts]);
 
-  const canShowDiagnosticsSubTab = showDeveloperSettings || subTab === 'diagnostics';
-  const showDiagnostics = subTab === 'diagnostics' && canShowDiagnosticsSubTab;
+  const canShowDiagnosticsSubTab = !embedded && (showDeveloperSettings || subTab === 'diagnostics');
+  const showDiagnostics = !embedded && subTab === 'diagnostics' && canShowDiagnosticsSubTab;
 
   return (
-    <div id="sTabContext" className="tab-pane tab-anim">
+    <div id="sTabContext" className={embedded ? 'set-stack' : 'tab-pane tab-anim'}>
       {canShowDiagnosticsSubTab && (
         <div className="set-sub-bar" role="tablist" aria-label={t('tabContext')}>
           <button
@@ -477,6 +479,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
               />
             </div>
             <div className="hint">{t('sessionContextShowStatsHint')}</div>
+            {showDeveloperSettings && (
             <details className="ctx-advanced">
               <summary>{t('ctxAdvancedSettings')}</summary>
               <div className="ctx-advanced-body">
@@ -550,6 +553,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 <div className="hint">{t('sessionContextHint')}</div>
               </div>
             </details>
+            )}
           </section>
         </>
       )}

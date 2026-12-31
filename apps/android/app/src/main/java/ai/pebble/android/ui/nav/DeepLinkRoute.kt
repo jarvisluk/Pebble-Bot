@@ -10,7 +10,7 @@ enum class DeepLinkBotPanel {
 sealed interface DeepLinkAction {
     data class Connect(val link: String, val token: String = "", val botId: String? = null, val ephemeral: Boolean = false) : DeepLinkAction
     data class Bot(val botId: String, val panel: DeepLinkBotPanel = DeepLinkBotPanel.CHAT, val stageKind: String? = null, val taskId: String? = null, val rippleId: String? = null, val path: String? = null, val scroll: String? = null) : DeepLinkAction
-    data class Settings(val tab: SettingsTab? = null, val sub: String? = null, val harness: String? = null, val account: String? = null, val window: String? = null) : DeepLinkAction
+    data class Settings(val tab: SettingsTab? = null, val sub: String? = null, val host: String? = null, val harness: String? = null, val account: String? = null, val window: String? = null) : DeepLinkAction
     data object CloseSettings : DeepLinkAction
     data object CreateBot : DeepLinkAction
     data class Desktop(val target: String = "local", val botId: String? = null) : DeepLinkAction
@@ -35,7 +35,23 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
                     }
                     val rawPanel = query["panel"]?.trim().orEmpty(); val panel = if (rawPanel.isEmpty() && stageKind != null) { DeepLinkBotPanel.STAGE } else { parseBotPanel(rawPanel) }; val scroll = parseScroll(query["scroll"]); DeepLinkAction.Bot(botId = botId, panel = panel, stageKind = stageKind, taskId = taskId, rippleId = rippleId, path = path, scroll = scroll)
                 }
-                "settings" -> { val sub = query["sub"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }; when (pathSegments.size) { 0 -> DeepLinkAction.Settings(tab = null, sub = sub); 1 -> { val tab = parseSettingsTab(pathSegments[0]) ?: return null; val qHarness = if (tab == SettingsTab.QUOTA) parseQuotaParam(query["harness"], 64) else null; val qAccount = if (tab == SettingsTab.QUOTA) parseQuotaParam(query["account"], 160) else null; val qWindow = if (tab == SettingsTab.QUOTA) parseQuotaParam(query["window"], 64) else null; DeepLinkAction.Settings(tab = tab, sub = sub, harness = qHarness, account = qAccount, window = qWindow) } else -> return null } }; "close-settings" -> DeepLinkAction.CloseSettings; "create-bot" -> DeepLinkAction.CreateBot; "desktop" -> { val target = query["target"]?.trim().orEmpty().ifEmpty { "local" }; val botId = query["bot"]?.trim()?.takeIf { it.isNotEmpty() }; DeepLinkAction.Desktop(target = target, botId = botId) }; "interrupt" -> { val botId = pathSegments.firstOrNull()?.trim().orEmpty(); if (botId.isEmpty()) return null; DeepLinkAction.Interrupt(botId = botId) }
+                "settings" -> {
+                    val rawSub = query["sub"]?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+                    val rawHost = (query["host"] ?: query["peer"])?.trim()?.takeIf { it.isNotEmpty() }
+                    when (pathSegments.size) {
+                        0 -> DeepLinkAction.Settings(tab = null, sub = rawSub, host = rawHost)
+                        1 -> {
+                            val resolved = resolveSettingsRoute(pathSegments[0], rawSub) ?: return null
+                            val (tab, mappedSub) = resolved
+                            val acceptQuota = tab == SettingsTab.MODELS && (mappedSub == "usage" || pathSegments[0].trim().lowercase(Locale.ROOT) == "quota")
+                            val qHarness = if (acceptQuota) parseQuotaParam(query["harness"], 64) else null
+                            val qAccount = if (acceptQuota) parseQuotaParam(query["account"], 160) else null
+                            val qWindow = if (acceptQuota) parseQuotaParam(query["window"], 64) else null
+                            DeepLinkAction.Settings(tab = tab, sub = mappedSub, host = rawHost, harness = qHarness, account = qAccount, window = qWindow)
+                        }
+                        else -> return null
+                    }
+                }; "close-settings" -> DeepLinkAction.CloseSettings; "create-bot" -> DeepLinkAction.CreateBot; "desktop" -> { val target = query["target"]?.trim().orEmpty().ifEmpty { "local" }; val botId = query["bot"]?.trim()?.takeIf { it.isNotEmpty() }; DeepLinkAction.Desktop(target = target, botId = botId) }; "interrupt" -> { val botId = pathSegments.firstOrNull()?.trim().orEmpty(); if (botId.isEmpty()) return null; DeepLinkAction.Interrupt(botId = botId) }
                 "appearance" -> DeepLinkAction.Appearance
                 else -> return null
             }
@@ -168,9 +184,39 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
             else -> null
         }
         internal fun parseSettingsTab(raw: String?): SettingsTab? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
-            "general" -> SettingsTab.GENERAL; "voice" -> SettingsTab.VOICE; "system" -> SettingsTab.SYSTEM; "models" -> SettingsTab.MODELS; "quota" -> SettingsTab.QUOTA; "context" -> SettingsTab.CONTEXT; "memory" -> SettingsTab.MEMORY; "bots" -> SettingsTab.BOTS; "routines" -> SettingsTab.ROUTINES; "desktop" -> SettingsTab.DESKTOP; "projects" -> SettingsTab.PROJECTS; "vault" -> SettingsTab.VAULT
-            "remote" -> SettingsTab.REMOTE
+            "local" -> SettingsTab.LOCAL
+            "voice" -> SettingsTab.VOICE
+            "chat", "general" -> SettingsTab.CHAT
+            "models", "quota" -> SettingsTab.MODELS
+            "memory", "context" -> SettingsTab.MEMORY
+            "bots" -> SettingsTab.BOTS
+            "projects" -> SettingsTab.PROJECTS
+            "routines" -> SettingsTab.ROUTINES
+            "vault" -> SettingsTab.VAULT
+            "devices", "remote", "desktop", "system" -> SettingsTab.DEVICES
             else -> null
+        }
+        internal fun resolveSettingsRoute(rawSlug: String?, rawSub: String?): Pair<SettingsTab, String?>? {
+            val slug = rawSlug?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val sub = rawSub?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            return when (slug) {
+                "local" -> SettingsTab.LOCAL to sub
+                "voice" -> SettingsTab.VOICE to sub
+                "chat", "general" -> SettingsTab.CHAT to sub
+                "models" -> if (sub == "engines") SettingsTab.DEVICES to "node" else SettingsTab.MODELS to sub
+                "quota" -> SettingsTab.MODELS to "usage"
+                "memory" -> SettingsTab.MEMORY to sub
+                "context" -> SettingsTab.MEMORY to if (sub == "diagnostics" || sub == "probe") "diagnostics" else "context"
+                "bots" -> SettingsTab.BOTS to sub
+                "projects" -> SettingsTab.PROJECTS to sub
+                "routines" -> SettingsTab.ROUTINES to sub
+                "vault" -> if (sub == "bridge") SettingsTab.DEVICES to "maintenance" else SettingsTab.VAULT to sub
+                "devices" -> SettingsTab.DEVICES to sub
+                "system" -> SettingsTab.DEVICES to "maintenance"
+                "desktop" -> SettingsTab.DEVICES to "desktop"
+                "remote" -> SettingsTab.DEVICES to if (sub == "tunnels" || sub == "network") "network" else "overview"
+                else -> null
+            }
         }
         internal fun parseQuotaParam(raw: String?, maxLen: Int = 128): String? {
             val trimmed = raw?.trim().orEmpty()

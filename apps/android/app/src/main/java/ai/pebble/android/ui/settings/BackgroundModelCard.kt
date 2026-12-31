@@ -133,6 +133,9 @@ internal fun BackgroundModelCard(
                         colors = pebbleFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (savedCfg?.apiKeySynced == true) {
+                        Text(store.t("apiKeyVaultSyncedHint"), color = p.sageInk, fontSize = PebbleFont.caption)
+                    }
                     if (hasSavedKey) {
                         OutlinedButton(onClick = { update(draft.copy(apiKey = "", clearApiKey = true)) }) {
                             Text(store.t("bgModelApiKeyClear"), color = p.text, fontSize = PebbleFont.secondary)
