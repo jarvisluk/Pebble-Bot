@@ -4,7 +4,6 @@ struct SettingsVoiceTab: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
-    @Environment(\.hubCompact) private var compact
 
     @State private var vocabSyncTask: Task<Void, Never>? = nil
 
@@ -56,7 +55,7 @@ struct SettingsVoiceTab: View {
     private var recognitionSection: some View {
         @Bindable var vs = VoiceSettings.shared
         return Section {
-            HubOptionGrid(
+            HubSegmentedPicker(
                 selection: Binding(
                     get: { vs.engineMode == .customApi ? VoiceEngineMode.customApi.rawValue : VoiceEngineMode.system.rawValue },
                     set: { vs.engineMode = VoiceEngineMode(rawValue: $0) ?? .system }
@@ -64,8 +63,7 @@ struct SettingsVoiceTab: View {
                 options: [
                     (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
                     (VoiceEngineMode.customApi.rawValue, hub.t("voiceEngineCustomApi")),
-                ],
-                columns: compact ? 1 : 2
+                ]
             )
             Text(engineModeDescription(vs.engineMode == .local ? .system : vs.engineMode))
                 .font(AppFont.font(.caption))

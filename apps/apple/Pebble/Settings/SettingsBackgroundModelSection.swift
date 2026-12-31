@@ -163,7 +163,7 @@ extension SettingsModelsTab {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HubOptionGrid(
+            HubSegmentedPicker(
                 selection: Binding(
                     get: { bgProvider },
                     set: { next in
@@ -193,8 +193,7 @@ extension SettingsModelsTab {
                 options: [
                     ("harness", hub.t("bgModelProviderHarness")),
                     ("openai", hub.t("bgModelProviderOpenAI")),
-                ],
-                columns: compact ? 1 : 2
+                ]
             )
             if bgProvider == "harness" {
                 HubFormField(label: hub.t("bgModelModel")) {
@@ -388,7 +387,7 @@ extension SettingsModelsTab {
         }()
 
         return Section {
-            HubOptionGrid(
+            HubSegmentedPicker(
                 selection: Binding(
                     get: { vpMode },
                     set: { next in
@@ -414,8 +413,7 @@ extension SettingsModelsTab {
                 options: [
                     ("followBg", hub.t("voicePolishModeFollowBg")),
                     ("dedicated", hub.t("voicePolishModeDedicated")),
-                ],
-                columns: compact ? 1 : 2
+                ]
             )
 
             if vpMode == "followBg" {
@@ -433,7 +431,7 @@ extension SettingsModelsTab {
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HubOptionGrid(
+                HubSegmentedPicker(
                     selection: Binding(
                         get: { vpProvider },
                         set: { next in
@@ -448,8 +446,7 @@ extension SettingsModelsTab {
                     options: [
                         ("harness", hub.t("bgModelProviderHarness")),
                         ("openai", hub.t("bgModelProviderOpenAI")),
-                    ],
-                    columns: compact ? 1 : 2
+                    ]
                 )
 
                 if vpProvider == "harness" {
@@ -695,7 +692,7 @@ extension SettingsModelsTab {
                 }
             }
 
-            HubOptionGrid(
+            HubSegmentedPicker(
                 selection: Binding(
                     get: { asrProvider },
                     set: { next in
@@ -710,8 +707,7 @@ extension SettingsModelsTab {
                 options: [
                     ("local", hub.t("voiceAsrProviderLocal")),
                     ("custom", hub.t("voiceAsrProviderCustom")),
-                ],
-                columns: compact ? 1 : 2
+                ]
             )
 
             if asrProvider == "local" {

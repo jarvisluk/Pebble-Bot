@@ -68,71 +68,20 @@ struct HubAdaptiveBannerRow<Content: View, Actions: View>: View {
         }
     }
 }
-enum HubSegmentedFallbackStyle: Equatable {
-    case grid
-    case menu
-}
 struct HubSegmentedPicker<Selection: Hashable>: View {
-    @Environment(\.hubCompact) private var compact
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var selection: Selection
     var options: [(Selection, String)]
-    var compactFallback: HubSegmentedFallbackStyle = .grid
-
-    private var currentLabel: String {
-        options.first(where: { $0.0 == selection })?.1 ?? options.first?.1 ?? ""
-    }
 
     var body: some View {
-        let labels = options.map(\.1)
-        if HubSegmentedLayout.shouldUseFallback(
-            labels: labels,
-            isCompact: compact,
-            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
-        ) {
-            switch compactFallback {
-            case .grid:
-                HubOptionGrid(
-                    selection: $selection,
-                    options: options,
-                    columns: HubSegmentedLayout.fallbackGridColumns(labels: labels, isCompact: compact)
-                )
-            case .menu:
-                Menu {
-                    ForEach(options.indices, id: \.self) { idx in
-                        let opt = options[idx]
-                        Button {
-                            selection = opt.0
-                        } label: {
-                            if selection == opt.0 {
-                                Label(opt.1, systemImage: "checkmark")
-                            } else {
-                                Text(opt.1)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(currentLabel)
-                            .font(AppFont.font(.secondary, weight: .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .imageScale(.small)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .menuIndicator(.hidden)
-                .accessibilityValue(currentLabel)
+        Picker("", selection: $selection) {
+            ForEach(options.indices, id: \.self) { idx in
+                let opt = options[idx]
+                Text(opt.1).tag(opt.0)
             }
-        } else {
-            Picker("", selection: $selection) {
-                ForEach(options.indices, id: \.self) { idx in let opt = options[idx]; Text(opt.1).tag(opt.0) }
-            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: .infinity)
     }
 }
 /// Native multi-column grid of selectable bordered/prominent buttons for 4+ or wide-label choices

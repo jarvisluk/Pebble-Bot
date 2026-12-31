@@ -4,7 +4,6 @@ struct MemoryImportSheet: View {
     @Environment(HubStore.self) var hub
     @Environment(\.dismiss) var dismiss
     @Environment(\.palette) var p
-    @Environment(\.hubCompact) var compact
 
     var onMutated: () async -> Void
     var onToast: (String) -> Void
@@ -38,7 +37,7 @@ struct MemoryImportSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HubOptionGrid(
+                    HubSegmentedPicker(
                         selection: Binding(
                             get: { "\(step)" },
                             set: { next in
@@ -51,8 +50,7 @@ struct MemoryImportSheet: View {
                             ("1", hub.t("memImportStep1")),
                             ("2", hub.t("memImportStep2")),
                             ("3", hub.t("memImportStep3")),
-                        ],
-                        columns: compact ? 2 : 3
+                        ]
                     )
 
                     Text(hub.t("memImportSafetyNote"))
@@ -117,8 +115,8 @@ struct MemoryImportSheet: View {
 
     private var step2View: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HubOptionGrid(selection: $source, options: sourceOptions, columns: compact ? 2 : 4)
-            HubOptionGrid(selection: $strategy, options: strategyOptions, columns: compact ? 1 : 2)
+            HubSegmentedPicker(selection: $source, options: sourceOptions)
+            HubSegmentedPicker(selection: $strategy, options: strategyOptions)
 
             Text(hub.t(strategy == "append" ? "memImportStrategyAppendDesc" : "memImportStrategyMergeDesc"))
                 .font(AppFont.font(.secondary))

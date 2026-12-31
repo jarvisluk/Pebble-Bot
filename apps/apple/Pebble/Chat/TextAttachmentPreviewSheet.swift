@@ -254,8 +254,7 @@ struct TextAttachmentPreviewSheet: View {
                         options: [
                             (ViewMode.rendered, hub.t("previewRendered")),
                             (ViewMode.source, hub.t("previewSource"))
-                        ],
-                        compactFallback: .menu
+                        ]
                     )
                     .frame(maxWidth: 200)
                 }
@@ -281,8 +280,7 @@ struct TextAttachmentPreviewSheet: View {
                     options: [
                         (ViewMode.rendered, hub.t("previewRendered")),
                         (ViewMode.source, hub.t("previewSource"))
-                    ],
-                    compactFallback: .menu
+                    ]
                 )
             }
         }

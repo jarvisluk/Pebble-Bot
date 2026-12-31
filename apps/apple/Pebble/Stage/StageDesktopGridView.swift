@@ -66,7 +66,7 @@ struct StageDesktopGridView: View {
             }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
         }
-        if showLayoutPicker { HubSegmentedPicker(selection: $splitMode, options: [(value: false, label: hub.t("stageGridLayout")), (value: true, label: hub.t("stageSplitLayout"))], compactFallback: .menu).frame(minWidth: 160, idealWidth: 220, maxWidth: 280) }
+        if showLayoutPicker { HubSegmentedPicker(selection: $splitMode, options: [(value: false, label: hub.t("stageGridLayout")), (value: true, label: hub.t("stageSplitLayout"))]).frame(minWidth: 160, idealWidth: 220, maxWidth: 280) }
     }
     @ViewBuilder private func screenTile(_ sc: GridScreenItem) -> some View {
         let takeover = hub.takeovers.first { $0.target == sc.id || $0.target == sc.canonicalId }; let liveSt = client.states[sc.id] ?? (sc.online ? "connecting" : "offline"); let isLocked = liveSt == "locked"; let isDisplayAsleep = liveSt == "asleep"; let isAsleep = liveSt == "frozen" || liveSt == "stopped" || sc.powerState == "frozen" || sc.powerState == "stopped"; let isOffline = !sc.online || liveSt == "offline"; let isPermDenied = liveSt == "permission_denied"; let isAi = sc.owner == "ai"
