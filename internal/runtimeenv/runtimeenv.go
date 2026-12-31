@@ -80,14 +80,23 @@ type PreflightRequest struct {
 	MissingEnvRefsFn func(refs []string) []string
 }
 
+type PortabilityIssue struct {
+	Code     string `json:"code"`
+	Field    string `json:"field"`
+	Severity string `json:"severity"`
+	Match    string `json:"match,omitempty"`
+	Message  string `json:"message"`
+}
+
 type PreflightResult struct {
-	Ready                 bool     `json:"ready"`
-	MissingBins           []string `json:"missingBins,omitempty"`
-	MissingEnvRefs        []string `json:"missingEnvRefs,omitempty"`
-	BootstrapPending      bool     `json:"bootstrapPending,omitempty"`
-	EffectiveSetupCommand string   `json:"effectiveSetupCommand,omitempty"`
-	WorkspaceBinDirs      []string `json:"workspaceBinDirs,omitempty"`
-	CheckedAt             string   `json:"checkedAt"`
+	Ready                 bool               `json:"ready"`
+	MissingBins           []string           `json:"missingBins,omitempty"`
+	MissingEnvRefs        []string           `json:"missingEnvRefs,omitempty"`
+	PortabilityIssues     []PortabilityIssue `json:"portabilityIssues,omitempty"`
+	BootstrapPending      bool               `json:"bootstrapPending,omitempty"`
+	EffectiveSetupCommand string             `json:"effectiveSetupCommand,omitempty"`
+	WorkspaceBinDirs      []string           `json:"workspaceBinDirs,omitempty"`
+	CheckedAt             string             `json:"checkedAt"`
 }
 
 type bootstrapStamp struct {

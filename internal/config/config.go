@@ -100,12 +100,17 @@ func (s ScheduleConfig) EffectiveMainDelivery() string {
 }
 func (s ScheduleConfig) EffectiveFailoverPolicy() string {
 	switch strings.ToLower(strings.TrimSpace(s.FailoverPolicy)) {
-	case "", RoutineFailoverAuto:
+	case RoutineFailoverAuto:
 		return RoutineFailoverAuto
 	case RoutineFailoverPrimaryOnly:
 		return RoutineFailoverPrimaryOnly
 	case RoutineFailoverManual:
 		return RoutineFailoverManual
+	case "":
+		if td := strings.TrimSpace(s.TargetDevice); td != "" && !strings.EqualFold(td, "auto") {
+			return RoutineFailoverPrimaryOnly
+		}
+		return RoutineFailoverAuto
 	default:
 		return strings.ToLower(strings.TrimSpace(s.FailoverPolicy))
 	}

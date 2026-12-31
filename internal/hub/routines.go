@@ -193,6 +193,11 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		}
 		vaultSecrets = h.injectVaultEnv(bot, opts.EnvRefs, "", extraEnv)
 		extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"] = hubURL, bot.ID, "0"
+		sharedDir := ""
+		if h.cfg != nil {
+			sharedDir = h.cfg.SharedDir
+		}
+		config.ApplyWorkspacePathEnv(extraEnv, bot.Workspace, sharedDir)
 		if cfgPath != "" && !isComputerUse {
 			extraEnv["PEBBLE_CONFIG"] = cfgPath
 		} else {
@@ -419,10 +424,10 @@ func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	return out, nil
 }
 func (h *Hub) CreateRoutine(botID string, raw config.ScheduleConfig) (config.ScheduleConfig, error) {
-	return h.saveRoutine(botID, raw, "", true)
+	return h.saveRoutine(botID, raw, "", true, false)
 }
 func (h *Hub) UpsertRoutine(botID string, raw config.ScheduleConfig) (config.ScheduleConfig, error) {
-	return h.saveRoutine(botID, raw, strings.TrimSpace(raw.ID), false)
+	return h.saveRoutine(botID, raw, strings.TrimSpace(raw.ID), false, false)
 }
 func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config.ScheduleConfig, error) {
 	if routineID = strings.TrimSpace(routineID); routineID == "" {
@@ -521,13 +526,18 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 		v := *patch.Enabled
 		base.Enabled = &v
 	}
-	return h.saveRoutine(botID, base, routineID, false)
+	return h.saveRoutine(botID, base, routineID, false, patch.IsEnabledOnly())
 }
-func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID string, createOnly bool) (config.ScheduleConfig, error) {
+func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID string, createOnly, skipPortabilityCheck bool) (config.ScheduleConfig, error) {
 	clean := cleanScheduleInput(raw)
 	clean.TargetDevice = normalizeRoutineTargetDevice(clean.TargetDevice, h.HostID())
 	if err := clean.Validate(); err != nil {
 		return config.ScheduleConfig{}, err
+	}
+	if !skipPortabilityCheck {
+		if err := config.ValidateRoutinePortability(clean); err != nil {
+			return config.ScheduleConfig{}, err
+		}
 	}
 	if clean.Harness != "" && h.registry != nil {
 		if _, err := h.registry.Get(clean.Harness); err != nil {

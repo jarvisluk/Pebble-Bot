@@ -1601,12 +1601,20 @@ struct RuntimeBootstrapResult: Codable, Hashable {
     var durationMs: Int64?
     var completedAt: String?
 }
+struct RoutinePortabilityIssue: Codable, Hashable {
+    var code: String
+    var field: String
+    var severity: String
+    var match: String?
+    var message: String
+}
 struct RoutineItem: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var botName: String?; var name: String?; var everyMinutes: Int?; var dailyAt: String?; var cron: String?; var runAt: String?; var timezone: String?; var webhookTrigger: Bool?; var webhookPath: String?; var webhookSecretSet: Bool?; var webhookUrl: String?; var watchCommand: String?; var watchTimeoutSec: Int?; var prompt: String?; var harness: String?; var model: String?; var mainDelivery: String?
-    var permissionMode: String?; var targetDevice: String?; var failoverPolicy: String?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var workloadKey: String?; var activeWorkload: WorkloadLeaseView?; var onError: String?; var enabled: Bool?; var running: Bool?; var nextRunAt: String?; var lastRun: RoutineRun?; var watchState: RoutineWatchState?; var hasActiveError: Bool?; var errorAcked: Bool?; var errorAckedAt: String?
+    var permissionMode: String?; var targetDevice: String?; var targetDeviceName: String?; var targetDeviceOffline: Bool?; var failoverPolicy: String?; var portabilityWarnings: [RoutinePortabilityIssue]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var workloadKey: String?; var activeWorkload: WorkloadLeaseView?; var onError: String?; var enabled: Bool?; var running: Bool?; var nextRunAt: String?; var lastRun: RoutineRun?; var watchState: RoutineWatchState?; var hasActiveError: Bool?; var errorAcked: Bool?; var errorAckedAt: String?
     var isRawError: Bool { if running == true { return false }; if lastRun?.status == "error" { return true }; let hasWatch = !(watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasWatch && (watchState?.lastExitCode ?? 0) != 0 }
     var isErrorActive: Bool { if let hasActiveError { return hasActiveError }; return isRawError && errorAcked != true }
     var isErrorAcked: Bool { errorAcked == true }
+    var isTargetOffline: Bool { enabled == true && running != true && targetDeviceOffline == true && (failoverPolicy ?? "auto") != "auto" }
     var latestTaskId: String? { guard let rid = lastRun?.id, rid.hasPrefix("tsk_") else { return nil }; return rid }
 }
 enum RoutineTriggerMode: String, CaseIterable {
@@ -1713,6 +1721,58 @@ struct RoutineFormDraft {
         }
         var body: [String: Any] = ["name": n, "everyMinutes": everyMinutes, "dailyAt": dailyAt, "cron": cronExpr, "runAt": runAtVal, "timezone": timezoneVal, "webhookTrigger": mode == .webhook ? true : webhookTrigger, "webhookUrl": webhookUrl.trimmingCharacters(in: .whitespacesAndNewlines), "watchCommand": watchCmdVal, "watchTimeoutSec": watchTimeoutVal, "prompt": pr, "harness": harness.trimmingCharacters(in: .whitespacesAndNewlines), "model": model.trimmingCharacters(in: .whitespacesAndNewlines), "mainDelivery": delivery, "permissionMode": permMode, "targetDevice": targetDevice.trimmingCharacters(in: .whitespacesAndNewlines), "failoverPolicy": failoverPolicy, "envRefs": normalizeVaultEnvRefs(envRefs), "requiresBins": parseRequiredBinsCSV(requiresBinsText), "setupCommand": setupCommand.trimmingCharacters(in: .whitespacesAndNewlines), "workloadKey": workloadKey.trimmingCharacters(in: .whitespacesAndNewlines), "onError": onError, "enabled": enabled]; let sec = secret.trimmingCharacters(in: .whitespacesAndNewlines); if clearSecret { body["clearWebhookSecret"] = true } else if !sec.isEmpty { body["webhookSecret"] = sec }; return (body, nil)
     }
+    mutating func setTargetDevice(_ next: String) {
+        let prev = targetDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            failoverPolicy = "auto"
+        } else if prev.isEmpty {
+            failoverPolicy = "primary_only"
+        }
+        targetDevice = next
+    }
+    var hasPortabilityRisk: Bool {
+        hasRoutinePortabilityRisk(
+            watchCommand: mode.supportsWatch ? watchCommand : "",
+            setupCommand: setupCommand,
+            prompt: prompt,
+            targetDevice: targetDevice,
+            failoverPolicy: failoverPolicy
+        )
+    }
+}
+private let routineLocalHomePathRegex = try? NSRegularExpression(
+    pattern: #"(?:^|[\s"'=:(,`])(?:~/|\$HOME/|\$\{HOME\}/|/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|/root/|[A-Za-z]:[\\/]+Users[\\/]|%USERPROFILE%[\\/])"#,
+    options: [.caseInsensitive]
+)
+private let routineShellSSHRegex = try? NSRegularExpression(
+    pattern: #"(?:^|[;&|(\s"'`])(?:exec\s+|/usr/bin/)?ssh\s+(?:-[A-Za-z0-9]|[^\s"'`;|&]+)"#
+)
+private let routinePromptSSHRegex = try? NSRegularExpression(
+    pattern: #"(?:^|[`"'(&;|]|\bexec\s+)\s*ssh\s+(?:-[A-Za-z0-9]|[^\s`"']+@|[a-zA-Z0-9._-]+\s+[^\s`"']+)"#
+)
+func isRoutineHardPinned(targetDevice: String, failoverPolicy: String) -> Bool {
+    var td = targetDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = td.lowercased()
+    if lower.hasPrefix("host:") { td = String(td.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines) }
+    else if lower.hasPrefix("node:") { td = String(td.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines) }
+    guard !td.isEmpty, td.lowercased() != "auto" else { return false }
+    return failoverPolicy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "auto"
+}
+private func regexMatches(_ regex: NSRegularExpression?, in text: String) -> Bool {
+    guard let regex, !text.isEmpty else { return false }
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    return regex.firstMatch(in: text, range: range) != nil
+}
+func hasRoutinePortabilityRisk(watchCommand: String, setupCommand: String, prompt: String, targetDevice: String, failoverPolicy: String) -> Bool {
+    if isRoutineHardPinned(targetDevice: targetDevice, failoverPolicy: failoverPolicy) { return false }
+    let watch = watchCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+    let setup = setupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+    let pr = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    if regexMatches(routineLocalHomePathRegex, in: watch) || regexMatches(routineShellSSHRegex, in: watch) { return true }
+    if regexMatches(routineLocalHomePathRegex, in: setup) || regexMatches(routineShellSSHRegex, in: setup) { return true }
+    if regexMatches(routineLocalHomePathRegex, in: pr) || regexMatches(routinePromptSSHRegex, in: pr) { return true }
+    return false
 }
 func normalizeRequiredBins(_ bins: [String]) -> [String] {
     var out: [String] = []

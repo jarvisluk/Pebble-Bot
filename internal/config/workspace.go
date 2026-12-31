@@ -10,6 +10,35 @@ import (
 )
 
 const MCPServerName, LegacyMCPServerName, PlatformInstructionsFilename, LegacyPlatformInstructionsFilename, SharedUserMDFilename, ScopedTokenPrefix = "pebble", "bot-hub", "PEBBLE.md", "BOT_HUB.md", "USER.md", "pbl_s_"
+const DefaultScriptsRelDir = "scripts"
+
+// ApplyWorkspacePathEnv injects portable synced workspace/script directory
+// environment variables so watch commands, setup commands, and routine turns
+// can locate synced scripts consistently across hosts.
+func ApplyWorkspacePathEnv(env map[string]string, botWorkspace, sharedDir string) {
+	if env == nil {
+		return
+	}
+	if ws := strings.TrimSpace(botWorkspace); ws != "" {
+		if _, exists := env["PEBBLE_WORKSPACE"]; !exists {
+			env["PEBBLE_WORKSPACE"] = ws
+		}
+		if _, exists := env["PEBBLE_SCRIPTS_DIR"]; !exists {
+			env["PEBBLE_SCRIPTS_DIR"] = filepath.Join(ws, DefaultScriptsRelDir)
+		}
+		if strings.TrimSpace(sharedDir) == "" {
+			sharedDir = filepath.Join(ws, "_shared")
+		}
+	}
+	if sd := strings.TrimSpace(sharedDir); sd != "" {
+		if _, exists := env["PEBBLE_SHARED_DIR"]; !exists {
+			env["PEBBLE_SHARED_DIR"] = sd
+		}
+		if _, exists := env["PEBBLE_SHARED_SCRIPTS_DIR"]; !exists {
+			env["PEBBLE_SHARED_SCRIPTS_DIR"] = filepath.Join(sd, DefaultScriptsRelDir)
+		}
+	}
+}
 
 // SharedUserMDSoftLimitRunes is the recommended healthy length threshold for _shared/USER.md.
 // Exceeding it triggers a proactive reminder across UI/CLI/cards without silently truncating content.
@@ -86,14 +115,24 @@ func EnsureWorkspaceWithToken(bot *BotConfig, cfg *HubConfig, customInstructions
 	if err := os.MkdirAll(filepath.Join(cfg.SharedDir, "memory", "items"), 0o755); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Join(cfg.SharedDir, DefaultScriptsRelDir), 0o755); err != nil {
+		return err
+	}
 	for _, sub := range []string{"items", "daily", "dreams"} {
 		if err := os.MkdirAll(filepath.Join(bot.Workspace, "memory", sub), 0o755); err != nil {
 			return err
 		}
 	}
+	if err := os.MkdirAll(filepath.Join(bot.Workspace, DefaultScriptsRelDir), 0o755); err != nil {
+		return err
+	}
 	sharedLink := filepath.Join(bot.Workspace, "_shared")
 	if _, err := os.Lstat(sharedLink); os.IsNotExist(err) {
-		_ = os.Symlink(cfg.SharedDir, sharedLink)
+		target := cfg.SharedDir
+		if rel, rErr := filepath.Rel(bot.Workspace, cfg.SharedDir); rErr == nil && rel != "" {
+			target = rel
+		}
+		_ = os.Symlink(target, sharedLink)
 	}
 	if agentsMD := filepath.Join(bot.Workspace, "AGENTS.md"); customInstructions != "" {
 		if err := os.WriteFile(agentsMD, []byte(strings.TrimSpace(customInstructions)+"\n"), 0o644); err != nil {

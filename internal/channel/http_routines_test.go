@@ -841,3 +841,84 @@ func TestRoutineScopedTokenToggleEnabledAuthz(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPRoutinePortabilityGuardAndPinnedOfflineDTO(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
+	reg.Register(&blockingTestHarness{kind: "opencode"})
+	// Pre-seed a legacy unpinned routine with a host-local path to verify disabling still works.
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{{
+			ID:        "flint",
+			Name:      "Flint",
+			Workspace: filepath.Join(tmp, "workspaces", "flint"),
+			Harness:   "opencode",
+			Schedules: []config.ScheduleConfig{{
+				ID:           "legacy-ci",
+				Name:         "Legacy CI",
+				EveryMinutes: 10,
+				WatchCommand: `python3 "$HOME/.ezra-mail-watch.py" --ci-fp-other`,
+				Prompt:       "Inspect CI.",
+			}},
+		}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	sched := scheduler.New(h)
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", WebhookSecret: "hook-secret"})
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Host = "127.0.0.1:3789"
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Creating an unpinned routine with host-private path or SSH is rejected with HTTP 400 + code=routine_not_portable.
+	badRec := doReq(http.MethodPost, "/api/bots/flint/routines", `{"id":"bad-ci","name":"Bad CI","everyMinutes":10,"watchCommand":"python3 \"$HOME/.ezra-mail-watch.py\" --ci-fp-other","prompt":"check"}`)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unpinned local-path routine, got %d %s", badRec.Code, badRec.Body.String())
+	}
+	var errResp struct {
+		Code   string                           `json:"code"`
+		Issues []config.RoutinePortabilityIssue `json:"issues"`
+	}
+	tbMust(t, json.Unmarshal(badRec.Body.Bytes(), &errResp))
+	tbFailIf(t, errResp.Code != "routine_not_portable" || len(errResp.Issues) == 0, "unexpected portability error response: %+v", errResp)
+
+	// 2. Creating a pinned routine without failoverPolicy defaults to primary_only, allows host-local path, and exposes targetDeviceOffline=true.
+	pinRec := doReq(http.MethodPost, "/api/bots/flint/routines", `{"id":"pinned-xcode","name":"Xcode Build","everyMinutes":60,"webhookTrigger":true,"targetDevice":"mac-mini","watchCommand":"bash ~/xcode-check.sh","prompt":"build"}`)
+	if pinRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for pinned routine, got %d %s", pinRec.Code, pinRec.Body.String())
+	}
+	var pinDTO routineDTO
+	tbMust(t, json.Unmarshal(pinRec.Body.Bytes(), &pinDTO))
+	tbFailIf(t, pinDTO.FailoverPolicy != "primary_only" || !pinDTO.TargetDeviceOffline || len(pinDTO.PortabilityWarnings) != 0, "unexpected pinned DTO: %+v", pinDTO)
+
+	// 3. Webhook on offline hard-pinned routine returns 502 with code=target_device_offline instead of running locally.
+	whReq := httptest.NewRequest(http.MethodPost, "/hooks/flint/routines/pinned-xcode", bytes.NewBufferString(`{"event":"push"}`))
+	whReq.Host = "127.0.0.1:3789"
+	whReq.Header.Set("X-Webhook-Secret", "hook-secret")
+	whRec := httptest.NewRecorder()
+	mux.ServeHTTP(whRec, whReq)
+	if whRec.Code != http.StatusBadGateway || !strings.Contains(whRec.Body.String(), `"target_device_offline"`) {
+		t.Fatalf("expected 502 target_device_offline on webhook for offline pinned routine, got %d %s", whRec.Code, whRec.Body.String())
+	}
+
+	// 4. Toggling enabled=false on a legacy routine with host-local watchCommand still succeeds.
+	toggleRec := doReq(http.MethodPatch, "/api/bots/flint/routines/legacy-ci", `{"enabled":false}`)
+	if toggleRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling legacy routine, got %d %s", toggleRec.Code, toggleRec.Body.String())
+	}
+	var legacyDTO routineDTO
+	tbMust(t, json.Unmarshal(toggleRec.Body.Bytes(), &legacyDTO))
+	tbFailIf(t, legacyDTO.Enabled || len(legacyDTO.PortabilityWarnings) == 0, "expected disabled legacy DTO with portabilityWarnings, got %+v", legacyDTO)
+}

@@ -215,6 +215,7 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 	if merged["PEBBLE_BOT_ID"] = bot.ID; strings.TrimSpace(hubURL) != "" {
 		merged["PEBBLE_URL"] = strings.TrimSpace(hubURL)
 	}
+	config.ApplyWorkspacePathEnv(merged, bot.Workspace, "")
 	if trimmedToken := strings.TrimSpace(scopedToken); trimmedToken != "" {
 		merged["PEBBLE_API_TOKEN"] = trimmedToken
 	} else {

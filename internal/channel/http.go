@@ -2190,6 +2190,11 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "hub_draining"})
 		return
 	}
+	var portErr *config.RoutinePortabilityError
+	if errors.As(err, &portErr) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": portErr.Error(), "code": "routine_not_portable", "issues": portErr.Issues})
+		return
+	}
 	status, code := http.StatusBadRequest, project.ErrorCode(err)
 	switch {
 	case errors.Is(err, hub.ErrProjectNotFound):
@@ -2198,6 +2203,8 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, cmp.Or(code, "project_exists")
 	case errors.Is(err, hub.ErrNodeOffline):
 		status, code = http.StatusServiceUnavailable, cmp.Or(code, "node_offline")
+	case errors.Is(err, scheduler.ErrTargetDeviceOffline):
+		status, code = http.StatusBadGateway, cmp.Or(code, "target_device_offline")
 	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, hub.ErrWorktreeNotFound), errors.Is(err, project.ErrMirrorNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, hub.ErrForbidden), errors.Is(err, hub.ErrProjectForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):

@@ -4741,6 +4741,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	effectiveProjectID := firstNonEmptyTrimmed(task.ProjectID, req.ProjectID)
 	extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"], extraEnv["PEBBLE_TASK_ID"], extraEnv["PEBBLE_TASK_KIND"], extraEnv["PEBBLE_DEVICE_ID"] = hubURL, bot.ID, strconv.Itoa(hop), task.ID, task.Kind, scopedDeviceID
+	sharedDir := ""
+	if h.cfg != nil {
+		sharedDir = h.cfg.SharedDir
+	}
+	config.ApplyWorkspacePathEnv(extraEnv, bot.Workspace, sharedDir)
 	if replyTo := strings.TrimSpace(task.ReplyToBotID); replyTo != "" {
 		extraEnv["PEBBLE_REPLY_TO_BOT_ID"] = replyTo
 	}

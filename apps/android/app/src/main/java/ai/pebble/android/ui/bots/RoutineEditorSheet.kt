@@ -222,6 +222,34 @@ internal fun formatRoutineTargetDeviceLabel(targetDevice: String?, store: Pebble
     store.clusterStatus?.hosts.orEmpty().firstOrNull { it.hostId == id }?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
     return id
 }
+private val ROUTINE_LOCAL_HOME_PATH_RE = Regex("(?:^|[\\s\"'=:(,`])(?:~/|\\\$HOME/|\\\$\\{HOME\\}/|/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|/root/|[A-Za-z]:[\\\\/]+Users[\\\\/]|%USERPROFILE%[\\\\/])", RegexOption.IGNORE_CASE)
+private val ROUTINE_SHELL_SSH_RE = Regex("(?:^|[;&|(\\s\"'`])(?:exec\\s+|/usr/bin/)?ssh\\s+(?:-[A-Za-z0-9]|[^\\s\"'`;|&]+)")
+private val ROUTINE_PROMPT_SSH_RE = Regex("(?:^|[`\"'(&;|]|\\bexec\\s+)\\s*ssh\\s+(?:-[A-Za-z0-9]|[^\\s`\"']+@|[a-zA-Z0-9._-]+\\s+[^\\s`\"']+)")
+internal fun isRoutineHardPinned(targetDevice: String, failoverPolicy: String): Boolean {
+    var td = targetDevice.trim()
+    val lower = td.lowercase()
+    if (lower.startsWith("host:")) td = td.substring(5).trim()
+    else if (lower.startsWith("node:")) td = td.substring(5).trim()
+    if (td.isEmpty() || td.equals("auto", ignoreCase = true)) return false
+    return !failoverPolicy.trim().equals("auto", ignoreCase = true)
+}
+internal fun nextFailoverPolicyForTargetDevice(prevTarget: String, nextTarget: String, currentFailover: String): String {
+    val prev = prevTarget.trim()
+    val next = nextTarget.trim()
+    if (next.isEmpty()) return "auto"
+    if (prev.isEmpty()) return "primary_only"
+    return if (currentFailover.trim().equals("primary_only", ignoreCase = true)) "primary_only" else "auto"
+}
+internal fun hasRoutinePortabilityRisk(watchCommand: String, setupCommand: String, prompt: String, targetDevice: String, failoverPolicy: String): Boolean {
+    if (isRoutineHardPinned(targetDevice, failoverPolicy)) return false
+    val w = watchCommand.trim()
+    val s = setupCommand.trim()
+    val pr = prompt.trim()
+    if (w.isNotEmpty() && (ROUTINE_LOCAL_HOME_PATH_RE.containsMatchIn(w) || ROUTINE_SHELL_SSH_RE.containsMatchIn(w))) return true
+    if (s.isNotEmpty() && (ROUTINE_LOCAL_HOME_PATH_RE.containsMatchIn(s) || ROUTINE_SHELL_SSH_RE.containsMatchIn(s))) return true
+    if (pr.isNotEmpty() && (ROUTINE_LOCAL_HOME_PATH_RE.containsMatchIn(pr) || ROUTINE_PROMPT_SSH_RE.containsMatchIn(pr))) return true
+    return false
+}
 internal fun initialRoutineEditorInput(routine: RoutineItem?): RoutineEditorInput {
     val initialMode = detectRoutineMode(routine)
     val hasEvery = (routine?.everyMinutes ?: 0) > 0
@@ -500,10 +528,14 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
                                             trailingIcon = if (targetDevice.trim() == id) {
                                                 { Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp)) }
                                             } else { null },
-                                            onClick = { targetDevice = id; targetDeviceMenuOpen = false },
+                                            onClick = { failoverPolicy = nextFailoverPolicyForTargetDevice(targetDevice, id, failoverPolicy); targetDevice = id; targetDeviceMenuOpen = false },
                                         )
                                     }
                                 }
+                            }
+                            Text(store.t("rtPortabilityHint"), color = p.mute, fontSize = PebbleFont.caption)
+                            if (hasRoutinePortabilityRisk(if (mode != RoutineMode.WEBHOOK) watchCommand else "", setupCommand, prompt, targetDevice, failoverPolicy)) {
+                                StatusTextBanner(text = store.t("rtPortabilityWarn"), error = true)
                             }
                             if (targetDevice.trim().isNotEmpty() || failoverPolicy != "auto") {
                                 CardDivider()

@@ -75,8 +75,9 @@ internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Un
                     val tzLabel = rt.timezone?.trim()?.takeIf { it.isNotEmpty() }
                     val meta = listOfNotNull(trig.ifEmpty { null }, tzLabel, workloadLabel, targetDeviceLabel, envLabel, timeSummary.ifEmpty { null }).joinToString(" · "); val lastErr = rt.lastRun?.error?.trim().orEmpty(); val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""; val errLine = lastErr.ifEmpty { watchErr }; val isActiveErr = !running && rt.isErrorActive; val isAckedErr = !running && rt.isErrorAcked; val latestTaskId = rt.latestTaskId
                     val statusDisplay = when {
-                        running -> Triple(store.t("rtStatusRunning"), p.sageInk, true); isActiveErr -> Triple(store.t("rtStatusError"), p.danger, true); isAckedErr -> Triple(store.t("rtErrorAcked"), p.mute, false); rt.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false); rt.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
+                        running -> Triple(store.t("rtStatusRunning"), p.sageInk, true); isActiveErr -> Triple(store.t("rtStatusError"), p.danger, true); isAckedErr -> Triple(store.t("rtErrorAcked"), p.mute, false); rt.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false); rt.isTargetOffline -> Triple(store.t("rtTargetOffline"), p.mute, false); rt.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
                         rt.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)
+                        rt.lastRun?.status == "skipped" -> Triple(store.t("rtStatusSkipped"), p.mute, false)
                         else -> null
                     }
                     var menuOpen by remember { mutableStateOf(false) }
@@ -187,6 +188,7 @@ internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Un
             runs.forEach { run ->
                 val (statusText, statusBg, statusFg) = when (run.status) {
                     "ok" -> Triple(store.t("rtStatusOk"), p.sage, p.sageInk); "silent" -> Triple(store.t("rtStatusSilent"), p.s1, p.text2)
+                    "skipped" -> Triple(store.t("rtStatusSkipped"), p.s1, p.text2)
                     "error" -> Triple(store.t("rtStatusError"), p.pink, p.pinkInk)
                     else -> Triple(run.status.orEmpty(), p.s1, p.text2)
                 }

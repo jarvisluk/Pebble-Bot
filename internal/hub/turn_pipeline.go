@@ -166,12 +166,12 @@ func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config
 		return nil, nil, fmt.Errorf("harness %q unavailable", bot.Harness)
 	}
 	needCfgCopy := bot.Harness == "opencode" && bot.Workspace != ""
-	var hubURL, cfgPath string
+	var hubURL, cfgPath, sharedDir string
 	var mcpCmd []string
 	var cfgCopy config.HubConfig
 	h.lanesMu.RLock()
 	if h.cfg != nil {
-		hubURL, cfgPath, mcpCmd = h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID)
+		hubURL, cfgPath, sharedDir, mcpCmd = h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, h.cfg.SharedDir, config.MCPCommand(h.cfg, bot.ID)
 		if needCfgCopy {
 			cfgCopy = *h.cfg
 		}
@@ -187,6 +187,7 @@ func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config
 		"PEBBLE_URL":    hubURL,
 		"PEBBLE_BOT_ID": bot.ID,
 	}
+	config.ApplyWorkspacePathEnv(extraEnv, bot.Workspace, sharedDir)
 	if cfgPath != "" {
 		extraEnv["PEBBLE_CONFIG"] = cfgPath
 	}

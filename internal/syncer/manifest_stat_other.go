@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-func lstatWalkEntry(absPath string, d fs.DirEntry) (isRegular bool, isSymlink bool, size int64, mtimeUnix int64, err error) {
+func lstatWalkEntry(absPath string, d fs.DirEntry) (isRegular bool, isSymlink bool, isExec bool, size int64, mtimeUnix int64, err error) {
 	var fi fs.FileInfo
 	if d != nil {
 		fi, err = d.Info()
@@ -15,10 +15,10 @@ func lstatWalkEntry(absPath string, d fs.DirEntry) (isRegular bool, isSymlink bo
 		fi, err = os.Lstat(absPath)
 	}
 	if err != nil {
-		return false, false, 0, 0, err
+		return false, false, false, 0, 0, err
 	}
 	mode := fi.Mode()
-	return mode.IsRegular(), mode&os.ModeSymlink != 0, fi.Size(), fi.ModTime().Unix(), nil
+	return mode.IsRegular(), mode&os.ModeSymlink != 0, mode&0o111 != 0, fi.Size(), fi.ModTime().Unix(), nil
 }
 
 func lstatDirMTimeNano(absPath string) (mtimeNano int64, isDir bool, err error) {

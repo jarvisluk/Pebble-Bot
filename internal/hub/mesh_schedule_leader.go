@@ -130,6 +130,10 @@ func (h *Hub) isFullMeshPeerOnline(peerID string) bool {
 	return false
 }
 func (h *Hub) ResolveRoutineTargetDevice(ctx context.Context, rawTarget string) (isLocal bool, isOnline bool, canonicalID string) {
+	isLocal, isOnline, canonicalID, _ = h.ResolveRoutineTargetDeviceInfo(ctx, rawTarget)
+	return isLocal, isOnline, canonicalID
+}
+func (h *Hub) ResolveRoutineTargetDeviceInfo(ctx context.Context, rawTarget string) (isLocal bool, isOnline bool, canonicalID string, displayName string) {
 	target := strings.TrimSpace(rawTarget)
 	lower := strings.ToLower(target)
 	if strings.HasPrefix(lower, "host:") {
@@ -139,10 +143,16 @@ func (h *Hub) ResolveRoutineTargetDevice(ctx context.Context, rawTarget string) 
 	}
 	selfID := h.selfCanonicalScheduleID()
 	if target == "" || strings.EqualFold(target, "auto") {
-		return false, false, ""
+		return false, false, "", ""
 	}
 	if strings.EqualFold(target, "local") || strings.EqualFold(target, selfID) || h.isLocalNodeTarget(target) {
-		return true, true, selfID
+		selfName := selfID
+		if h != nil {
+			if ns := h.NodeSettings(); strings.TrimSpace(ns.Name) != "" {
+				selfName = strings.TrimSpace(ns.Name)
+			}
+		}
+		return true, true, selfID, selfName
 	}
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	for _, p := range h.buildExecPlanePeers(ctx, "") {
@@ -154,16 +164,17 @@ func (h *Hub) ResolveRoutineTargetDevice(ctx context.Context, rawTarget string) 
 			if cid == "" {
 				cid = target
 			}
+			name := cmp.Or(strings.TrimSpace(p.Name), cid)
 			online := p.Online && !p.IsClientOnly()
 			if online && h.MeshNode() != nil {
 				if _, isMeshPeer := h.ResolveDeviceMeshPeer(cid); isMeshPeer {
 					online = h.isFullMeshPeerOnline(cid)
 				}
 			}
-			return false, online, cid
+			return false, online, cid, name
 		}
 	}
-	return false, false, target
+	return false, false, target, target
 }
 func (h *Hub) IsHighestConfiguredScheduleDevice() bool {
 	return h.MeshScheduleHigherDeviceCount() == 0

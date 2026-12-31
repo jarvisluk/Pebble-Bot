@@ -7,13 +7,13 @@ import (
 	"syscall"
 )
 
-func lstatWalkEntry(absPath string, _ fs.DirEntry) (isRegular bool, isSymlink bool, size int64, mtimeUnix int64, err error) {
+func lstatWalkEntry(absPath string, _ fs.DirEntry) (isRegular bool, isSymlink bool, isExec bool, size int64, mtimeUnix int64, err error) {
 	var st syscall.Stat_t
 	if err = syscall.Lstat(absPath, &st); err != nil {
-		return false, false, 0, 0, err
+		return false, false, false, 0, 0, err
 	}
 	ft := st.Mode & syscall.S_IFMT
-	return ft == syscall.S_IFREG, ft == syscall.S_IFLNK, st.Size, int64(st.Mtim.Sec), nil
+	return ft == syscall.S_IFREG, ft == syscall.S_IFLNK, st.Mode&0o111 != 0, st.Size, int64(st.Mtim.Sec), nil
 }
 
 func lstatDirMTimeNano(absPath string) (mtimeNano int64, isDir bool, err error) {

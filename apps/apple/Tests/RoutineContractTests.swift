@@ -134,6 +134,42 @@ enum RoutineContractTests {
                 expectEqual(draft.targetDevice, "predator-a0c1", "resetTemplateFields preserves unrelated settings")
             }
         }
+        do {
+            var draft = RoutineFormDraft.from(nil)
+            draft.watchCommand = "python3 \"$HOME/.ezra-mail-watch.py\" --ci-fp-other"
+            expectEqual(draft.hasPortabilityRisk, true, "unpinned $HOME watchCommand flags portability risk")
+            draft.setTargetDevice("predator-a0c1")
+            expectEqual(draft.failoverPolicy, "primary_only", "pinning targetDevice defaults failoverPolicy to primary_only")
+            expectEqual(draft.hasPortabilityRisk, false, "hard-pinned routine clears portability risk")
+            draft.failoverPolicy = "auto"
+            expectEqual(draft.hasPortabilityRisk, true, "targetDevice with failoverPolicy=auto still flags portability risk")
+            draft.setTargetDevice("")
+            expectEqual(draft.failoverPolicy, "auto", "clearing targetDevice resets failoverPolicy to auto")
+            draft.watchCommand = "python3 _shared/scripts/ci_watch.py --fp"
+            expectEqual(draft.hasPortabilityRisk, false, "synced relative script clears portability risk")
+        }
+        if let offlineRt = decode(
+            RoutineItem.self,
+            """
+            {
+              "id": "xcode-build",
+              "name": "Xcode Build",
+              "everyMinutes": 60,
+              "prompt": "Build app",
+              "targetDevice": "mac-mini",
+              "targetDeviceName": "Mac mini",
+              "targetDeviceOffline": true,
+              "failoverPolicy": "primary_only",
+              "mainDelivery": "receipt",
+              "enabled": true
+            }
+            """,
+            "decode pinned offline RoutineItem"
+        ) {
+            expectEqual(offlineRt.targetDeviceName, "Mac mini", "RoutineItem.targetDeviceName")
+            expectEqual(offlineRt.targetDeviceOffline, true, "RoutineItem.targetDeviceOffline")
+            expectEqual(offlineRt.isTargetOffline, true, "RoutineItem.isTargetOffline true when pinned and offline")
+        }
         if failed > 0 { fputs("RoutineContractTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("RoutineContractTests: \(passed) passed, 0 failed")
     }
 }

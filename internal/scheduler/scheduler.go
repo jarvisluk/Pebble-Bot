@@ -27,6 +27,7 @@ import (
 )
 
 var ErrRoutineAlreadyRunning = errors.New("routine is already running")
+var ErrTargetDeviceOffline = errors.New("target device is offline")
 
 type RoutineRuntimeStatus struct {
 	Running   bool              `json:"running"`
@@ -65,6 +66,7 @@ type Scheduler struct {
 	watchFailState                     map[string]watchFailBackoff
 	lastChatErrByJob                   map[string]string
 	lastFallbackNoticeByJob            map[string]string
+	lastOfflineSkipByJob               map[string]string
 	triageState                        map[string]routineTriageState
 	wg                                 sync.WaitGroup
 	probeMu                            sync.Mutex
@@ -82,7 +84,7 @@ type Scheduler struct {
 }
 
 func New(h *hub.Hub) *Scheduler {
-	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), lastFallbackNoticeByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
+	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), lastFallbackNoticeByJob: make(map[string]string), lastOfflineSkipByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
 }
 func (s *Scheduler) SetPrimaryProbe(fn func(context.Context) bool) {
 	s.probeMu.Lock()
@@ -221,6 +223,7 @@ func (s *Scheduler) Sync() {
 			delete(s.watchFailState, key)
 			delete(s.lastChatErrByJob, key)
 			delete(s.lastFallbackNoticeByJob, key)
+			delete(s.lastOfflineSkipByJob, key)
 			log.Printf("[scheduler] unarmed %s", key)
 		}
 	}
@@ -650,7 +653,64 @@ func (s *Scheduler) clearRoutineFailureState(botID, rid string) {
 	s.mu.Lock()
 	delete(s.watchFailState, key)
 	delete(s.lastChatErrByJob, key)
+	delete(s.lastOfflineSkipByJob, key)
 	s.mu.Unlock()
+}
+func (s *Scheduler) recordTargetDeviceOfflineSkip(ctx context.Context, bot config.BotConfig, sched config.ScheduleConfig, trigger, canonicalID, displayName string) *state.RoutineRun {
+	if s == nil || s.hub == nil {
+		return nil
+	}
+	rid := sched.EffectiveID()
+	targetLabel := cmp.Or(strings.TrimSpace(displayName), strings.TrimSpace(canonicalID), strings.TrimSpace(sched.TargetDevice))
+	sig := strings.ToLower(cmp.Or(strings.TrimSpace(canonicalID), targetLabel))
+	if trigger == "schedule" {
+		if isLeader, _, _ := s.hub.IsMeshScheduleLeader(ctx); !isLeader {
+			return nil
+		}
+		key := jobKey(bot.ID, rid)
+		s.mu.Lock()
+		alreadyNoted := s.lastOfflineSkipByJob[key] == sig
+		s.mu.Unlock()
+		if alreadyNoted {
+			return nil
+		}
+		if latest, ok := s.hub.LatestRoutineRun(bot.ID, rid); ok && latest.Status == "skipped" && strings.Contains(latest.Output, targetLabel) {
+			s.mu.Lock()
+			if s.lastOfflineSkipByJob == nil {
+				s.lastOfflineSkipByJob = make(map[string]string)
+			}
+			s.lastOfflineSkipByJob[key] = sig
+			s.mu.Unlock()
+			return nil
+		}
+		s.mu.Lock()
+		if s.lastOfflineSkipByJob == nil {
+			s.lastOfflineSkipByJob = make(map[string]string)
+		}
+		s.lastOfflineSkipByJob[key] = sig
+		s.mu.Unlock()
+	}
+	now := s.currentTime().UTC().Format(state.FixedWidthUTCFormat)
+	harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
+	msg := fmt.Sprintf("Target device %s is offline; skipped run.", targetLabel)
+	run := state.RoutineRun{
+		BotID:       bot.ID,
+		RoutineID:   rid,
+		RoutineName: sched.Name,
+		Trigger:     cmp.Or(strings.TrimSpace(trigger), "schedule"),
+		Status:      "skipped",
+		Delivery:    sched.EffectiveMainDelivery(),
+		Harness:     harnessUsed,
+		Model:       modelUsed,
+		Output:      msg,
+		StartedAt:   now,
+		FinishedAt:  now,
+	}
+	if saved, err := s.hub.RecordRoutineRun(run); err == nil {
+		run = saved
+	}
+	s.hub.BroadcastRoutineRun(run)
+	return &run
 }
 func (s *Scheduler) finishRun(key string) {
 	s.mu.Lock()
@@ -847,6 +907,13 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		slotKey = buildRoutineSlotKeyInTZ(botID, rid, sched, slotAt, effectiveSlotKind, s.defaultTimezone())
 		if !s.shouldRunScheduled(ctx, bot, sched, slotKey, effectiveSlotKind) {
 			return nil, nil
+		}
+	} else if sched.IsHardPinnedHost() {
+		isLocal, isOnline, canonicalID, displayName := s.hub.ResolveRoutineTargetDeviceInfo(ctx, sched.TargetDevice)
+		if !isLocal && !isOnline {
+			targetLabel := cmp.Or(strings.TrimSpace(displayName), strings.TrimSpace(canonicalID), strings.TrimSpace(sched.TargetDevice))
+			skipRun := s.recordTargetDeviceOfflineSkip(ctx, bot, sched, trigger, canonicalID, displayName)
+			return skipRun, fmt.Errorf("%w: %s", ErrTargetDeviceOffline, targetLabel)
 		}
 	}
 	finishRoutine := s.hub.BeginRoutineExecution()
@@ -1487,7 +1554,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		}
 	}
 	if targetDev := strings.TrimSpace(sched.TargetDevice); targetDev != "" && !strings.EqualFold(targetDev, "auto") {
-		isLocal, isOnline, canonicalID := s.hub.ResolveRoutineTargetDevice(ctx, targetDev)
+		isLocal, isOnline, canonicalID, displayName := s.hub.ResolveRoutineTargetDeviceInfo(ctx, targetDev)
 		if isLocal {
 			if s.hub.IsLocalPeerClientOnly() {
 				log.Printf("[scheduler] skipped %s (local target device is client_only)", sched.EffectiveID())
@@ -1501,6 +1568,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		}
 		if sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
 			log.Printf("[scheduler] skipped %s (target device %s offline, failoverPolicy=%s)", sched.EffectiveID(), canonicalID, sched.EffectiveFailoverPolicy())
+			s.recordTargetDeviceOfflineSkip(ctx, bot, sched, "schedule", canonicalID, displayName)
 			return false
 		}
 		pinnedFallback = true

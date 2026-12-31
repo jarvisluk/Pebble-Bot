@@ -398,7 +398,18 @@ struct RoutineEditor: View {
                             Text(hub.t("rtPermMode")).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
                             HubSegmentedPicker(selection: $draft.permMode, options: [("", hub.t("rtPermFollow")), ("auto", hub.t("permMode_auto")), ("plan", hub.t("permMode_plan"))])
                         }
-                        HubMenuPicker(title: hub.t("rtTargetDevice"), selection: $draft.targetDevice, options: deviceOptions)
+                        HubMenuPicker(
+                            title: hub.t("rtTargetDevice"),
+                            selection: Binding(get: { draft.targetDevice }, set: { draft.setTargetDevice($0) }),
+                            options: deviceOptions
+                        )
+                        Text(hub.t("rtPortabilityHint"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if draft.hasPortabilityRisk {
+                            StatusText(text: hub.t("rtPortabilityWarn"))
+                        }
                         if !draft.targetDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.failoverPolicy != "auto" {
                             HubMenuPicker(title: hub.t("rtFailoverPolicy"), selection: $draft.failoverPolicy, options: [("auto", hub.t("rtFailoverAuto")), ("primary_only", hub.t("rtFailoverPrimaryOnly"))])
                         }

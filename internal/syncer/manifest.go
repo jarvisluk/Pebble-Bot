@@ -62,6 +62,7 @@ type FileEntry struct {
 	Size        int64       `json:"size"`
 	ModTimeUnix int64       `json:"modTimeUnix"`
 	SHA256      string      `json:"sha256"`
+	Executable  bool        `json:"executable,omitempty"`
 	Deleted     bool        `json:"deleted,omitempty"`
 	VC          VectorClock `json:"vc,omitempty"`
 	UpdatedBy   string      `json:"updatedBy,omitempty"`
@@ -147,6 +148,9 @@ func MarshalManifestJSON(m *Manifest) ([]byte, error) {
 		dst = strconv.AppendInt(dst, f.ModTimeUnix, 10)
 		dst = append(dst, `,"sha256":`...)
 		dst = appendJSONStringSyncer(dst, f.SHA256)
+		if f.Executable {
+			dst = append(dst, `,"executable":true`...)
+		}
 		if f.Deleted {
 			dst = append(dst, `,"deleted":true`...)
 		}
@@ -675,7 +679,7 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 	safeFileMTimeUnix := now.Unix() - 1
 
 	appendStattedFile := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, absDir, rel, p string, d fs.DirEntry, fromCache bool) {
-		isReg, isSym, size, mtimeUnix, err := lstatWalkEntry(p, d)
+		isReg, isSym, isExec, size, mtimeUnix, err := lstatWalkEntry(p, d)
 		if err != nil || isSym || !isReg || size > MaxSyncFileSize {
 			*dstSkipped = append(*dstSkipped, rel)
 			if isSym {
@@ -703,7 +707,8 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 			}
 		}
 		idx := len(*dstFiles)
-		*dstFiles = append(*dstFiles, FileEntry{Path: rel, Size: size, ModTimeUnix: mtimeUnix, SHA256: sum})
+		execFlag := isExec && strings.HasPrefix(rel, "workspaces/")
+		*dstFiles = append(*dstFiles, FileEntry{Path: rel, Size: size, ModTimeUnix: mtimeUnix, SHA256: sum, Executable: execFlag})
 		if sum == "" {
 			*dstJobs = append(*dstJobs, hashJob{idx: idx, abs: p, size: size})
 		}
@@ -1445,7 +1450,7 @@ func applyRemoteFileEntryWithBatch(
 		if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 			return false, "", err
 		}
-		if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
+		if err := atomicWriteFile(abs, data, syncedFilePerm(remote.Path, data, remote.Executable), time.Unix(remote.ModTimeUnix, 0)); err != nil {
 			return false, "", err
 		}
 		upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: remoteVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
@@ -1465,7 +1470,7 @@ func applyRemoteFileEntryWithBatch(
 			if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 				return false, "", err
 			}
-			if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
+			if err := atomicWriteFile(abs, data, syncedFilePerm(remote.Path, data, remote.Executable), time.Unix(remote.ModTimeUnix, 0)); err != nil {
 				return false, "", err
 			}
 			mergedVC.Increment(localHostID)
@@ -1518,7 +1523,7 @@ func applyRemoteFileEntryWithBatch(
 			if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 				return false, "", err
 			}
-			if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
+			if err := atomicWriteFile(abs, data, syncedFilePerm(remote.Path, data, remote.Executable), time.Unix(remote.ModTimeUnix, 0)); err != nil {
 				return false, "", err
 			}
 			upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
@@ -1622,7 +1627,9 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 		return nil, FileEntry{}, err
 	}
 	sum := sha256.Sum256(data)
-	return data, FileEntry{Path: cleanSyncRelPath(relPath), Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: encodeSHA256Hex(sum)}, nil
+	cleanRel := cleanSyncRelPath(relPath)
+	execFlag := fi.Mode()&0o111 != 0 && strings.HasPrefix(cleanRel, "workspaces/")
+	return data, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: encodeSHA256Hex(sum), Executable: execFlag}, nil
 }
 
 // OpenSyncedFileWithStore opens a syncable file for streaming without loading
@@ -1656,6 +1663,7 @@ func openSyncedFileWithLookup(
 		return nil, FileEntry{}, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
 	}
 	mtimeUnix := fi.ModTime().Unix()
+	execFlag := fi.Mode()&0o111 != 0 && strings.HasPrefix(cleanRel, "workspaces/")
 	var cachedSHA string
 	if mtimeUnix < time.Now().Unix()-1 {
 		if memLookup != nil {
@@ -1677,7 +1685,7 @@ func openSyncedFileWithLookup(
 		if err != nil {
 			return nil, FileEntry{}, err
 		}
-		return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: cachedSHA}, nil
+		return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: cachedSHA, Executable: execFlag}, nil
 	}
 	if fi.Size() <= smallSyncFileReadCutoff {
 		data, err := os.ReadFile(abs)
@@ -1692,7 +1700,7 @@ func openSyncedFileWithLookup(
 		if memStore != nil {
 			memStore(cleanRel, int64(len(data)), mtimeUnix, shaHex)
 		}
-		return io.NopCloser(bytes.NewReader(data)), FileEntry{Path: cleanRel, Size: int64(len(data)), ModTimeUnix: mtimeUnix, SHA256: shaHex}, nil
+		return io.NopCloser(bytes.NewReader(data)), FileEntry{Path: cleanRel, Size: int64(len(data)), ModTimeUnix: mtimeUnix, SHA256: shaHex, Executable: execFlag}, nil
 	}
 	f, err := os.Open(abs)
 	if err != nil {
@@ -1710,7 +1718,7 @@ func openSyncedFileWithLookup(
 	if memStore != nil {
 		memStore(cleanRel, fi.Size(), mtimeUnix, sum)
 	}
-	return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: sum}, nil
+	return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: sum, Executable: execFlag}, nil
 }
 
 // readSyncedFileForPush reads a file for PushToPeer without recomputing SHA256
@@ -1739,6 +1747,7 @@ func readSyncedFileForPush(projectRoot string, entry FileEntry) ([]byte, FileEnt
 	if int64(len(data)) > MaxSyncFileSize {
 		return nil, entry, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
 	}
+	entry.Executable = fi.Mode()&0o111 != 0 && strings.HasPrefix(cleanSyncRelPath(entry.Path), "workspaces/")
 	mtimeUnix := fi.ModTime().Unix()
 	if entry.SHA256 == "" || int64(len(data)) != entry.Size || mtimeUnix != entry.ModTimeUnix || mtimeUnix >= time.Now().Unix()-1 {
 		sum := sha256.Sum256(data)
@@ -1807,10 +1816,23 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 			}
 		}
 	}
-	if err := atomicWriteFile(abs, data, 0o644, remoteModTime); err != nil {
+	if err := atomicWriteFile(abs, data, syncedFilePerm(relPath, data, false), remoteModTime); err != nil {
 		return "", err
 	}
 	return conflictPath, nil
+}
+
+func hasShebangScript(data []byte) bool {
+	return len(data) >= 3 && data[0] == '#' && data[1] == '!'
+}
+
+func syncedFilePerm(relPath string, data []byte, explicitExec bool) os.FileMode {
+	if strings.HasPrefix(cleanSyncRelPath(relPath), "workspaces/") {
+		if explicitExec || hasShebangScript(data) {
+			return 0o755
+		}
+	}
+	return 0o644
 }
 func rebuildSingleBotWorkspaceGlue(b config.BotConfig, projectRoot, sharedDir string) error {
 	ws := b.Workspace
@@ -1842,6 +1864,7 @@ func rebuildSingleBotWorkspaceGlue(b config.BotConfig, projectRoot, sharedDir st
 			return err
 		}
 	}
+	_ = os.MkdirAll(filepath.Join(ws, config.DefaultScriptsRelDir), 0o755)
 	bCopy := b
 	bCopy.Workspace = ws
 	_ = config.EnsureWorkspaceSkill(&bCopy)
@@ -1859,6 +1882,7 @@ func RebuildWorkspaceGlue(cfg *config.HubConfig) error {
 		if err := os.MkdirAll(sharedDir, 0o755); err != nil {
 			return err
 		}
+		_ = os.MkdirAll(filepath.Join(sharedDir, config.DefaultScriptsRelDir), 0o755)
 	}
 	n := len(cfg.Bots)
 	if n < 4 {

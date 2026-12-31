@@ -137,6 +137,11 @@ func (h *Hub) EnsureBotRuntimeReady(ctx context.Context, botID, overrideSetupCmd
 			extraEnv[k] = v
 		}
 	}
+	sharedDir := ""
+	if h.cfg != nil {
+		sharedDir = h.cfg.SharedDir
+	}
+	config.ApplyWorkspacePathEnv(extraEnv, bot.Workspace, sharedDir)
 	return h.runtimeBootstrapManager().EnsureReady(ctx, runtimeenv.BootstrapRequest{
 		BotID:         bot.ID,
 		Workdir:       bot.Workspace,
@@ -154,7 +159,7 @@ func (h *Hub) PreflightSchedule(bot config.BotConfig, sched config.ScheduleConfi
 	}
 	reqBins := mergeRequiredBins(bot.RequiresBins, sched.RequiresBins)
 	refs := mergeUniqueEnvRefs(bot.EnvRefs, sched.EnvRefs)
-	return h.runtimeBootstrapManager().Preflight(runtimeenv.PreflightRequest{
+	res := h.runtimeBootstrapManager().Preflight(runtimeenv.PreflightRequest{
 		BotID:        bot.ID,
 		Workdir:      bot.Workspace,
 		RequiresBins: reqBins,
@@ -164,6 +169,26 @@ func (h *Hub) PreflightSchedule(bot config.BotConfig, sched config.ScheduleConfi
 			return h.missingVaultEnvRefs(bot, checkRefs)
 		},
 	})
+	var portIssues []config.RoutinePortabilityIssue
+	portIssues = append(portIssues, config.CheckRoutinePortability(sched)...)
+	portIssues = append(portIssues, config.CheckRoutineWorkspaceScripts(bot.Workspace, sched)...)
+	if len(portIssues) > 0 {
+		mapped := make([]runtimeenv.PortabilityIssue, 0, len(portIssues))
+		for _, iss := range portIssues {
+			mapped = append(mapped, runtimeenv.PortabilityIssue{
+				Code:     iss.Code,
+				Field:    iss.Field,
+				Severity: iss.Severity,
+				Match:    iss.Match,
+				Message:  iss.Message,
+			})
+			if iss.Severity == config.PortabilitySeverityError {
+				res.Ready = false
+			}
+		}
+		res.PortabilityIssues = mapped
+	}
+	return res
 }
 
 func (h *Hub) PreflightBot(botID string) (runtimeenv.PreflightResult, error) {
