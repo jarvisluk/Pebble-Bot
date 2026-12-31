@@ -30,15 +30,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.StateFlow
 
 private val VOICE_HUD_SHAPE = RoundedCornerShape(16.dp)
 private val AUDIO_LEVEL_MULTIPLIERS = floatArrayOf(0.45f, 0.85f, 1.0f, 0.7f, 0.4f)
@@ -47,6 +51,7 @@ private val AUDIO_LEVEL_MULTIPLIERS = floatArrayOf(0.45f, 0.85f, 1.0f, 0.7f, 0.4
 internal fun VoiceRecordingHud(
     store: PebbleStore,
     state: VoiceInputUiState,
+    audioLevelFlow: StateFlow<Float>? = null,
     isPolishingInBackground: Boolean = false,
     onCancel: () -> Unit,
     onStopAndCommit: () -> Unit,
@@ -90,8 +95,9 @@ internal fun VoiceRecordingHud(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AudioLevelBars(
-                                level = state.audioLevel,
+                            AudioLevelBarsHost(
+                                audioLevelFlow = audioLevelFlow,
+                                fallbackLevel = state.audioLevel,
                                 activeColor = if (state.willCancel) p.danger else p.accent,
                                 inactiveColor = p.s2,
                             )
@@ -344,27 +350,53 @@ internal fun VoiceRecordingHud(
 }
 
 @Composable
-private fun AudioLevelBars(
-    level: Float,
+private fun AudioLevelBarsHost(
+    audioLevelFlow: StateFlow<Float>?,
+    fallbackLevel: Float,
     activeColor: androidx.compose.ui.graphics.Color,
     inactiveColor: androidx.compose.ui.graphics.Color,
 ) {
-    val clamped = level.coerceIn(0f, 1f)
-    val barColor = if (clamped > 0.05f) activeColor else inactiveColor
+    if (audioLevelFlow != null) {
+        val level by audioLevelFlow.collectAsState()
+        AudioLevelBars(
+            levelProvider = { level },
+            activeColor = activeColor,
+            inactiveColor = inactiveColor,
+        )
+    } else {
+        AudioLevelBars(
+            levelProvider = { fallbackLevel },
+            activeColor = activeColor,
+            inactiveColor = inactiveColor,
+        )
+    }
+}
+
+@Composable
+private fun AudioLevelBars(
+    levelProvider: () -> Float,
+    activeColor: androidx.compose.ui.graphics.Color,
+    inactiveColor: androidx.compose.ui.graphics.Color,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.height(22.dp),
     ) {
         AUDIO_LEVEL_MULTIPLIERS.forEach { mult ->
-            val targetScaleY = (5f + 16f * clamped * mult) / 22f
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .height(22.dp)
-                    .graphicsLayer { scaleY = targetScaleY }
+                    .graphicsLayer {
+                        val clamped = levelProvider().coerceIn(0f, 1f)
+                        scaleY = (5f + 16f * clamped * mult) / 22f
+                    }
                     .clip(CircleShape)
-                    .background(barColor),
+                    .drawBehind {
+                        val clamped = levelProvider().coerceIn(0f, 1f)
+                        drawRect(if (clamped > 0.05f) activeColor else inactiveColor)
+                    },
             )
         }
     }

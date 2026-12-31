@@ -346,8 +346,6 @@ fun ActionCardView(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
     val items = resolveActionCardItems(card)
     val hasItems = items.isNotEmpty()
     val options = if (hasItems) emptyList() else card.options.orEmpty()
@@ -358,16 +356,6 @@ fun ActionCardView(
     val isTakeoverProgress = card.code == "takeover_progress"
     val isVaultSaveProposal = isVaultSaveCardCode(card.code)
     val isVaultSaveOverwrite = card.code == "vault_save_overwrite"
-    val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty()
-    var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }
-    var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }
-    var submittingActionId by remember(card.id) { mutableStateOf<String?>(null) }
-    var submittingItemKey by remember(card.id) { mutableStateOf<String?>(null) }
-    var localError by remember(card.id, card.errorText, card.status) { mutableStateOf("") }
-    var itemErrors by remember(card.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val botIdx = store.botIndexOf(botId).coerceAtLeast(0)
-    val botObj = store.botById(botId)
-    val pal = p.bot(botId, botIdx, botObj?.color)
     val cardBg = p.card
     val takeoverTerminalKey = if (isTakeoverProgress) {
         resolveTakeoverProgressTerminalKey(card.status, card.resolvedActionId)
@@ -376,7 +364,6 @@ fun ActionCardView(
     }
     val vaultSaveTerminal = resolveVaultSaveTerminalKey(card.code, card.status, card.resolvedActionId)
     val isTerminal = !hasItems && (card.status == "confirmed" || card.status == "dismissed" || takeoverTerminalKey != null)
-    val effectiveError = localError.ifEmpty { if (!hasItems && card.status == "failed") card.errorText.orEmpty() else "" }
     val isWarnCard = isTakeoverProgress || isVaultSaveOverwrite || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
     val openDesktopAction = if (isTakeoverProgress) actions.firstOrNull { it.kind == "takeover_open_desktop" } else null
     val takeoverPayload = openDesktopAction?.payload
@@ -622,6 +609,22 @@ fun ActionCardView(
         }
         return
     }
+
+    // Defer interactive state allocations and store.bots snapshot subscriptions
+    // until after settled/receipt cards have returned early.
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty()
+    var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }
+    var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }
+    var submittingActionId by remember(card.id) { mutableStateOf<String?>(null) }
+    var submittingItemKey by remember(card.id) { mutableStateOf<String?>(null) }
+    var localError by remember(card.id, card.errorText, card.status) { mutableStateOf("") }
+    var itemErrors by remember(card.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val botIdx = store.botIndexOf(botId).coerceAtLeast(0)
+    val botObj = store.botById(botId)
+    val pal = p.bot(botId, botIdx, botObj?.color)
+    val effectiveError = localError.ifEmpty { if (!hasItems && card.status == "failed") card.errorText.orEmpty() else "" }
 
     Surface(
         color = cardBg,
