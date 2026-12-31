@@ -24,7 +24,7 @@ import { bubbleExpandStore, useExpandedLongBubbles } from '../../lib/bubbleExpan
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
 import { prefersReducedMotion } from '../../lib/reducedMotion';
-import { botColor, parseIsoMs } from '../../lib/theme';
+import { botColor, formatStamp, parseIsoMs } from '../../lib/theme';
 import {
   computeDisplayableAgentReplyFlags,
   computeUserMessageStatusesFromEntries,
@@ -36,9 +36,18 @@ import {
   liveTurnHasOutput,
   resolveCollabGroupStatus,
   resolveUserMessageStatusGroupKey,
+  type CollabGroupStatus,
   type TimelineEntry,
   type TimelineOverlayItem,
 } from '../../lib/chatTimeline';
+import {
+  findBackgroundActivityGroupForMessage,
+  groupBackgroundActivityStream,
+  isBackgroundActivityExpanded,
+  toggleBackgroundActivityExpanded,
+  type ChatDisplayEntry,
+  type ChatStreamInputItem,
+} from '../../lib/chatBackgroundActivity';
 import {
   DEFAULT_VIRTUAL_GAP_PX,
   MAIN_MIN_VIRTUALIZE_COUNT,
@@ -53,6 +62,7 @@ import {
 } from '../../lib/chatVirtualWindow';
 import {
   LIVE_TURN_ITEM_META,
+  classifyBgActivityMeta,
   classifyOverlayMeta,
   classifyTimelineEntryMeta,
   extraGapPxForTier,
@@ -79,6 +89,7 @@ import type { MessageContextMenuState } from './MessageContextMenu';
 const MessageContextMenu = lazy(() =>
   import('./MessageContextMenu').then((m) => ({ default: m.MessageContextMenu }))
 );
+import { BackgroundActivityRow } from './BackgroundActivityRow';
 import { CollabRow, MessageRow } from './MessageRow';
 const QueuedTray = lazy(() =>
   Promise.all([import('./QueuedTray'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.QueuedTray }))
@@ -335,7 +346,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const [expandedCollabs, setExpandedCollabs] = useState<Record<string, boolean>>({});
+  const [expandedBgGroups, setExpandedBgGroups] = useState<Record<string, boolean>>({});
   const expandedLongBubbles = useExpandedLongBubbles();
+  const bgGroupKeyByCollabIdRef = useRef<Map<string, string>>(new Map());
   const [ctxMenu, setCtxMenu] = useState<MessageContextMenuState | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
   const [measureRev, setMeasureRev] = useState(0);
@@ -397,7 +410,16 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   }, []);
   const handleToggleCollab = useCallback((id: string) => {
     heightCacheRef.current.delete(id);
+    const parentBgKey = bgGroupKeyByCollabIdRef.current.get(id);
+    if (parentBgKey) {
+      heightCacheRef.current.delete(parentBgKey);
+    }
     setExpandedCollabs((prev) => ({ ...prev, [id]: !prev[id] }));
+    setMeasureRev((v) => v + 1);
+  }, []);
+  const handleToggleBgGroup = useCallback((groupKey: string) => {
+    heightCacheRef.current.delete(groupKey);
+    setExpandedBgGroups((prev) => toggleBackgroundActivityExpanded(prev, groupKey));
     setMeasureRev((v) => v + 1);
   }, []);
   const handleToggleLongBubble = useCallback((id: string) => {
@@ -427,6 +449,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     heightCacheRef.current.clear();
     overlayHeightCacheRef.current.clear();
     setExpandedCollabs({});
+    setExpandedBgGroups({});
     setPinnedIndex(null);
     const sc = scrollRef.current;
     const nextState = {
@@ -438,7 +461,28 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     setScrollState(nextState);
   }, [activeBot?.id, scrollRef]);
 
-  const renderEntries = useMemo<RenderEntry[]>(() => {
+  const showToolsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.tools ?? true);
+  const showThinkingFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.thinking ?? true);
+  const showSubagentsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
+  const isDetachedHistory = Boolean(pagination?.hasMoreAfter);
+
+  const taskById = useMemo(() => {
+    const map = new Map<string, BotTask>();
+    for (const tk of tasks) map.set(tk.id, tk);
+    return map;
+  }, [tasks]);
+  const rippleById = useMemo(() => {
+    const map = new Map<string, Ripple>();
+    for (const rp of ripples) map.set(rp.id, rp);
+    return map;
+  }, [ripples]);
+  const botById = useMemo(() => {
+    const map = new Map<string, BotStatus>();
+    for (const b of bots) map.set(b.id, b);
+    return map;
+  }, [bots]);
+
+  const baseRenderEntries = useMemo<RenderEntry[]>(() => {
     const len = timelineItems.length;
     if (len === 0) return [];
     let hasAgentReply = false;
@@ -483,31 +527,30 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return out;
   }, [timelineItems]);
 
-  const showStampFlags = useMemo(() => {
-    const flags = new Array<boolean>(renderEntries.length);
-    let prevTs = 0;
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      const entry = renderEntries[i].entry;
-      const stampSource = entry.kind === 'collab' ? entry.createdAt : entry.msg.createdAt;
-      const ts = parseIsoMs(stampSource) || 0;
-      flags[i] = !prevTs || ts - prevTs > 300000;
-      prevTs = ts;
-    }
-    return flags;
-  }, [renderEntries]);
-
-  const unreadDividerRenderIdx = useMemo(() => {
-    if (!unreadDividerMsgId || renderEntries.length === 0) return -1;
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      const entry = renderEntries[i].entry;
-      if (entry.kind === 'msg') {
-        if (entry.msg.id === unreadDividerMsgId) return i;
-      } else if (entry.items.some((it) => it.id === unreadDividerMsgId)) {
-        return i;
+  const lastCollabIdByPeer = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < baseRenderEntries.length; i += 1) {
+      const entry = baseRenderEntries[i].entry;
+      if (entry.kind === 'collab') {
+        map.set(entry.peerId, entry.id);
       }
     }
-    return -1;
-  }, [renderEntries, unreadDividerMsgId]);
+    return map;
+  }, [baseRenderEntries]);
+
+  const collabStatusById = useMemo(() => {
+    const map = new Map<string, CollabGroupStatus>();
+    const botId = activeBot?.id || '';
+    const lookup = botsById ?? botById;
+    for (let i = 0; i < baseRenderEntries.length; i += 1) {
+      const entry = baseRenderEntries[i].entry;
+      if (entry.kind === 'collab') {
+        const isLast = lastCollabIdByPeer.get(entry.peerId) === entry.id;
+        map.set(entry.id, resolveCollabGroupStatus(botId, entry, isLast, tasksMap, lookup));
+      }
+    }
+    return map;
+  }, [activeBot?.id, baseRenderEntries, lastCollabIdByPeer, tasksMap, botsById, botById]);
 
   const prevPrependTrackRef = useRef<{
     botId: string;
@@ -559,6 +602,230 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return timelineItems.length;
   }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId, serverSupportsLiveTurnAnchor, timelineItems]);
 
+  const liveMeasureKey = hasInlineLive
+    ? `live:${liveKey}`
+    : hasInlineFallbackBusy && activeBot
+      ? `live-fallback:${activeBot.id}`
+      : '';
+
+  type WebOverlayPayload =
+    | { kind: 'approval'; approval: PendingApproval }
+    | { kind: 'question'; question: PendingQuestion }
+    | { kind: 'secret'; secret: PendingSecretRequest };
+
+  const seenOverlayTaskIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    seenOverlayTaskIdsRef.current.clear();
+  }, [activeBot?.id]);
+
+  const baseUnreadDividerIdx = useMemo(() => {
+    if (!unreadDividerMsgId || baseRenderEntries.length === 0) return -1;
+    for (let i = 0; i < baseRenderEntries.length; i += 1) {
+      const entry = baseRenderEntries[i].entry;
+      if (entry.kind === 'msg') {
+        if (entry.msg.id === unreadDividerMsgId) return i;
+      } else if (entry.items.some((it) => it.id === unreadDividerMsgId)) {
+        return i;
+      }
+    }
+    return -1;
+  }, [baseRenderEntries, unreadDividerMsgId]);
+
+  const mappedBaseLiveInsertIdx = useMemo(() => {
+    let lo = 0;
+    let hi = baseRenderEntries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (baseRenderEntries[mid].origIdx < liveInsertIdx) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }, [baseRenderEntries, liveInsertIdx]);
+
+  const blockingOverlayItems = useMemo(() => {
+    if (approvals.length === 0 && questions.length === 0 && secrets.length === 0) {
+      return [] as Array<TimelineOverlayItem<WebOverlayPayload>>;
+    }
+    const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
+    for (const apr of approvals) {
+      items.push({ key: `apr-${apr.id}`, createdAt: apr.createdAt, isBlockingPrompt: true, payload: { kind: 'approval', approval: apr } });
+    }
+    for (const q of questions) {
+      items.push({ key: `q-${q.id}`, createdAt: q.createdAt, isBlockingPrompt: true, payload: { kind: 'question', question: q } });
+    }
+    for (const sec of secrets) {
+      items.push({ key: `sec-${sec.id}`, createdAt: sec.createdAt, isBlockingPrompt: true, payload: { kind: 'secret', secret: sec } });
+    }
+    return items;
+  }, [approvals, questions, secrets]);
+
+  const baseBlockingOverlayPlan = useMemo(() => {
+    if (blockingOverlayItems.length === 0) {
+      return EMPTY_OVERLAY_PLAN as {
+        byRenderIndex: Map<number, Array<TimelineOverlayItem<WebOverlayPayload>>>;
+        trailing: Array<TimelineOverlayItem<WebOverlayPayload>>;
+      };
+    }
+    return groupTimelineOverlays(timelineItems, baseRenderEntries, 0, blockingOverlayItems);
+  }, [timelineItems, baseRenderEntries, blockingOverlayItems]);
+
+  const baseLiveTaskOverlayPlan = useMemo(() => {
+    if (isDetachedHistory || trailingLiveTasks.length === 0) {
+      return EMPTY_OVERLAY_PLAN as {
+        byRenderIndex: Map<number, Array<TimelineOverlayItem<BotTask>>>;
+        trailing: Array<TimelineOverlayItem<BotTask>>;
+      };
+    }
+    const items: Array<TimelineOverlayItem<BotTask>> = [];
+    for (const tk of trailingLiveTasks) {
+      seenOverlayTaskIdsRef.current.add(tk.id);
+      items.push({ key: `live-task-${tk.id}`, createdAt: tk.createdAt, isBlockingPrompt: false, payload: tk });
+    }
+    return groupTimelineOverlays(timelineItems, baseRenderEntries, 0, items);
+  }, [isDetachedHistory, trailingLiveTasks, timelineItems, baseRenderEntries]);
+
+  const renderEntries = useMemo<ChatDisplayEntry[]>(() => {
+    if (baseRenderEntries.length === 0 && baseLiveTaskOverlayPlan.trailing.length === 0) {
+      return [];
+    }
+    const flatItems: ChatStreamInputItem[] = [];
+    const boundaryBeforeIndices = new Set<number>();
+    const hasLive = Boolean(liveMeasureKey && !isDetachedHistory);
+
+    for (let i = 0; i < baseRenderEntries.length; i += 1) {
+      const hasBoundaryHere =
+        i === baseUnreadDividerIdx ||
+        (hasLive && (i === mappedBaseLiveInsertIdx || (i === 0 && mappedBaseLiveInsertIdx < 0))) ||
+        (!isDetachedHistory && (baseBlockingOverlayPlan.byRenderIndex.get(i)?.length ?? 0) > 0);
+      if (hasBoundaryHere) {
+        boundaryBeforeIndices.add(flatItems.length);
+      }
+      const anchoredTasks = baseLiveTaskOverlayPlan.byRenderIndex.get(i);
+      if (anchoredTasks && anchoredTasks.length > 0) {
+        const slotOrigIdx = baseRenderEntries[i].origIdx;
+        for (let k = 0; k < anchoredTasks.length; k += 1) {
+          const tk = anchoredTasks[k].payload;
+          flatItems.push({
+            kind: 'live_task',
+            task: tk,
+            key: `live-task-${tk.id}`,
+            vrole: 'bot',
+            origIdx: slotOrigIdx,
+          });
+        }
+      }
+      const base = baseRenderEntries[i];
+      flatItems.push({
+        kind: 'entry',
+        entry: base.entry,
+        key: base.key,
+        vrole: base.vrole,
+        origIdx: base.origIdx,
+      });
+    }
+
+    if (baseLiveTaskOverlayPlan.trailing.length > 0) {
+      const hasTrailingBoundary =
+        (hasLive && mappedBaseLiveInsertIdx >= baseRenderEntries.length) ||
+        (!isDetachedHistory && Boolean(activeBot?.compacting));
+      if (hasTrailingBoundary) {
+        boundaryBeforeIndices.add(flatItems.length);
+      }
+      const tailOrigIdx = timelineItems.length;
+      for (let k = 0; k < baseLiveTaskOverlayPlan.trailing.length; k += 1) {
+        const tk = baseLiveTaskOverlayPlan.trailing[k].payload;
+        flatItems.push({
+          kind: 'live_task',
+          task: tk,
+          key: `live-task-${tk.id}`,
+          vrole: 'bot',
+          origIdx: tailOrigIdx,
+        });
+      }
+    }
+
+    return groupBackgroundActivityStream(flatItems, {
+      taskById,
+      rippleById,
+      collabStatusById,
+      showTools: showToolsFlag,
+      showSubagents: showSubagentsFlag,
+      boundaryBeforeIndices,
+    });
+  }, [
+    baseRenderEntries,
+    baseLiveTaskOverlayPlan,
+    baseBlockingOverlayPlan,
+    baseUnreadDividerIdx,
+    mappedBaseLiveInsertIdx,
+    liveMeasureKey,
+    isDetachedHistory,
+    activeBot?.compacting,
+    timelineItems.length,
+    taskById,
+    rippleById,
+    collabStatusById,
+    showToolsFlag,
+    showSubagentsFlag,
+  ]);
+
+  const bgGroupKeyByCollabId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      const item = renderEntries[i];
+      if (item.kind !== 'bg_activity') continue;
+      for (let k = 0; k < item.items.length; k += 1) {
+        const child = item.items[k].item;
+        if (child.kind === 'entry' && child.entry.kind === 'collab') {
+          map.set(child.entry.id, item.key);
+        }
+      }
+    }
+    return map;
+  }, [renderEntries]);
+  bgGroupKeyByCollabIdRef.current = bgGroupKeyByCollabId;
+
+  const showStampFlags = useMemo(() => {
+    const flags = new Array<boolean>(renderEntries.length);
+    let prevTs = 0;
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      const item = renderEntries[i];
+      const stampSource =
+        item.kind === 'bg_activity'
+          ? item.createdAt
+          : item.kind === 'live_task'
+            ? item.task.createdAt
+            : item.entry.kind === 'collab'
+              ? item.entry.createdAt
+              : item.entry.msg.createdAt;
+      const ts = parseIsoMs(stampSource) || 0;
+      flags[i] = !prevTs || ts - prevTs > 300000;
+      prevTs = ts;
+    }
+    return flags;
+  }, [renderEntries]);
+
+  const unreadDividerRenderIdx = useMemo(() => {
+    if (!unreadDividerMsgId || renderEntries.length === 0) return -1;
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      const item = renderEntries[i];
+      if (item.kind === 'bg_activity') {
+        if (item.messageIds.includes(unreadDividerMsgId)) return i;
+      } else if (item.kind === 'entry') {
+        const entry = item.entry;
+        if (entry.kind === 'msg') {
+          if (entry.msg.id === unreadDividerMsgId) return i;
+        } else if (entry.items.some((it) => it.id === unreadDividerMsgId)) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }, [renderEntries, unreadDividerMsgId]);
+
   const mappedLiveInsertIdx = useMemo(() => {
     let lo = 0;
     let hi = renderEntries.length;
@@ -573,62 +840,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return lo;
   }, [renderEntries, liveInsertIdx]);
 
-  type WebOverlayPayload =
-    | { kind: 'task'; task: BotTask }
-    | { kind: 'approval'; approval: PendingApproval }
-    | { kind: 'question'; question: PendingQuestion }
-    | { kind: 'secret'; secret: PendingSecretRequest };
-
-  const seenOverlayTaskIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    seenOverlayTaskIdsRef.current.clear();
-  }, [activeBot?.id]);
-
   const rawOverlayPlan = useMemo(() => {
-    if (
-      trailingLiveTasks.length === 0 &&
-      approvals.length === 0 &&
-      questions.length === 0 &&
-      secrets.length === 0
-    ) {
+    if (blockingOverlayItems.length === 0) {
       return EMPTY_OVERLAY_PLAN as {
         byRenderIndex: Map<number, Array<TimelineOverlayItem<WebOverlayPayload>>>;
         trailing: Array<TimelineOverlayItem<WebOverlayPayload>>;
       };
     }
-    const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
-    for (const tk of trailingLiveTasks) {
-      seenOverlayTaskIdsRef.current.add(tk.id);
-      items.push({ key: `live-task-${tk.id}`, createdAt: tk.createdAt, isBlockingPrompt: false, payload: { kind: 'task', task: tk } });
-    }
-    for (const apr of approvals) {
-      items.push({ key: `apr-${apr.id}`, createdAt: apr.createdAt, isBlockingPrompt: true, payload: { kind: 'approval', approval: apr } });
-    }
-    for (const q of questions) {
-      items.push({ key: `q-${q.id}`, createdAt: q.createdAt, isBlockingPrompt: true, payload: { kind: 'question', question: q } });
-    }
-    for (const sec of secrets) {
-      items.push({ key: `sec-${sec.id}`, createdAt: sec.createdAt, isBlockingPrompt: true, payload: { kind: 'secret', secret: sec } });
-    }
-    return groupTimelineOverlays(timelineItems, renderEntries, 0, items);
-  }, [timelineItems, renderEntries, trailingLiveTasks, approvals, questions, secrets]);
-
-  const liveMeasureKey = hasInlineLive
-    ? `live:${liveKey}`
-    : hasInlineFallbackBusy && activeBot
-      ? `live-fallback:${activeBot.id}`
-      : '';
-
-  const taskById = useMemo(() => {
-    const map = new Map<string, BotTask>();
-    for (const tk of tasks) map.set(tk.id, tk);
-    return map;
-  }, [tasks]);
-  const rippleById = useMemo(() => {
-    const map = new Map<string, Ripple>();
-    for (const rp of ripples) map.set(rp.id, rp);
-    return map;
-  }, [ripples]);
+    return groupTimelineOverlays(timelineItems, renderEntries, 0, blockingOverlayItems);
+  }, [timelineItems, renderEntries, blockingOverlayItems]);
 
   const spacingPlan = useMemo(() => {
     const len = renderEntries.length;
@@ -651,7 +871,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       if (anchored && anchored.length > 0) {
         for (let k = 0; k < anchored.length; k += 1) {
           const ov = anchored[k];
-          const ovMeta = classifyOverlayMeta(ov.payload.kind, ov.payload.kind === 'task' ? ov.payload.task : undefined);
+          const ovMeta = classifyOverlayMeta(ov.payload.kind);
           overlayMetaByKey.set(ov.key, {
             gap: resolveChatGapTier(prevMeta, ovMeta, hasBreakBefore),
             tier: ovMeta.tier,
@@ -660,7 +880,22 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           hasBreakBefore = false;
         }
       }
-      const entryMeta = classifyTimelineEntryMeta(renderEntries[i].entry, taskById, rippleById);
+      const item = renderEntries[i];
+      let entryMeta: ChatStreamItemMeta;
+      if (item.kind === 'bg_activity') {
+        const firstChild = item.items[0]?.item;
+        const firstMsg =
+          firstChild?.kind === 'entry'
+            ? firstChild.entry.kind === 'collab'
+              ? firstChild.entry.items[0]
+              : firstChild.entry.msg
+            : undefined;
+        entryMeta = classifyBgActivityMeta(firstMsg?.turn, firstMsg?.sessionId);
+      } else if (item.kind === 'live_task') {
+        entryMeta = classifyOverlayMeta('task', item.task);
+      } else {
+        entryMeta = classifyTimelineEntryMeta(item.entry, taskById, rippleById);
+      }
       rowTiers[i] = entryMeta.tier;
       rowGaps[i] = resolveChatGapTier(prevMeta, entryMeta, hasBreakBefore || showStampFlags[i]);
       prevMeta = entryMeta;
@@ -675,7 +910,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     const trailingOverlays = !isDetached
       ? rawOverlayPlan.trailing.map((ov) => {
-          const ovMeta = classifyOverlayMeta(ov.payload.kind, ov.payload.kind === 'task' ? ov.payload.task : undefined);
+          const ovMeta = classifyOverlayMeta(ov.payload.kind);
           const gap = resolveChatGapTier(prevMeta, ovMeta, false);
           prevMeta = ovMeta;
           return { gap, tier: ovMeta.tier };
@@ -698,7 +933,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         baseH = measured;
       } else {
         const extraGap = extraGapPxForTier(spacingPlan.rowGaps[i] ?? 'tight');
-        if (item.entry.kind === 'collab') {
+        if (item.kind === 'bg_activity') {
+          const expanded = isBackgroundActivityExpanded(expandedBgGroups, item.key);
+          baseH =
+            (expanded
+              ? 48 + item.items.length * 56 + (showStampFlags[i] ? 34 : 0)
+              : 36 + (showStampFlags[i] ? 34 : 0)) + extraGap;
+        } else if (item.kind === 'live_task') {
+          baseH = 96 + (showStampFlags[i] ? 34 : 0) + extraGap;
+        } else if (item.entry.kind === 'collab') {
           baseH =
             (expandedCollabs[item.key]
               ? 44 + item.entry.items.length * 88 + (showStampFlags[i] ? 34 : 0)
@@ -707,7 +950,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           const m = item.entry.msg;
           const promotedOverlayH =
             m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId
-              ? ovCache.get(`live-task-${m.stage.taskId}`)
+              ? cache.get(`live-task-${m.stage.taskId}`) ?? ovCache.get(`live-task-${m.stage.taskId}`)
               : undefined;
           if (promotedOverlayH !== undefined && promotedOverlayH > 0) {
             baseH = promotedOverlayH + (showStampFlags[i] ? 34 : 0) + extraGap;
@@ -747,7 +990,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       out[i] = totalH;
     }
     return { itemHeights: out, rowBaseHeights: baseOut };
-  }, [renderEntries, showStampFlags, expandedReplies, expandedCollabs, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev, spacingPlan]);
+  }, [renderEntries, showStampFlags, expandedReplies, expandedCollabs, expandedBgGroups, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev, spacingPlan]);
 
   const itemHeightsRef = useRef(itemHeights);
   const rowBaseHeightsRef = useRef(rowBaseHeights);
@@ -986,6 +1229,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     messages,
     expandedReplies,
     expandedCollabs,
+    expandedBgGroups,
     virtualWindow.startIndex,
     virtualWindow.endIndex,
     searchQuery ? (liveTurn?.text ?? searchLiveTurn?.text ?? '') : '',
@@ -995,10 +1239,17 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     if (!jumpRequest) return;
     const { id, align = 'center', flash = true } = jumpRequest;
     const target = messages.find((m) => m.id === id);
+    const containingBgGroup = flash ? findBackgroundActivityGroupForMessage(renderEntries, id) : null;
+    if (containingBgGroup) {
+      heightCacheRef.current.delete(containingBgGroup.key);
+      setExpandedBgGroups((prev) =>
+        prev[containingBgGroup.key] ? prev : { ...prev, [containingBgGroup.key]: true }
+      );
+    }
     if (flash && target?.role === 'agent_reply') {
       setExpandedReplies((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
     } else if (flash && (target?.role === 'bot_out' || target?.role === 'bot_in')) {
-      const collabEntry = renderEntries.find(
+      const collabEntry = baseRenderEntries.find(
         ({ entry }) => entry.kind === 'collab' && entry.items.some((item) => item.id === id)
       );
       if (collabEntry) {
@@ -1006,9 +1257,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         setExpandedCollabs((prev) => (prev[collabEntry.key] ? prev : { ...prev, [collabEntry.key]: true }));
       }
     }
-    const targetRenderIdx = renderEntries.findIndex(({ entry }) =>
-      entry.kind === 'msg' ? entry.msg.id === id : entry.items.some((item) => item.id === id)
-    );
+    const targetRenderIdx = renderEntries.findIndex((item) => {
+      if (item.kind === 'bg_activity') return item.messageIds.includes(id);
+      if (item.kind !== 'entry') return false;
+      return item.entry.kind === 'msg'
+        ? item.entry.msg.id === id
+        : item.entry.items.some((it) => it.id === id);
+    });
     let didPin = false;
     if (targetRenderIdx >= 0) {
       const win = virtualWindowRef.current;
@@ -1209,25 +1464,22 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       }),
     [timelineItems, activeBot?.busy, activeBot?.compacting, liveMeta, hasLiveStatusMeta, liveStatusSession, liveStatusTurn, liveStatusAfterId]
   );
-  const showToolsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.tools ?? true);
-  const showThinkingFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.thinking ?? true);
-  const showSubagentsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
   const hasInlineLiveSeparator = hasInlineLive || (hasInlineFallbackBusy && Boolean(activeBot));
   const showUserStatusFlags = useMemo(
     () =>
       computeVisibleUserStatusFlags(renderEntries.length, (idx) => {
-        const entry = renderEntries[idx].entry;
+        const item = renderEntries[idx];
         const hasOverlayBefore = (rawOverlayPlan.byRenderIndex.get(idx)?.length ?? 0) > 0;
         const hasLiveBefore =
           hasInlineLiveSeparator &&
           (idx === mappedLiveInsertIdx || (idx === 0 && mappedLiveInsertIdx < 0));
-        if (entry.kind !== 'msg') {
+        if (item.kind !== 'entry' || item.entry.kind !== 'msg') {
           return {
             isUser: false,
             hasSeparatorBefore: hasOverlayBefore || hasLiveBefore || showStampFlags[idx],
           };
         }
-        const m = entry.msg;
+        const m = item.entry.msg;
         if (m.role === 'agent_reply' && !showToolsFlag) {
           const isLegacyTextOnly = (!m.tools || !m.tools.some(Boolean)) && Boolean(m.text && m.text.trim());
           if (!isLegacyTextOnly) {
@@ -1308,29 +1560,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const renderOverlayItem = (overlay: TimelineOverlayItem<WebOverlayPayload>) => {
     const p = overlay.payload;
-    if (p.kind === 'task') {
-      return (
-        <div key={overlay.key} className="msg bot stage-jump-row">
-          <Suspense fallback={null}>
-            <SubBotCard
-              botId={activeBot!.id}
-              bots={bots}
-              task={p.task}
-              tasks={EMPTY_TASKS}
-              takeovers={takeovers}
-              desktopTargets={desktopTargets}
-              nodes={nodes}
-              selfDeviceName={selfDeviceName}
-              liveTool={taskToolMap[p.task.id] || ''}
-              lang={lang}
-              onOpenDesktopTarget={onOpenDesktopTarget}
-              onInspectTask={onInspectTask}
-              onInspectRipple={onInspectRipple}
-            />
-          </Suspense>
-        </div>
-      );
-    }
     if (p.kind === 'approval') {
       return (
         <Suspense key={overlay.key} fallback={null}>
@@ -1381,21 +1610,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   ) : null;
 
   const activeBotColor = useMemo(() => (activeBot ? botColor(activeBot.id, bots) : undefined), [activeBot, bots]);
-  const botById = useMemo(() => {
-    const map = new Map<string, BotStatus>();
-    for (const b of bots) map.set(b.id, b);
-    return map;
-  }, [bots]);
-  const lastCollabIdxByPeer = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      const entry = renderEntries[i].entry;
-      if (entry.kind === 'collab') {
-        map.set(entry.peerId, i);
-      }
-    }
-    return map;
-  }, [renderEntries]);
 
   const visibleRenderEntries = useMemo(
     () => renderEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex),
@@ -1507,7 +1721,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return resolveSubtaskMessageOrigin(ctxMenu.msg, tid ? taskById.get(tid) : undefined);
   }, [ctxMenu, taskById]);
 
-  const isDetachedHistory = Boolean(pagination?.hasMoreAfter);
   const showTrailingLive = Boolean(!isDetachedHistory && liveTurnEl && mappedLiveInsertIdx >= virtualWindow.endIndex);
 
   return (
@@ -1572,7 +1785,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             )}
             {visibleRenderEntries.map((item, localIdx) => {
               const globalIdx = virtualWindow.startIndex + localIdx;
-              const entry = item.entry;
               const unreadDividerBefore =
                 globalIdx === unreadDividerRenderIdx ? (
                   <div className="unread-divider" role="separator" aria-label={t('chatUnreadDivider')} data-testid="chat.unreadDivider">
@@ -1617,19 +1829,107 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               const rowGap = spacingPlan.rowGaps[globalIdx] ?? 'tight';
               const rowTier = spacingPlan.rowTiers[globalIdx];
 
+              if (item.kind === 'bg_activity') {
+                const freshClass = item.messageIds.some((mid) => !seenIds.has(mid)) ? ' fresh' : '';
+                return (
+                  <React.Fragment key={item.key}>
+                    {unreadDividerBefore}
+                    {liveBefore}
+                    {overlaysBefore}
+                    <div
+                      className="chat-virt-item"
+                      data-vrole={item.vrole}
+                      data-gap={rowGap}
+                      data-tier={rowTier}
+                      ref={getItemRefCallback(item.key, globalIdx)}
+                    >
+                      <BackgroundActivityRow
+                        group={item}
+                        expanded={isBackgroundActivityExpanded(expandedBgGroups, item.key)}
+                        showStamp={showStamp}
+                        freshClass={freshClass}
+                        activeBotId={activeBot.id}
+                        activeBotName={activeBot.name || activeBot.id}
+                        activeBotColor={activeBotColor}
+                        bots={bots}
+                        botsById={botsById}
+                        botById={botById}
+                        taskById={taskById}
+                        rippleById={rippleById}
+                        collabStatusById={collabStatusById}
+                        expandedCollabs={expandedCollabs}
+                        tasks={tasks}
+                        taskToolMap={taskToolMap}
+                        takeovers={takeovers}
+                        desktopTargets={desktopTargets}
+                        nodes={nodes}
+                        selfDeviceName={selfDeviceName}
+                        showContextStats={showContextStats}
+                        resolvedUiMode={resolvedUiMode}
+                        canUseTerminal={canUseTerminal}
+                        lang={lang}
+                        onToggleGroup={handleToggleBgGroup}
+                        onToggleCollab={handleToggleCollab}
+                        onToggleReply={handleToggleReply}
+                        onPreviewImage={onPreviewImage}
+                        onPreviewTextAttachment={onPreviewTextAttachment}
+                        onOpenStageRef={onOpenStageRef}
+                        onOpenDesktopTarget={onOpenDesktopTarget}
+                        onInspectTask={onInspectTask}
+                        onInspectRipple={onInspectRipple}
+                        onCloseRipple={onCloseRipple}
+                      />
+                    </div>
+                  </React.Fragment>
+                );
+              }
+
+              if (item.kind === 'live_task') {
+                const liveTaskStamp = showStamp && item.task.createdAt ? formatStamp(item.task.createdAt, lang) : '';
+                return (
+                  <React.Fragment key={item.key}>
+                    {unreadDividerBefore}
+                    {liveBefore}
+                    {overlaysBefore}
+                    <div
+                      className="chat-virt-item"
+                      data-vrole={item.vrole}
+                      data-gap={rowGap}
+                      data-tier={rowTier}
+                      ref={getItemRefCallback(item.key, globalIdx)}
+                    >
+                      {liveTaskStamp ? <div className="stamp">{liveTaskStamp}</div> : null}
+                      <div className="msg bot stage-jump-row">
+                        <Suspense fallback={null}>
+                          <SubBotCard
+                            botId={activeBot.id}
+                            bots={bots}
+                            task={item.task}
+                            tasks={EMPTY_TASKS}
+                            takeovers={takeovers}
+                            desktopTargets={desktopTargets}
+                            nodes={nodes}
+                            selfDeviceName={selfDeviceName}
+                            liveTool={taskToolMap[item.task.id] || ''}
+                            lang={lang}
+                            onOpenDesktopTarget={onOpenDesktopTarget}
+                            onInspectTask={onInspectTask}
+                            onInspectRipple={onInspectRipple}
+                          />
+                        </Suspense>
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              }
+
+              const entry = item.entry;
               if (entry.kind === 'collab') {
                 const peerBot = botsById ? botsById[entry.peerId] : botById.get(entry.peerId);
                 const peerName = peerBot?.name || entry.peerId || 'Bot';
                 const freshClass = entry.items.some((it) => !seenIds.has(it.id)) ? ' fresh' : '';
                 const midsAttr = entry.items.map((it) => it.id).join(' ');
-                const isLastGroupForPeer = lastCollabIdxByPeer.get(entry.peerId) === globalIdx;
-                const collabStatus = resolveCollabGroupStatus(
-                  activeBot.id,
-                  entry,
-                  isLastGroupForPeer,
-                  tasksMap,
-                  botsById ?? botById,
-                );
+                const collabStatus = collabStatusById.get(entry.id) ?? 'completed';
                 return (
                   <React.Fragment key={item.key}>
                     {unreadDividerBefore}
