@@ -725,6 +725,9 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 	return h.buildTurnPromptForSessionWithMetrics(ctx, bot, prompt, isFirstTurn, excludeMsgID, platPath, pendingReceipts, pendingTasks, memorySnapshot, nil)
 }
 func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, metrics *turnBuildMetrics, volatileParts ...string) string {
+	return h.buildTurnPromptForSessionWithMetricsAndProjCtx(ctx, bot, prompt, isFirstTurn, excludeMsgID, platPath, pendingReceipts, pendingTasks, memorySnapshot, "", false, metrics, volatileParts...)
+}
+func (h *Hub) buildTurnPromptForSessionWithMetricsAndProjCtx(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, prebuiltProjCtx string, hasPrebuiltProjCtx bool, metrics *turnBuildMetrics, volatileParts ...string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -733,7 +736,11 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 		if strings.TrimSpace(memorySnapshot) != "" {
 			prefixParts = append(prefixParts, strings.TrimSpace(memorySnapshot))
 		}
-		if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+		projCtx := prebuiltProjCtx
+		if !hasPrebuiltProjCtx {
+			projCtx = strings.TrimSpace(h.BuildBotProjectsContext(bot.ID))
+		}
+		if projCtx != "" {
 			prefixParts = append(prefixParts, projCtx)
 		}
 		if h.store != nil {
@@ -1808,6 +1815,9 @@ func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, pr
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
 func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore int, maxChars int, workspaceNote string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool, volatileParts ...string) string {
+	return h.buildCrossHarnessSeedPromptWithProjCtx(bot, sessionID, prompt, anchorFirst, seedMsgs, totalBefore, maxChars, workspaceNote, platPath, pendingReceipts, pendingTasks, memorySnapshot, isModelSwitchOnly, "", false, volatileParts...)
+}
+func (h *Hub) buildCrossHarnessSeedPromptWithProjCtx(bot config.BotConfig, sessionID string, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore int, maxChars int, workspaceNote string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool, prebuiltProjCtx string, hasPrebuiltProjCtx bool, volatileParts ...string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -1815,7 +1825,11 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 	if strings.TrimSpace(memorySnapshot) != "" {
 		prefixParts = append(prefixParts, strings.TrimSpace(memorySnapshot))
 	}
-	if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+	projCtx := prebuiltProjCtx
+	if !hasPrebuiltProjCtx {
+		projCtx = strings.TrimSpace(h.BuildBotProjectsContext(bot.ID))
+	}
+	if projCtx != "" {
 		prefixParts = append(prefixParts, projCtx)
 	}
 	if h.store != nil {

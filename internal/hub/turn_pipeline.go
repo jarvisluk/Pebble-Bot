@@ -159,8 +159,13 @@ func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config
 	if err != nil {
 		return nil, nil, err
 	}
+	needCfgCopy := bot.Harness == "opencode" && bot.Workspace != ""
 	h.lanesMu.RLock()
-	hubURL, cfgPath, mcpCmd, cfgCopy := h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID), *h.cfg
+	hubURL, cfgPath, mcpCmd := h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID)
+	var cfgCopy config.HubConfig
+	if needCfgCopy {
+		cfgCopy = *h.cfg
+	}
 	h.lanesMu.RUnlock()
 	scopedTok := h.GetOrIssueBotToken(bot.ID)
 	if bot.Harness == "opencode" && bot.Workspace != "" && scopedTok != "" {
@@ -966,9 +971,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	case handoffDelta:
 		pt.effectivePrompt = h.buildDeltaHandoffPrompt(bot, pt.sess.ID, promptForModel, deltaMsgs, pt.sc.EffectiveSeedMaxChars(), workspaceNote, pt.pendingReceipts, pt.pendingTasks, volatileParts...)
 	case handoffSeed:
-		pt.effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, pt.sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, pt.sc.EffectiveSeedMaxChars(), workspaceNote, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks, pt.memSnapshot, pt.isModelSwitchHandoff, volatileParts...)
+		pt.effectivePrompt = h.buildCrossHarnessSeedPromptWithProjCtx(bot, pt.sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, pt.sc.EffectiveSeedMaxChars(), workspaceNote, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks, pt.memSnapshot, pt.isModelSwitchHandoff, pt.currentProjCtx, true, volatileParts...)
 	default:
-		pt.effectivePrompt = h.buildTurnPromptForSessionWithMetrics(ctx, bot, promptForModel, pt.isFreshSession, retryState.userMsgID, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks, pt.memSnapshot, &pt.buildMetrics, volatileParts...)
+		pt.effectivePrompt = h.buildTurnPromptForSessionWithMetricsAndProjCtx(ctx, bot, promptForModel, pt.isFreshSession, retryState.userMsgID, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks, pt.memSnapshot, pt.currentProjCtx, true, &pt.buildMetrics, volatileParts...)
 	}
 	if !pt.isSlashCmd && !pt.isFreshSession && h.store != nil && pt.sess.ID != "" && pt.sc.EffectiveCompactionMode() != config.CompactionModeNative {
 		gate := h.evaluateCompactionGateWithLane(lane, bot.Harness, pt.sess, pt.sc)
