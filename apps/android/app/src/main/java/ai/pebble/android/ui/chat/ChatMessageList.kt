@@ -1,11 +1,11 @@
 package ai.pebble.android.ui.chat
 import android.content.Context; import android.graphics.BitmapFactory; import android.net.Uri; import android.provider.OpenableColumns; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -17,6 +17,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.QueuedItem
+import ai.pebble.android.ui.theme.LocalReduceMotion
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet
@@ -698,7 +699,7 @@ internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTur
 private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry) { is TimelineEntry.Collab -> "collab"; is TimelineEntry.Message -> "msg_${entry.msg.role}" }
 @Composable private fun LiveTurnSlot(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, waiting: Boolean, inSidebar: Boolean, compact: Boolean = false) { val liveTurn = store.liveTurns[botId] ?: return; LiveTurnCard(store = store, liveTurn = liveTurn, inSidebar = inSidebar, compact = compact, expandKey = liveTurn.turnId.ifEmpty { "live_$botId" }, botId = botId, avatarIndex = index, avatar = bot?.avatar, avatarColor = bot?.color, waiting = waiting) }
 @Composable
-private fun CollabFoldRow(
+internal fun CollabFoldRow(
     store: PebbleStore,
     botId: String,
     botName: String,
@@ -710,6 +711,7 @@ private fun CollabFoldRow(
     onOpenMediaInStage: ((MessageMedia) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val botIndexById = store.botIndexMap()
     val botIdx = (botIndexById[botId] ?: -1).coerceAtLeast(0)
@@ -717,8 +719,6 @@ private fun CollabFoldRow(
     val peerIdx = botIndexById[entry.peerId] ?: -1
     val peerObj = if (peerIdx >= 0) store.bots.getOrNull(peerIdx) else null
     val peerName = peerObj?.displayName ?: entry.peerId
-    val botPal = p.bot(botId, botIdx, botObj?.color)
-    val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerObj?.color)
 
     val activeTasks = store.tasks[botId].orEmpty()
     val peerTasks = if (entry.peerId.isNotEmpty() && entry.peerId != botId) store.tasks[entry.peerId].orEmpty() else emptyList()
@@ -751,18 +751,29 @@ private fun CollabFoldRow(
     } else {
         ""
     }
+    val collabCountText = store.t("collabCount", mapOf("count" to entry.items.size))
     val statusText = when (status) {
         CollabGroupStatus.RUNNING -> store.t("collabStatusRunning")
         CollabGroupStatus.COMPLETED -> store.t("collabStatusCompleted")
         CollabGroupStatus.FAILED -> store.t("collabStatusFailed")
     }
-    val statusColor = when (status) {
+    val collapsedStatusColor = when (status) {
         CollabGroupStatus.RUNNING -> p.busyInk
         CollabGroupStatus.COMPLETED -> p.mute
         CollabGroupStatus.FAILED -> p.danger
     }
+    val statusDotColor = when (status) {
+        CollabGroupStatus.RUNNING -> p.busy
+        CollabGroupStatus.COMPLETED -> p.sageInk
+        CollabGroupStatus.FAILED -> p.danger
+    }
+    val expandedStatusColor = when (status) {
+        CollabGroupStatus.RUNNING -> p.busyInk
+        CollabGroupStatus.COMPLETED -> p.sageInk
+        CollabGroupStatus.FAILED -> p.danger
+    }
     val toggleHint = store.t(if (expanded) "collabCollapseHint" else "collabExpandHint")
-    val leftLine = remember(participants, summary, p.text2, p.mute) {
+    val collapsedLeftLine = remember(participants, summary, p.text2, p.mute) {
         buildAnnotatedString {
             withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
                 append(participants)
@@ -774,130 +785,225 @@ private fun CollabFoldRow(
         }
     }
     var expandedItemIds by remember(entry.id) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(expanded) {
+        if (!expanded && expandedItemIds.isNotEmpty()) {
+            expandedItemIds = emptySet()
+        }
+    }
+
+    val cardShape = RoundedCornerShape(12.dp)
+    val expandedBg = p.card
+    val dividerColor = p.s2.copy(alpha = if (p.dark) 0.65f else 0.8f)
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (expanded) {
+                    Modifier
+                        .clip(cardShape)
+                        .background(expandedBg)
+                        .testTag("collab.fold.expandedContainer")
+                } else {
+                    Modifier
+                },
+            )
+            .animateContentSize(
+                animationSpec = if (reduceMotion) snap() else tween(durationMillis = 200, easing = FastOutSlowInEasing),
+            ),
         horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(role = Role.Button, onClickLabel = toggleHint) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleExpand()
+        if (!expanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(cardShape)
+                    .clickable(role = Role.Button, onClickLabel = toggleHint) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleExpand()
+                    }
+                    .testTag("collab.fold.row"),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(p.s1)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = collapsedLeftLine,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (countText.isNotEmpty()) {
+                        Text(
+                            text = countText,
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Text(
+                        text = "\u00b7",
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    if (status == CollabGroupStatus.RUNNING) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(p.busy),
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        color = collapsedStatusColor,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = if (status == CollabGroupStatus.COMPLETED) FontWeight.Normal else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        painter = painterResource(PebbleIcons.ExpandMore),
+                        contentDescription = toggleHint,
+                        tint = p.mute,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
                 }
-                .testTag("collab.fold.row"),
-            contentAlignment = Alignment.CenterStart,
-        ) {
+            }
+        } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(p.s1)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClickLabel = toggleHint) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleExpand()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("collab.fold.row"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = leftLine,
-                    fontSize = PebbleFont.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (countText.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
-                        text = countText,
+                        text = participants,
+                        color = p.text,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        text = "\u00b7",
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = collabCountText,
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         maxLines = 1,
                         softWrap = false,
                     )
                 }
-                Text(
-                    text = "\u00b7",
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Text(
-                    text = statusText,
-                    color = statusColor,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = if (status == CollabGroupStatus.COMPLETED) FontWeight.Normal else FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Icon(
-                    painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                    contentDescription = toggleHint,
-                    tint = p.mute,
-                    modifier = Modifier.size(scaledIconDp(14.dp)),
-                )
-            }
-        }
-        AnimatedVisibility(visible = expanded) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(start = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(p.s2),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    entry.items.forEachIndexed { idx, m ->
-                        val stamp = remember(entry.items, idx) {
-                            val cur = m.createdAt
-                            if (cur.isNullOrBlank()) null
-                            else if (idx == 0) null
-                            else {
-                                val prev = entry.items[idx - 1].createdAt
-                                val t1 = parseIsoInstant(prev)?.toEpochMilli()
-                                val t2 = parseIsoInstant(cur)?.toEpochMilli()
-                                if (t1 != null && t2 != null && (t2 - t1) <= 300_000L) null
-                                else formatStamp(cur).ifBlank { null }
-                            }
-                        }
-                        val isOut = m.role == "bot_out"
-                        CollabEntryItem(
-                            store = store,
-                            msg = m,
-                            stamp = stamp,
-                            isOut = isOut,
-                            senderId = if (isOut) botId else entry.peerId,
-                            senderIdx = if (isOut) botIdx else peerIdx.coerceAtLeast(0),
-                            senderObj = if (isOut) botObj else peerObj,
-                            senderName = if (isOut) botName else peerName,
-                            targetName = if (isOut) peerName else botName,
-                            accentInk = if (isOut) botPal.collabInk else peerPal.collabInk,
-                            surface = p.page,
-                            expanded = expandedItemIds.contains(m.id),
-                            onToggleExpand = {
-                                expandedItemIds = if (expandedItemIds.contains(m.id)) {
-                                    expandedItemIds - m.id
-                                } else {
-                                    expandedItemIds + m.id
-                                }
-                            },
-                            onPreviewMedia = onPreviewMedia,
-                            onOpenMediaInStage = onOpenMediaInStage,
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
+                    Text(
+                        text = statusText,
+                        color = expandedStatusColor,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        painter = painterResource(PebbleIcons.ExpandLess),
+                        contentDescription = toggleHint,
+                        tint = p.mute,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                thickness = 0.5.dp,
+                color = dividerColor,
+            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                entry.items.forEachIndexed { idx, m ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("collab.fold.itemDivider"),
+                            thickness = 0.5.dp,
+                            color = dividerColor,
                         )
                     }
+                    val stamp = remember(entry.items, idx) {
+                        val cur = m.createdAt
+                        if (cur.isNullOrBlank()) null
+                        else if (idx == 0) null
+                        else {
+                            val prev = entry.items[idx - 1].createdAt
+                            val t1 = parseIsoInstant(prev)?.toEpochMilli()
+                            val t2 = parseIsoInstant(cur)?.toEpochMilli()
+                            if (t1 != null && t2 != null && (t2 - t1) <= 300_000L) null
+                            else formatStamp(cur).ifBlank { null }
+                        }
+                    }
+                    val isOut = m.role == "bot_out"
+                    CollabEntryItem(
+                        store = store,
+                        msg = m,
+                        stamp = stamp,
+                        isOut = isOut,
+                        senderId = if (isOut) botId else entry.peerId,
+                        senderIdx = if (isOut) botIdx else peerIdx.coerceAtLeast(0),
+                        senderObj = if (isOut) botObj else peerObj,
+                        senderName = if (isOut) botName else peerName,
+                        targetName = if (isOut) peerName else botName,
+                        accentInk = p.accent,
+                        surface = expandedBg,
+                        expanded = expandedItemIds.contains(m.id),
+                        onToggleExpand = {
+                            expandedItemIds = if (expandedItemIds.contains(m.id)) {
+                                expandedItemIds - m.id
+                            } else {
+                                expandedItemIds + m.id
+                            }
+                        },
+                        onPreviewMedia = onPreviewMedia,
+                        onOpenMediaInStage = onOpenMediaInStage,
+                        flat = true,
+                    )
                 }
             }
         }

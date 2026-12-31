@@ -121,8 +121,46 @@ private fun isLongCollabBody(text: String): Boolean {
     }
     }
 }
-@Composable internal fun CollabEntryItem(store: PebbleStore, msg: ChatMessage, stamp: String?, isOut: Boolean, senderId: String, senderIdx: Int, senderObj: ai.pebble.android.data.BotStatus?, senderName: String, targetName: String, accentInk: Color, surface: Color, expanded: Boolean, onToggleExpand: () -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; var copied by remember(msg.id) { mutableStateOf(false) }; LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }; val displayText = remember(msg.id, msg.body) { cleanCollabDisplayText(msg.body) }; val collapsible = remember(displayText) { isLongCollabBody(displayText) }; val clamped = collapsible && !expanded; val cardBg = if (p.dark) p.s1 else p.card; val fadeColor = if (isOut) cardBg else surface; val metaText = remember(msg.createdAt, msg.durationMs, msg.costUsd) { listOfNotNull(formatClockTime(msg.createdAt).ifBlank { null }, formatDurationMs(msg.durationMs).ifBlank { null }, msg.costUsd?.takeIf { it > 0 }?.let { ai.pebble.android.data.formatCostUsd(it) }).joinToString(" · ") }
+@Composable internal fun CollabEntryItem(
+    store: PebbleStore,
+    msg: ChatMessage,
+    stamp: String?,
+    isOut: Boolean,
+    senderId: String,
+    senderIdx: Int,
+    senderObj: ai.pebble.android.data.BotStatus?,
+    senderName: String,
+    targetName: String,
+    accentInk: Color,
+    surface: Color,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onPreviewMedia: (MessageMedia) -> Unit,
+    onOpenMediaInStage: ((MessageMedia) -> Unit)? = null,
+    flat: Boolean = false,
+) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var copied by remember(msg.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1400)
+            copied = false
+        }
+    }
+    val displayText = remember(msg.id, msg.body) { cleanCollabDisplayText(msg.body) }
+    val collapsible = remember(displayText) { isLongCollabBody(displayText) }
+    val clamped = collapsible && !expanded
+    val cardBg = if (p.dark) p.s1 else p.card
+    val fadeColor = if (flat || !isOut) surface else cardBg
+    val metaText = remember(msg.createdAt, msg.durationMs, msg.costUsd) {
+        listOfNotNull(
+            formatClockTime(msg.createdAt).ifBlank { null },
+            formatDurationMs(msg.durationMs).ifBlank { null },
+            msg.costUsd?.takeIf { it > 0 }?.let { ai.pebble.android.data.formatCostUsd(it) },
+        ).joinToString(" · ")
+    }
     val currentOnToggle by rememberUpdatedState(onToggleExpand)
     val bodyToggleModifier = if (collapsible) {
         Modifier
@@ -133,18 +171,203 @@ private fun isLongCollabBody(text: String): Boolean {
     } else {
         Modifier
     }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
-        if (stamp != null) { Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Text(text = stamp, color = p.mute, fontSize = PebbleFont.caption) } }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
-            BotAvatar(id = senderId, size = 16.dp, index = senderIdx, avatar = senderObj?.avatar, color = senderObj?.color); Text(text = senderName, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = "→ $targetName", color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis); Spacer(modifier = Modifier.weight(1f)); if (metaText.isNotEmpty()) { Text(text = metaText, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) }
-            if (displayText.isNotEmpty()) {
-                IconButton(onClick = { copyToClipboard(context, displayText); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); copied = true }) { Icon(painter = painterResource(if (copied) PebbleIcons.Check else PebbleIcons.ContentPaste), contentDescription = store.t(if (copied) "copied" else "copy"), tint = if (copied) p.sageInk else p.mute, modifier = Modifier.size(scaledIconDp(14.dp))) }
+    val hasCopyButton = displayText.isNotEmpty()
+    val entryContent: @Composable () -> Unit = {
+        if (displayText.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (clamped) Modifier.height(148.dp).clipToBounds() else Modifier),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (clamped) Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true) else Modifier)
+                        .then(bodyToggleModifier),
+                ) {
+                    MarkdownText(text = displayText, selectable = !clamped)
+                }
+                if (clamped) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .background(Brush.verticalGradient(colors = listOf(fadeColor.copy(alpha = 0f), fadeColor))),
+                    )
+                }
             }
         }
-        Row(modifier = Modifier .fillMaxWidth() .height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
-            Box(modifier = Modifier .width(2.5.dp) .fillMaxHeight() .padding(vertical = 2.dp) .clip(CircleShape) .background(accentInk.copy(alpha = 0.85f)))
-            Column(modifier = Modifier.weight(1f).then(if (isOut) { Modifier.clip(RoundedCornerShape(10.dp)).background(cardBg).padding(horizontal = 12.dp, vertical = 10.dp) } else { Modifier.padding(vertical = 2.dp) }), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
-                if (displayText.isNotEmpty()) { Box(modifier = Modifier.fillMaxWidth().then(if (clamped) { Modifier.height(148.dp).clipToBounds() } else { Modifier })) { Box(modifier = Modifier.fillMaxWidth().then(if (clamped) { Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true) } else { Modifier }).then(bodyToggleModifier)) { MarkdownText(text = displayText, selectable = !clamped) }; if (clamped) { Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(48.dp) .background(Brush.verticalGradient(colors = listOf(fadeColor.copy(alpha = 0f), fadeColor)))) } } }; if (!msg.media.isNullOrEmpty()) { MediaGrid(store = store, media = msg.media, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenMediaInStage) }; if (collapsible) { TextButton(onClick = onToggleExpand, modifier = Modifier.testTag("collab.entry.expandToggle"), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text(text = store.t(if (expanded) "collabShowLess" else "collabShowMore"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium); Spacer(modifier = Modifier.width(2.dp)); Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(14.dp))) } }
+        if (!msg.media.isNullOrEmpty()) {
+            MediaGrid(
+                store = store,
+                media = msg.media,
+                onPreviewMedia = onPreviewMedia,
+                onOpenMediaInStage = onOpenMediaInStage,
+            )
+        }
+        if (collapsible) {
+            TextButton(
+                onClick = onToggleExpand,
+                modifier = Modifier.testTag("collab.entry.expandToggle"),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = store.t(if (expanded) "collabShowLess" else "collabShowMore"),
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                    contentDescription = null,
+                    tint = p.text2,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (flat) {
+                    Modifier.padding(
+                        top = if (hasCopyButton) 2.dp else 10.dp,
+                        bottom = 12.dp,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (flat) 2.dp else 6.dp),
+    ) {
+        if (stamp != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (flat) Modifier.padding(horizontal = 12.dp, vertical = 2.dp) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = stamp, color = p.mute, fontSize = PebbleFont.caption)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (flat) {
+                        Modifier.padding(
+                            start = 12.dp,
+                            end = if (hasCopyButton) 0.dp else 12.dp,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BotAvatar(
+                    id = senderId,
+                    size = 16.dp,
+                    index = senderIdx,
+                    avatar = senderObj?.avatar,
+                    color = senderObj?.color,
+                )
+                Text(
+                    text = senderName,
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    text = "→ $targetName",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (metaText.isNotEmpty()) {
+                Text(
+                    text = metaText,
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            if (hasCopyButton) {
+                IconButton(
+                    onClick = {
+                        copyToClipboard(context, displayText)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        copied = true
+                    },
+                ) {
+                    Icon(
+                        painter = painterResource(if (copied) PebbleIcons.Check else PebbleIcons.ContentPaste),
+                        contentDescription = store.t(if (copied) "copied" else "copy"),
+                        tint = if (copied) p.sageInk else p.mute,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                }
+            }
+        }
+        if (flat) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .testTag("collab.entry.flatBody"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                entryContent()
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 2.dp)
+                        .clip(CircleShape)
+                        .background(accentInk.copy(alpha = 0.85f))
+                        .testTag("collab.entry.rail"),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (isOut) {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(cardBg)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            } else {
+                                Modifier.padding(vertical = 2.dp)
+                            },
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    entryContent()
+                }
             }
         }
     }
