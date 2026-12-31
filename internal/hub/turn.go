@@ -647,6 +647,19 @@ func (h *Hub) runLane(lane *botLane) {
 			lane.removeQueuedLocked(qJob)
 			lane.queueMu.Unlock()
 		}
+		isInternalWakeup := isInternalSystemWakeupSource(job.opts)
+		var (
+			preTurnSessID      string
+			preTurnLastMsg     state.ChatMessage
+			preTurnHasVisible  bool
+			hadPreTurnInFlight bool
+		)
+		if !isSynthCompact && isInternalWakeup {
+			preTurnSessID, preTurnLastMsg, preTurnHasVisible = h.latestVisibleSessionMessage(bot.ID)
+			if preTurnHasVisible {
+				hadPreTurnInFlight = h.hasInFlightComposerPredictionFor(bot.ID, preTurnSessID, preTurnLastMsg.ID)
+			}
+		}
 		lane.stopRequested.Store(false)
 		if isSynthCompact {
 			lane.compacting.Store(true)
@@ -659,7 +672,7 @@ func (h *Hub) runLane(lane *botLane) {
 			default:
 			}
 		}
-		if !isSynthCompact {
+		if !isSynthCompact && !isInternalWakeup {
 			h.ClearComposerPrediction(bot.ID)
 		}
 		h.ClearRemoteLiveBot(bot.ID)
@@ -701,9 +714,26 @@ func (h *Hub) runLane(lane *botLane) {
 			}
 		}
 		h.flushPendingReload(bot.Harness)
+		shouldTriggerPred := false
+		if !isSynthCompact {
+			if isInternalWakeup {
+				postSessID, postLastMsg, postHasVisible := h.latestVisibleSessionMessage(bot.ID)
+				visibleChanged := postSessID != preTurnSessID ||
+					postHasVisible != preTurnHasVisible ||
+					postLastMsg.ID != preTurnLastMsg.ID
+				if visibleChanged {
+					h.ClearComposerPrediction(bot.ID)
+					shouldTriggerPred = err == nil && !lane.stopRequested.Load()
+				} else if hadPreTurnInFlight && err == nil && !lane.stopRequested.Load() {
+					shouldTriggerPred = true
+				}
+			} else {
+				shouldTriggerPred = err == nil && !lane.stopRequested.Load()
+			}
+		}
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		if err == nil && !isSynthCompact && !lane.stopRequested.Load() {
+		if shouldTriggerPred {
 			h.TriggerComposerPredictionAsync(bot.ID)
 		}
 		if job.respCh != nil {
