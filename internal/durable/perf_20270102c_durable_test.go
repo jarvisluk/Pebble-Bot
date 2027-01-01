@@ -248,7 +248,7 @@ func TestPerf20270102c_BusyRetriesCounter(t *testing.T) {
 	}
 	// Release after 35ms so the first attempts hit SQLITE_BUSY and a retry succeeds.
 	go func() {
-		time.Sleep(35 * time.Millisecond)
+		time.Sleep(35 * time.Millisecond) // archcheck:allow intentional SQLITE_BUSY contention window
 		_, _ = otherConn.ExecContext(context.Background(), "COMMIT")
 	}()
 
