@@ -194,6 +194,10 @@ internal fun friendlyRawNetworkErrorKey(raw: String): String? {
 fun errText(error: Throwable, fallback: String): String {
     if (error is HubException) {
         if (error.isKey) return L.t(error.message)
+        apiErrorCodeToI18nKey(error.code)?.let { key ->
+            val localized = L.t(key)
+            if (localized != key) return localized
+        }
         if (error.code == "upload_timeout" || error.code == HubException.CODE_TUNNEL_TIMEOUT) return L.t("netTimeout")
         if (error.code == HubException.CODE_TUNNEL_RELAY_FAILED) return L.t("netRelayFailed")
         if (error.code == HubException.CODE_TUNNEL_TRANSIENT || error.code == HubException.CODE_TUNNEL_UNREACHABLE) return L.t("netTunnelUnavailable")
@@ -514,7 +518,7 @@ object SharedHttp {
     val lanProbeClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build() }
     val longApiClient: OkHttpClient by lazy { apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
     val framePollClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build() }
-    val sseClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build() }
+    val sseClient: OkHttpClient by lazy { baseBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build() }
     val wsClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build() }
 }
 private fun sanitizeFallbackToken(s: String): String {
@@ -1176,7 +1180,7 @@ class ApiClient(
     suspend fun createVaultItemWithDedup(input: VaultUpsertInput): VaultItemUpsertResp = call("/api/vault/items", method = "POST", body = input.toBodyMap())
     suspend fun createVaultItem(input: VaultUpsertInput): VaultItemSummary = createVaultItemWithDedup(input).item; suspend fun updateVaultItem(id: String, input: VaultUpsertInput): VaultItemSummary = call<VaultItemUpsertResp>("/api/vault/items/${encodeURIComponent(id)}", method = "PATCH", body = input.toBodyMap()).item
     suspend fun deleteVaultItem(id: String) { rawText("/api/vault/items/${encodeURIComponent(id)}", method = "DELETE") }
-    suspend fun revealVaultItem(id: String): VaultRevealedItem = call("/api/vault/items/${encodeURIComponent(id)}/reveal", method = "POST", body = emptyMap()); suspend fun fetchVaultOTP(req: VaultOTPRequest): VaultOTPResult = call("/api/vault/otp", method = "POST", body = req.toBodyMap()); suspend fun importVaultItems(req: VaultImportRequest): VaultImportResult = call("/api/vault/import", method = "POST", body = req.toBodyMap(), longTimeout = true); suspend fun exportVaultItems(req: VaultExportRequest, ownerAuthHeaders: Map<String, String> = emptyMap()): VaultExportResult = call("/api/vault/export", method = "POST", body = req.toBodyMap(), headers = ownerAuthHeaders, longTimeout = true)
+    suspend fun revealVaultItem(id: String): VaultRevealedItem = call("/api/vault/items/${encodeURIComponent(id)}/reveal", method = "POST", body = emptyMap()); suspend fun fetchVaultOTP(req: VaultOTPRequest): VaultOTPResult = call("/api/vault/otp", method = "POST", body = req.toBodyMap()); suspend fun importVaultItems(req: VaultImportRequest): VaultImportResult = call("/api/vault/import", method = "POST", body = req.toBodyMap(), longTimeout = true); suspend fun fetchVaultImportBrowsers(peerId: String? = null): VaultLocalBrowsersStatus = call(appendPeerIdParam("/api/vault/import/browsers", peerId)); suspend fun importVaultFromBrowser(req: VaultBrowserImportRequest, peerId: String? = null, ownerAuthHeaders: Map<String, String> = emptyMap()): VaultBrowserImportResult = call(appendPeerIdParam("/api/vault/import/browser", peerId), method = "POST", body = req.toBodyMap(), headers = ownerAuthHeaders, longTimeout = true); suspend fun exportVaultItems(req: VaultExportRequest, ownerAuthHeaders: Map<String, String> = emptyMap()): VaultExportResult = call("/api/vault/export", method = "POST", body = req.toBodyMap(), headers = ownerAuthHeaders, longTimeout = true)
     suspend fun scanVaultDuplicates(req: VaultDedupScanRequest = VaultDedupScanRequest()): VaultDedupScanResponse = call("/api/vault/dedup/scan", method = "POST", body = req.toBodyMap(), longTimeout = true)
     suspend fun previewVaultMerge(req: VaultDedupPreviewRequest): VaultDedupPreviewResponse = call("/api/vault/dedup/preview", method = "POST", body = req.toBodyMap())
     suspend fun mergeVaultItems(req: VaultDedupMergeRequest): VaultDedupMergeResponse = call("/api/vault/dedup/merge", method = "POST", body = req.toBodyMap(), longTimeout = true)
@@ -1184,6 +1188,9 @@ class ApiClient(
     suspend fun ignoreVaultDuplicateGroup(itemIds: List<String>, matchKeyDigest: String? = null): VaultDedupIgnoreResp { val body = buildMap<String, Any?> { put("itemIds", itemIds); matchKeyDigest?.takeIf { it.isNotBlank() }?.let { put("matchKeyDigest", it) } }; return call("/api/vault/dedup/ignores", method = "POST", body = body) }
     suspend fun unignoreVaultDuplicatePair(itemIdA: String, itemIdB: String): VaultDedupUnignoreResp = call("/api/vault/dedup/ignores", method = "DELETE", body = mapOf("itemIdA" to itemIdA, "itemIdB" to itemIdB))
     suspend fun checkVaultDuplicate(input: VaultUpsertInput, revealDiff: Boolean = false): VaultPreWriteCheckResult { val body = input.toBodyMap().toMutableMap(); if (revealDiff) body["revealDiff"] = true; return call("/api/vault/items/check-duplicate", method = "POST", body = body) }
+    suspend fun listVaultConflicts(reveal: Boolean = false): VaultConflictsListResp = call(if (reveal) "/api/vault/conflicts?reveal=1" else "/api/vault/conflicts")
+    suspend fun getVaultConflict(id: String, reveal: Boolean = false): VaultSyncConflict = call<VaultGetConflictResp>("/api/vault/conflicts/${encodeURIComponent(id)}${if (reveal) "?reveal=1" else ""}").conflict
+    suspend fun resolveVaultConflict(id: String, req: VaultResolveConflictRequest): VaultResolveConflictResp = call("/api/vault/conflicts/${encodeURIComponent(id)}/resolve", method = "POST", body = req.toBodyMap(), longTimeout = true)
     suspend fun createBot(req: CreateBotRequest): BotStatus = call("/api/bots", method = "POST", body = req.toBodyMap()); suspend fun updateBot(botId: String, update: BotUpdate): BotStatus = call("/api/bots/${encodeURIComponent(botId)}", method = "PATCH", body = update.toBodyMap()); suspend fun getClusterManifest(): ClusterManifest = call("/api/cluster/manifest"); suspend fun previewClusterJoin(req: ClusterJoinPreviewRequest): ClusterJoinPreviewResponse = call("/api/cluster/join/preview", method = "POST", body = req.toBodyMap(), longTimeout = true); suspend fun joinCluster(req: ClusterJoinRequest): ClusterJoinResponse = call("/api/cluster/join", method = "POST", body = req.toBodyMap(), longTimeout = true); suspend fun getMeshStatus(): MeshStatus = call("/api/mesh/status"); suspend fun leaveMeshNetwork(): MeshLeaveResponse = call("/api/mesh/leave", method = "POST", body = emptyMap())
     suspend fun updateLocalNodePriority(priorityTier: String, priorityWeight: Int? = null): SettingsData { val nodeBody = buildMap<String, Any?> { put("priorityTier", priorityTier.trim()); priorityWeight?.let { put("priorityWeight", it) } }; return call("/api/settings", method = "PUT", body = mapOf("node" to nodeBody)) }
     suspend fun fetchBotPreflight(botId: String): RuntimePreflightResult = call("/api/bots/${encodeURIComponent(botId)}/preflight")
@@ -1303,13 +1310,59 @@ private class TurnChunkAcc(
     val interimText: StringBuilder,
     var interimOrder: Long,
     var segments: ArrayList<JsonElement>?,
+    var textOffset: Int?,
+    var textEndOffset: Int?,
+    var interimOffset: Int?,
+    var interimEndOffset: Int?,
 ) {
+    fun canCoalesce(obj: JsonObject): Boolean {
+        val curChunk = obj.strField("chunk")
+        val curInterim = obj.strField("interimText")
+        val curTextOff = obj.optNonNegIntField("textOffset")
+        val curInterimOff = obj.optNonNegIntField("interimOffset")
+        if (curChunk.isNotEmpty()) {
+            if ((textOffset == null) != (curTextOff == null)) return false
+            val curTextEnd = textEndOffset
+            if (curTextOff != null && curTextEnd != null && curTextOff > curTextEnd) return false
+        }
+        if (curInterim.isEmpty() && curChunk.isNotEmpty() && (interimKind.isEmpty() || interimKind == "prose")) {
+            if ((interimOffset == null) != (curInterimOff == null)) return false
+            val curIntEnd = interimEndOffset
+            if (curInterimOff != null && curIntEnd != null && curInterimOff > curIntEnd) return false
+            val curTextEnd = textEndOffset
+            if (curTextOff != null && curTextEnd != null && curInterimOff != null && curIntEnd != null) {
+                val textOverlap = (curTextEnd - curTextOff).coerceIn(0, curChunk.length)
+                val interimOverlap = (curIntEnd - curInterimOff).coerceIn(0, curChunk.length)
+                if (textOverlap != interimOverlap) return false
+            }
+        }
+        return true
+    }
+
     fun append(obj: JsonObject) {
         val curChunk = obj.strField("chunk")
+        val curTextOff = obj.optNonNegIntField("textOffset")
+        val curInterimOff = obj.optNonNegIntField("interimOffset")
         if (curChunk.isNotEmpty()) {
-            chunk.append(curChunk)
-            if (chunk.length > MAX_LIVE_TEXT_CHARS) {
-                chunk.delete(0, chunk.length - MAX_LIVE_TEXT_CHARS)
+            val tOff = textOffset
+            val tEnd = textEndOffset
+            if (tOff != null && tEnd != null && curTextOff != null) {
+                val incomingEnd = curTextOff + curChunk.length
+                if (incomingEnd > tEnd) {
+                    val overlap = (tEnd - curTextOff).coerceIn(0, curChunk.length)
+                    chunk.append(curChunk, overlap, curChunk.length)
+                    textEndOffset = incomingEnd
+                    if (chunk.length > MAX_LIVE_TEXT_CHARS) {
+                        val drop = chunk.length - MAX_LIVE_TEXT_CHARS
+                        chunk.delete(0, drop)
+                        textOffset = tOff + drop
+                    }
+                }
+            } else {
+                chunk.append(curChunk)
+                if (chunk.length > MAX_LIVE_TEXT_CHARS) {
+                    chunk.delete(0, chunk.length - MAX_LIVE_TEXT_CHARS)
+                }
             }
         }
         val curKind = obj.strField("interimKind")
@@ -1319,11 +1372,36 @@ private class TurnChunkAcc(
             curInterim.isNotEmpty() -> {
                 interimText.setLength(0)
                 interimText.append(curInterim)
+                interimOffset = curInterimOff
+                interimEndOffset = curInterimOff?.let { maxOf(it, curInterim.length) }
             }
             interimText.isNotEmpty() && interimKind == "prose" && curChunk.isNotEmpty() -> {
-                interimText.append(curChunk)
-                if (interimText.length > MAX_LIVE_TEXT_CHARS) {
-                    interimText.delete(0, interimText.length - MAX_LIVE_TEXT_CHARS)
+                val iOff = interimOffset
+                val iEnd = interimEndOffset
+                if (iOff != null && iEnd != null && curInterimOff != null) {
+                    val incomingEnd = curInterimOff + curChunk.length
+                    if (incomingEnd > iEnd) {
+                        val overlap = (iEnd - curInterimOff).coerceIn(0, curChunk.length)
+                        interimText.append(curChunk, overlap, curChunk.length)
+                        interimEndOffset = incomingEnd
+                        if (interimText.length > MAX_LIVE_TEXT_CHARS) {
+                            val drop = interimText.length - MAX_LIVE_TEXT_CHARS
+                            interimText.delete(0, drop)
+                            interimOffset = iOff + drop
+                        }
+                    }
+                } else {
+                    interimText.append(curChunk)
+                    if (interimText.length > MAX_LIVE_TEXT_CHARS) {
+                        interimText.delete(0, interimText.length - MAX_LIVE_TEXT_CHARS)
+                    }
+                }
+            }
+            curChunk.isNotEmpty() && (interimKind.isEmpty() || interimKind == "prose") -> {
+                val iEnd = interimEndOffset
+                if (interimOffset != null && iEnd != null && curInterimOff != null) {
+                    val incomingEnd = curInterimOff + curChunk.length
+                    if (incomingEnd > iEnd) interimEndOffset = incomingEnd
                 }
             }
         }
@@ -1332,7 +1410,7 @@ private class TurnChunkAcc(
         val curOrder = obj.numField("interimOrder", 0L)
         if (curOrder > interimOrder) interimOrder = curOrder
         for ((k, v) in obj) {
-            if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "interimOrder" || k == "chunk" || k == "segments") continue
+            if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "interimOrder" || k == "chunk" || k == "segments" || k == "textOffset" || k == "interimOffset") continue
             fields[k] = v
         }
         val curSegs = obj["segments"] as? JsonArray
@@ -1351,6 +1429,8 @@ private class TurnChunkAcc(
         if (interimKind.isNotEmpty()) fields["interimKind"] = JsonPrimitive(interimKind)
         if (interimText.isNotEmpty()) fields["interimText"] = JsonPrimitive(interimText.toString())
         if (interimOrder > 0L) fields["interimOrder"] = JsonPrimitive(interimOrder)
+        textOffset?.let { fields["textOffset"] = JsonPrimitive(it) } ?: fields.remove("textOffset")
+        interimOffset?.let { fields["interimOffset"] = JsonPrimitive(it) } ?: fields.remove("interimOffset")
         segments?.let { fields["segments"] = JsonArray(it) }
         return JsonObject(fields)
     }
@@ -1389,17 +1469,18 @@ internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pai
             val segSeq = obj.numField("segmentSeq", 0L)
             val prevIdx = if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] else null
             val existingAcc = if (prevIdx != null) turnAccs?.get(prevIdx) else null
-            if (existingAcc != null && existingAcc.turnId == turnId && existingAcc.segSeq == segSeq) {
+            if (existingAcc != null && existingAcc.turnId == turnId && existingAcc.segSeq == segSeq && existingAcc.canCoalesce(obj)) {
                 existingAcc.append(obj)
             } else if (prevIdx != null && existingAcc == null) {
                 val prevObj = out[prevIdx].second
                 if (prevObj.strField("turnId") == turnId && prevObj.numField("segmentSeq", 0L) == segSeq) {
-                    val accMap = turnAccs ?: HashMap<Int, TurnChunkAcc>().also { turnAccs = it }
-                    val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
-                    fields.putAll(prevObj)
                     val prevChunk = prevObj.strField("chunk")
                     val prevInterim = prevObj.strField("interimText")
+                    val prevTextOff = prevObj.optNonNegIntField("textOffset")
+                    val prevInterimOff = prevObj.optNonNegIntField("interimOffset")
                     val prevSegs = prevObj["segments"] as? JsonArray
+                    val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
+                    fields.putAll(prevObj)
                     val acc = TurnChunkAcc(
                         turnId = turnId,
                         segSeq = segSeq,
@@ -1410,9 +1491,21 @@ internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pai
                         interimText = StringBuilder(prevInterim.length + 64).append(prevInterim),
                         interimOrder = prevObj.numField("interimOrder", 0L),
                         segments = prevSegs?.let { ArrayList(it) },
+                        textOffset = prevTextOff,
+                        textEndOffset = prevTextOff?.let { it + prevChunk.length },
+                        interimOffset = prevInterimOff,
+                        interimEndOffset = prevInterimOff?.let {
+                            if (prevInterim.isNotEmpty()) maxOf(it, prevInterim.length) else it + prevChunk.length
+                        },
                     )
-                    acc.append(obj)
-                    accMap[prevIdx] = acc
+                    if (acc.canCoalesce(obj)) {
+                        val accMap = turnAccs ?: HashMap<Int, TurnChunkAcc>().also { turnAccs = it }
+                        acc.append(obj)
+                        accMap[prevIdx] = acc
+                    } else {
+                        if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
+                        out.add(ev to obj)
+                    }
                 } else {
                     if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
                     out.add(ev to obj)
@@ -1479,6 +1572,13 @@ internal fun coalesceSseEventBatch(batch: List<Pair<String, JsonObject>>): List<
     flushChunkRun(batch.size)
     return out
 }
+private data class QueuedSseFrame(
+    val event: String,
+    val payload: JsonObject,
+    val epoch: String,
+    val seq: Long,
+)
+
 class EventStream {
     private val lock = Any(); private var job: Job? = null; private var activeCall: Call? = null; private var storedBase: String = ""; private var storedCursor = SseCursorTracker(); @Volatile private var streamGen: Long = 0L
     private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) { if (storedBase != base) { storedBase = base; storedCursor = SseCursorTracker() }; storedCursor }
@@ -1492,17 +1592,104 @@ class EventStream {
             storedCursor.seedFromBootstrap(eventCursor, eventSeq)
         }
     }
-    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, clientId: String = "", onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
+    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, clientId: String = "", onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int, Boolean) -> Unit = { _, _ -> }, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
-            val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
+            val eventQueue = Channel<QueuedSseFrame>(capacity = 512)
             val dispatchJob = launch(Dispatchers.Default) {
-                val pendingChunks = ArrayList<Pair<String, JsonObject>>(24); var flushDeadlineNs = 0L
-                suspend fun flushPendingChunks() { if (pendingChunks.isEmpty()) return; val coalesced = coalesceChunkBatch(pendingChunks); pendingChunks.clear(); flushDeadlineNs = 0L; if (streamGen != myGen || coalesced.isEmpty()) return; withContext(Dispatchers.Main) { if (streamGen != myGen) return@withContext; Snapshot.withMutableSnapshot { for ((ev, obj) in coalesced) { onEvent(ev, obj) } } } }
+                val pendingChunks = ArrayList<QueuedSseFrame>(24); var flushDeadlineNs = 0L
+                suspend fun dispatchFrames(frames: List<QueuedSseFrame>, isChunkOnly: Boolean) {
+                    if (frames.isEmpty()) return
+                    val fresh = ArrayList<QueuedSseFrame>(frames.size)
+                    for (i in frames.indices) {
+                        val f = frames[i]
+                        if (f.event == "resync_required" || !cursor.isStaleBelowBootstrap(f.epoch, f.seq)) {
+                            fresh.add(f)
+                        }
+                    }
+                    if (fresh.isEmpty() || streamGen != myGen) return
+                    var allSequenced = true
+                    var sharedEpoch: String? = null
+                    var maxSeq = 0L
+                    for (i in fresh.indices) {
+                        val f = fresh[i]
+                        if (f.event == "resync_required" || f.seq <= 0L) {
+                            allSequenced = false
+                            break
+                        }
+                        if (sharedEpoch == null) {
+                            sharedEpoch = f.epoch
+                        } else if (sharedEpoch != f.epoch) {
+                            allSequenced = false
+                            break
+                        }
+                        if (f.seq > maxSeq) maxSeq = f.seq
+                    }
+                    val pairs = ArrayList<Pair<String, JsonObject>>(fresh.size)
+                    for (i in fresh.indices) {
+                        val f = fresh[i]
+                        pairs.add(f.event to f.payload)
+                    }
+                    val coalesced = if (isChunkOnly) coalesceChunkBatch(pairs) else coalesceSseEventBatch(pairs)
+                    if (streamGen != myGen || coalesced.isEmpty()) return
+                    withContext(Dispatchers.Main) {
+                        if (streamGen != myGen) return@withContext
+                        if (allSequenced && maxSeq > 0L && cursor.isStaleBelowBootstrap(sharedEpoch.orEmpty(), maxSeq)) {
+                            return@withContext
+                        }
+                        Snapshot.withMutableSnapshot {
+                            for ((ev, obj) in coalesced) {
+                                onEvent(ev, obj)
+                            }
+                        }
+                    }
+                }
+                suspend fun flushPendingChunks() {
+                    if (pendingChunks.isEmpty()) return
+                    val batch = ArrayList(pendingChunks)
+                    pendingChunks.clear()
+                    flushDeadlineNs = 0L
+                    dispatchFrames(batch, isChunkOnly = true)
+                }
                 while (isActive && streamGen == myGen) {
-                    val next = if (pendingChunks.isEmpty()) { eventQueue.receiveCatching().getOrNull() ?: break } else { val remainingMs = ((flushDeadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L); var timedOut = false; val received = select<ChannelResult<Pair<String, JsonObject>>?> { eventQueue.onReceiveCatching { it }; onTimeout(remainingMs) { timedOut = true; null } }; if (timedOut) { flushPendingChunks(); continue }; received?.getOrNull() ?: break }
-                    val (ev, obj) = next; if (streamGen != myGen) break
-                    if (ev == "turn_chunk" || ev == "task_chunk") { if (pendingChunks.isEmpty()) { flushDeadlineNs = System.nanoTime() + 50_000_000L }; pendingChunks.add(ev to obj); if (pendingChunks.size >= 24) { flushPendingChunks() } } else { val burst = ArrayList<Pair<String, JsonObject>>(pendingChunks.size + 8); if (pendingChunks.isNotEmpty()) { burst.addAll(pendingChunks); pendingChunks.clear(); flushDeadlineNs = 0L }; burst.add(ev to obj); while (burst.size < 64) { val more = eventQueue.tryReceive().getOrNull() ?: break; burst.add(more) }; val coalesced = coalesceSseEventBatch(burst); if (streamGen != myGen) break; withContext(Dispatchers.Main) { if (streamGen != myGen) return@withContext; Snapshot.withMutableSnapshot { for ((cev, cobj) in coalesced) { onEvent(cev, cobj) } } } }
+                    val next = if (pendingChunks.isEmpty()) {
+                        eventQueue.receiveCatching().getOrNull() ?: break
+                    } else {
+                        val remainingMs = ((flushDeadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                        var timedOut = false
+                        val received = select<ChannelResult<QueuedSseFrame>?> {
+                            eventQueue.onReceiveCatching { it }
+                            onTimeout(remainingMs) { timedOut = true; null }
+                        }
+                        if (timedOut) {
+                            flushPendingChunks()
+                            continue
+                        }
+                        received?.getOrNull() ?: break
+                    }
+                    if (streamGen != myGen) break
+                    if (next.event == "turn_chunk" || next.event == "task_chunk") {
+                        if (pendingChunks.isEmpty()) {
+                            flushDeadlineNs = System.nanoTime() + 50_000_000L
+                        }
+                        pendingChunks.add(next)
+                        if (pendingChunks.size >= 24) {
+                            flushPendingChunks()
+                        }
+                    } else {
+                        val burst = ArrayList<QueuedSseFrame>(pendingChunks.size + 8)
+                        if (pendingChunks.isNotEmpty()) {
+                            burst.addAll(pendingChunks)
+                            pendingChunks.clear()
+                            flushDeadlineNs = 0L
+                        }
+                        burst.add(next)
+                        while (burst.size < 64) {
+                            val more = eventQueue.tryReceive().getOrNull() ?: break
+                            burst.add(more)
+                        }
+                        dispatchFrames(burst, isChunkOnly = false)
+                    }
                 }
                 flushPendingChunks()
             }
@@ -1513,6 +1700,7 @@ class EventStream {
                 while (isActive && streamGen == myGen) {
                     var call: Call? = null
                     var sawReady = false
+                    var idleTimedOut = false
                     try {
                         val lastEventId = cursor.lastEventId; val eventPath = buildEventsStreamPath(lastEventId, clientId); val reqBuilder = ApiClient.attachClientHeaders(Request.Builder() .url("$base$eventPath") .header("Accept", "text/event-stream")); if (lastEventId.isNotEmpty()) { reqBuilder.header("Last-Event-ID", lastEventId) }; if (token.isNotEmpty()) { reqBuilder.header("Authorization", "Bearer $token") }; val created = SharedHttp.sseClient.newCall(reqBuilder.build())
                         val registered = synchronized(lock) { if (streamGen == myGen && isActive) { activeCall = created; true } else { false } }
@@ -1527,16 +1715,17 @@ class EventStream {
                                 isStillActive = { isActive && streamGen == myGen },
                                 onReady = { sawReady = true; consecutiveFailures = 0; delayMs = EventStreamReconnectPolicy.INITIAL_DELAY_MS; openedCount += 1; if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(true); if (openedCount > 1 && lastEventId.isEmpty()) { onResyncNeeded() } } } },
                                 onResyncNeeded = { if (streamGen == myGen) { withContext(Dispatchers.Main) { onResyncNeeded() } } },
-                                onEvent = { ev, obj -> if (streamGen == myGen) { eventQueue.send(ev to obj) } },
+                                onEvent = { ev, obj, epoch, seq -> if (streamGen == myGen) { eventQueue.send(QueuedSseFrame(ev, obj, epoch, seq)) } },
                             )
                         }
-                    } catch (ce: CancellationException) { throw ce } catch (_: Throwable) {} finally { if (call != null) { synchronized(lock) { if (activeCall === call) { activeCall = null } } } }
+                    } catch (ce: CancellationException) { throw ce } catch (ste: java.net.SocketTimeoutException) { idleTimedOut = true } catch (_: Throwable) {} finally { if (call != null) { synchronized(lock) { if (activeCall === call) { activeCall = null } } } }
                     if (!isActive || streamGen != myGen) break
                     consecutiveFailures = if (sawReady) 1 else consecutiveFailures + 1
                     val failureCount = consecutiveFailures
+                    val timedOut = idleTimedOut
                     withContext(Dispatchers.Main) {
                         onStatus(false)
-                        onConsecutiveFailure(failureCount)
+                        onConsecutiveFailure(failureCount, timedOut)
                     }
                     delay(delayMs); delayMs = EventStreamReconnectPolicy.nextDelayMs(delayMs)
                 }
@@ -1545,7 +1734,7 @@ class EventStream {
         val keep = synchronized(lock) { if (streamGen == myGen) { job = newJob; true } else { false } }
         if (!keep) { newJob.cancel() }
     }
-    private suspend fun readSseLoop(source: BufferedSource, cursor: SseCursorTracker, isStillActive: () -> Boolean, onReady: suspend () -> Unit, onResyncNeeded: suspend () -> Unit, onEvent: suspend (String, JsonObject) -> Unit) {
+    private suspend fun readSseLoop(source: BufferedSource, cursor: SseCursorTracker, isStillActive: () -> Boolean, onReady: suspend () -> Unit, onResyncNeeded: suspend () -> Unit, onEvent: suspend (String, JsonObject, String, Long) -> Unit) {
         var event = "message"; var eventId = ""
         var singleData: String? = null
         val dataBuilder = StringBuilder(256)
@@ -1565,9 +1754,12 @@ class EventStream {
                             val payloadSeq = (obj["seq"] as? JsonPrimitive)?.longOrNull ?: obj["seq"]?.asDisplayString()?.toLongOrNull()
                             val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null
                             val payloadLatestSeq = if (event == "resync_required") ((payload["latestSeq"] as? JsonPrimitive)?.longOrNull ?: payload["latestSeq"]?.asDisplayString()?.toLongOrNull()) else null
-                            val needsResync = cursor.observe(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq)
-                            onEvent(event, payload)
-                            if (needsResync) { onResyncNeeded() }
+                            val action = cursor.observeEvent(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq)
+                            if (action != SseObserveAction.DROP_STALE) {
+                                val resolved = SseCursorTracker.resolveEventCursor(eventId, payloadSeq)
+                                onEvent(event, payload, resolved?.first.orEmpty(), resolved?.second ?: 0L)
+                                if (action == SseObserveAction.DELIVER_AND_RESYNC) { onResyncNeeded() }
+                            }
                         }
                     }
                     event = "message"; eventId = ""; singleData = null; hasMultiData = false; dataBuilder.setLength(0)

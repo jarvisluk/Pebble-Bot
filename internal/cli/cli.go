@@ -779,6 +779,11 @@ func runServe(parent context.Context, h *hub.Hub, cfgPath string) (*update.Resta
 }
 func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drainTimeout time.Duration, abortDrain <-chan struct{}) (*update.RestartRequest, error) {
 	runtimeenv.ConfigureProcessMemoryOnce(runtimeenv.ProfileServer)
+	if recovered, rErr := desktop.RecoverStaleCurtain(parent); rErr != nil {
+		log.Printf("[desktop] privacy curtain crash recovery warning: %v", rErr)
+	} else if recovered {
+		log.Printf("[desktop] restored physical display brightness after prior abnormal exit")
+	}
 	ensurePebbleInPath(h.Config().ProjectRoot)
 	serviceCtx, cancelService := context.WithCancel(context.Background())
 	defer cancelService()

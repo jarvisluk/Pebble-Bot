@@ -568,7 +568,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Message) == "" && len(req.MediaIDs) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message or mediaIds is required"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message or mediaIds is required", "code": "message_required"})
 		return
 	}
 	if strings.TrimSpace(req.ClientMsgID) == "" {
@@ -610,7 +610,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			payload := map[string]any{"async": true, "accepted": true, "appliedMode": receipt.AppliedMode}
+			payload := map[string]any{"async": true, "accepted": true, "appliedMode": receipt.AppliedMode, "targetLoad": s.hub.BotLoadHealthSnapshot(botID)}
 			if receipt.MessageID != "" {
 				payload["messageId"] = receipt.MessageID
 			}
@@ -630,7 +630,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			writeJSON(w, http.StatusAccepted, map[string]any{"async": true, "task": task})
+			writeJSON(w, http.StatusAccepted, map[string]any{"async": true, "task": task, "targetLoad": s.hub.BotLoadHealthSnapshot(botID)})
 			return
 		}
 		res, err, disconnected := runDetached(s.hub, r.Context(), workCtx, func(ctx context.Context) (*harness.TurnResult, error) {
@@ -647,7 +647,11 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, res)
+		loadSnap := s.hub.BotLoadHealthSnapshot(botID)
+		writeJSON(w, http.StatusOK, struct {
+			*harness.TurnResult
+			TargetLoad hub.BotLoadHealth `json:"targetLoad"`
+		}{TurnResult: res, TargetLoad: loadSnap})
 		return
 	}
 	src := req.Source
@@ -671,13 +675,19 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 				writeAttachmentErr(w, err)
 				return
 			}
-			status := http.StatusBadRequest
+			status, code := http.StatusBadRequest, ""
 			if errors.Is(err, hub.ErrBotNotFound) {
-				status = http.StatusNotFound
+				status, code = http.StatusNotFound, "bot_not_found"
 			} else if errors.Is(err, hub.ErrBotQueueFull) {
-				status = http.StatusTooManyRequests
+				status, code = http.StatusTooManyRequests, "bot_queue_full"
+			} else if errors.Is(err, hub.ErrInvalidClientMsgID) {
+				code = "invalid_client_msg_id"
 			}
-			writeJSON(w, status, map[string]any{"error": err.Error()})
+			payload := map[string]any{"error": err.Error()}
+			if code != "" {
+				payload["code"] = code
+			}
+			writeJSON(w, status, payload)
 			return
 		}
 		if accepted {
@@ -718,13 +728,17 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			writeAttachmentErr(w, err)
 			return
 		}
-		status := http.StatusBadGateway
+		status, code := http.StatusBadGateway, ""
 		if errors.Is(err, hub.ErrBotNotFound) {
-			status = http.StatusNotFound
+			status, code = http.StatusNotFound, "bot_not_found"
 		} else if errors.Is(err, hub.ErrInvalidClientMsgID) {
-			status = http.StatusBadRequest
+			status, code = http.StatusBadRequest, "invalid_client_msg_id"
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		payload := map[string]any{"error": err.Error()}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, status, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -794,13 +808,19 @@ func (s *HTTPServer) executePreparedForwardHTTP(w http.ResponseWriter, r *http.R
 				writeAttachmentErr(w, err)
 				return
 			}
-			status := http.StatusBadRequest
+			status, code := http.StatusBadRequest, ""
 			if errors.Is(err, hub.ErrBotNotFound) {
-				status = http.StatusNotFound
+				status, code = http.StatusNotFound, "bot_not_found"
 			} else if errors.Is(err, hub.ErrBotQueueFull) {
-				status = http.StatusTooManyRequests
+				status, code = http.StatusTooManyRequests, "bot_queue_full"
+			} else if errors.Is(err, hub.ErrInvalidClientMsgID) {
+				code = "invalid_client_msg_id"
 			}
-			writeJSON(w, status, map[string]any{"error": err.Error()})
+			payload := map[string]any{"error": err.Error()}
+			if code != "" {
+				payload["code"] = code
+			}
+			writeJSON(w, status, payload)
 			return
 		}
 		if accepted {

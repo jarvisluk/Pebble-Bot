@@ -52,3 +52,6 @@
 "la.tool.subbots" = "サブ Bot";
 "la.tool.extension" = "ツール呼出";
 "la.tool.desktop" = "操作中";
+"la.takeover.otherBotsOne" = "他に %@ が稼働中";
+"la.takeover.otherBotsMany" = "他に %@ など %d 件の Bot が稼働中";
+"la.takeover.moreCount" = "他 %d 件";

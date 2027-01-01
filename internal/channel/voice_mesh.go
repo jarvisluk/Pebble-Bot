@@ -6,12 +6,14 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/memory"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"strings"
@@ -20,11 +22,26 @@ import (
 )
 
 const (
-	meshVectorLookupTimeout          = 8 * time.Second
-	meshVectorUnsupportedCooldown    = 10 * time.Minute
-	meshVoiceASRForwardTimeout       = 60 * time.Second
-	meshVoiceASRTestForwardTimeout   = 20 * time.Second
+	meshVectorLookupTimeout            = 8 * time.Second
+	meshVectorUnsupportedCooldown      = 10 * time.Minute
+	meshVoiceASRForwardTimeout         = 60 * time.Second
+	meshVoiceASRFailoverAttemptTimeout = 15 * time.Second
+	meshVoiceASRTestForwardTimeout     = 20 * time.Second
 )
+
+func (s *HTTPServer) voiceASRForwardTimeout() time.Duration {
+	if s != nil && s.voiceASRForwardTimeoutOverride > 0 {
+		return s.voiceASRForwardTimeoutOverride
+	}
+	return meshVoiceASRForwardTimeout
+}
+
+func (s *HTTPServer) voiceASRFailoverAttemptTimeout() time.Duration {
+	if s != nil && s.voiceASRFailoverTimeoutOverride > 0 {
+		return s.voiceASRFailoverTimeoutOverride
+	}
+	return meshVoiceASRFailoverAttemptTimeout
+}
 
 type memoryVectorsLookupRequest struct {
 	Model             string                          `json:"model"`
@@ -343,10 +360,13 @@ func (s *HTTPServer) handleVoiceLocalASRStop(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": stopped, "status": s.hub.LocalASRStatus()})
 }
 
-func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID string, req hub.VoiceTranscribeRequest) (*hub.VoiceTranscribeResult, error) {
+func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID string, req hub.VoiceTranscribeRequest, attemptTimeout time.Duration) (*hub.VoiceTranscribeResult, error) {
 	peer, ok := s.findPeerHost(normalizePeerTargetID(peerID))
 	if !ok {
 		return nil, fmt.Errorf("%w: peer %q offline", hub.ErrVoiceASRHostOffline, peerID)
+	}
+	if attemptTimeout <= 0 {
+		attemptTimeout = s.voiceASRForwardTimeout()
 	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -381,10 +401,18 @@ func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID st
 		return nil, err
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, meshVoiceASRForwardTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, meshVoiceASRForwardTimeout)
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, attemptTimeout)
 	if err != nil {
+		s.evictPeerHTTP(peer)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, fmt.Errorf("%w: peer %q dial timed out", hub.ErrVoiceASRTimeout, peerID)
+		}
 		return nil, fmt.Errorf("%w: %v", hub.ErrVoiceASRHostOffline, err)
 	}
 	defer cleanup()
@@ -399,6 +427,14 @@ func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID st
 	}
 	resp, err := cli.Do(upReq)
 	if err != nil {
+		s.evictPeerHTTP(peer)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, fmt.Errorf("%w: peer %q timed out", hub.ErrVoiceASRTimeout, peerID)
+		}
 		return nil, fmt.Errorf("%w: %v", hub.ErrVoiceASRHostOffline, err)
 	}
 	defer resp.Body.Close()
@@ -412,6 +448,9 @@ func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID st
 			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &errBody)
+		if errBody.Code == "voice_asr_timeout" || resp.StatusCode == http.StatusGatewayTimeout {
+			return nil, fmt.Errorf("%w: %s", hub.ErrVoiceASRTimeout, errBody.Error)
+		}
 		if errBody.Code == "voice_asr_host_offline" || resp.StatusCode == http.StatusServiceUnavailable {
 			return nil, fmt.Errorf("%w: %s", hub.ErrVoiceASRHostOffline, errBody.Error)
 		}
@@ -421,6 +460,9 @@ func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID st
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
+	out.RoutePeerID = cmp.Or(strings.TrimSpace(out.RoutePeerID), peerID)
+	out.RoutePeerName = cmp.Or(strings.TrimSpace(out.RoutePeerName), strings.TrimSpace(peer.Label), peerID)
+	out.RouteIsLocal = false
 	return &out, nil
 }
 
@@ -493,20 +535,41 @@ func (s *HTTPServer) forwardVoiceASRTestToPeer(ctx context.Context, peerID strin
 }
 
 // transcribeVoiceDistributed executes ASR locally or forwards via Mesh to the
-// strongest eligible host / loopback owner host with automatic candidate failover.
+// strongest eligible host / loopback owner host with automatic candidate failover
+// on offline, unreachable, or timed-out hosts.
 func (s *HTTPServer) transcribeVoiceDistributed(ctx context.Context, r *http.Request, req hub.VoiceTranscribeRequest) (*hub.VoiceTranscribeResult, error) {
 	if isPeerForwardedRequest(r) {
 		return s.hub.TranscribeVoice(ctx, req)
 	}
 	_, cands, needsMesh := s.hub.ResolveVoiceASRCandidates(ctx)
 	if !needsMesh {
-		return s.hub.TranscribeVoice(ctx, req)
+		res, err := s.hub.TranscribeVoice(ctx, req)
+		if err == nil {
+			return res, nil
+		}
+		if ctx.Err() == nil && (errors.Is(err, hub.ErrVoiceASRHostOffline) || errors.Is(err, hub.ErrVoiceASRTimeout)) {
+			backups := s.hub.ResolveVoiceASRBackupCandidates(ctx)
+			for idx, cand := range backups {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				attemptTO := s.voiceASRForwardTimeout()
+				if idx < len(backups)-1 {
+					attemptTO = s.voiceASRFailoverAttemptTimeout()
+				}
+				if bRes, bErr := s.forwardVoiceTranscribeToPeer(ctx, cand.PeerID, req, attemptTO); bErr == nil {
+					bRes.FallbackUsed = true
+					return bRes, nil
+				}
+			}
+		}
+		return nil, err
 	}
 	if len(cands) == 0 {
 		return nil, hub.ErrVoiceASRHostOffline
 	}
 	var lastErr error
-	for _, cand := range cands {
+	for idx, cand := range cands {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -514,12 +577,33 @@ func (s *HTTPServer) transcribeVoiceDistributed(ctx context.Context, r *http.Req
 			res *hub.VoiceTranscribeResult
 			err error
 		)
+		attemptTO := s.voiceASRForwardTimeout()
+		if idx < len(cands)-1 {
+			attemptTO = s.voiceASRFailoverAttemptTimeout()
+		}
 		if cand.IsLocal {
-			res, err = s.hub.TranscribeVoice(ctx, req)
+			runCtx := ctx
+			var cancel context.CancelFunc
+			if idx < len(cands)-1 {
+				runCtx, cancel = context.WithTimeout(ctx, attemptTO)
+			}
+			res, err = s.hub.TranscribeVoice(runCtx, req)
+			if cancel != nil {
+				cancel()
+			}
 		} else {
-			res, err = s.forwardVoiceTranscribeToPeer(ctx, cand.PeerID, req)
+			res, err = s.forwardVoiceTranscribeToPeer(ctx, cand.PeerID, req, attemptTO)
 		}
 		if err == nil {
+			if idx > 0 {
+				res.FallbackUsed = true
+			}
+			if res.RoutePeerName == "" {
+				res.RoutePeerName = cand.DisplayName()
+			}
+			if res.RoutePeerID == "" {
+				res.RoutePeerID = cand.PeerID
+			}
 			return res, nil
 		}
 		lastErr = err

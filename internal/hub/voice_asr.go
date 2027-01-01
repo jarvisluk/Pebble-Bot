@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -34,6 +35,7 @@ const (
 var (
 	ErrVoiceASRNotConfigured = errors.New("custom voice ASR API is not configured")
 	ErrVoiceASRHostOffline   = errors.New("voice ASR host is offline")
+	ErrVoiceASRTimeout       = errors.New("voice ASR request timed out")
 	ErrVoiceASRAudioEmpty    = errors.New("audio file is empty")
 	ErrVoiceASRAudioTooLarge = errors.New("audio file exceeds 25 MB limit")
 
@@ -128,10 +130,15 @@ type VoiceTranscribeRequest struct {
 }
 
 type VoiceTranscribeResult struct {
-	Text       string `json:"text"`
-	Model      string `json:"model,omitempty"`
-	Language   string `json:"language,omitempty"`
-	DurationMs int64  `json:"durationMs,omitempty"`
+	Text          string `json:"text"`
+	Model         string `json:"model,omitempty"`
+	Language      string `json:"language,omitempty"`
+	DurationMs    int64  `json:"durationMs,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	RoutePeerID   string `json:"routePeerId,omitempty"`
+	RoutePeerName string `json:"routePeerName,omitempty"`
+	RouteIsLocal  bool   `json:"routeIsLocal,omitempty"`
+	FallbackUsed  bool   `json:"fallbackUsed,omitempty"`
 }
 
 // NormalizeOpenAITranscriptionEndpoint normalizes a user-supplied base URL
@@ -412,9 +419,60 @@ func (h *Hub) StopLocalASRServer() bool {
 	return h.localWhisper.StopServer()
 }
 
+func (h *Hub) SetLocalASRTranscribeHookForTesting(fn func(ctx context.Context, modelID string, req VoiceTranscribeRequest) (*VoiceTranscribeResult, error)) {
+	if h == nil || h.localWhisper == nil {
+		return
+	}
+	h.localWhisper.SetTranscribeHook(fn)
+}
+
+func appendUniqueASRCandidates(primary, fallback []execplane.PeerCapability) []execplane.PeerCapability {
+	if len(fallback) == 0 {
+		return primary
+	}
+	seen := make(map[string]struct{}, len(primary)+len(fallback))
+	out := make([]execplane.PeerCapability, 0, len(primary)+len(fallback))
+	for _, c := range primary {
+		key := strings.ToLower(strings.TrimSpace(c.PeerID))
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	for _, c := range fallback {
+		key := strings.ToLower(strings.TrimSpace(c.PeerID))
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	return out
+}
+
+// ResolveVoiceASRBackupCandidates returns any online Mesh ASR-capable peers
+// (excluding local) that can serve as a backup when a direct custom ASR endpoint
+// is unreachable or times out.
+func (h *Hub) ResolveVoiceASRBackupCandidates(ctx context.Context) []execplane.PeerCapability {
+	if h == nil {
+		return nil
+	}
+	peers := h.buildExecPlanePeers(ctx, "")
+	all := h.ExecPlane().Router().SelectASRPeers(peers, "", "", "")
+	var out []execplane.PeerCapability
+	for _, c := range all {
+		if !c.IsLocal {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // ResolveVoiceASRCandidates returns ordered online peers capable of serving the
 // active VoiceASR configuration (either local managed Whisper or loopback-owned
-// custom ASR). Returns nil when a public custom URL is used directly or no peer
+// custom ASR), with automatic backup ASR peers appended for offline/timeout
+// failover. Returns nil when a public custom URL is used directly or no peer
 // is available.
 func (h *Hub) ResolveVoiceASRCandidates(ctx context.Context) (provider string, candidates []execplane.PeerCapability, needsMesh bool) {
 	prov, cands, mesh, _ := h.ResolveVoiceASRCandidatesWithPatch(ctx, nil)
@@ -458,7 +516,12 @@ func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *Voi
 		if pref != "" && strings.EqualFold(pref, selfID) {
 			pref = "local"
 		}
-		return prov, router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, ""), true, nil
+		primary := router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, "")
+		if patch == nil {
+			backup := router.SelectASRPeers(peers, "", pref, "")
+			primary = appendUniqueASRCandidates(primary, backup)
+		}
+		return prov, primary, true, nil
 	}
 	// Custom provider with an explicit non-empty BaseURL in the draft runs directly
 	// on this host unless the patch explicitly pins a different remote ownerHostId.
@@ -480,7 +543,14 @@ func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *Voi
 		if strings.EqualFold(ownerTarget, selfID) {
 			ownerTarget = "local"
 		}
-		return prov, router.SelectASRPeers(peers, v.Model, "", ownerTarget), true, nil
+		primary := router.SelectASRPeers(peers, v.Model, "", ownerTarget)
+		if patch == nil {
+			// When the primary owner host (e.g. Mac mini) is offline or times out,
+			// automatically include any other online Mesh ASR-capable peers as backups.
+			backup := router.SelectASRPeers(peers, "", "", "")
+			primary = appendUniqueASRCandidates(primary, backup)
+		}
+		return prov, primary, true, nil
 	}
 	return prov, nil, false, nil
 }
@@ -761,28 +831,61 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 	runCtx, cancel := context.WithTimeout(ctx, defaultVoiceASRTimeoutSec*time.Second)
 	defer cancel()
 	var (
-		res *VoiceTranscribeResult
-		err error
-		mdl string
+		res          *VoiceTranscribeResult
+		err          error
+		mdl          string
+		effectivePrv = cfg.EffectiveProvider()
+		fallbackUsed bool
 	)
-	if cfg.EffectiveProvider() == config.VoiceASRProviderLocal {
-		mdl = cfg.EffectiveLocalModel()
+	transcribeLocalFallback := func(preferredModel string) (*VoiceTranscribeResult, string, bool, error) {
 		if h.localWhisper == nil {
-			return nil, ErrLocalASRNotReady
+			return nil, preferredModel, false, ErrLocalASRNotReady
 		}
-		res, err = h.localWhisper.Transcribe(runCtx, mdl, req)
-	} else {
-		if strings.TrimSpace(cfg.BaseURL) == "" {
+		if preferredModel != "" && h.localWhisper.IsModelInstalled(preferredModel) {
+			r, e := h.localWhisper.Transcribe(runCtx, preferredModel, req)
+			return r, preferredModel, false, e
+		}
+		installed := h.localWhisper.InstalledModelIDs()
+		if len(installed) > 0 {
+			r, e := h.localWhisper.Transcribe(runCtx, installed[0], req)
+			return r, installed[0], true, e
+		}
+		return nil, preferredModel, false, ErrLocalASRNotReady
+	}
+	if effectivePrv == config.VoiceASRProviderLocal {
+		mdl = cfg.EffectiveLocalModel()
+		res, mdl, fallbackUsed, err = transcribeLocalFallback(mdl)
+	} else if strings.TrimSpace(cfg.BaseURL) == "" {
+		// Non-owner host receiving a Mesh backup failover when the owner host is offline:
+		// serve via local installed Whisper if available on this backup node.
+		if h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
+			res, mdl, _, err = transcribeLocalFallback(cfg.EffectiveLocalModel())
+			effectivePrv = config.VoiceASRProviderLocal
+			fallbackUsed = true
+		} else {
 			return nil, ErrVoiceASRHostOffline
 		}
+	} else {
 		mdl = cfg.Model
 		cfg.APIKey = h.ResolveConfigAPIKey(cfg.APIKey, cfg.APIKeyVaultRef)
 		res, err = callOpenAITranscription(runCtx, cfg, req, defaultVoiceASRTimeoutSec)
+		if err != nil && (errors.Is(err, ErrVoiceASRHostOffline) || errors.Is(err, ErrVoiceASRTimeout)) &&
+			h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
+			if localRes, localMdl, _, localErr := transcribeLocalFallback(cfg.EffectiveLocalModel()); localErr == nil {
+				res = localRes
+				mdl = localMdl
+				effectivePrv = config.VoiceASRProviderLocal
+				fallbackUsed = true
+				err = nil
+			}
+		}
 	}
 	durMs := time.Since(started).Milliseconds()
 	if err != nil {
 		status := "error"
-		if runCtx.Err() != nil {
+		if errors.Is(err, ErrVoiceASRTimeout) || (runCtx.Err() != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded)) {
+			status = "timeout"
+		} else if runCtx.Err() != nil {
 			status = "cancelled"
 		}
 		if runCtx.Err() == nil {
@@ -796,7 +899,19 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 		})
 		return nil, err
 	}
+	selfID := strings.TrimSpace(h.HostID())
 	res.DurationMs = durMs
+	res.Provider = effectivePrv
+	res.RouteIsLocal = true
+	if res.RoutePeerID == "" && selfID != "" {
+		res.RoutePeerID = selfID
+	}
+	if res.RoutePeerName == "" && selfID != "" {
+		res.RoutePeerName = h.resolveHostDisplayName(selfID)
+	}
+	if fallbackUsed {
+		res.FallbackUsed = true
+	}
 	h.LogDiag("info", "perf", fmt.Sprintf("voice_asr_perf ok (%dms)", durMs), map[string]string{
 		"model":      res.Model,
 		"status":     "ok",
@@ -943,7 +1058,14 @@ func callOpenAITranscription(ctx context.Context, cfg *config.VoiceASRConfig, re
 
 	resp, err := voiceASRHTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("voice ASR request failed: %w", err)
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, fmt.Errorf("%w: %v", ErrVoiceASRTimeout, err)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", ErrVoiceASRHostOffline, err)
 	}
 	defer resp.Body.Close()
 

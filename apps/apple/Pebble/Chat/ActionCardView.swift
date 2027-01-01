@@ -134,6 +134,10 @@ struct ActionCardView: View {
             return (hub.t("cardTaskRecoveryConfirmBadge"), hub.t("cardTaskRecoveryConfirmTitle"), hub.t("cardTaskRecoveryConfirmDesc"), true)
         case "task_recovery_offline":
             return (hub.t("cardTaskRecoveryOfflineBadge"), hub.t("cardTaskRecoveryOfflineTitle"), hub.t("cardTaskRecoveryOfflineDesc"), true)
+        case "stale_schedule_confirm":
+            return (hub.t("cardStaleScheduleBadge"), hub.t("cardStaleScheduleTitle"), hub.t("cardStaleScheduleDesc"), true)
+        case "stale_wakeup_confirm":
+            return (hub.t("cardStaleWakeupBadge"), hub.t("cardStaleWakeupTitle"), hub.t("cardStaleWakeupDesc"), true)
         case "dream_global_rule":
             return (hub.t("cardDreamGlobalRuleBadge"), hub.t("cardDreamGlobalRuleTitle"), hub.t(hasDreamDemoteAction ? "cardDreamGlobalRuleDesc" : "cardDreamGlobalRuleDescRevertOnly"), false)
         case "takeover_progress":
@@ -302,6 +306,8 @@ struct ActionCardView: View {
         if act.kind == "task_resume" { return hub.t("taskActionResume") }
         if act.kind == "memory_revert_global" { return hub.t("cardActionRevertGlobalRule") }
         if act.kind == "memory_demote_to_project" { return hub.t("cardActionDemoteToProject") }
+        if act.kind == "stale_wakeup_run" || act.kind == "stale_routine_run" { return hub.t("cardActionRunNow") }
+        if act.kind == "stale_wakeup_cancel" || act.kind == "stale_routine_cancel" { return hub.t("cancel") }
         return lbl
     }
     private func resolvedFieldLabel(_ raw: String) -> String {

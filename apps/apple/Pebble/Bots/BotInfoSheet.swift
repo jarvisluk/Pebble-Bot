@@ -502,12 +502,14 @@ struct BotInfoSheet: View {
                         ContextFillBadgeView(session: session, botId: botId, sessionContextOverride: active?.sessionContext, compactMode: false)
                     }
                     ContextFillBarView(state: fillState)
-                    if hub.showContextStatsInChat(for: botId) {
+                    if hub.resolvedUIMode.chatFlag("contextCache") {
                         ContextThermalStatusRow(session: session, botId: botId)
                     }
                 }
             }
         }
+
+        BotPinnedArtifactsSection(botId: botId)
 
         Section {
             BotTasksSection(botId: botId, isActive: true, onSelectTask: { task in
@@ -854,6 +856,7 @@ struct BotInfoSheet: View {
         loading = !alreadyHydrated
         Task { _ = try? await hub.refreshDesktopTargets() }
         Task { _ = try? await hub.fetchRoutines(botId) }
+        Task { _ = try? await hub.fetchPinnedArtifacts(botId) }
         Task { if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) } }
         Task {
             if hub.settings == nil { _ = try? await hub.loadSettings() }

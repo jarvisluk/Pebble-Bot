@@ -118,6 +118,42 @@ struct SyntaxCacheAndCoalescePerfTests {
             expect(false, "expected .turnChunk at index 0")
         }
 
+        // 3b. Offset-aware turnChunk coalescing: contiguous UTF-16 offsets coalesce preserving start offset;
+        // overlapping/duplicate offsets must NOT blindly concatenate before offset dedup runs.
+        let offsetTurnItems: [(event: DecodedSSEEvent, needsResync: Bool)] = [
+            (
+                event: .turnChunk(
+                    SSETurnChunkPayload(botId: "b1", chunk: "A\u{1F600}", segmentSeq: 1, turnId: "t2", textOffset: 0, interimOffset: 0),
+                    rawSegmentsData: nil
+                ),
+                needsResync: false
+            ),
+            (
+                event: .turnChunk(
+                    SSETurnChunkPayload(botId: "b1", chunk: "BC", segmentSeq: 1, turnId: "t2", textOffset: 3, interimOffset: 3),
+                    rawSegmentsData: nil
+                ),
+                needsResync: false
+            ),
+            (
+                event: .turnChunk(
+                    SSETurnChunkPayload(botId: "b1", chunk: "BC!", segmentSeq: 1, turnId: "t2", textOffset: 3, interimOffset: 3),
+                    rawSegmentsData: nil
+                ),
+                needsResync: false
+            ),
+        ]
+        let coalescedOffsetTurns = SSEEventDecoder.coalesceDecodedEvents(offsetTurnItems)
+        expect(coalescedOffsetTurns.count == 2, "contiguous offset chunks coalesce while overlapping chunk stays separate (got \(coalescedOffsetTurns.count))")
+        if case let .turnChunk(p0, _) = coalescedOffsetTurns[0].event,
+           case let .turnChunk(p1, _) = coalescedOffsetTurns[1].event {
+            expect(p0.chunk == "A\u{1F600}BC", "contiguous UTF-16 offset chunks merged text mismatch")
+            expect(p0.textOffset == 0 && p0.interimOffset == 0, "merged chunk keeps start UTF-16 offset")
+            expect(p1.chunk == "BC!" && p1.textOffset == 3 && p1.interimOffset == 3, "overlapping chunk preserved intact for offset dedup")
+        } else {
+            expect(false, "expected two .turnChunk events in offset coalescing check")
+        }
+
         // 4. SSEEventDecoder.coalesceDecodedEvents: taskChunk text, separation, and needsResync OR semantics
         let taskItems: [(event: DecodedSSEEvent, needsResync: Bool)] = [
             (event: .taskChunk(taskId: "tk1", chunk: "part1-"), needsResync: false),

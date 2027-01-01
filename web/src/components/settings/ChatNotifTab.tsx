@@ -2,18 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BackgroundModelConfig,
   BotStatus,
-  ConfirmOptions,
-  NodeInfo,
   ResolvedLang,
-  ResolvedUIMode,
   RunningSendMode,
-  UIModeConfig,
 } from '../../types';
 import { api } from '../../lib/api';
 import { isBackgroundModelConfigured } from '../../lib/composerPrediction';
 import { translate } from '../../lib/i18n';
 import { COMMON_IANA_TIMEZONES } from '../../lib/timezone';
-import { UIModeCard } from './UIModeCard';
 
 export interface PushCategoriesConfig {
   bot: boolean;
@@ -49,16 +44,11 @@ interface ChatNotifTabProps {
   tzSaving?: boolean;
   composerPredictionsEnabled: boolean;
   backgroundModel?: BackgroundModelConfig | null;
-  uiMode?: UIModeConfig;
-  resolvedUiMode: ResolvedUIMode;
-  nodes: NodeInfo[];
-  onSaveUIMode: (next: UIModeConfig) => Promise<void>;
   onPrimaryBotChange: (botId: string) => Promise<void>;
   onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
   onDefaultTimezoneChange: (tz: string) => Promise<void>;
   onComposerPredictionsChange: (enabled: boolean) => Promise<void>;
   onOpenModelsSettings?: () => void;
-  onConfirm: (dlg: ConfirmOptions) => void;
   onToast: (msg: string) => void;
 }
 
@@ -72,16 +62,11 @@ export const ChatNotifTab: React.FC<ChatNotifTabProps> = ({
   tzSaving = false,
   composerPredictionsEnabled,
   backgroundModel,
-  uiMode,
-  resolvedUiMode,
-  nodes,
-  onSaveUIMode,
   onPrimaryBotChange,
   onRunningSendModeChange,
   onDefaultTimezoneChange,
   onComposerPredictionsChange,
   onOpenModelsSettings,
-  onConfirm,
   onToast,
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
@@ -303,16 +288,6 @@ export const ChatNotifTab: React.FC<ChatNotifTabProps> = ({
           </section>
         </div>
       )}
-
-      <UIModeCard
-        lang={lang}
-        uiMode={uiMode}
-        resolved={resolvedUiMode}
-        nodes={nodes}
-        onSaveUIMode={onSaveUIMode}
-        onConfirm={onConfirm}
-        onToast={onToast}
-      />
     </div>
   );
 };

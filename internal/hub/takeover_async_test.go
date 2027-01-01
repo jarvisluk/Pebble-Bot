@@ -407,7 +407,7 @@ func TestRemoteNodeOfflineAndReconnectClearWaitingTakeover(t *testing.T) {
 	tbLazyF(t, len(h.Desktop().ListTakeovers()) != 1, "expected 1 pending takeover before offline, got %+v", func() []any { return []any{h.Desktop().ListTakeovers()} })
 	h.handleRemoteNodeOffline("mac-remote", nil)
 	gotOff := tbVal(h.GetTask(offTask.ID))(t, "GetTask offline: %v")
-	tbFailIf(t, gotOff.Status != state.TaskStatusFailed || gotOff.Error != "remote device offline", "expected offline task failed with 'remote device offline', got status=%s err=%q", gotOff.Status, gotOff.Error)
+	tbFailIf(t, gotOff.Status != state.TaskStatusPausedOffline || gotOff.RecoveryState != state.TaskRecoveryDeviceOffline || !strings.Contains(gotOff.Error, "remote device offline"), "expected offline task paused_offline with 'remote device offline', got status=%s recovery=%s err=%q", gotOff.Status, gotOff.RecoveryState, gotOff.Error)
 	tbLazyF(t, len(h.Desktop().ListTakeovers()) != 0, "expected takeovers cleared on offline, got %+v", func() []any { return []any{h.Desktop().ListTakeovers()} })
 	reconnTask := tbVal(store.CreateBotTask(state.BotTask{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "remote reconnect orphan takeover", Status: state.TaskStatusWaitingTakeover, DeviceID: "mac-remote"}))(t, "CreateBotTask reconnect: %v")
 	h.Desktop().StartTakeover("mac-remote", "ops", "Ops", "Scan QR", "App", reconnTask.ID, "mac-remote", h.HostID())
@@ -1469,16 +1469,16 @@ func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testi
 			if r.PushType == push.PushTypeAlert && pl.Kind == "takeover" {
 				sawAlert = true
 			}
-			if r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.Attributes != nil && pl.APS.Attributes.Kind == "desktop" {
+			if r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.Attributes != nil && pl.APS.Attributes.Kind == "bot" && pl.APS.ContentState != nil && pl.APS.ContentState.Phase == "takeover" {
 				sawStart = true
 			}
 		}
 		return sawAlert && sawStart
-	}, "takeover push alert and live activity start")
+	}, "takeover push alert and unified live activity start")
 
 	var startPl push.APNSPayload
 	for _, r := range sender.snapshot() {
-		if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.Attributes != nil && pl.APS.Attributes.Kind == "desktop" {
+		if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.Attributes != nil && pl.APS.Attributes.Kind == "bot" && pl.APS.ContentState != nil && pl.APS.ContentState.Phase == "takeover" {
 			startPl = pl
 		}
 	}
@@ -1488,12 +1488,13 @@ func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testi
 	tbFailIf(t, len(startPl.APS.ContentState.SubBots) != 1 || startPl.APS.ContentState.SubBots[0].TaskID != res.TaskID,
 		"expected sub-bot entry for task %s in LA content-state, got %+v", res.TaskID, startPl.APS.ContentState.SubBots)
 
-	// Register iOS desktop activity token under host alias key (matching cross-node mesh scenario)
+	// Register unified "bots" activity token AND legacy host alias token (matching cross-node mesh scenario)
 	aliasKey := "desktop:host:" + h.HostID()
+	tbMustf(t, h.SetPushActivityToken("iphone-1", "bots", "act-tok-unified-revoke"), "SetPushActivityToken bots: %v")
 	tbMustf(t, h.SetPushActivityToken("iphone-1", aliasKey, "act-tok-revoke"), "SetPushActivityToken: %v")
 	beforeRevoke := len(sender.snapshot())
 
-	// Revoke takeover -> must immediately dispatch APNs LA end with immediate dismissal-date
+	// Revoke takeover -> must immediately dispatch APNs LA end on legacy alias token and downgrade/end unified token
 	revBeforeUnix := time.Now().Unix()
 	_, revErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", res.TaskID, "Skip CAPTCHA and use API key")
 	tbMustf(t, revErr, "RevokeTakeoverAndRedirect: %v")
@@ -1505,7 +1506,7 @@ func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testi
 			}
 		}
 		return false
-	}, "immediate LA end push after revoke_takeover")
+	}, "immediate legacy LA end push after revoke_takeover")
 
 	var endPl push.APNSPayload
 	for _, r := range sender.snapshot()[beforeRevoke:] {
@@ -1516,7 +1517,8 @@ func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testi
 	tbFailIf(t, endPl.APS.DismissalDate < revBeforeUnix || endPl.APS.DismissalDate > time.Now().Unix()+5,
 		"expected immediate dismissal-date near %d, got %d", revBeforeUnix, endPl.APS.DismissalDate)
 
-	// Also verify CancelTakeoversByTask dispatches immediate LA end
+	// Also verify CancelTakeoversByTask dispatches immediate unified LA end
+	tbMustf(t, h.SetPushActivityToken("iphone-1", "bots", "act-tok-cancel-unified"), "SetPushActivityToken cancel unified: %v")
 	h.Desktop().StartTakeoverWithMeta(desktop.TakeoverRequest{
 		Target:       "local",
 		BotID:        "ops",
@@ -1527,32 +1529,32 @@ func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testi
 	})
 	waitForHubCondition(t, 3*time.Second, func() bool {
 		for _, r := range sender.snapshot()[beforeRevoke:] {
-			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.ContentState != nil && pl.APS.ContentState.TakeoverReason == "Verify 2FA" {
+			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && r.Token == "act-tok-cancel-unified" && pl.APS.Event == "update" && pl.APS.ContentState != nil && pl.APS.ContentState.Phase == "takeover" && pl.APS.ContentState.TakeoverReason == "Verify 2FA" {
 				return true
 			}
 		}
 		return false
-	}, "takeover #2 LA start")
+	}, "takeover #2 unified LA update")
 	tbMustf(t, h.SetPushActivityToken("iphone-1", "desktop:local", "act-tok-cancel"), "SetPushActivityToken cancel: %v")
-	waitForHubCondition(t, 3*time.Second, func() bool {
-		for _, r := range sender.snapshot()[beforeRevoke:] {
-			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && r.Token == "act-tok-cancel" && pl.APS.Event == "update" {
-				return true
-			}
-		}
-		return false
-	}, "takeover LA catch-up update on act-tok-cancel")
 	beforeCancel := len(sender.snapshot())
 	cancelUnix := time.Now().Unix()
 	h.Desktop().CancelTakeoversByTask("tsk_cancel_la")
 	waitForHubCondition(t, 3*time.Second, func() bool {
+		var sawLegacy, sawUnified bool
 		for _, r := range sender.snapshot()[beforeCancel:] {
-			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && r.Token == "act-tok-cancel" && pl.APS.Event == "end" && pl.APS.DismissalDate >= cancelUnix && pl.APS.DismissalDate <= time.Now().Unix()+5 {
-				return true
+			pl, ok := r.Payload.(push.APNSPayload)
+			if !ok || r.PushType != push.PushTypeLiveActivity {
+				continue
+			}
+			if r.Token == "act-tok-cancel" && pl.APS.Event == "end" && pl.APS.DismissalDate >= cancelUnix && pl.APS.DismissalDate <= time.Now().Unix()+5 {
+				sawLegacy = true
+			}
+			if r.Token == "act-tok-cancel-unified" && (pl.APS.Event == "end" || (pl.APS.Event == "update" && pl.APS.ContentState != nil && pl.APS.ContentState.Phase != "takeover")) {
+				sawUnified = true
 			}
 		}
-		return false
-	}, "immediate LA end push after CancelTakeoversByTask")
+		return sawLegacy && sawUnified
+	}, "immediate LA end/downgrade push after CancelTakeoversByTask")
 }
 
 func TestTakeoverCardCanonicalizesLocalVirtualTargetWithOriginHost(t *testing.T) {

@@ -1,6 +1,9 @@
 import { api, withPeerQuery } from './api.ts';
 import { ownerAuthHeaders, type OwnerAuthRequestOptions } from './ownerAuth.ts';
 import type {
+  VaultBrowserImportRequest,
+  VaultBrowserImportResult,
+  VaultConflictsListResponse,
   VaultCreateItemRequest,
   VaultCreateItemResponse,
   VaultDedupIgnorePayload,
@@ -16,11 +19,15 @@ import type {
   VaultInstallAgentResult,
   VaultItemSummary,
   VaultListResponse,
+  VaultLocalBrowsersStatus,
   VaultOTPRequest,
   VaultOTPResult,
   VaultPreWriteCheckResult,
+  VaultResolveConflictRequest,
+  VaultResolveConflictResponse,
   VaultRevealedItem,
   VaultStatus,
+  VaultSyncConflict,
   VaultUpsertInput,
 } from '../types';
 
@@ -105,6 +112,23 @@ export async function importVaultItems(body: VaultImportRequest): Promise<VaultI
   return api<VaultImportResult>('/api/vault/import', { method: 'POST', body });
 }
 
+export async function fetchVaultImportBrowsers(peerId?: string): Promise<VaultLocalBrowsersStatus> {
+  return api<VaultLocalBrowsersStatus>(withPeerQuery('/api/vault/import/browsers', peerId));
+}
+
+export async function importVaultFromBrowser(
+  body: VaultBrowserImportRequest,
+  peerId?: string,
+  opts: OwnerAuthRequestOptions = {},
+): Promise<VaultBrowserImportResult> {
+  return api<VaultBrowserImportResult>(withPeerQuery('/api/vault/import/browser', peerId), {
+    method: 'POST',
+    body,
+    headers: ownerAuthHeaders(opts.ownerPin),
+    signal: opts.signal,
+  });
+}
+
 export async function exportVaultItems(
   body: VaultExportRequest,
   opts: OwnerAuthRequestOptions = {},
@@ -174,4 +198,37 @@ export async function checkVaultDuplicate(
     method: 'POST',
     body: input,
   });
+}
+
+export async function listVaultConflicts(reveal = false): Promise<VaultConflictsListResponse> {
+  const qs = reveal ? '?reveal=1' : '';
+  const data = await api<{ conflicts?: VaultSyncConflict[]; pendingConflictCount?: number }>(
+    `/api/vault/conflicts${qs}`
+  );
+  const conflicts = data.conflicts || [];
+  return {
+    conflicts,
+    pendingConflictCount: typeof data.pendingConflictCount === 'number' ? data.pendingConflictCount : conflicts.length,
+  };
+}
+
+export async function getVaultConflict(conflictId: string, reveal = false): Promise<VaultSyncConflict> {
+  const qs = reveal ? '?reveal=1' : '';
+  const data = await api<{ conflict: VaultSyncConflict }>(
+    `/api/vault/conflicts/${encodeURIComponent(conflictId)}${qs}`
+  );
+  return data.conflict;
+}
+
+export async function resolveVaultConflict(
+  conflictId: string,
+  req: VaultResolveConflictRequest
+): Promise<VaultResolveConflictResponse> {
+  return api<VaultResolveConflictResponse>(
+    `/api/vault/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+    {
+      method: 'POST',
+      body: req,
+    }
+  );
 }

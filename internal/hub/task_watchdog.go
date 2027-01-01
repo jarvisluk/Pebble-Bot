@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -36,6 +37,8 @@ const (
 	defaultFencedOrphanGrace             = 30 * time.Second
 	defaultStallContextRecentWindow      = 30 * time.Minute
 	maxKeepWaitingExtendMinutes          = 120
+	maxKeepWaitingHistoryEntries         = 8
+	minKeepWaitingReasonRunes            = 8
 
 	taskPhaseThinking        = "thinking"
 	taskPhaseRunningTool     = "running_tool"
@@ -47,6 +50,83 @@ const (
 	CardCodeTaskRecoveryConfirm = "task_recovery_confirm"
 	CardCodeTaskRecoveryOffline = "task_recovery_offline"
 )
+
+// ErrKeepWaitingReasonRequired is returned when a non-user caller attempts to
+// extend or allow a stalled task without substantive verification evidence.
+var ErrKeepWaitingReasonRequired = errors.New("verification evidence in 'reason' is required before keeping a stalled task waiting")
+
+var genericKeepWaitingReasons = map[string]struct{}{
+	"ok": {}, "okay": {}, "yes": {}, "yep": {}, "sure": {}, "fine": {}, "good": {},
+	"wait": {}, "waiting": {}, "keep waiting": {}, "keep_waiting": {}, "keep-waiting": {},
+	"continue": {}, "continue waiting": {}, "continuing": {}, "still running": {},
+	"still working": {}, "still busy": {}, "still going": {}, "still active": {},
+	"in progress": {}, "running": {}, "working": {}, "normal": {}, "healthy": {},
+	"looks good": {}, "looks fine": {}, "looks ok": {}, "seems fine": {}, "seems ok": {},
+	"seems healthy": {}, "probably fine": {}, "busy": {}, "slow": {}, "loading": {},
+	"pending": {}, "retry": {}, "extend": {}, "extended": {}, "snooze": {},
+	"ignore": {}, "ignored": {}, "allow": {}, "allowed": {}, "pass": {}, "passed": {},
+	"n/a": {}, "na": {}, "none": {}, "null": {}, "nil": {}, "tbd": {}, "todo": {},
+	"test": {}, "testing": {}, "no reason": {}, "just wait": {},
+	"give it more time": {}, "need more time": {}, "needs more time": {},
+	"继续等": {}, "继续等待": {}, "再等等": {}, "再等一下": {}, "正常": {}, "运行中": {}, "正常运行": {}, "还在跑": {}, "还在运行": {}, "工作中": {}, "放行": {}, "忽略": {}, "好的": {}, "可以": {}, "没问题": {}, "无": {}, "略": {}, // i18n:allow-cjk
+}
+
+// ValidateKeepWaitingReason enforces that Coordinator / bot keep-waiting calls
+// include concrete, non-placeholder verification evidence (no blind one-click allow).
+func ValidateKeepWaitingReason(reason string) error {
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(reason)), " ")
+	if cleaned == "" {
+		return fmt.Errorf("%w: inspect real progress first (e.g. task_read, logs, workspace, or host process) and state concrete verification evidence", ErrKeepWaitingReasonRequired)
+	}
+	norm := strings.ToLower(strings.TrimFunc(cleaned, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}))
+	if _, generic := genericKeepWaitingReasons[norm]; generic {
+		return fmt.Errorf("%w: %q is too generic — state what you inspected (logs, task_read output, process, or workspace changes) and why the task is still progressing", ErrKeepWaitingReasonRequired, cleaned)
+	}
+	if utf8.RuneCountInString(cleaned) < minKeepWaitingReasonRunes {
+		return fmt.Errorf("%w: reason is too brief (%q) — provide concrete verification evidence from inspecting the task", ErrKeepWaitingReasonRequired, cleaned)
+	}
+	distinctAlnum := make(map[rune]struct{}, 8)
+	for _, r := range norm {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			distinctAlnum[r] = struct{}{}
+		}
+	}
+	if len(distinctAlnum) < 2 {
+		return fmt.Errorf("%w: reason must contain concrete verification evidence", ErrKeepWaitingReasonRequired)
+	}
+	return nil
+}
+
+func mergeTaskStallMeta(a, b *state.TaskStallMeta) *state.TaskStallMeta {
+	if a == nil && b == nil {
+		return nil
+	}
+	if a == nil {
+		return state.CloneTaskStallMeta(b)
+	}
+	if b == nil {
+		return state.CloneTaskStallMeta(a)
+	}
+	out := state.CloneTaskStallMeta(a)
+	if b.CheckCount > out.CheckCount {
+		out.CheckCount = b.CheckCount
+	}
+	if b.KeepWaitingCount > out.KeepWaitingCount {
+		out.KeepWaitingCount = b.KeepWaitingCount
+	}
+	if b.ActionStartedAt != "" && (out.ActionStartedAt == "" || b.ActionStartedAt > out.ActionStartedAt) {
+		out.ActionStartedAt = b.ActionStartedAt
+	}
+	if b.LastKeepWaitingAt != "" && (out.LastKeepWaitingAt == "" || b.LastKeepWaitingAt > out.LastKeepWaitingAt) {
+		out.LastKeepWaitingAt = b.LastKeepWaitingAt
+	}
+	if len(b.KeepWaitingHistory) > len(out.KeepWaitingHistory) || (len(b.KeepWaitingHistory) > 0 && b.KeepWaitingCount >= out.KeepWaitingCount) {
+		out.KeepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), b.KeepWaitingHistory...)
+	}
+	return out
+}
 
 type fencedTaskRecord struct {
 	observedSeq int64
@@ -440,20 +520,59 @@ func (r *activeTaskRun) resetTurnDelegationState() {
 	r.mu.Unlock()
 }
 
-func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
+func (r *activeTaskRun) stallMetaSnapshotLocked() *state.TaskStallMeta {
+	var actionStartedStr, lastKeepStr string
+	if !r.actionStartedAt.IsZero() {
+		actionStartedStr = r.actionStartedAt.UTC().Format(state.FixedWidthUTCFormat)
+	}
+	if !r.lastKeepWaitingAt.IsZero() {
+		lastKeepStr = r.lastKeepWaitingAt.UTC().Format(state.FixedWidthUTCFormat)
+	}
+	if r.stallCheckCount == 0 && r.keepWaitingCount == 0 && actionStartedStr == "" && lastKeepStr == "" && len(r.keepWaitingHistory) == 0 {
+		return nil
+	}
+	var hist []state.TaskKeepWaitingRecord
+	if len(r.keepWaitingHistory) > 0 {
+		hist = append([]state.TaskKeepWaitingRecord(nil), r.keepWaitingHistory...)
+	}
+	return &state.TaskStallMeta{
+		CheckCount:         r.stallCheckCount,
+		KeepWaitingCount:   r.keepWaitingCount,
+		ActionStartedAt:    actionStartedStr,
+		LastKeepWaitingAt:  lastKeepStr,
+		KeepWaitingHistory: hist,
+	}
+}
+
+func (r *activeTaskRun) stallMetaSnapshot() *state.TaskStallMeta {
 	if r == nil {
-		return false, "", false, "", "", "", ""
+		return nil
+	}
+	r.mu.Lock()
+	meta := r.stallMetaSnapshotLocked()
+	r.mu.Unlock()
+	return meta
+}
+
+func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string, stallMeta *state.TaskStallMeta) {
+	if r == nil {
+		return false, "", false, "", "", "", "", nil
 	}
 	now = now.UTC()
 	action = strings.TrimSpace(action)
 	r.mu.Lock()
 	r.lastProgressAt = now
 	if action != "" {
+		if action != r.currentAction || r.actionStartedAt.IsZero() {
+			r.actionStartedAt = now
+		}
 		r.currentAction = action
 		if isAsyncInternalSubagentLauncher(action) {
 			r.subagentDelegatedAt = now
 			r.subagentTool = action
 		}
+	} else if r.actionStartedAt.IsZero() {
+		r.actionStartedAt = now
 	}
 	clearedStall, oldCardID = r.resetStallStateLocked()
 	if clearedStall || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
@@ -467,9 +586,10 @@ func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInte
 			}
 			cardIDStr = r.stallAlertCardID
 		}
+		stallMeta = r.stallMetaSnapshotLocked()
 	}
 	r.mu.Unlock()
-	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr
+	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr, stallMeta
 }
 
 func (r *activeTaskRun) progressSnapshot() (lastProgressAt, currentAction, stalledAt, stallAlertCardID string) {
@@ -489,9 +609,9 @@ func (r *activeTaskRun) progressSnapshot() (lastProgressAt, currentAction, stall
 	return lastProgressAt, currentAction, stalledAt, stallAlertCardID
 }
 
-func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
+func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string, stallMeta *state.TaskStallMeta) {
 	if r == nil {
-		return false, "", false, "", "", "", ""
+		return false, "", false, "", "", "", "", nil
 	}
 	now = now.UTC()
 	if openCount < 0 {
@@ -499,22 +619,33 @@ func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool
 	}
 	activeTool = strings.TrimSpace(activeTool)
 	r.mu.Lock()
+	prevOpen := r.openToolCount
+	prevTool := r.activeTool
 	r.openToolCount = openCount
 	r.lastHeartbeatAt = now
 	r.lastProgressAt = now
 	if openCount > 0 {
 		if activeTool != "" {
+			// Preserve actionStartedAt when the same long-running tool emits repeated state updates.
+			if prevOpen == 0 || activeTool != prevTool || r.actionStartedAt.IsZero() {
+				r.actionStartedAt = now
+			}
 			r.activeTool = activeTool
 			r.currentAction = activeTool
 			if isAsyncInternalSubagentLauncher(activeTool) {
 				r.subagentDelegatedAt = now
 				r.subagentTool = activeTool
 			}
+		} else if r.actionStartedAt.IsZero() {
+			r.actionStartedAt = now
 		}
 		if !r.reconnecting && r.waitingUserSince.IsZero() {
 			r.phase = taskPhaseRunningTool
 		}
 	} else {
+		if prevOpen > 0 || r.actionStartedAt.IsZero() {
+			r.actionStartedAt = now
+		}
 		r.activeTool = ""
 		if !r.reconnecting && r.waitingUserSince.IsZero() {
 			r.phase = taskPhaseThinking
@@ -532,9 +663,10 @@ func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool
 			}
 			cardIDStr = r.stallAlertCardID
 		}
+		stallMeta = r.stallMetaSnapshotLocked()
 	}
 	r.mu.Unlock()
-	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr
+	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr, stallMeta
 }
 
 func (r *activeTaskRun) recordReconnectState(now time.Time, reconnecting bool, attempt int) (clearedStall bool, oldCardID, lastProgressStr, curAction string) {
@@ -627,6 +759,7 @@ func (r *activeTaskRun) recordHeartbeat(now time.Time) {
 type taskStallSnapshot struct {
 	lastProgressAt      time.Time
 	lastHeartbeatAt     time.Time
+	actionStartedAt     time.Time
 	stalledAt           time.Time
 	snoozedUntil        time.Time
 	hardStopDeadline    time.Time
@@ -642,6 +775,9 @@ type taskStallSnapshot struct {
 	stallAlertCardID    string
 	stallStage          taskStallStage
 	stallEpisodeSeq     uint64
+	stallCheckCount     int
+	keepWaitingCount    int
+	keepWaitingHistory  []state.TaskKeepWaitingRecord
 }
 
 func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
@@ -649,9 +785,14 @@ func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
 		return taskStallSnapshot{}
 	}
 	r.mu.Lock()
+	var hist []state.TaskKeepWaitingRecord
+	if len(r.keepWaitingHistory) > 0 {
+		hist = append([]state.TaskKeepWaitingRecord(nil), r.keepWaitingHistory...)
+	}
 	snap := taskStallSnapshot{
 		lastProgressAt:      r.lastProgressAt,
 		lastHeartbeatAt:     r.lastHeartbeatAt,
+		actionStartedAt:     r.actionStartedAt,
 		stalledAt:           r.stalledAt,
 		snoozedUntil:        r.stallSnoozedUntil,
 		hardStopDeadline:    r.hardStopDeadline,
@@ -667,26 +808,30 @@ func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
 		stallAlertCardID:    r.stallAlertCardID,
 		stallStage:          r.stallStage,
 		stallEpisodeSeq:     r.stallEpisodeSeq,
+		stallCheckCount:     r.stallCheckCount,
+		keepWaitingCount:    r.keepWaitingCount,
+		keepWaitingHistory:  hist,
 	}
 	r.mu.Unlock()
 	return snap
 }
 
-func (r *activeTaskRun) beginStallCoordinatorCheck(now time.Time) (uint64, bool) {
+func (r *activeTaskRun) beginStallCoordinatorCheck(now time.Time) (uint64, int, *state.TaskStallMeta, bool) {
 	if r == nil {
-		return 0, false
+		return 0, 0, nil, false
 	}
 	now = now.UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cancelled || r.finishing || r.reconnecting || !r.waitingUserSince.IsZero() || r.phase == taskPhaseWaitingUser || r.stallStage != taskStallStageNone {
-		return 0, false
+		return 0, 0, nil, false
 	}
 	r.stallStage = taskStallStageCoordinatorCheck
 	r.stalledAt = now
 	r.stallCheckWakeAt = now
 	r.stallEpisodeSeq++
-	return r.stallEpisodeSeq, true
+	r.stallCheckCount++
+	return r.stallEpisodeSeq, r.stallCheckCount, r.stallMetaSnapshotLocked(), true
 }
 
 func (r *activeTaskRun) markStallEscalatedCard(now time.Time, expectedEpisode uint64, cardID string) bool {
@@ -710,16 +855,19 @@ func (r *activeTaskRun) markStallEscalatedCard(now time.Time, expectedEpisode ui
 	return true
 }
 
-func (r *activeTaskRun) snoozeStall(now, snoozeUntil, nextHardStop time.Time) string {
+// snoozeStall clears the active stall alert and extends the next check and
+// Stage 3 hard-stop windows WITHOUT resetting lastProgressAt, actionStartedAt,
+// stallCheckCount, or keepWaitingCount, so cumulative durations and prior
+// allowances remain visible on subsequent self-checks.
+func (r *activeTaskRun) snoozeStall(now, snoozeUntil, nextHardStop time.Time, rec state.TaskKeepWaitingRecord) (string, *state.TaskStallMeta) {
 	if r == nil {
-		return ""
+		return "", nil
 	}
 	now = now.UTC()
 	snoozeUntil = snoozeUntil.UTC()
 	nextHardStop = nextHardStop.UTC()
 	r.mu.Lock()
 	oldCardID := r.stallAlertCardID
-	r.lastProgressAt = now
 	r.stalledAt = time.Time{}
 	r.stallAlertCardID = ""
 	r.stallStage = taskStallStageNone
@@ -729,9 +877,15 @@ func (r *activeTaskRun) snoozeStall(now, snoozeUntil, nextHardStop time.Time) st
 	if nextHardStop.After(r.hardStopDeadline) {
 		r.hardStopDeadline = nextHardStop
 	}
-	r.lastProgressPersist = now
+	r.keepWaitingCount++
+	r.lastKeepWaitingAt = now
+	r.keepWaitingHistory = append(r.keepWaitingHistory, rec)
+	if len(r.keepWaitingHistory) > maxKeepWaitingHistoryEntries {
+		r.keepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), r.keepWaitingHistory[len(r.keepWaitingHistory)-maxKeepWaitingHistoryEntries:]...)
+	}
+	meta := r.stallMetaSnapshotLocked()
 	r.mu.Unlock()
-	return oldCardID
+	return oldCardID, meta
 }
 
 func (r *activeTaskRun) recordLastStallAlert(view *state.TaskStallAlertView) {
@@ -757,7 +911,7 @@ func (r *activeTaskRun) lastStallAlertSnapshot() *state.TaskStallAlertView {
 	return &cp
 }
 
-func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
+func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string, stallMeta *state.TaskStallMeta) {
 	if !clearedStall && !shouldPersist {
 		return
 	}
@@ -765,6 +919,9 @@ func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardI
 		return
 	}
 	_ = h.store.UpdateBotTaskProgress(taskID, lastProgressStr, curAction, stalledAtStr, cardIDStr)
+	if stallMeta != nil {
+		_ = h.store.UpdateBotTaskStallMeta(taskID, stallMeta)
+	}
 	if clearedStall {
 		resumeSummary := "Task resumed producing progress"
 		if displayAct := sanitizeUserFacingAction(curAction); displayAct != "" && !strings.EqualFold(displayAct, "working") {
@@ -804,8 +961,8 @@ func (h *Hub) recordTaskProgress(taskID, action string) {
 		return
 	}
 	now := h.now().UTC()
-	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr := run.recordProgress(now, action, defaultTaskProgressPersistInterval)
-	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr)
+	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr, stallMeta := run.recordProgress(now, action, defaultTaskProgressPersistInterval)
+	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr, stallMeta)
 }
 
 func (h *Hub) recordTaskToolState(taskID string, openCount int, activeTool string) {
@@ -817,8 +974,8 @@ func (h *Hub) recordTaskToolState(taskID string, openCount int, activeTool strin
 		return
 	}
 	now := h.now().UTC()
-	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr := run.recordToolState(now, openCount, activeTool, defaultTaskProgressPersistInterval)
-	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr)
+	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr, stallMeta := run.recordToolState(now, openCount, activeTool, defaultTaskProgressPersistInterval)
+	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr, stallMeta)
 }
 
 func (h *Hub) recordTaskReconnectState(taskID string, reconnecting bool, attempt int) {
@@ -831,7 +988,7 @@ func (h *Hub) recordTaskReconnectState(taskID string, reconnecting bool, attempt
 	}
 	now := h.now().UTC()
 	clearedStall, oldCardID, lastProgressStr, curAction := run.recordReconnectState(now, reconnecting, attempt)
-	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, true, lastProgressStr, curAction, "", "")
+	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, true, lastProgressStr, curAction, "", "", run.stallMetaSnapshot())
 }
 
 func (h *Hub) recordTaskHeartbeat(taskID string) {
@@ -1307,7 +1464,8 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		}
 		if stage == taskStallStageNone && strings.TrimSpace(tk.StalledAt) == "" {
 			if silent >= effStallThreshold {
-				h.beginTaskStallCoordinatorCheck(tk, run, now, silent, effStallThreshold, hardStopAt, phase, activeTool, curAction)
+				hostCong := h.computeSameHostCongestion(activeTasks, tk, now, descendantActivity)
+				h.beginTaskStallCoordinatorCheck(tk, run, now, silent, effStallThreshold, hardStopAt, phase, activeTool, curAction, hostCong)
 			}
 			continue
 		}
@@ -1618,41 +1776,359 @@ func (h *Hub) buildTaskStallUserProgressSummary(taskID string, run *activeTaskRu
 	return truncateRunesSummary(strings.Join(parts, " · "), 180)
 }
 
-func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, phase, activeTool, curAction, lastProgStr string, silent, effStallThreshold, remainingToHardStop time.Duration, recentSummary string) string {
+type hostCongestionSummary struct {
+	HostKey          string
+	HostDisplay      string
+	StalledCount     int
+	QueuedCount      int
+	OtherRunning     int
+	WaitingUserCount int
+}
+
+func (s hostCongestionSummary) StalledOrQueued() int {
+	return s.StalledCount + s.QueuedCount
+}
+
+func (s hostCongestionSummary) FormatDetail() string {
+	host := firstNonEmptyTrimmed(s.HostDisplay, firstNonEmptyTrimmed(s.HostKey, "local"))
+	total := s.StalledOrQueued()
+	var parts []string
+	if s.StalledCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d stalled", s.StalledCount))
+	}
+	if s.QueuedCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d queued", s.QueuedCount))
+	}
+	var extra []string
+	if s.OtherRunning > 0 {
+		extra = append(extra, fmt.Sprintf("%d other running", s.OtherRunning))
+	}
+	if s.WaitingUserCount > 0 {
+		extra = append(extra, fmt.Sprintf("%d waiting_user", s.WaitingUserCount))
+	}
+	base := fmt.Sprintf("%d other task(s) stalled/queued on host %s", total, host)
+	if len(parts) > 0 && len(extra) > 0 {
+		return fmt.Sprintf("%s (%s; %s)", base, strings.Join(parts, ", "), strings.Join(extra, ", "))
+	}
+	if len(parts) > 0 {
+		return fmt.Sprintf("%s (%s)", base, strings.Join(parts, ", "))
+	}
+	if len(extra) > 0 {
+		return fmt.Sprintf("%s (%s)", base, strings.Join(extra, ", "))
+	}
+	return base
+}
+
+func (h *Hub) canonicalHostKeyForDevice(deviceID string) string {
+	dev := strings.TrimSpace(deviceID)
+	if dev == "" || strings.EqualFold(dev, "local") || (h != nil && h.isLocalNodeTarget(dev)) {
+		return "local"
+	}
+	return strings.ToLower(dev)
+}
+
+func (h *Hub) canonicalTaskHostKey(tk state.BotTask) string {
+	if h != nil && strings.TrimSpace(tk.ID) != "" {
+		if rec, ok := h.getTaskPlacementRecord(tk.ID); ok && rec.Decision.Mode != "" {
+			if rec.Decision.BrainIsLocal {
+				return "local"
+			}
+			if brain := strings.TrimSpace(rec.Decision.BrainPeerID); brain != "" {
+				return h.canonicalHostKeyForDevice(brain)
+			}
+		}
+	}
+	if tk.Placement != nil && strings.TrimSpace(tk.Placement.AgentHostID) != "" {
+		return h.canonicalHostKeyForDevice(tk.Placement.AgentHostID)
+	}
+	return h.canonicalHostKeyForDevice(tk.DeviceID)
+}
+
+func (h *Hub) resolveTaskHostDisplayName(tk state.BotTask) string {
+	if h != nil && strings.TrimSpace(tk.ID) != "" {
+		if rec, ok := h.getTaskPlacementRecord(tk.ID); ok && rec.Decision.Mode != "" {
+			if rec.Decision.BrainIsLocal {
+				return firstNonEmptyTrimmed(h.resolveDeviceDisplayName("local"), "local")
+			}
+			if name := strings.TrimSpace(rec.Decision.BrainPeerName); name != "" {
+				return name
+			}
+			if brain := strings.TrimSpace(rec.Decision.BrainPeerID); brain != "" {
+				return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(brain), brain)
+			}
+		}
+	}
+	if tk.Placement != nil {
+		if name := strings.TrimSpace(tk.Placement.AgentHostName); name != "" {
+			return name
+		}
+		if aid := strings.TrimSpace(tk.Placement.AgentHostID); aid != "" {
+			return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(aid), aid)
+		}
+	}
+	return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(tk.DeviceID), "local")
+}
+
+func (h *Hub) computeSameHostCongestion(activeTasks []state.BotTask, target state.BotTask, now time.Time, descendantActivity func(string) (bool, bool, time.Time)) hostCongestionSummary {
+	targetKey := h.canonicalTaskHostKey(target)
+	summary := hostCongestionSummary{
+		HostKey:     targetKey,
+		HostDisplay: h.resolveTaskHostDisplayName(target),
+	}
+	for _, other := range activeTasks {
+		if other.ID == target.ID {
+			continue
+		}
+		if h.canonicalTaskHostKey(other) != targetKey {
+			continue
+		}
+		switch other.Status {
+		case state.TaskStatusQueued:
+			summary.QueuedCount++
+		case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
+			summary.WaitingUserCount++
+		case state.TaskStatusRunning:
+			otherRun := h.lookupTaskRun(other.ID)
+			var otherSnap taskStallSnapshot
+			if otherRun != nil {
+				if otherRun.isCancelled() || otherRun.isFinishing() {
+					continue
+				}
+				otherSnap = otherRun.stallCheckSnapshot()
+				if !otherSnap.waitingUserSince.IsZero() || otherSnap.phase == taskPhaseWaitingUser {
+					summary.WaitingUserCount++
+					continue
+				}
+				if otherSnap.reconnecting || otherSnap.phase == taskPhaseReconnecting {
+					summary.OtherRunning++
+					continue
+				}
+			}
+			isStalled := strings.TrimSpace(other.StalledAt) != "" ||
+				(otherRun != nil && (!otherSnap.stalledAt.IsZero() || otherSnap.stallStage != taskStallStageNone))
+			if !isStalled && len(other.WaitingOnDeps) == 0 && !strings.EqualFold(strings.TrimSpace(other.CurrentAction), "waiting_deps") {
+				otherLast := otherSnap.lastProgressAt
+				if otherLast.IsZero() {
+					if ts, ok := parseTimestamp(other.LastProgressAt); ok {
+						otherLast = ts
+					} else if ts, ok := parseTimestamp(other.StartedAt); ok {
+						otherLast = ts
+					} else if ts, ok := parseTimestamp(other.CreatedAt); ok {
+						otherLast = ts
+					}
+				}
+				var hasActiveChild bool
+				if descendantActivity != nil {
+					childWait, hasChild, childLast := descendantActivity(other.ID)
+					if childWait {
+						summary.WaitingUserCount++
+						continue
+					}
+					hasActiveChild = hasChild
+					if hasChild && !childLast.IsZero() && childLast.After(otherLast) {
+						otherLast = childLast
+					}
+				}
+				if !otherLast.IsZero() {
+					otherAction := firstNonEmptyTrimmed(otherSnap.currentAction, firstNonEmptyTrimmed(otherSnap.activeTool, other.CurrentAction))
+					otherThresh, _, _ := h.effectiveThresholdsForTask(otherSnap, otherAction, otherLast, hasActiveChild, otherSnap.phase)
+					if now.Sub(otherLast) >= otherThresh && (otherSnap.snoozedUntil.IsZero() || !now.Before(otherSnap.snoozedUntil)) {
+						isStalled = true
+					}
+				}
+			}
+			if isStalled {
+				summary.StalledCount++
+			} else {
+				summary.OtherRunning++
+			}
+		}
+	}
+	return summary
+}
+
+func (h *Hub) computeHostCongestionForDevice(now time.Time, deviceID, excludeTaskID string) hostCongestionSummary {
+	hostKey := h.canonicalHostKeyForDevice(deviceID)
+	summary := hostCongestionSummary{
+		HostKey:     hostKey,
+		HostDisplay: firstNonEmptyTrimmed(h.resolveDeviceDisplayName(deviceID), "local"),
+	}
+	if h == nil || h.store == nil {
+		return summary
+	}
+	activeTasks, err := h.store.ListBotTasks("", state.TaskListFilter{
+		Statuses: []string{
+			state.TaskStatusRunning,
+			state.TaskStatusQueued,
+			state.TaskStatusWaitingApproval,
+			state.TaskStatusWaitingQuestion,
+			state.TaskStatusWaitingSecret,
+			state.TaskStatusWaitingTakeover,
+		},
+		Limit:       200,
+		BypassCache: true,
+	})
+	if err != nil || len(activeTasks) == 0 {
+		return summary
+	}
+	return h.computeSameHostCongestion(activeTasks, state.BotTask{ID: excludeTaskID, DeviceID: deviceID}, now.UTC(), nil)
+}
+
+func resolveTaskCumulativeDurations(tk state.BotTask, snap taskStallSnapshot, now time.Time, silent time.Duration) (actionElapsed, taskElapsed time.Duration) {
+	if silent < 0 {
+		silent = 0
+	}
+	var taskStart time.Time
+	if ts, ok := parseTimestamp(tk.StartedAt); ok {
+		taskStart = ts
+	} else if ts, ok := parseTimestamp(tk.CreatedAt); ok {
+		taskStart = ts
+	} else if !snap.lastProgressAt.IsZero() {
+		taskStart = snap.lastProgressAt
+	}
+	if !taskStart.IsZero() {
+		taskElapsed = now.Sub(taskStart)
+		if taskElapsed < 0 {
+			taskElapsed = 0
+		}
+	}
+	actionStart := snap.actionStartedAt
+	if actionStart.IsZero() && tk.StallMeta != nil {
+		if ts, ok := parseTimestamp(tk.StallMeta.ActionStartedAt); ok {
+			actionStart = ts
+		}
+	}
+	if actionStart.IsZero() {
+		if !snap.lastProgressAt.IsZero() {
+			actionStart = snap.lastProgressAt
+		} else if ts, ok := parseTimestamp(tk.LastProgressAt); ok {
+			actionStart = ts
+		} else {
+			actionStart = taskStart
+		}
+	}
+	if !actionStart.IsZero() {
+		actionElapsed = now.Sub(actionStart)
+		if actionElapsed < 0 {
+			actionElapsed = 0
+		}
+	}
+	if silent > actionElapsed {
+		actionElapsed = silent
+	}
+	if actionElapsed > taskElapsed {
+		taskElapsed = actionElapsed
+	}
+	return actionElapsed, taskElapsed
+}
+
+type taskStallPromptContext struct {
+	TriggerCount        int
+	KeepWaitingCount    int
+	KeepWaitingHistory  []state.TaskKeepWaitingRecord
+	Phase               string
+	ActiveTool          string
+	CurrentAction       string
+	LastProgressAt      string
+	Silent              time.Duration
+	CommandElapsed      time.Duration
+	TaskElapsed         time.Duration
+	EffStallThreshold   time.Duration
+	RemainingToHardStop time.Duration
+	HostCongestion      hostCongestionSummary
+	RecentSummary       string
+}
+
+func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, pctx taskStallPromptContext) string {
 	label := firstNonEmptyTrimmed(tk.Title, tk.ID)
-	device := h.resolveDeviceDisplayName(tk.DeviceID)
+	device := firstNonEmptyTrimmed(pctx.HostCongestion.HostDisplay, h.resolveTaskHostDisplayName(tk))
+	triggerNum := pctx.TriggerCount
+	if triggerNum < 1 {
+		triggerNum = 1
+	}
+	cmdName := firstNonEmptyTrimmed(pctx.ActiveTool, firstNonEmptyTrimmed(pctx.CurrentAction, pctx.Phase))
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Task Stall Self-Check: %s (id=%s, kind=%s)]\n", label, tk.ID, tk.Kind)
+	fmt.Fprintf(&b, "Trigger: #%d (previously allowed %d time(s) via keep-waiting)\n", triggerNum, pctx.KeepWaitingCount)
 	if tk.RippleID != "" {
 		fmt.Fprintf(&b, "Ripple: %s (member=@%s)\n", tk.RippleID, firstNonEmptyTrimmed(tk.Alias, tk.ID))
 	}
 	fmt.Fprintf(&b, "Device: %s\n", firstNonEmptyTrimmed(device, "local"))
-	fmt.Fprintf(&b, "Phase: %s", firstNonEmptyTrimmed(phase, taskPhaseThinking))
-	if activeTool != "" {
-		fmt.Fprintf(&b, " (activeTool=%s)", activeTool)
+	fmt.Fprintf(&b, "Phase: %s", firstNonEmptyTrimmed(pctx.Phase, taskPhaseThinking))
+	if pctx.ActiveTool != "" {
+		fmt.Fprintf(&b, " (activeTool=%s)", pctx.ActiveTool)
 	}
 	b.WriteByte('\n')
-	if curAction != "" {
-		fmt.Fprintf(&b, "Last action: %s\n", curAction)
+	if cmdName != "" {
+		fmt.Fprintf(&b, "Current command/action: %s (command elapsed %s, silent %s; task elapsed %s)\n",
+			cmdName,
+			formatCompactSilentDuration(pctx.CommandElapsed),
+			formatCompactSilentDuration(pctx.Silent),
+			formatCompactSilentDuration(pctx.TaskElapsed),
+		)
+	} else {
+		fmt.Fprintf(&b, "Elapsed: command %s, silent %s; task elapsed %s\n",
+			formatCompactSilentDuration(pctx.CommandElapsed),
+			formatCompactSilentDuration(pctx.Silent),
+			formatCompactSilentDuration(pctx.TaskElapsed),
+		)
 	}
-	fmt.Fprintf(&b, "Last progress at: %s (silent for %s)\n", firstNonEmptyTrimmed(lastProgStr, "unknown"), formatCompactSilentDuration(silent))
-	if remainingToHardStop > 0 {
-		fmt.Fprintf(&b, "Auto stop-loss in: %s (unless progress resumes or extended)\n", formatCompactSilentDuration(remainingToHardStop))
+	fmt.Fprintf(&b, "Last progress at: %s (silent for %s)\n", firstNonEmptyTrimmed(pctx.LastProgressAt, "unknown"), formatCompactSilentDuration(pctx.Silent))
+	if pctx.RemainingToHardStop > 0 {
+		fmt.Fprintf(&b, "Auto stop-loss in: %s (unless progress resumes or extended)\n", formatCompactSilentDuration(pctx.RemainingToHardStop))
 	}
-	if recentSummary != "" {
-		fmt.Fprintf(&b, "Summary: %s\n", recentSummary)
+	fmt.Fprintf(&b, "Same-host congestion: %s\n", pctx.HostCongestion.FormatDetail())
+	if pctx.KeepWaitingCount >= 2 || pctx.HostCongestion.StalledOrQueued() > 0 {
+		var warnings []string
+		if pctx.KeepWaitingCount >= 2 {
+			warnings = append(warnings, fmt.Sprintf("already allowed %d time(s) with no reset of elapsed time", pctx.KeepWaitingCount))
+		}
+		if pctx.HostCongestion.StalledOrQueued() > 0 {
+			warnings = append(warnings, fmt.Sprintf("%d other task(s) stalled/queued on the same host (possible host-wide congestion)", pctx.HostCongestion.StalledOrQueued()))
+		}
+		fmt.Fprintf(&b, "Risk signal: %s\n", strings.Join(warnings, "; "))
 	}
+	if len(pctx.KeepWaitingHistory) > 0 {
+		b.WriteString("Recent keep-waiting verification records:\n")
+		startIdx := pctx.KeepWaitingCount - len(pctx.KeepWaitingHistory) + 1
+		if startIdx < 1 {
+			startIdx = 1
+		}
+		for i, rec := range pctx.KeepWaitingHistory {
+			var metaParts []string
+			if rec.Source != "" {
+				metaParts = append(metaParts, rec.Source)
+			}
+			if rec.ExtendMinutes > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("+%dm", rec.ExtendMinutes))
+			}
+			if rec.SilentSec > 0 {
+				metaParts = append(metaParts, "silent "+formatCompactSilentDuration(time.Duration(rec.SilentSec)*time.Second))
+			}
+			if rec.CommandDurationSec > 0 {
+				metaParts = append(metaParts, "cmd "+formatCompactSilentDuration(time.Duration(rec.CommandDurationSec)*time.Second))
+			}
+			note := firstNonEmptyTrimmed(rec.Reason, "(no note)")
+			fmt.Fprintf(&b, "- #%d at %s (%s): %s\n", startIdx+i, firstNonEmptyTrimmed(rec.At, "unknown"), strings.Join(metaParts, ", "), note)
+		}
+	}
+	if pctx.RecentSummary != "" {
+		fmt.Fprintf(&b, "Summary: %s\n", pctx.RecentSummary)
+	}
+	effStallThreshold := pctx.EffStallThreshold
 	if effStallThreshold <= 0 {
 		effStallThreshold = h.effectiveTaskStallThreshold()
 	}
-	fmt.Fprintf(&b, "\n[Coordinator action: this sub-task has produced no real progress for over %s. Inspect it first (e.g. `task_status`, `task_read`, logs/workspace) before bothering the user:\n", formatCompactSilentDuration(effStallThreshold))
-	b.WriteString("- If it is clearly hung/deadlocked, cancel (`task_cancel`) or re-dispatch it and report concisely to the user.\n")
-	fmt.Fprintf(&b, "- If it is genuinely still working normally (e.g. compiling, running tests, waiting on CI) and needs more time, call `task_keep_waiting` (`pebble task keep-waiting --id %s`) with optional `extendMinutes` and `reason` — this resets/extends monitoring and suppresses the user confirmation card so the user is not disturbed.\n", tk.ID)
+	fmt.Fprintf(&b, "\n[Coordinator action — inspect BEFORE deciding (no blind keep-waiting): this sub-task has produced no real progress for %s (threshold %s).\n", formatCompactSilentDuration(pctx.Silent), formatCompactSilentDuration(effStallThreshold))
+	b.WriteString("- First inspect actual progress (`task_status`, `task_read`, logs/workspace, or host process checks via `node_exec`) before taking action.\n")
+	fmt.Fprintf(&b, "- Call `task_keep_waiting` (`pebble task keep-waiting --id %s --reason \"<verified evidence>\"`, optional `extendMinutes`) ONLY if you verified concrete progress — `reason` is REQUIRED and blank/generic reasons are rejected. Keep-waiting extends monitoring without resetting cumulative trigger/allow counts or command/task durations, and suppresses the user confirmation card.\n", tk.ID)
+	b.WriteString("- If the task has already been allowed multiple times with no substantive progress, stop loss now (`task_cancel` or `task_send` steer) or re-dispatch instead of extending blindly.\n")
+	b.WriteString("- If same-host congestion shows other tasks on this host are also stalled/queued, treat it as possible host-wide congestion: stop/steer stuck tasks, pause dispatching new tasks to this host, and escalate to the user if needed.\n")
 	b.WriteString("- If user judgment is needed (or you cannot unblock it), reply with a brief 1-2 sentence diagnosis — Pebble will automatically present the interactive Keep Waiting / Stop / Re-dispatch card to the user with your diagnosis if the stall remains unresolved.]")
 	return b.String()
 }
 
-func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRun, now time.Time, silent, effStallThreshold time.Duration, hardStopAt time.Time, phase, activeTool, curAction string) {
+func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRun, now time.Time, silent, effStallThreshold time.Duration, hardStopAt time.Time, phase, activeTool, curAction string, hostCong hostCongestionSummary) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -1660,13 +2136,30 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 	if err != nil || !ok || latest.Status != state.TaskStatusRunning || strings.TrimSpace(latest.StalledAt) != "" {
 		return
 	}
-	var episodeSeq uint64
+	var (
+		episodeSeq   uint64
+		triggerCount int
+		nextMeta     *state.TaskStallMeta
+		snap         taskStallSnapshot
+	)
 	if run != nil {
 		var transitioned bool
-		episodeSeq, transitioned = run.beginStallCoordinatorCheck(now)
+		episodeSeq, triggerCount, nextMeta, transitioned = run.beginStallCoordinatorCheck(now)
 		if !transitioned {
 			return
 		}
+		snap = run.stallCheckSnapshot()
+	} else {
+		nextMeta = state.CloneTaskStallMeta(latest.StallMeta)
+		if nextMeta == nil {
+			nextMeta = &state.TaskStallMeta{}
+		}
+		nextMeta.CheckCount++
+		triggerCount = nextMeta.CheckCount
+	}
+	nextMeta = mergeTaskStallMeta(latest.StallMeta, nextMeta)
+	if nextMeta != nil && nextMeta.CheckCount > triggerCount {
+		triggerCount = nextMeta.CheckCount
 	}
 	stalledAtStr := now.UTC().Format(state.FixedWidthUTCFormat)
 	lastProgStr := latest.LastProgressAt
@@ -1681,13 +2174,31 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 	if lastProgStr == "" {
 		lastProgStr = firstNonEmptyTrimmed(latest.StartedAt, latest.CreatedAt)
 	}
+	cmdElapsed, taskElapsed := resolveTaskCumulativeDurations(latest, snap, now, silent)
 	_ = h.store.UpdateBotTaskProgress(latest.ID, lastProgStr, curAction, stalledAtStr, "")
+	if nextMeta != nil {
+		_ = h.store.UpdateBotTaskStallMeta(latest.ID, nextMeta)
+	}
+	keepWaitingCount := 0
+	var history []state.TaskKeepWaitingRecord
+	if nextMeta != nil {
+		keepWaitingCount = nextMeta.KeepWaitingCount
+		history = nextMeta.KeepWaitingHistory
+	}
 	_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
-		"status":    latest.Status,
-		"stalled":   true,
-		"stage":     "coordinator_check",
-		"phase":     firstNonEmptyTrimmed(phase, taskPhaseThinking),
-		"silentSec": int(silent.Seconds()),
+		"status":                 latest.Status,
+		"stalled":                true,
+		"stage":                  "coordinator_check",
+		"phase":                  firstNonEmptyTrimmed(phase, taskPhaseThinking),
+		"silentSec":              int(silent.Seconds()),
+		"commandDurationSec":     int(cmdElapsed.Seconds()),
+		"taskDurationSec":        int(taskElapsed.Seconds()),
+		"triggerCount":           triggerCount,
+		"keepWaitingCount":       keepWaitingCount,
+		"hostKey":                hostCong.HostKey,
+		"hostStalledQueuedCount": hostCong.StalledOrQueued(),
+		"hostStalledCount":       hostCong.StalledCount,
+		"hostQueuedCount":        hostCong.QueuedCount,
 	})
 	if updated, uok, _ := h.store.GetBotTask(latest.ID); uok {
 		h.hydrateTaskLiveState(&updated)
@@ -1700,7 +2211,22 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 		return
 	}
 	recentSummary := h.buildTaskStallRecentEventsSummary(latest.ID, run)
-	prompt := h.buildTaskStallSelfCheckPrompt(latest, phase, activeTool, curAction, lastProgStr, silent, effStallThreshold, hardStopAt.Sub(now), recentSummary)
+	prompt := h.buildTaskStallSelfCheckPrompt(latest, taskStallPromptContext{
+		TriggerCount:        triggerCount,
+		KeepWaitingCount:    keepWaitingCount,
+		KeepWaitingHistory:  history,
+		Phase:               phase,
+		ActiveTool:          activeTool,
+		CurrentAction:       curAction,
+		LastProgressAt:      lastProgStr,
+		Silent:              silent,
+		CommandElapsed:      cmdElapsed,
+		TaskElapsed:         taskElapsed,
+		EffStallThreshold:   effStallThreshold,
+		RemainingToHardStop: hardStopAt.Sub(now),
+		HostCongestion:      hostCong,
+		RecentSummary:       recentSummary,
+	})
 	taskID := latest.ID
 	botID := latest.BotID
 	stageRef := TaskStageRef(latest)
@@ -1900,13 +2426,15 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 			silent = now.Sub(lastAct)
 		}
 	}
-	reason := fmt.Sprintf("Auto-stopped after %s with no progress", formatCompactSilentDuration(silent))
+	silentDur := formatCompactSilentDuration(silent)
+	reason := fmt.Sprintf("Auto-stopped after %s with no progress", silentDur)
 	if curAction != "" {
 		reason += fmt.Sprintf(" (last action: %s)", curAction)
 	}
-	log.Printf("[tasks] auto-stopping long-silent task=%s bot=%s silent=%s", latest.ID, latest.BotID, formatCompactSilentDuration(silent))
+	log.Printf("[tasks] auto-stopping long-silent task=%s bot=%s silent=%s", latest.ID, latest.BotID, silentDur)
 	_, _ = h.cancelTaskWithOptions(latest.ID, taskCancelOptions{
 		reason:            reason,
+		reasonNotice:      state.NewLocalizedNotice(state.TaskReasonAutoStoppedSilent, map[string]string{"duration": silentDur, "action": curAction}),
 		cardSummary:       reason,
 		autoStopped:       true,
 		notifyCoordinator: true,
@@ -2040,6 +2568,14 @@ func (h *Hub) formatStallAlertsContextBlock(botID, sessionID string) string {
 					parts = append(parts, fmt.Sprintf("%s=%s", strings.ToLower(lbl), strings.TrimSpace(f.Value)))
 				}
 			}
+			if tid := strings.TrimSpace(card.TaskID); tid != "" {
+				if tk, ok, gErr := h.store.GetBotTask(tid); gErr == nil && ok {
+					h.hydrateTaskLiveState(&tk)
+					if tk.StallMeta != nil && (tk.StallMeta.CheckCount > 0 || tk.StallMeta.KeepWaitingCount > 0) {
+						parts = append(parts, fmt.Sprintf("triggers=%d | allowed=%d", tk.StallMeta.CheckCount, tk.StallMeta.KeepWaitingCount))
+					}
+				}
+			}
 			pendingLines = append(pendingLines, "- "+strings.Join(parts, " | "))
 		case state.ChatCardStatusConfirmed, state.ChatCardStatusDismissed:
 			if len(resolvedLines) >= maxResolved {
@@ -2074,7 +2610,7 @@ func (h *Hub) formatStallAlertsContextBlock(botID, sessionID string) string {
 	var lines []string
 	lines = append(lines, "[Sub-task Stall Alert Cards — Live State]")
 	if len(pendingLines) > 0 {
-		lines = append(lines, "Active stall cards currently visible to the user (call `task_keep_waiting` if confirmed healthy, or `task_cancel` if hung):")
+		lines = append(lines, "Active stall cards currently visible to the user (inspect actual progress first via `task_read`/logs before calling `task_keep_waiting` with concrete verification `reason`, or call `task_cancel` if hung):")
 		lines = append(lines, pendingLines...)
 	}
 	if len(resolvedLines) > 0 {
@@ -2135,8 +2671,9 @@ func (h *Hub) KeepWaitingTask(taskID string) (*state.BotTask, error) {
 	return h.KeepWaitingTaskWithOptions(taskID, KeepWaitingOptions{})
 }
 
-// KeepWaitingTaskWithOptions extends stall monitoring and hard-stop deadlines with optional
-// custom window length and diagnostic note (used by Coordinator self-check, CLI/API, and card actions).
+// KeepWaitingTaskWithOptions extends stall monitoring and hard-stop deadlines with
+// mandatory verification evidence for non-user callers (Coordinator/MCP/CLI/API).
+// Cumulative trigger/allow counts and command/task durations are NEVER reset.
 func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions) (*state.BotTask, error) {
 	if h == nil || h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -2144,6 +2681,16 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return nil, state.ErrTaskNotFound
+	}
+	source := strings.ToLower(strings.TrimSpace(opts.Source))
+	if source == "" {
+		source = "coordinator"
+	}
+	reasonTrimmed := strings.Join(strings.Fields(strings.TrimSpace(opts.Reason)), " ")
+	if source != "user" {
+		if err := ValidateKeepWaitingReason(reasonTrimmed); err != nil {
+			return nil, err
+		}
 	}
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
@@ -2161,6 +2708,7 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 	nowStr := now.Format(state.FixedWidthUTCFormat)
 	oldCardID := strings.TrimSpace(task.StallAlertCardID)
 	curAction := strings.TrimSpace(task.CurrentAction)
+	lastProgStr := strings.TrimSpace(task.LastProgressAt)
 	run := h.lookupTaskRun(taskID)
 	var snap taskStallSnapshot
 	if run != nil {
@@ -2168,7 +2716,26 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 		if act := firstNonEmptyTrimmed(snap.currentAction, snap.activeTool); act != "" {
 			curAction = act
 		}
+		if lp, _, _, _ := run.progressSnapshot(); lp != "" {
+			lastProgStr = lp
+		}
 	}
+	if lastProgStr == "" {
+		lastProgStr = firstNonEmptyTrimmed(task.StartedAt, firstNonEmptyTrimmed(task.CreatedAt, nowStr))
+	}
+	lastActivity := snap.lastProgressAt
+	if lastActivity.IsZero() {
+		if ts, parsed := parseTimestamp(lastProgStr); parsed {
+			lastActivity = ts
+		} else {
+			lastActivity = now
+		}
+	}
+	silent := now.Sub(lastActivity)
+	if silent < 0 {
+		silent = 0
+	}
+	cmdElapsed, taskElapsed := resolveTaskCumulativeDurations(task, snap, now, silent)
 	effStall, effHardStop, _ := h.effectiveThresholdsForTask(snap, curAction, now, false, snap.phase)
 	snoozeDur := effStall
 	hardStopExt := effHardStop
@@ -2184,10 +2751,28 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 	}
 	snoozeUntil := now.Add(snoozeDur)
 	nextHardStop := now.Add(hardStopExt)
+	reasonNote := truncateRunesSummary(reasonTrimmed, 240)
+	recordedReason := reasonNote
+	if recordedReason == "" && source == "user" {
+		recordedReason = "User confirmed keep waiting"
+	}
+	rec := state.TaskKeepWaitingRecord{
+		At:                 nowStr,
+		Source:             source,
+		ExtendMinutes:      extendMinutes,
+		Reason:             recordedReason,
+		Action:             truncateRunesSummary(curAction, 120),
+		SilentSec:          int(silent.Seconds()),
+		CommandDurationSec: int(cmdElapsed.Seconds()),
+		TaskDurationSec:    int(taskElapsed.Seconds()),
+	}
+	var nextMeta *state.TaskStallMeta
 	if run != nil {
-		if runCard := run.snoozeStall(now, snoozeUntil, nextHardStop); runCard != "" && oldCardID == "" {
+		runCard, runMeta := run.snoozeStall(now, snoozeUntil, nextHardStop, rec)
+		if runCard != "" && oldCardID == "" {
 			oldCardID = runCard
 		}
+		nextMeta = mergeTaskStallMeta(task.StallMeta, runMeta)
 		run.extendActiveTurn(hardStopExt)
 		if runID := run.activeRunnerRunIDSnapshot(); runID != "" {
 			h.extendRunnerRunTimeout(runID, hardStopExt)
@@ -2196,14 +2781,30 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 		if act != "" {
 			curAction = act
 		}
+	} else {
+		nextMeta = state.CloneTaskStallMeta(task.StallMeta)
+		if nextMeta == nil {
+			nextMeta = &state.TaskStallMeta{}
+		}
+		nextMeta.KeepWaitingCount++
+		nextMeta.LastKeepWaitingAt = nowStr
+		nextMeta.KeepWaitingHistory = append(nextMeta.KeepWaitingHistory, rec)
+		if len(nextMeta.KeepWaitingHistory) > maxKeepWaitingHistoryEntries {
+			nextMeta.KeepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), nextMeta.KeepWaitingHistory[len(nextMeta.KeepWaitingHistory)-maxKeepWaitingHistoryEntries:]...)
+		}
 	}
-	if err := h.store.UpdateBotTaskProgress(taskID, nowStr, curAction, "", ""); err != nil {
+	// Preserve lastProgStr (real last progress timestamp) instead of overwriting with nowStr!
+	if err := h.store.UpdateBotTaskProgress(taskID, lastProgStr, curAction, "", ""); err != nil {
 		return nil, err
 	}
-	reasonNote := truncateRunesSummary(strings.TrimSpace(opts.Reason), 160)
+	if nextMeta != nil {
+		if err := h.store.UpdateBotTaskStallMeta(taskID, nextMeta); err != nil {
+			return nil, err
+		}
+	}
 	cardSummary := "Continuing to wait"
 	if reasonNote != "" {
-		cardSummary = "Continuing to wait: " + reasonNote
+		cardSummary = "Continuing to wait: " + truncateRunesSummary(reasonNote, 160)
 	} else if extendMinutes > 0 {
 		cardSummary = fmt.Sprintf("Continuing to wait (+%dm)", extendMinutes)
 	}
@@ -2211,20 +2812,25 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Keep waiting", cardSummary)
 	}
 	evPayload := map[string]any{
-		"status":       task.Status,
-		"stalled":      false,
-		"action":       state.CardResolveReasonKeepWaiting,
-		"snoozedUntil": snoozeUntil.Format(state.FixedWidthUTCFormat),
-		"hardStopAt":   nextHardStop.Format(state.FixedWidthUTCFormat),
+		"status":             task.Status,
+		"stalled":            false,
+		"action":             state.CardResolveReasonKeepWaiting,
+		"source":             source,
+		"snoozedUntil":       snoozeUntil.Format(state.FixedWidthUTCFormat),
+		"hardStopAt":         nextHardStop.Format(state.FixedWidthUTCFormat),
+		"silentSec":          int(silent.Seconds()),
+		"commandDurationSec": int(cmdElapsed.Seconds()),
+		"taskDurationSec":    int(taskElapsed.Seconds()),
+	}
+	if nextMeta != nil {
+		evPayload["stallCheckCount"] = nextMeta.CheckCount
+		evPayload["keepWaitingCount"] = nextMeta.KeepWaitingCount
 	}
 	if extendMinutes > 0 {
 		evPayload["extendMinutes"] = extendMinutes
 	}
 	if reasonNote != "" {
 		evPayload["reason"] = reasonNote
-	}
-	if src := strings.TrimSpace(opts.Source); src != "" {
-		evPayload["source"] = src
 	}
 	if oldCardID != "" {
 		evPayload["stallCardId"] = oldCardID
@@ -2417,6 +3023,29 @@ func (h *Hub) resumeInterruptedTaskWithOptions(ctx context.Context, taskID strin
 	if taskID == "" {
 		return nil, state.ErrTaskNotFound
 	}
+	// If resuming a paused_offline worktree task whose origin/execution host is
+	// offline (or whose worktree directory only exists on another host), seamlessly
+	// materialize the synced worktree copy locally before acquiring tasksMu.
+	takenOverOffline := false
+	if preTask, preOK, preErr := h.store.GetBotTask(taskID); preErr == nil && preOK &&
+		(preTask.Status == state.TaskStatusPausedOffline || preTask.RecoveryState == state.TaskRecoveryDeviceOffline) &&
+		(preTask.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(preTask.WorktreeBranch) != "") {
+		needLocalTakeover := false
+		if isRemoteAgentTask(preTask.Kind, preTask.DeviceID) {
+			if !h.isPeerHostOnline(preTask.DeviceID) {
+				needLocalTakeover = true
+			} else if _, vErr := h.validateRemoteAgentNode(preTask.DeviceID); vErr != nil && isOfflineNodeError(vErr) {
+				needLocalTakeover = true
+			}
+		} else if info, statErr := os.Stat(preTask.WorktreePath); strings.TrimSpace(preTask.WorktreePath) == "" || statErr != nil || !info.IsDir() {
+			needLocalTakeover = true
+		}
+		if needLocalTakeover {
+			if _, tErr := h.TakeoverTaskWorktree(ctx, taskID); tErr == nil {
+				takenOverOffline = true
+			}
+		}
+	}
 	h.tasksMu.Lock()
 	if h.activeTaskRunLocked(taskID) != nil {
 		h.tasksMu.Unlock()
@@ -2431,7 +3060,7 @@ func (h *Hub) resumeInterruptedTaskWithOptions(ctx context.Context, taskID strin
 		h.tasksMu.Unlock()
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
-	if task.Status != state.TaskStatusWaitingConfirm {
+	if task.Status != state.TaskStatusWaitingConfirm && task.Status != state.TaskStatusPausedOffline && !(takenOverOffline && task.Status == state.TaskStatusWaiting) {
 		h.tasksMu.Unlock()
 		return nil, fmt.Errorf("task %q is not awaiting recovery confirmation (status=%s)", taskID, task.Status)
 	}
@@ -2872,32 +3501,29 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 			cardID = saved.Card.ID
 		}
 	}
-	task.Status = state.TaskStatusFailed
+	task.Status = state.TaskStatusPausedOffline
 	task.Error = errMsg
-	if task.FinishedAt == "" {
-		task.FinishedAt = h.now().UTC().Format(time.RFC3339Nano)
-	}
 	task.StalledAt = ""
+	task.CurrentAction = "host_offline"
 	task.StallAlertCardID = cardID
 	task.RecoveryState = state.TaskRecoveryDeviceOffline
 	task.RecoverySummary = summary
+	task.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 	if err := h.store.UpdateBotTask(task); err != nil {
 		log.Printf("[tasks] settleTaskDeviceOfflineAfterRestart update failed task=%s: %v", task.ID, err)
 		return
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-		"error":         errMsg,
-		"recoveryState": state.TaskRecoveryDeviceOffline,
-	})
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status":        state.TaskStatusFailed,
+		"status":        state.TaskStatusPausedOffline,
 		"recoveryState": state.TaskRecoveryDeviceOffline,
 		"error":         errMsg,
 	})
 	h.hydrateTaskLiveState(&task)
-	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
 	h.notifyTaskWaiters(task.ID)
+	deps := h.pauseDownstreamTasksForOfflineUpstream(task, h.resolveDeviceDisplayName(task.DeviceID))
+	h.wakeMainBotsForOfflineHost(firstNonEmptyTrimmed(task.DeviceID, "remote"), h.resolveDeviceDisplayName(task.DeviceID), []state.BotTask{task}, deps)
 }

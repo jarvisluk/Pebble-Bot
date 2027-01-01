@@ -269,6 +269,7 @@ fun BotInfoSheet(
     onClose: () -> Unit,
     onDeletedBot: () -> Unit,
     onOpenFiles: (String) -> Unit = {},
+    onOpenFile: (String, String) -> Unit = { _, _ -> },
     onOpenTask: (BotTask) -> Unit = {},
     onOpenGlobalSettings: (SettingsTab) -> Unit = {},
 ) {
@@ -306,6 +307,7 @@ fun BotInfoSheet(
     var confirm by remember(botId) { mutableStateOf<ConfirmItem?>(null) }
     var unsavedAlertOpen by remember(botId) { mutableStateOf(false) }
     var pendingGlobalTab by remember(botId) { mutableStateOf<SettingsTab?>(null) }
+    var pendingOpenFile by remember(botId) { mutableStateOf<Pair<String, String>?>(null) }
     var pendingBackToCompactList by remember(botId) { mutableStateOf(false) }
     var selectedSection by remember(botId) { mutableStateOf(BotInfoSection.OVERVIEW) }
     var compactSection by remember(botId) { mutableStateOf<BotInfoSection?>(null) }
@@ -497,6 +499,7 @@ fun BotInfoSheet(
         scope.launch { if (store.settings == null) runCatching { store.loadSettings() }; val loadH = resolveEffectiveBotHarness(src, store.settings); if (loadH.isNotEmpty()) runCatching { store.loadModels(loadH) } }
         scope.launch { if (store.isConnected) runCatching { store.fetchRoutines(botId) } }
         scope.launch { if (store.isConnected) runCatching { store.fetchBotTasks(botId) } }
+        scope.launch { if (store.isConnected) runCatching { store.fetchPinnedArtifacts(botId) } }
         runCatching { store.botDetail(botId) }.getOrNull()?.let { apply(it) }
         loading = false
     }
@@ -577,6 +580,7 @@ fun BotInfoSheet(
         if (compact && compactSection != null) {
             if (dirty && !saving) {
                 pendingGlobalTab = null
+                pendingOpenFile = null
                 pendingBackToCompactList = true
                 unsavedAlertOpen = true
             } else {
@@ -586,6 +590,7 @@ fun BotInfoSheet(
         }
         if (dirty && !saving) {
             pendingGlobalTab = null
+            pendingOpenFile = null
             pendingBackToCompactList = false
             unsavedAlertOpen = true
         } else {
@@ -596,10 +601,22 @@ fun BotInfoSheet(
     fun requestOpenGlobal(tab: SettingsTab) {
         if (dirty && !saving) {
             pendingGlobalTab = tab
+            pendingOpenFile = null
             pendingBackToCompactList = false
             unsavedAlertOpen = true
         } else {
             onOpenGlobalSettings(tab)
+        }
+    }
+
+    fun requestOpenFile(path: String, title: String) {
+        if (dirty && !saving) {
+            pendingGlobalTab = null
+            pendingOpenFile = path to title
+            pendingBackToCompactList = false
+            unsavedAlertOpen = true
+        } else {
+            onOpenFile(path, title)
         }
     }
 
@@ -609,9 +626,10 @@ fun BotInfoSheet(
 
     if (unsavedAlertOpen) {
         val targetGlobal = pendingGlobalTab
+        val targetFile = pendingOpenFile
         val backToList = pendingBackToCompactList
         AlertDialog(
-            onDismissRequest = { unsavedAlertOpen = false; pendingGlobalTab = null; pendingBackToCompactList = false },
+            onDismissRequest = { unsavedAlertOpen = false; pendingGlobalTab = null; pendingOpenFile = null; pendingBackToCompactList = false },
             containerColor = p.card,
             title = { Text(store.t("unsavedTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
             text = { Text(store.t("unsavedDesc"), color = p.text2, fontSize = PebbleFont.body) },
@@ -621,11 +639,13 @@ fun BotInfoSheet(
                     onClick = {
                         unsavedAlertOpen = false
                         pendingGlobalTab = null
+                        pendingOpenFile = null
                         pendingBackToCompactList = false
                         scope.launch {
                             if (saveNow()) {
                                 when {
                                     targetGlobal != null -> onOpenGlobalSettings(targetGlobal)
+                                    targetFile != null -> onOpenFile(targetFile.first, targetFile.second)
                                     backToList -> compactSection = null
                                     else -> onClose()
                                 }
@@ -641,16 +661,18 @@ fun BotInfoSheet(
                     TextButton(onClick = {
                         unsavedAlertOpen = false
                         pendingGlobalTab = null
+                        pendingOpenFile = null
                         pendingBackToCompactList = false
                         when {
                             targetGlobal != null -> onOpenGlobalSettings(targetGlobal)
+                            targetFile != null -> onOpenFile(targetFile.first, targetFile.second)
                             backToList -> compactSection = null
                             else -> onClose()
                         }
                     }) {
                         Text(store.t("discardChanges"), color = p.danger, fontSize = PebbleFont.body)
                     }
-                    TextButton(onClick = { unsavedAlertOpen = false; pendingGlobalTab = null; pendingBackToCompactList = false }) {
+                    TextButton(onClick = { unsavedAlertOpen = false; pendingGlobalTab = null; pendingOpenFile = null; pendingBackToCompactList = false }) {
                         Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.body)
                     }
                 }
@@ -810,7 +832,7 @@ fun BotInfoSheet(
                             session = active?.session,
                             fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, active?.sessionContext),
                         )
-                        val infoThermal = if (store.showContextStatsInChatFor(botId, active?.sessionContext)) {
+                        val infoThermal = if (ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)) {
                             rememberContextThermal(
                                 session = active?.session,
                                 fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, active?.sessionContext),
@@ -824,6 +846,17 @@ fun BotInfoSheet(
                         }
                     }
                 }
+
+                // Pinned Artifacts (hidden when empty)
+                PinnedArtifactsBlock(
+                    store = store,
+                    botId = botId,
+                    onOpenFile = { path, title -> requestOpenFile(path, title) },
+                    onError = { err = it },
+                    hideWhenEmpty = true,
+                    showCount = true,
+                    sectionTestTag = "botInfoPinnedArtifactsOverview",
+                )
 
                 // Tasks History
                 BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
@@ -1545,6 +1578,15 @@ fun BotInfoSheet(
                                 }
                             }
                         }
+                        PinnedArtifactsBlock(
+                            store = store,
+                            botId = botId,
+                            onOpenFile = { path, title -> requestOpenFile(path, title) },
+                            onError = { err = it },
+                            hideWhenEmpty = true,
+                            showCount = true,
+                            sectionTestTag = "botInfoPinnedArtifactsCompact",
+                        )
                         SectionCard {
                             Column {
                                 BotInfoSection.entries.forEachIndexed { idx, sec ->

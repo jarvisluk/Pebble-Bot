@@ -142,7 +142,7 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                     }
                 }
             }
-            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (store.showContextStatsInChatFor(botId, detailBot?.sessionContext)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) } }
+            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) } }
             if (store.isConnected) {
                 val previewThumb = previewBitmap
                 val displayPreviewErr = when (previewState) {
@@ -191,121 +191,9 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                     }
                 }
             }
-            PinnedArtifactsBlock(store = store, botId = botId, onOpenFile = onOpenFile, onError = { err = it })
+            PinnedArtifactsBlock(store = store, botId = botId, onOpenFile = onOpenFile, onError = { err = it }, showCount = true)
             RoutinesBlock(store = store, botId = botId, onCreate = { creatingRoutine = true }, onEdit = { editingRoutine = it }, onSelectTask = { taskId, title -> val existing = store.tasks[botId]?.firstOrNull { it.id == taskId }; onOpenTask(existing ?: BotTask(id = taskId, botId = botId, kind = "routine", title = title.orEmpty(), status = "completed")) }, onError = { err = it }); BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
             Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-private fun pinnedArtifactIconRes(art: PinnedArtifact): Int {
-    val ext = art.path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    val mt = art.mimeType?.lowercase(Locale.ROOT).orEmpty()
-    return when {
-        ext == "xlsx" || ext == "csv" || ext == "tsv" || "spreadsheetml" in mt -> PebbleIcons.FormatListBulleted
-        ext == "html" || ext == "htm" || "text/html" in mt -> PebbleIcons.Code
-        ext in setOf("png", "jpg", "jpeg", "gif", "webp", "svg") || mt.startsWith("image/") -> PebbleIcons.Image
-        else -> PebbleIcons.Description
-    }
-}
-
-@Composable
-private fun PinnedArtifactsBlock(
-    store: PebbleStore,
-    botId: String,
-    onOpenFile: (String, String) -> Unit,
-    onError: (String) -> Unit,
-) {
-    val p = LocalPalette.current
-    val scope = rememberCoroutineScope()
-    val items = store.pinnedArtifacts[botId].orEmpty()
-    SectionHeader(
-        title = store.t("pinnedArtifacts"),
-        trailing = if (items.isNotEmpty()) {
-            {
-                Text(
-                    text = "${items.size}",
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontFamily = MonoFont,
-                )
-            }
-        } else {
-            null
-        },
-    )
-    SectionCard {
-        if (items.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) {
-                Text(store.t("pinnedArtifactsEmpty"), color = p.mute, fontSize = PebbleFont.secondary)
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                items.forEachIndexed { idx, art ->
-                    if (idx > 0) CardDivider()
-                    val stamp = formatShortTime(art.fileModTime ?: art.updatedAt)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !art.missing) { onOpenFile(art.path, art.displayTitle) }
-                            .padding(
-                                start = WorkspacePanelMetrics.cardHorizontalPadding,
-                                end = WorkspacePanelMetrics.trailingIconButtonEndPadding(16.dp),
-                                top = 6.dp,
-                                bottom = 6.dp,
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(pinnedArtifactIconRes(art)),
-                            contentDescription = null,
-                            tint = if (art.missing) p.danger else p.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = art.displayTitle,
-                                color = if (art.missing) p.mute else p.text,
-                                fontSize = PebbleFont.cardTitle,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (art.missing) {
-                                Text(
-                                    text = store.t("artifactFileMissing"),
-                                    color = p.danger,
-                                    fontSize = PebbleFont.caption,
-                                    maxLines = 1,
-                                )
-                            } else if (stamp.isNotEmpty()) {
-                                Text(
-                                    text = stamp,
-                                    color = p.text2,
-                                    fontSize = PebbleFont.caption,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching { store.unpinArtifact(botId, art.path) }
-                                        .onFailure { onError(errText(it, store.t("opFailed"))) }
-                                }
-                            },
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Close),
-                                contentDescription = store.t("unpinArtifact"),
-                                tint = p.mute,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

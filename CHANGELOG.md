@@ -7,6 +7,129 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.248] - 2026-12-31
+
+### Features
+- **android**: surface pinned artifacts in bot info when non-empty (`ca77cc423`)
+- **android**: unify contextCache single gate, wire thinking flag, and align footer typography (`7eee6c001`)
+- **apple**: unify contextCache single gate and wire thinking chat flag (`cf83f1b17`)
+- **web**: unify contextCache gating and wire thinking detail flag (`e48486b85`)
+- **web**: surface pinned artifacts in bot info overview when non-empty (`a74ea6628`)
+- **apple**: anchor iOS chat header title leading and expose pinned artifacts in BotInfo (`4ff5e302d`)
+- **p1**: ghost card & desktop lock cleanup, Stage terminal/preview truth state, quota/MCP offline grading, mobile fast failover & desktop auto-reconnect (`e4419ab9d`)
+- primary host offline alert, APNs Vault HA, Vault conflict UI, and curtain crash recovery (`f03e6719f`)
+- **voice**: ASR offline failover, preserved-audio retry & engine switch across all clients (`0de1a6d8b`)
+- **vault**: upgrade import with Apple zero-CSV CXP, Chrome/Edge local read, and Scheme 1 dialog (`ed90b1387`)
+- **settings**: reorganize settings IA & Developer & Diagnostics zone (Plan A) (`f14adfaa6`)
+- **i18n**: add structured localization for errors, task statuses, and reset notices (`9708d59b8`)
+- **safety**: startup sync gate, 4-step failover, streaming freeze, stale >24h confirm, routine/watch convergence, anti-backfill, worktree GC & git crash lock guard (`084f1b154`)
+- **sync**: cross-host compaction replay, live search reindex, artifact/dedup 404 safety, and offline concurrent merge (`7cf03be1e`)
+- **chat**: slim collapsed takeover banner and deduplicate bottom dock across Web, Android, and Apple (`bc7ec46ef`)
+
+### Bug Fixes
+- **hub**: register coalesced task wake batch before SQLite persist to prevent startup recovery double-delivery (`67859cb67`)
+- **ci**: fix primary_host_monitor lanesMu data race and vector cache backfill test race (`d51b1b2fc`)
+- **scripts**: avoid macOS NoDisplaySleepAssertion in headless web audits (`d36249778`)
+- **live**: prevent stale remote bot_status/deltas from resurrecting settled remoteLiveBots (`762aae9bf`)
+- **channel**: restore /api/vault/import/browsers routes dropped during prior merge (`15c96441d`)
+- **channel**: restore vault browser import routes dropped in merge (`b7a639f61`)
+- **merge**: restore vault browser import routes in internal/channel/http.go (`31a7105eb`)
+- **android**: strip collab images before links for exact regex parity (`c3cc95164`)
+- **sync**: serialize portable meta cache updates and avoid stale async SQLite overwrite (`2e7c8ad42`)
+- **chat**: fix user message multi-select and unify selection UI/hit area across Web, Apple, and Android (`3085d8142`)
+- **android**: advance SSE cursor on resume/resync, prevent liveTurn resurrection, and merge chunks by UTF-16 offset (`ba0e70eea`)
+- **live**: add UTF-16 chunk offsets, align bootstrap cursor, clear synced remoteLiveBots (`c29ca5bd3`)
+- **web**: harden reconnect cursor floor, durable liveTurn reconciliation, anti-resurrection gates, and UTF-16 offset chunk merging (`820130b29`)
+- **apple**: harden reconnect cursor, durable reply reconciliation, anti-revive gate, and UTF-16 offset chunk merge (`4e66e69f8`)
+
+### Performance
+- **android**: replace collab summary regex chain with single-pass scanner (`fe17b9928`)
+- **apple**: byte-level streaming split scan, outbox fallback fast-exit, and cache hydration preallocation (pb-apple-01a) (`73c1cf40b`)
+- **web**: skip single-line span balancing and escapeHtml for safe syntax tokens (20270101a) (`751ab09b0`)
+- **network**: pool peer proxy & syncer JSON buffers and coalesce live-sync backoff locks (20270101a) (`8ee9763b5`)
+- **storage**: lazy-prepare hot state queries, reuse tx stmts in read-state import, and avoid Event double-copy in GetEventsBatch (`a1b674baf`)
+- **core**: reduce Scheduler.Sync allocs/lock contention and skip early-exit seed estimation (20270101a) (`086642878`)
+
+### Maintenance
+- bump version to 0.3.248 (build 641) (`06b8bcc8a`)
+- bump version to 0.3.247 (build 640) (`c53100166`)
+- bump version to 0.3.246 (build 639) (`65835e4be`)
+- bump version to 0.3.245 (build 638) (`3844d846d`)
+- **scheduler**: avoid local-timezone timer race in Dream scheduler tests (`6539774a0`)
+- bump version to 0.3.244 (build 637) (`4a88d4958`)
+- bump version to 0.3.243 (build 636) (`4045a6bcc`)
+- **go**: fix startup wakeup/worktree-gc data races in hub and scheduler tests (`0b69adf09`)
+- bump version to 0.3.242 (build 635) (`e7445cc8b`)
+- bump version to 0.3.242 (build 635) (`554fa9c6f`)
+- **deps**: bump pebble-kit to b108bc442feb (0.14.1) (`1b8b1ff54`)
+- **mcp**: eliminate 1.5s dead-port retry waits in discover_tools tests (`a3e3cb8dd`)
+- bump version to 0.3.241 (build 634) (`470be66ba`)
+
+## [v0.3.240] - 2026-12-31
+
+### Features
+- **hub**: add cumulative failure/wait context and escalation across ripple, routine, model, and cross-bot flows (`e57583702`)
+- **watchdog**: expose full stall decision context and require verification evidence (`dbc40ea4e`)
+- **prediction**: switch draft prediction to silence-first two-gate policy (`b4a2d8d37`)
+- **ha**: cross-node ledger sync, fast offline failover, Live Activity cleanup, and alert folding (`2236680ed`)
+- **sync**: auto-sync isolated worktrees across hosts with offline failover (`4c7534056`)
+- **routines**: sync executable scripts, guard portability, and gracefully skip offline pinned hosts (`0d084b4d3`)
+- **prompts**: enforce minimum task granularity and >=3 Ripple consolidation (`42826421d`)
+- **harness**: add Kimi K3.1 Pro Highspeed pricing and Kimi K3 5m/1h cache write rate (`9a55ecbf2`)
+- **android**: deduplicate quota page into pure account view (`be8b5d70c`)
+- **quota**: unify cross-host account dedup, history merge, and accountAliases response (`8589d3a35`)
+- **web**: switch Quota page to account-centric cross-host dedup view (`7b465845a`)
+- **apple**: deduplicate quota page by account across hosts (`8c42271ff`)
+
+### Bug Fixes
+- **tasks**: align stage launcher, ripple cards, and standalone lists with queued exclusion (`92d3b5f2a`)
+- **composer**: align draft prediction typography and expand up to 4 lines across platforms (`f7385fc96`)
+- **tasks**: exclude queued waiting_deps tasks from running counts across all platforms (`a690cc382`)
+- **ha**: close #100/#101 offline failover, cluster reconcile, paused_offline workflows, and real syncstress handler (`1e85cda81`)
+- **hub**: enforce single consumption for async cross-bot dispatches (`7e4c58649`)
+- **worktree**: canonicalize remote workdir matching and make EnsureTargetWorktree idempotent (`54e03d1fd`)
+- **mobile**: use SFSafariViewController for iOS Tailscale login and real device hostnames (`e3e16a9e3`)
+- **vault**: prevent same-domain multi-account overwrites on secret save and proposals (`e0aac5c28`)
+- **mesh**: upgrade pebble-kit for Linux IPv6 Tailscale table 52 diagnostic fix (`a2b2a0e74`)
+- **desktop**: prevent WAN StillJPEG watchdog loop, fix JPEG codec diagnostics, and preserve cross-host virtual takeover targets (`df866bcb3`)
+- **apple**: use native segmented picker across settings sub-tabs and form switchers (`bb94f563e`)
+- **apple**: open macOS remote desktop in dedicated window and isolate window-fit (`f6f3ab28f`)
+- **mesh**: classify Tailcat underlay via pebble-kit inspector and harden same-LAN desktop routing (`4b52301a9`)
+- **quota**: reconcile shared i18n scope and align cross-client history/secret guards (`f116c4787`)
+- **auth**: allow bot-scoped tokens to manage own pinned artifacts (`aef3a6c3e`)
+- **memory**: enforce dismissal on Dream UPDATE, isolate ScopeProject dedup/hygiene, and guard Global Dream project ACL (`3e80aefdd`)
+- **hub**: apply cliff cap to resume safety and align resolved-model window fallbacks (`17e091c9a`)
+- **harness**: cap native auto-compact threshold below model long-context pricing cliffs (`59b917fef`)
+
+### Refactoring
+- **android**: redesign mobile attachment sheet with Plan 1 layout (`6494a61b2`)
+- **apple**: redesign mobile attachment sheet with Plan 1 layout (`ba5f288ec`)
+
+### Documentation
+- **prompt**: sync task_keep_waiting, pin_artifact, routine model fallback, and distributed ASR settings (`40ecb4389`)
+- **site**: add brand disambiguation and license alignment across README, site FAQ, and llms.txt (`246c4d53f`)
+
+### Maintenance
+- bump version to 0.3.240 (build 633) (`fea018328`)
+- bump version to 0.3.239 (build 632) (`d6f6762b4`)
+- bump version to 0.3.238 (build 631) (`a21ae4717`)
+- bump version to 0.3.237 (build 630) (`331580662`)
+- **build**: add host-wide heavy-slot limiter and fix android-gradle lock priority (`bb624d9b2`)
+- bump version to 0.3.236 (build 629) (`1c332752a`)
+- **stress**: add cross-machine sync stress and chaos injection framework (`332c64ef9`)
+- bump version to 0.3.235 (build 628) (`f5ca0f3e0`)
+- bump version to 0.3.234 (build 627) (`7b3fa9448`)
+- **deps**: sync pebble-kit@c33a963 generated Apple/Web desktop mirrors (`6e1c8f280`)
+- bump version to 0.3.233 (build 626) (`900de9e52`)
+- bump version to 0.3.232 (build 625) (`1395fec12`)
+- bump version to 0.3.231 (build 624) (`1afa258e7`)
+- bump version to 0.3.230 (build 623) (`4120e3a22`)
+- bump version to 0.3.228 (build 621) (`736663f9b`)
+- **deps**: sync pebble-kit@0cfdcd9 and desktop error code mappings (`19f5947a3`)
+- **android**: match unmerged dragHandle semantics in AttachmentBottomSheetTest (`60dcf812a`)
+- **harness**: isolate host pi models.json and codex PATH in catalog test (`4e682c63f`)
+- bump version to 0.3.225 (build 618) (`4d4114596`)
+
 ## [v0.3.224] - 2026-12-31
 
 ### Features

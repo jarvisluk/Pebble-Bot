@@ -42,7 +42,7 @@ struct PebbleActivityAvatar: View {
     var body: some View {
         let cleanBotId = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         ZStack {
-            if kind == "desktop" && cleanBotId.isEmpty {
+            if (kind == "desktop" || phase == "takeover") && cleanBotId.isEmpty {
                 BrandPebbleSilhouette().fill(PebbleBrand.color(PebbleBrand.brandHex).opacity(isLuminanceReduced ? 0.78 : 1.0))
                 BrandPebbleEyes(compact: compact).fill(PebbleBrand.color(PebbleBrand.eyeHex))
             } else {

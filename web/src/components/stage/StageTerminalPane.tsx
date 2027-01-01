@@ -101,6 +101,9 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
   const [exitCode, setExitCode] = useState<number | null>(
     session?.status === 'exited' ? (session.exitCode ?? 0) : null
   );
+  const [disconnectReason, setDisconnectReason] = useState<string>(
+    session?.status === 'disconnected' ? (session.disconnectReason || 'host_offline') : ''
+  );
   const [handingBack, setHandingBack] = useState(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [hasSelection, setHasSelection] = useState(false);
@@ -200,10 +203,19 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
   const pasteFromClipboardRef = useRef(pasteFromClipboard);
   pasteFromClipboardRef.current = pasteFromClipboard;
 
-  // Sync exitCode when switching terminalId or when session reports exited.
+  // Sync exitCode / disconnectReason when switching terminalId or when session updates.
   useEffect(() => {
-    setExitCode(session?.status === 'exited' ? (session.exitCode ?? 0) : null);
-  }, [terminalId, session?.status, session?.exitCode]);
+    if (session?.status === 'disconnected') {
+      setExitCode(null);
+      setDisconnectReason(session.disconnectReason || 'host_offline');
+    } else if (session?.status === 'exited') {
+      setDisconnectReason('');
+      setExitCode(session.exitCode ?? 0);
+    } else {
+      setDisconnectReason('');
+      setExitCode(null);
+    }
+  }, [terminalId, session?.status, session?.exitCode, session?.disconnectReason]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -425,11 +437,18 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
           type?: string;
           data?: string;
           exitCode?: number;
+          reason?: string;
         };
         if (msg.type === 'output' && msg.data) {
           batcher.enqueue(decodeBase64Bytes(msg.data));
+        } else if (msg.type === 'disconnected') {
+          batcher.flushNow();
+          setExitCode(null);
+          setDisconnectReason(msg.reason || 'host_offline');
+          setConnState('closed');
         } else if (msg.type === 'exit') {
           batcher.flushNow();
+          setDisconnectReason('');
           setExitCode(typeof msg.exitCode === 'number' ? msg.exitCode : 0);
         }
       } catch {}
@@ -536,7 +555,21 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
     ];
   }, [currentTarget, sessionTargetName, targets]);
   const cwdText = session?.cwd || '';
-  const isRunning = exitCode === null && connState !== 'closed';
+  const isDisconnected = Boolean(disconnectReason) || session?.status === 'disconnected';
+  const isRunning = exitCode === null && !isDisconnected && connState !== 'closed';
+  const disconnectedLabel =
+    disconnectReason === 'host_offline' || session?.disconnectReason === 'host_offline'
+      ? t('terminalHostOffline')
+      : t('terminalDisconnected');
+
+  const handleReconnect = () => {
+    if (isDisconnected && currentTarget && onSelectTarget) {
+      onSelectTarget(currentTarget);
+      return;
+    }
+    setDisconnectReason('');
+    setReconnectSeq((n) => n + 1);
+  };
 
   return (
     <div className="stage-term-pane">
@@ -571,15 +604,21 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
               </span>
             )
           )}
-          {exitCode !== null && <span className="stage-term-exit">{t('terminalExited', { code: exitCode })}</span>}
+          {isDisconnected ? (
+            <span className="stage-term-exit">{disconnectedLabel}</span>
+          ) : exitCode !== null ? (
+            <span className="stage-term-exit">{t('terminalExited', { code: exitCode })}</span>
+          ) : connState === 'closed' ? (
+            <span className="stage-term-exit">{t('terminalDisconnected')}</span>
+          ) : null}
         </div>
         <div className="stage-term-actions">
-          {connState === 'closed' && exitCode === null && (
+          {(connState === 'closed' || isDisconnected) && exitCode === null && (
             <button
               type="button"
               className="stage-term-btn"
               onMouseDown={preventFocusSteal}
-              onClick={() => setReconnectSeq((n) => n + 1)}
+              onClick={handleReconnect}
             >
               {t('terminalReconnect')}
             </button>

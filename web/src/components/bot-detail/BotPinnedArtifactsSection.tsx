@@ -9,7 +9,8 @@ interface BotPinnedArtifactsSectionProps {
   botId: string;
   artifacts: PinnedArtifact[];
   lang: ResolvedLang;
-  onArtifactsLoaded: (botId: string, items: PinnedArtifact[]) => void;
+  listId?: string;
+  onArtifactsLoaded?: (botId: string, items: PinnedArtifact[]) => void;
   onOpenArtifact: (botId: string, path: string, title?: string) => void;
   onUnpinArtifact: (botId: string, path: string) => Promise<void>;
 }
@@ -63,6 +64,7 @@ export const BotPinnedArtifactsSection: React.FC<BotPinnedArtifactsSectionProps>
   botId,
   artifacts,
   lang,
+  listId = 'pPinnedArtifacts',
   onArtifactsLoaded,
   onOpenArtifact,
   onUnpinArtifact,
@@ -72,7 +74,7 @@ export const BotPinnedArtifactsSection: React.FC<BotPinnedArtifactsSectionProps>
   const [busyPath, setBusyPath] = useState('');
 
   useEffect(() => {
-    if (!open || !botId) return;
+    if (!open || !botId || !onArtifactsLoaded) return;
     let alive = true;
     setLoading(true);
     fetchPinnedArtifacts(botId)
@@ -86,7 +88,7 @@ export const BotPinnedArtifactsSection: React.FC<BotPinnedArtifactsSectionProps>
     return () => {
       alive = false;
     };
-  }, [open, botId]);
+  }, [open, botId, onArtifactsLoaded]);
 
   return (
     <>
@@ -95,7 +97,7 @@ export const BotPinnedArtifactsSection: React.FC<BotPinnedArtifactsSectionProps>
         {artifacts.length > 0 && <span className="p-art-count">{artifacts.length}</span>}
       </div>
 
-      <div id="pPinnedArtifacts" className="stack6">
+      <div id={listId} className="stack6">
         {loading && artifacts.length === 0 ? (
           <div className="p-empty-card">{t('loadingEllipsis')}</div>
         ) : artifacts.length === 0 ? (

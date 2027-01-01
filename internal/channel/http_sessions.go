@@ -28,10 +28,14 @@ func (s *HTTPServer) handleReset(w http.ResponseWriter, r *http.Request) {
 	}
 	prev, existed, err := s.hub.ResetSession(botID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "bot_not_found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"reset": existed, "previousSession": prev.SessionID, "sessionId": prev.ID})
+	notice := state.NewLocalizedNotice(state.NoticeSessionResetNone, nil)
+	if existed {
+		notice = state.NewLocalizedNotice(state.NoticeSessionReset, map[string]string{"sessionId": prev.SessionID})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reset": existed, "previousSession": prev.SessionID, "sessionId": prev.ID, "notice": notice})
 }
 func (s *HTTPServer) handleRotate(w http.ResponseWriter, r *http.Request) {
 	if !ensureCoordinatorScoped(w, r, "rotating bot session") {

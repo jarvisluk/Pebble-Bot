@@ -450,7 +450,7 @@ function baselineIsSubBotBlocked(status) {
   );
 }
 function baselineIsSubBotRunning(status) {
-  return status === 'running' || status === 'queued';
+  return status === 'running';
 }
 function baselineBlockedPriority(status) {
   switch (status) {

@@ -2079,9 +2079,10 @@ export class ChatOutboxStore {
 export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward' | 'select' | 'copy' | 'delete_failed' | 'view_subsession';
 
 export function isForwardableChatMessage(
-  msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'> & Partial<Pick<ChatMessage, 'forwardedFrom'>>,
+  msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'> & Partial<Pick<ChatMessage, 'id' | 'forwardedFrom'>>,
 ): boolean {
   if (msg.sendStatus === 'sending' || msg.sendStatus === 'failed' || msg.sendStatus === 'accepted_queued') return false;
+  if (typeof msg.id === 'string' && msg.id.startsWith('local_')) return false;
   if (msg.role !== 'user' && msg.role !== 'assistant') return false;
   if (msg.forwardedFrom && (msg.forwardedFrom.merged || (msg.forwardedFrom.items && msg.forwardedFrom.items.length > 0))) {
     return false;
@@ -2090,7 +2091,7 @@ export function isForwardableChatMessage(
 }
 
 export function getMessageContextMenuActions(
-  msg: Pick<ChatMessage, 'sendStatus' | 'text'> & Partial<Pick<ChatMessage, 'role' | 'media' | 'forwardedFrom'>>,
+  msg: Pick<ChatMessage, 'sendStatus' | 'text'> & Partial<Pick<ChatMessage, 'id' | 'role' | 'media' | 'forwardedFrom'>>,
   selectedText = '',
   opts?: { canForward?: boolean; canSelect?: boolean; canViewSubsession?: boolean },
 ): MessageContextMenuActionId[] {
@@ -2108,6 +2109,7 @@ export function getMessageContextMenuActions(
   if (selectedText) actions.push('quote');
   actions.push('reply');
   const forwardable = isForwardableChatMessage({
+    id: msg.id,
     role: msg.role ?? 'assistant',
     sendStatus: msg.sendStatus,
     text: msg.text,

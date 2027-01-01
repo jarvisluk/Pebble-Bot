@@ -3188,6 +3188,111 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
 }
 let liveTurnHandoffProbeDelaysMs: [Int] = [1200, 2500, 5000, 10000, 15000]
 
+func isTurnFinalAssistantMessage(_ m: ChatMessage) -> Bool {
+    guard m.role == "assistant" else { return false }
+    return (m.durationMs ?? 0) > 0
+        || (m.generationDurationMs ?? 0) > 0
+        || (m.costUsd ?? 0) > 0
+        || (m.contextTokens ?? 0) > 0
+        || (m.outputTokens ?? 0) > 0
+        || !(m.tools ?? []).isEmpty
+}
+
+func hasTerminalAssistantReplyForTurn(
+    messages: [ChatMessage],
+    turn: Int?,
+    sessionId: String?,
+    afterMessageId: String? = nil
+) -> Bool {
+    guard !messages.isEmpty else { return false }
+    let targetTurn = turn ?? 0
+    let targetSid = fastTrimWhitespace(sessionId ?? "")
+    let afterId = fastTrimWhitespace(afterMessageId ?? "")
+    guard targetTurn > 0 || !afterId.isEmpty else { return false }
+    for idx in stride(from: messages.count - 1, through: 0, by: -1) {
+        let m = messages[idx]
+        if !afterId.isEmpty && m.id == afterId { return false }
+        if m.role == "context_rotation" { return false }
+        let mSid = fastTrimWhitespace(m.sessionId ?? "")
+        let sameOrUnscopedSession = targetSid.isEmpty || mSid.isEmpty || mSid == targetSid
+        let mTurn = m.turn ?? 0
+        if targetTurn > 0 && mTurn > 0 && mTurn < targetTurn && sameOrUnscopedSession {
+            return false
+        }
+        if isTurnFinalAssistantMessage(m) && sameOrUnscopedSession {
+            if targetTurn > 0 {
+                if mTurn == targetTurn { return true }
+                if mTurn <= 0 && !afterId.isEmpty { return true }
+            } else if !afterId.isEmpty {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+struct UTF16OffsetMergeResult: Equatable {
+    var text: String
+    var nextOffset: Int?
+    var appended: String
+}
+
+/// Drops the first `skipUTF16` UTF-16 code units from `chunk`, snapping safely to a
+/// `UnicodeScalar` boundary if an offset ever lands inside a surrogate pair.
+func utf16Suffix(of chunk: String, droppingUTF16Prefix skipUTF16: Int) -> String {
+    guard skipUTF16 > 0 else { return chunk }
+    let utf16 = chunk.utf16
+    let total = utf16.count
+    guard skipUTF16 < total else { return "" }
+    let cutIdx = utf16.index(utf16.startIndex, offsetBy: skipUTF16)
+    if let scalarIdx = cutIdx.samePosition(in: chunk.unicodeScalars) {
+        return String(chunk[scalarIdx...])
+    }
+    if let nextIdx = utf16.index(cutIdx, offsetBy: 1, limitedBy: utf16.endIndex),
+       let scalarIdx = nextIdx.samePosition(in: chunk.unicodeScalars) {
+        return String(chunk[scalarIdx...])
+    }
+    return ""
+}
+
+/// Idempotently merges a streaming `chunk` into `existing` using UTF-16 code-unit offsets.
+/// Backward compatible with older servers that omit `chunkOffset` (`nil`).
+func mergeStreamChunkByUTF16Offset(
+    existing: String,
+    currentOffset: Int?,
+    chunk: String,
+    chunkOffset: Int?,
+    maxChars: Int
+) -> UTF16OffsetMergeResult {
+    guard !chunk.isEmpty else {
+        return UTF16OffsetMergeResult(text: existing, nextOffset: currentOffset, appended: "")
+    }
+    let chunkUTF16Len = chunk.utf16.count
+    guard let offset = chunkOffset, offset >= 0 else {
+        var out = existing
+        fastBoundedSuffixAppendInPlace(&out, chunk: chunk, maxChars: maxChars)
+        let nextOff = currentOffset.map { $0 + chunkUTF16Len }
+        return UTF16OffsetMergeResult(text: out, nextOffset: nextOff, appended: chunk)
+    }
+    let curEnd = max(currentOffset ?? 0, existing.utf16.count)
+    let chunkEnd = offset + chunkUTF16Len
+    if chunkEnd <= curEnd {
+        return UTF16OffsetMergeResult(text: existing, nextOffset: curEnd, appended: "")
+    }
+    let toAppend: String
+    if offset <= curEnd {
+        toAppend = utf16Suffix(of: chunk, droppingUTF16Prefix: curEnd - offset)
+    } else {
+        toAppend = chunk
+    }
+    guard !toAppend.isEmpty else {
+        return UTF16OffsetMergeResult(text: existing, nextOffset: max(curEnd, chunkEnd), appended: "")
+    }
+    var out = existing
+    fastBoundedSuffixAppendInPlace(&out, chunk: toAppend, maxChars: maxChars)
+    return UTF16OffsetMergeResult(text: out, nextOffset: max(curEnd, chunkEnd), appended: toAppend)
+}
+
 func hasDurableReplyForLiveTurn(messages: [ChatMessage], liveTurn: LiveTurn?) -> Bool {
     guard !messages.isEmpty, let lt = liveTurn else { return false }
     let afterId = fastTrimWhitespace(lt.afterMessageId ?? "")
@@ -3532,8 +3637,10 @@ struct SubBotTaskCardState: Equatable {
     let recoveryState: String?
     let recoverySummary: String?
     let pendingSummary: Bool
+    let isWaitingOnDeps: Bool
     let hasDependencies: Bool
     let permissionClamp: PermissionClampInfo?
+    let statusReason: LocalizedNotice?
 
     init(task: BotTask) {
         self.id = task.id
@@ -3554,8 +3661,10 @@ struct SubBotTaskCardState: Equatable {
         self.recoveryState = task.recoveryState
         self.recoverySummary = task.recoverySummary
         self.pendingSummary = task.pendingSummary == true
+        self.isWaitingOnDeps = task.isWaitingOnDeps
         self.hasDependencies = !(task.dependsOn ?? []).isEmpty
         self.permissionClamp = task.permissionClamp
+        self.statusReason = task.statusReason
     }
 
     var isStalled: Bool {
@@ -4069,26 +4178,34 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     }
     return items
 }
-func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool) -> [LiveTimelineItem] {
-    guard !expanded, items.count > 1 else { return items }
-    let lastIdx = items.count - 1
+func filterLiveTimelineItems(_ items: [LiveTimelineItem], showThinking: Bool) -> [LiveTimelineItem] {
+    guard !showThinking else { return items }
+    return items.filter { item in
+        if case .thought = item { return false }
+        return true
+    }
+}
+func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool, showThinking: Bool = true) -> [LiveTimelineItem] {
+    let scoped = filterLiveTimelineItems(items, showThinking: showThinking)
+    guard !expanded, scoped.count > 1 else { return scoped }
+    let lastIdx = scoped.count - 1
     var pairedThoughtIdx = -1
-    if case .toolBurst = items[lastIdx] {
+    if case .toolBurst = scoped[lastIdx] {
         var i = lastIdx - 1
         while i >= 0 {
-            if case .thought = items[i] {
+            if case .thought = scoped[i] {
                 pairedThoughtIdx = i
                 break
             }
-            if case .prose = items[i] {
+            if case .prose = scoped[i] {
                 break
             }
             i -= 1
         }
     }
     var visible: [LiveTimelineItem] = []
-    visible.reserveCapacity(items.count)
-    for (idx, item) in items.enumerated() {
+    visible.reserveCapacity(scoped.count)
+    for (idx, item) in scoped.enumerated() {
         switch item {
         case .prose:
             visible.append(item)
@@ -4355,7 +4472,7 @@ struct RippleMembersSnapshot {
     static func canLandMember(_ m: BotTask) -> Bool {
         m.isolation == "worktree"
             && !(m.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
+            && (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota" || m.status == "paused_offline")
     }
 
     static func isWaitingOnDeps(_ m: BotTask) -> Bool {
@@ -4400,11 +4517,11 @@ struct RippleMembersSnapshot {
     }
 
     private static func isRunningStatus(_ status: String) -> Bool {
-        status == "running" || status == "queued"
+        status == "running"
     }
 
     private static func isBlockedStatus(_ status: String) -> Bool {
-        status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota"
+        status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota" || status == "paused_offline"
     }
 
     static func build(tasks: [BotTask], fallbackMembers: [BotTask], rippleId: String) -> RippleMembersSnapshot {
@@ -4882,8 +4999,15 @@ extension ImageGalleryBuilder {
             }
             if ev.eventType == "error" {
                 flushSteps()
-                let msg = eventField(ev.payload, "error") ?? translate("opFailed")
-                items.append(.error(id: "err_\(ev.seq)", text: msg, createdAt: ev.createdAt))
+                func tVars(_ k: String, _ vars: [String: String]) -> String {
+                    vars.isEmpty ? translate(k) : L.interpolate(translate(k), vars: vars)
+                }
+                let code = (eventField(ev.payload, "code") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawErr = eventField(ev.payload, "error") ?? ""
+                let localized = (!code.isEmpty ? formatTaskReasonCode(code, params: nil, t: tVars) : nil)
+                    ?? (rawErr.isEmpty ? nil : localizeTaskReasonText(rawErr, t: tVars))
+                    ?? translate("opFailed")
+                items.append(.error(id: "err_\(ev.seq)", text: localized, createdAt: ev.createdAt))
                 continue
             }
             let (txt, toolName) = formatStep(ev, translate: translate, statusText: statusText, placementDetail: placementDetail)
@@ -4942,22 +5066,52 @@ extension ImageGalleryBuilder {
         statusText: (String) -> String,
         placementDetail: (TaskPlacementView) -> String?
     ) -> (String, String?) {
+        func tVars(_ k: String, _ vars: [String: String]) -> String {
+            vars.isEmpty ? translate(k) : L.interpolate(translate(k), vars: vars)
+        }
         switch ev.eventType {
         case "status":
             let st = eventField(ev.payload, "status") ?? ""
-            return ("\(translate("taskEvent_status")): \(statusText(st))", nil)
+            let curAction = eventField(ev.payload, "currentAction") ?? ""
+            let label = (st == "queued" && curAction == "waiting_deps") ? translate("taskStatus_waiting_deps") : statusText(st)
+            let base = "\(translate("taskEvent_status")): \(label)"
+            let reasonCode = (eventField(ev.payload, "reasonCode") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var reasonParams: [String: String] = [:]
+            if case let .object(dict) = ev.payload, case let .object(rp) = dict["reasonParams"] {
+                for (k, v) in rp {
+                    if let sv = v.stringValue, !sv.isEmpty { reasonParams[k] = sv }
+                }
+            }
+            let reasonText: String? = !reasonCode.isEmpty
+                ? formatTaskReasonCode(reasonCode, params: reasonParams, t: tVars)
+                : (eventField(ev.payload, "reason").flatMap { r in r.isEmpty ? nil : localizeTaskReasonText(r, t: tVars) })
+            if let reasonText, !reasonText.isEmpty {
+                return ("\(base) · \(reasonText)", nil)
+            }
+            return (base, nil)
         case "tool_use":
             let tool = eventField(ev.payload, "tool") ?? "tool"
             return ("\(translate("taskEvent_tool_use")): \(tool)", tool)
         case "approval":
-            let tool = eventField(ev.payload, "toolName") ?? eventField(ev.payload, "title") ?? ""
-            return ("\(translate("taskEvent_approval")): \(tool.isEmpty ? translate("approvalTitle") : tool)", nil)
+            let tool = eventField(ev.payload, "toolName") ?? eventField(ev.payload, "tool") ?? eventField(ev.payload, "title") ?? ""
+            let toolLbl = tool.isEmpty ? translate("approvalTitle") : tool
+            let decision = localizeTaskApprovalDecision(eventField(ev.payload, "decision"), t: tVars)
+            if !decision.isEmpty {
+                return ("\(translate("taskEvent_approval")) (\(decision)): \(toolLbl)", nil)
+            }
+            return ("\(translate("taskEvent_approval")): \(toolLbl)", nil)
         case "question":
             let title = eventField(ev.payload, "title") ?? translate("questionTitle")
             return ("\(translate("taskEvent_question")): \(title)", nil)
         case "takeover":
+            let stateVal = eventField(ev.payload, "state")
+            if let stateVal, !stateVal.isEmpty {
+                return ("\(translate("taskEvent_takeover")): \(localizeTaskTakeoverState(stateVal, t: tVars))", nil)
+            }
             let target = eventField(ev.payload, "target") ?? "local"
             return ("\(translate("taskEvent_takeover")): \(target)", nil)
+        case "notice":
+            return (formatTaskEventNoticePayload(ev.payload, t: tVars), nil)
         case "placement":
             let pv = TaskPlacementView(mode: eventField(ev.payload, "mode") ?? "", agentHostId: eventField(ev.payload, "agentHostId"), agentHostName: eventField(ev.payload, "agentHostName"), targetDeviceId: eventField(ev.payload, "targetDeviceId"), targetDeviceName: eventField(ev.payload, "targetDeviceName"))
             if let detail = placementDetail(pv) {
@@ -4966,9 +5120,9 @@ extension ImageGalleryBuilder {
             return (translate("taskRoutingLabel"), nil)
         case "permission_clamped":
             if let clamp = PermissionClampInfo.parse(from: ev.payload) {
-                let text = formatPermissionClampBannerText(clamp) { key, vars in
-                    vars.isEmpty ? translate(key) : L.interpolate(translate(key), vars: vars)
-                }
+                let text = formatPermissionClampBannerText(clamp, translate: { key, vars in
+                    tVars(key, vars.mapValues { "\($0)" })
+                })
                 return (text, nil)
             }
             return (translate("permMode"), nil)
@@ -4976,6 +5130,304 @@ extension ImageGalleryBuilder {
             return (ev.eventType, nil)
         }
     }
+}
+
+private let apiErrorCodeI18nMap: [String: String] = [
+    "hub_draining": "apiErrHubDraining",
+    "bot_not_found": "apiErrBotNotFound",
+    "bot_queue_full": "apiErrBotQueueFull",
+    "task_not_found": "apiErrTaskNotFound",
+    "ripple_not_found": "apiErrRippleNotFound",
+    "routine_not_found": "apiErrRoutineNotFound",
+    "routine_already_running": "apiErrRoutineAlreadyRunning",
+    "node_offline": "apiErrNodeOffline",
+    "target_device_offline": "apiErrTargetDeviceOffline",
+    "remote_task_unavailable": "apiErrRemoteTaskUnavailable",
+    "remote_control_unavailable": "apiErrRemoteControlUnavailable",
+    "attachment_expired": "apiErrAttachmentExpired",
+    "forbidden": "apiErrForbidden",
+    "peer_unreachable": "apiErrPeerUnreachable",
+    "secret_origin_unavailable": "apiErrSecretOriginUnavailable",
+    "worktree_unlanded_changes": "apiErrWorktreeUnlanded",
+    "land_conflict": "apiErrLandConflict",
+    "warm_route_ambiguous": "apiErrWarmRouteAmbiguous",
+    "harness_auto_install_unsupported": "apiErrHarnessAutoInstallUnsupported",
+    "webhook_secret_required": "apiErrWebhookSecretRequired",
+    "message_required": "apiErrMessageRequired",
+    "invalid_client_msg_id": "apiErrInvalidClientMsgId",
+    "project_not_found": "apiErrProjectNotFound",
+    "project_exists": "apiErrProjectExists",
+    "repo_busy": "apiErrRepoBusy",
+    "payload_too_large": "apiErrPayloadTooLarge",
+    "message_too_large": "messageTooLarge",
+]
+
+func apiErrorCodeToI18nKey(_ code: String?) -> String? {
+    let norm = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !norm.isEmpty else { return nil }
+    return apiErrorCodeI18nMap[norm]
+}
+
+private func regexGroups(_ pattern: String, in text: String) -> [String]? {
+    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+    let ns = text as NSString
+    guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+    var groups: [String] = []
+    for i in 1..<m.numberOfRanges {
+        let r = m.range(at: i)
+        groups.append(r.location != NSNotFound ? ns.substring(with: r) : "")
+    }
+    return groups
+}
+
+func formatLocalizedNotice(_ notice: LocalizedNotice?, fallbackText: String, t: (String, [String: String]) -> String) -> String {
+    if let notice {
+        let code = notice.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = notice.params ?? [:]
+        switch code {
+        case "session_reset":
+            return t("noticeSessionReset", ["sessionId": p["sessionId"] ?? ""])
+        case "session_reset_none":
+            return t("noticeSessionResetNone", [:])
+        case "session_cleared":
+            return t("noticeSessionCleared", ["sessionId": p["sessionId"] ?? ""])
+        case "session_cleared_none":
+            return t("noticeSessionClearedNone", [:])
+        case "session_error_archived":
+            return t("noticeSessionErrorArchived", ["sessionId": p["sessionId"] ?? ""])
+        case "turn_stopped":
+            return t("noticeTurnStopped", [:])
+        case "no_response":
+            return t("noticeNoResponse", [:])
+        case "execution_interrupted_shutdown":
+            return t("noticeExecutionInterruptedShutdown", [:])
+        case "harness_switched":
+            let from = p["from"] ?? ""
+            if !from.isEmpty {
+                return t("noticeHarnessSwitched", ["from": from, "to": p["to"] ?? "", "sessionId": p["sessionId"] ?? ""])
+            }
+            return t("noticeHarnessSwitchedTo", ["to": p["to"] ?? "", "sessionId": p["sessionId"] ?? ""])
+        case "mode_switched":
+            return t("noticeModeSwitched", ["name": p["name"] ?? "", "mode": p["mode"] ?? ""])
+        case "approval_allowed_once":
+            let summary = p["summary"] ?? ""
+            if !summary.isEmpty {
+                return t("noticeApprovalAllowedOnceSummary", ["tool": p["tool"] ?? "", "summary": summary])
+            }
+            return t("noticeApprovalAllowedOnce", ["tool": p["tool"] ?? ""])
+        case "approval_allowed_session":
+            return t("noticeApprovalAllowedSession", ["tool": p["tool"] ?? ""])
+        case "approval_rejected":
+            let reason = p["reason"] ?? ""
+            if !reason.isEmpty { return t("noticeApprovalRejectedReason", ["tool": p["tool"] ?? "", "reason": reason]) }
+            let summary = p["summary"] ?? ""
+            if !summary.isEmpty { return t("noticeApprovalRejectedSummary", ["tool": p["tool"] ?? "", "summary": summary]) }
+            return t("noticeApprovalRejected", ["tool": p["tool"] ?? ""])
+        case "background_tasks_completed":
+            let count = p["count"] ?? "1"
+            if count == "1" || count.isEmpty {
+                return t("noticeBackgroundTaskCompletedOne", ["labels": p["labels"] ?? ""])
+            }
+            return t("noticeBackgroundTasksCompletedMany", ["count": count, "labels": p["labels"] ?? ""])
+        case "task_failed":
+            let detail = p["detail"] ?? ""
+            return detail.isEmpty ? t("chatErrorTaskFailedTitle", [:]) : t("chatErrorTaskFailed", ["summary": detail])
+        case "task_cancelled":
+            let detail = p["detail"] ?? ""
+            return detail.isEmpty ? t("chatErrorTaskCancelledTitle", [:]) : t("chatErrorTaskCancelled", ["summary": detail])
+        case "routine_failed":
+            let name = p["name"] ?? ""
+            if !name.isEmpty {
+                let detail = p["detail"] ?? ""
+                return detail.isEmpty ? t("chatErrorRoutineFailedTitle", ["name": name]) : t("chatErrorRoutineFailed", ["name": name, "summary": detail])
+            }
+        default:
+            break
+        }
+    }
+    let raw = fallbackText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.isEmpty { return "" }
+    if raw == "Stopped" { return t("noticeTurnStopped", [:]) }
+    if raw == "No response returned." { return t("noticeNoResponse", [:]) }
+    if raw == "No active session to reset." { return t("noticeSessionResetNone", [:]) }
+    if raw == "No active session to clear." { return t("noticeSessionClearedNone", [:]) }
+    if raw == "Execution failed: interrupted by hub shutdown" || raw == "interrupted by hub shutdown" {
+        return t("noticeExecutionInterruptedShutdown", [:])
+    }
+    if let g = regexGroups(#"^Session reset \(previous:\s*([^)]+)\)\.\s*Workspace (?:and|&) memory\/ (?:are )?preserved\.?$"#, in: raw) {
+        return t("noticeSessionReset", ["sessionId": g[0].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Session cleared \(previous:\s*([^)]+)\)\.\s*No handoff carried forward\.?$"#, in: raw) {
+        return t("noticeSessionCleared", ["sessionId": g[0].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Session error detected;\s*archived previous session \(([^)]+)\) and retrying in a new session\.?$"#, in: raw) {
+        return t("noticeSessionErrorArchived", ["sessionId": g[0].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Switched harness from ([^\s]+) to ([^\s]+) \(continuing session ([^)]+)\)\.?$"#, in: raw) {
+        return t("noticeHarnessSwitched", ["from": g[0], "to": g[1], "sessionId": g[2].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Switched harness to ([^\s]+) \(continuing session ([^)]+)\)\.?$"#, in: raw) {
+        return t("noticeHarnessSwitchedTo", ["to": g[0], "sessionId": g[1].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Switched (.+) permission mode to ([^\s.]+)\.?$"#, in: raw) {
+        return t("noticeModeSwitched", ["name": g[0].trimmingCharacters(in: .whitespaces), "mode": g[1].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Always allowed for this session:\s*(.+)$"#, in: raw) {
+        return t("noticeApprovalAllowedSession", ["tool": g[0].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^Approved\s+([^:]+?)(?::\s*(.+))?$"#, in: raw) {
+        let sum = g[1].trimmingCharacters(in: .whitespaces)
+        return sum.isEmpty
+            ? t("noticeApprovalAllowedOnce", ["tool": g[0].trimmingCharacters(in: .whitespaces)])
+            : t("noticeApprovalAllowedOnceSummary", ["tool": g[0].trimmingCharacters(in: .whitespaces), "summary": sum])
+    }
+    if let g = regexGroups(#"^Rejected\s+([^:(]+?)(?::\s*(.+?))?(?:\s*\(([^)]+)\))?$"#, in: raw) {
+        let tool = g[0].trimmingCharacters(in: .whitespaces)
+        let reason = g[2].trimmingCharacters(in: .whitespaces)
+        let sum = g[1].trimmingCharacters(in: .whitespaces)
+        if !reason.isEmpty { return t("noticeApprovalRejectedReason", ["tool": tool, "reason": reason]) }
+        if !sum.isEmpty { return t("noticeApprovalRejectedSummary", ["tool": tool, "summary": sum]) }
+        return t("noticeApprovalRejected", ["tool": tool])
+    }
+    if let g = regexGroups(#"^Background task "(.+)" completed\.\s*Open the task card to view full details\.?$"#, in: raw) {
+        return t("noticeBackgroundTaskCompletedOne", ["labels": g[0].trimmingCharacters(in: .whitespaces)])
+    }
+    if let g = regexGroups(#"^(\d+) background tasks completed \((.+)\)\.\s*Open task details to view full output\.?$"#, in: raw) {
+        return t("noticeBackgroundTasksCompletedMany", ["count": g[0], "labels": g[1].trimmingCharacters(in: .whitespaces)])
+    }
+    return fallbackText
+}
+
+func formatTaskReasonCode(_ code: String?, params: [String: String]?, t: (String, [String: String]) -> String) -> String? {
+    let norm = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !norm.isEmpty else { return nil }
+    let p = params ?? [:]
+    switch norm {
+    case "waiting_deps":
+        return t("taskReasonWaitingDeps", [:])
+    case "waiting_dep_offline":
+        let host = p["host"] ?? ""
+        if !host.isEmpty { return t("taskReasonWaitingDepOfflineHost", ["upstream": p["upstream"] ?? p["taskId"] ?? "", "host": host]) }
+        return t("taskReasonWaitingDepOffline", ["upstream": p["upstream"] ?? p["taskId"] ?? ""])
+    case "host_offline":
+        let branch = p["branch"] ?? ""
+        if !branch.isEmpty { return t("taskReasonHostOfflineBranch", ["host": p["host"] ?? "", "branch": branch]) }
+        return t("taskReasonHostOffline", ["host": p["host"] ?? ""])
+    case "cluster_restart_reconcile":
+        return t("taskReasonClusterRestartReconcile", [:])
+    case "quota_paused":
+        let model = (p["model"] ?? "").isEmpty ? (p["harness"] ?? "") : (p["model"] ?? "")
+        return model.isEmpty ? t("taskReasonQuotaPaused", [:]) : t("taskReasonQuotaPausedModel", ["model": model])
+    case "cancelled_by_user":
+        return t("taskReasonCancelledByUser", [:])
+    case "cancelled_stalled":
+        return t("taskReasonCancelledStalled", [:])
+    case "auto_stopped_silent":
+        let action = p["action"] ?? ""
+        if !action.isEmpty { return t("taskReasonAutoStoppedSilentAction", ["duration": p["duration"] ?? "", "action": action]) }
+        return t("taskReasonAutoStoppedSilent", ["duration": p["duration"] ?? ""])
+    case "fenced_orphan":
+        return t("taskReasonFencedOrphan", [:])
+    case "dep_failed":
+        return t("taskReasonDepFailed", ["dep": p["dep"] ?? p["taskId"] ?? ""])
+    case "dep_cancelled":
+        return t("taskReasonDepCancelled", ["dep": p["dep"] ?? p["taskId"] ?? ""])
+    case "dep_not_found":
+        return t("taskReasonDepNotFound", ["taskId": p["taskId"] ?? ""])
+    case "interrupted_shutdown":
+        return t("taskReasonInterruptedShutdown", [:])
+    default:
+        return nil
+    }
+}
+
+func localizeTaskReasonText(_ rawText: String?, t: (String, [String: String]) -> String) -> String {
+    let raw = (rawText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.isEmpty { return "" }
+    if raw == "Cancelled by user" { return t("taskReasonCancelledByUser", [:]) }
+    if raw == "Cancelled by user (suspected stalled)" { return t("taskReasonCancelledStalled", [:]) }
+    if raw == "task runner fenced out without an active replacement runner" { return t("taskReasonFencedOrphan", [:]) }
+    if raw == "interrupted by hub shutdown" { return t("taskReasonInterruptedShutdown", [:]) }
+    if let g = regexGroups(#"^Auto-stopped after ([^\s]+) with no progress(?:\s*\(last action:\s*([^)]+)\))?$"#, in: raw) {
+        let act = g[1].trimmingCharacters(in: .whitespaces)
+        return act.isEmpty
+            ? t("taskReasonAutoStoppedSilent", ["duration": g[0]])
+            : t("taskReasonAutoStoppedSilentAction", ["duration": g[0], "action": act])
+    }
+    if raw.lowercased().hasPrefix("node restarted in cluster; paused for cluster sync reconciliation") {
+        let prefix = t("taskReasonClusterRestartReconcile", [:])
+        if let sep = raw.range(of: " · ") { return "\(prefix)\(raw[sep.lowerBound...])" }
+        return prefix
+    }
+    if let g = regexGroups(#"^Origin\/execution host "([^"]+)" went offline"#, in: raw) {
+        return t("taskReasonHostOffline", ["host": g[0]])
+    }
+    if let g = regexGroups(#"^Interrupted when host ([^\s(]+) went offline(?:\s*\(may have unlanded worktree changes(?: on branch ([^)]+))?\))?"#, in: raw) {
+        let br = g[1].trimmingCharacters(in: .whitespaces)
+        let prefix = br.isEmpty ? t("taskReasonHostOffline", ["host": g[0]]) : t("taskReasonHostOfflineBranch", ["host": g[0], "branch": br])
+        if let sep = raw.range(of: " · ") { return "\(prefix)\(raw[sep.lowerBound...])" }
+        return prefix
+    }
+    if let g = regexGroups(#"^Paused waiting on offline-interrupted upstream ([^\s(]+)\s*\(([^)]+)\)"#, in: raw) {
+        if let onRange = g[1].range(of: " on ") {
+            let host = String(g[1][onRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+            return t("taskReasonWaitingDepOfflineHost", ["upstream": g[0], "host": host])
+        }
+        return t("taskReasonWaitingDepOffline", ["upstream": g[0]])
+    }
+    if let g = regexGroups(#"^dependency (?:(@[^\s]+)\s*\([^)]+\)|task ([^\s]+)) failed\b"#, in: raw) {
+        return t("taskReasonDepFailed", ["dep": g[0].isEmpty ? g[1] : g[0]])
+    }
+    if let g = regexGroups(#"^dependency (?:(@[^\s]+)\s*\([^)]+\)|task ([^\s]+)) cancelled\b"#, in: raw) {
+        return t("taskReasonDepCancelled", ["dep": g[0].isEmpty ? g[1] : g[0]])
+    }
+    if let g = regexGroups(#"^dependency task ([^\s]+) not found\b"#, in: raw) {
+        return t("taskReasonDepNotFound", ["taskId": g[0]])
+    }
+    return raw
+}
+
+func formatTaskStatusReason(_ statusReason: LocalizedNotice?, fallbackText: String?, t: (String, [String: String]) -> String) -> String {
+    if let sr = statusReason, let structured = formatTaskReasonCode(sr.code, params: sr.params, t: t) {
+        return structured
+    }
+    return localizeTaskReasonText(fallbackText, t: t)
+}
+
+func localizeTaskApprovalDecision(_ decision: String?, t: (String, [String: String]) -> String) -> String {
+    switch (decision ?? "").trimmingCharacters(in: .whitespacesAndNewlines) {
+    case "allow_once": return t("taskApprovalDecisionAllowOnce", [:])
+    case "allow_always": return t("taskApprovalDecisionAllowAlways", [:])
+    case "reject": return t("taskApprovalDecisionReject", [:])
+    default: return (decision ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+func localizeTaskTakeoverState(_ state: String?, t: (String, [String: String]) -> String) -> String {
+    switch (state ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "requested", "pending", "": return t("taskTakeoverStateRequested", [:])
+    case "resolved", "completed": return t("taskTakeoverStateResolved", [:])
+    case "cancelled", "dismissed": return t("taskTakeoverStateCancelled", [:])
+    case "revoked": return t("taskTakeoverStateRevoked", [:])
+    default: return (state ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+func formatTaskEventNoticePayload(_ payload: JSONValue?, t: (String, [String: String]) -> String) -> String {
+    guard case let .object(dict) = payload else { return t("taskEventNotice", [:]) }
+    let kind = (dict["kind"]?.stringValue ?? dict["action"]?.stringValue ?? dict["code"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if kind == "delivery_guardrail",
+       let from = dict["requestedDelivery"]?.stringValue, !from.isEmpty,
+       let to = dict["effectiveDelivery"]?.stringValue, !to.isEmpty {
+        return t("taskEventDeliveryGuardrail", ["from": from, "to": to])
+    }
+    if kind == "worktree_takeover", let branch = dict["branch"]?.stringValue, !branch.isEmpty {
+        return t("taskEventWorktreeTakeover", ["branch": branch])
+    }
+    if let msg = (dict["message"]?.stringValue ?? dict["warning"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+        return "\(t("taskEventNotice", [:])): \(msg)"
+    }
+    return t("taskEventNotice", [:])
 }
 
 func applyContextRotationToSession(session: SessionRecord?, rotation rot: ContextRotationRecord?) -> SessionRecord? {

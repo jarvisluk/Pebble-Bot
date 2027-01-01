@@ -1,4 +1,4 @@
-import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed' || m.sendStatus === 'accepted_queued' || m.sendStatus === 'accepted_durable_pending') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
+import type { BotStatus, BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed' || m.sendStatus === 'accepted_queued' || m.sendStatus === 'accepted_durable_pending') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
 export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
   const merged: ChatMessage = { ...existing, ...incoming };
   if (!incoming.text && existing.text) {
@@ -9,6 +9,12 @@ export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage)
   }
   if (!incoming.modelFallback && existing.modelFallback) {
     merged.modelFallback = existing.modelFallback;
+  }
+  if (!incoming.interrupted && existing.interrupted) {
+    merged.interrupted = existing.interrupted;
+  }
+  if (!incoming.interruptedReason && existing.interruptedReason) {
+    merged.interruptedReason = existing.interruptedReason;
   }
   if (!isSyntheticLocalMessage(incoming)) {
     if ('sendStatus' in merged) delete merged.sendStatus;
@@ -307,6 +313,9 @@ export function upsertIncomingMessage(
       const nextTurn = 'turn' in incoming ? incoming.turn : existing.turn;
       const nextMedia = 'media' in incoming ? incoming.media : existing.media;
       const nextModelFallback = !incoming.modelFallback && existing.modelFallback ? existing.modelFallback : incoming.modelFallback;
+      const nextInterrupted = !incoming.interrupted && existing.interrupted ? existing.interrupted : incoming.interrupted;
+      const nextInterruptedReason = !incoming.interruptedReason && existing.interruptedReason ? existing.interruptedReason : incoming.interruptedReason;
+      const nextNotice = !incoming.notice && existing.notice ? existing.notice : incoming.notice;
       if (
         existing.id === incoming.id &&
         existing.text === nextText &&
@@ -316,7 +325,10 @@ export function upsertIncomingMessage(
         existing.sendStatus === nextSendStatus &&
         existing.sendError === nextSendError &&
         existing.media === nextMedia &&
-        existing.modelFallback === nextModelFallback
+        existing.modelFallback === nextModelFallback &&
+        existing.interrupted === nextInterrupted &&
+        existing.interruptedReason === nextInterruptedReason &&
+        existing.notice === nextNotice
       ) {
         return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
       }
@@ -339,7 +351,9 @@ export function upsertIncomingMessage(
       existing.sendStatus === merged.sendStatus &&
       existing.sendError === merged.sendError &&
       existing.media === merged.media &&
-      existing.modelFallback === merged.modelFallback;
+      existing.modelFallback === merged.modelFallback &&
+      existing.interrupted === merged.interrupted &&
+      existing.interruptedReason === merged.interruptedReason;
     if (sameRef && !hasDistinctPlaceholder) {
       return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
     }
@@ -745,8 +759,276 @@ export function findLongestSuffixPrefixOverlap(a: string, b: string): number {
 }
 export function extractBoundedChunkDelta(prevChunk: string, nextChunk: string): { delta: string; reset: boolean; } { if (!nextChunk) return { delta: '', reset: true }; if (nextChunk === prevChunk) return { delta: '', reset: false }; if (!prevChunk) return { delta: nextChunk, reset: false }; if (nextChunk.startsWith(prevChunk)) { return { delta: nextChunk.slice(prevChunk.length), reset: false }; } const overlap = findLongestSuffixPrefixOverlap(prevChunk, nextChunk); if (overlap > 0) { return { delta: nextChunk.slice(overlap), reset: false }; } return { delta: nextChunk, reset: true }; }
 export function extractPersistedTurnChunks(events: BotTaskEvent[]): string { let lastAssistantIdx = -1; for (let i = events.length - 1; i >= 0; i--) { const ev = events[i]; if (ev.eventType === 'message' && typeof ev.payload === 'object' && ev.payload !== null && (ev.payload as Record<string, unknown>).role === 'assistant') { lastAssistantIdx = i; break; } } let text = ''; for (let i = lastAssistantIdx + 1; i < events.length; i++) { const ev = events[i]; if (ev.eventType === 'chunk' && typeof ev.payload === 'object' && ev.payload !== null) { const c = (ev.payload as Record<string, unknown>).chunk; if (typeof c === 'string') text += c; } } return text; }
-export function reconcileLiveTailWithPersisted(liveTail: string, persistedChunks: string, clearIfDisjoint: boolean): string { if (!liveTail || !persistedChunks) return liveTail; if (liveTail.startsWith(persistedChunks)) { return liveTail.slice(persistedChunks.length); } const overlap = findLongestSuffixPrefixOverlap(persistedChunks, liveTail); if (overlap > 0) { return liveTail.slice(overlap); } return clearIfDisjoint ? '' : liveTail; } export function parseSseEventSeq(rawId: unknown): number { if (typeof rawId === 'number') { return Number.isSafeInteger(rawId) && rawId >= 0 ? rawId : Number.NaN; } if (typeof rawId !== 'string') return Number.NaN; const trimmed = rawId.trim(); if (!trimmed) return Number.NaN; const sep = trimmed.indexOf(':'); if (sep === 0) return Number.NaN; const seqPart = sep > 0 ? trimmed.slice(sep + 1) : trimmed; if (!DIGITS_ONLY_RE.test(seqPart)) return Number.NaN; const parsed = Number(seqPart); return Number.isSafeInteger(parsed) ? parsed : Number.NaN; }
+export function reconcileLiveTailWithPersisted(liveTail: string, persistedChunks: string, clearIfDisjoint: boolean): string { if (!liveTail || !persistedChunks) return liveTail; if (liveTail.startsWith(persistedChunks)) { return liveTail.slice(persistedChunks.length); } const overlap = findLongestSuffixPrefixOverlap(persistedChunks, liveTail); if (overlap > 0) { return liveTail.slice(overlap); } return clearIfDisjoint ? '' : liveTail; } export interface ParsedSseCursor {
+  epoch: string;
+  seq: number;
+}
+
+export function parseSseEventCursor(raw: unknown): ParsedSseCursor {
+  if (typeof raw === 'number') {
+    return {
+      epoch: '',
+      seq: Number.isSafeInteger(raw) && raw >= 0 ? raw : Number.NaN,
+    };
+  }
+  if (typeof raw !== 'string') return { epoch: '', seq: Number.NaN };
+  const trimmed = raw.trim();
+  if (!trimmed) return { epoch: '', seq: Number.NaN };
+  const sep = trimmed.indexOf(':');
+  if (sep === 0) return { epoch: '', seq: Number.NaN };
+  if (sep > 0) {
+    const epoch = trimmed.slice(0, sep);
+    const seqPart = trimmed.slice(sep + 1);
+    if (!DIGITS_ONLY_RE.test(seqPart)) return { epoch: '', seq: Number.NaN };
+    const seq = Number(seqPart);
+    return Number.isSafeInteger(seq) ? { epoch, seq } : { epoch: '', seq: Number.NaN };
+  }
+  if (!DIGITS_ONLY_RE.test(trimmed)) return { epoch: '', seq: Number.NaN };
+  const seq = Number(trimmed);
+  return Number.isSafeInteger(seq) ? { epoch: '', seq } : { epoch: '', seq: Number.NaN };
+}
+
+export function parseSseEventSeq(rawId: unknown): number {
+  return parseSseEventCursor(rawId).seq;
+}
+
+export interface BootstrapCursorState {
+  lastEventCursor: string;
+  lastEventId: number;
+  bootstrapFloorEpoch: string;
+  bootstrapFloorSeq: number;
+}
+
+export function advanceBootstrapCursorState(
+  cur: BootstrapCursorState,
+  boot?: { eventCursor?: string; eventSeq?: number } | null,
+): BootstrapCursorState {
+  if (!boot) return cur;
+  const rawCursor = (boot.eventCursor || '').trim();
+  const parsedCursor = parseSseEventCursor(rawCursor);
+  const bootEpoch = parsedCursor.epoch;
+  const bootSeq =
+    typeof boot.eventSeq === 'number' && Number.isFinite(boot.eventSeq) && boot.eventSeq > 0
+      ? Math.floor(boot.eventSeq)
+      : Number.isFinite(parsedCursor.seq) && parsedCursor.seq > 0
+        ? parsedCursor.seq
+        : 0;
+  const effectiveCursor = rawCursor || (bootSeq > 0 ? String(bootSeq) : '');
+  if (bootSeq <= 0 && !effectiveCursor) return cur;
+
+  const curParsed = parseSseEventCursor(cur.lastEventCursor);
+  const cursorEpochChanged = Boolean(bootEpoch && curParsed.epoch && bootEpoch !== curParsed.epoch);
+  let nextLastEventCursor = cur.lastEventCursor;
+  let nextLastEventId = cur.lastEventId;
+  if (cursorEpochChanged) {
+    nextLastEventCursor = effectiveCursor;
+    nextLastEventId = bootSeq;
+  } else if (
+    !cur.lastEventCursor ||
+    bootSeq > cur.lastEventId ||
+    (bootEpoch && !curParsed.epoch && bootSeq >= cur.lastEventId)
+  ) {
+    nextLastEventCursor = effectiveCursor || cur.lastEventCursor;
+    nextLastEventId = Math.max(cur.lastEventId, bootSeq);
+  }
+
+  const floorEpochChanged = Boolean(
+    bootEpoch && cur.bootstrapFloorEpoch && bootEpoch !== cur.bootstrapFloorEpoch,
+  );
+  let nextFloorEpoch = cur.bootstrapFloorEpoch;
+  let nextFloorSeq = cur.bootstrapFloorSeq;
+  if (floorEpochChanged) {
+    nextFloorEpoch = bootEpoch;
+    nextFloorSeq = bootSeq;
+  } else if (
+    bootSeq > cur.bootstrapFloorSeq ||
+    (bootEpoch && !cur.bootstrapFloorEpoch && bootSeq >= cur.bootstrapFloorSeq)
+  ) {
+    nextFloorEpoch = bootEpoch || cur.bootstrapFloorEpoch;
+    nextFloorSeq = Math.max(cur.bootstrapFloorSeq, bootSeq);
+  }
+
+  if (
+    nextLastEventCursor === cur.lastEventCursor &&
+    nextLastEventId === cur.lastEventId &&
+    nextFloorEpoch === cur.bootstrapFloorEpoch &&
+    nextFloorSeq === cur.bootstrapFloorSeq
+  ) {
+    return cur;
+  }
+  return {
+    lastEventCursor: nextLastEventCursor,
+    lastEventId: nextLastEventId,
+    bootstrapFloorEpoch: nextFloorEpoch,
+    bootstrapFloorSeq: nextFloorSeq,
+  };
+}
+
+export function shouldDropStaleReplayEvent(
+  floorEpoch: string,
+  floorSeq: number,
+  lastEventId: unknown,
+  payloadSeq: unknown,
+): boolean {
+  if (floorSeq <= 0) return false;
+  const parsedLast = parseSseEventCursor(lastEventId);
+  const evEpoch = parsedLast.epoch;
+  const evSeq =
+    Number.isFinite(parsedLast.seq) && parsedLast.seq > 0
+      ? parsedLast.seq
+      : typeof payloadSeq === 'number' && Number.isFinite(payloadSeq) && payloadSeq > 0
+        ? Math.floor(payloadSeq)
+        : 0;
+  if (evSeq <= 0) return false;
+  if (floorEpoch && evEpoch && floorEpoch !== evEpoch) return false;
+  return evSeq <= floorSeq;
+}
+
+export function advanceSseCursorString(
+  curCursor: string,
+  curSeq: number,
+  incomingLastEventId: unknown,
+): string {
+  if (typeof incomingLastEventId !== 'string') return curCursor;
+  const trimmed = incomingLastEventId.trim();
+  if (!trimmed) return curCursor;
+  if (!curCursor) return trimmed;
+  const inc = parseSseEventCursor(trimmed);
+  const cur = parseSseEventCursor(curCursor);
+  if (inc.epoch && cur.epoch && inc.epoch !== cur.epoch) return trimmed;
+  if (Number.isFinite(inc.seq) && inc.seq >= curSeq) return trimmed;
+  return curCursor;
+}
+
 export function advanceEventSeqCursor(prevSeq: number, rawId: unknown): { nextCursor: number; regressed: boolean; } { const seq = parseSseEventSeq(rawId); if (!Number.isFinite(seq) || seq <= 0) { return { nextCursor: prevSeq, regressed: false }; } if (prevSeq > 0 && seq < prevSeq) { return { nextCursor: seq, regressed: true }; } if (seq > prevSeq) { return { nextCursor: seq, regressed: false }; } return { nextCursor: prevSeq, regressed: false }; }
+
+export function isTerminalAssistantMessage(m: ChatMessage | undefined | null): boolean {
+  if (!m || m.role !== 'assistant') return false;
+  if (typeof m.from === 'string' && m.from.startsWith('routine:')) return false;
+  return (
+    (m.durationMs ?? 0) > 0 ||
+    (m.generationDurationMs ?? 0) > 0 ||
+    (m.costUsd ?? 0) > 0 ||
+    (m.contextTokens ?? 0) > 0 ||
+    (m.outputTokens ?? 0) > 0 ||
+    Boolean(m.tools && m.tools.length > 0)
+  );
+}
+
+export interface TurnIdentityRef {
+  turnId?: string;
+  sessionId?: string;
+  turn?: number;
+  afterMessageId?: string;
+}
+
+export function hasTerminalAssistantReplyForTurn(
+  msgsList: ReadonlyArray<ChatMessage> | undefined,
+  turnRef: TurnIdentityRef | undefined | null,
+): boolean {
+  if (!msgsList || msgsList.length === 0 || !turnRef) return false;
+  const afterId = (turnRef.afterMessageId || '').trim();
+  const ltTurn =
+    typeof turnRef.turn === 'number' && Number.isFinite(turnRef.turn) && turnRef.turn > 0
+      ? turnRef.turn
+      : 0;
+  const ltSid = (turnRef.sessionId || '').trim();
+  if (!afterId && ltTurn <= 0) return false;
+  let unnumberedCandidateIdx = -1;
+  let anchorIdx = -1;
+  for (let i = msgsList.length - 1; i >= 0; i -= 1) {
+    const m = msgsList[i];
+    if (!m) continue;
+    if (afterId && m.id === afterId) {
+      anchorIdx = i;
+      break;
+    }
+    if (m.role === 'context_rotation') break;
+    const sameOrUnscopedSession = !ltSid || !m.sessionId || m.sessionId === ltSid;
+    if (ltTurn > 0 && m.turn && m.turn > 0 && m.turn < ltTurn && sameOrUnscopedSession) {
+      break;
+    }
+    if (isTerminalAssistantMessage(m) && sameOrUnscopedSession) {
+      if (ltTurn > 0 && m.turn && m.turn > 0) {
+        if (m.turn === ltTurn) return true;
+      } else if (afterId && unnumberedCandidateIdx < 0) {
+        unnumberedCandidateIdx = i;
+      }
+    }
+  }
+  return unnumberedCandidateIdx >= 0 && anchorIdx >= 0 && unnumberedCandidateIdx > anchorIdx;
+}
+
+export function convergeBotBusyForDurableMessages(
+  bots: BotStatus[],
+  botId: string,
+  msgsList: ReadonlyArray<ChatMessage> | undefined,
+  activeLiveTurn?: TurnIdentityRef | null,
+): BotStatus[] {
+  const idx = bots.findIndex((b) => b.id === botId);
+  if (idx < 0) return bots;
+  const bot = bots[idx];
+  if (!bot.busy || bot.compacting) return bots;
+  const targetTurn = bot.liveTurn ?? activeLiveTurn;
+  if (!targetTurn || !hasDurableReplyForLiveTurn(msgsList, targetTurn)) {
+    return bots;
+  }
+  const copy = [...bots];
+  copy[idx] = { ...bot, busy: false, liveTurn: undefined };
+  return copy;
+}
+
+export function reconcileBotStatusesAgainstMessages(
+  bots: BotStatus[],
+  msgsMap: Readonly<Record<string, ReadonlyArray<ChatMessage>>> | undefined,
+): BotStatus[] {
+  if (!msgsMap || bots.length === 0) return bots;
+  let next: BotStatus[] | null = null;
+  for (let i = 0; i < bots.length; i += 1) {
+    const b = bots[i];
+    if (b.busy && !b.compacting && b.liveTurn && hasDurableReplyForLiveTurn(msgsMap[b.id], b.liveTurn)) {
+      if (!next) next = [...bots];
+      next[i] = { ...b, busy: false, liveTurn: undefined };
+    }
+  }
+  return next ?? bots;
+}
+
+export function convergeBotBusyOnTerminalMessage(
+  bots: BotStatus[],
+  msg: ChatMessage,
+  opts?: {
+    activeLiveTurn?: TurnIdentityRef | null;
+    isBeforeAnchor?: (msgId: string | undefined, afterId: string | undefined) => boolean;
+  },
+): BotStatus[] {
+  if (!isTerminalAssistantMessage(msg)) return bots;
+  const idx = bots.findIndex((b) => b.id === msg.botId);
+  if (idx < 0) return bots;
+  const bot = bots[idx];
+  if (!bot.busy || bot.compacting) return bots;
+
+  const refMatches = (ref: TurnIdentityRef): boolean => {
+    if (opts?.isBeforeAnchor?.(msg.id, ref.afterMessageId)) return false;
+    if (ref.sessionId && msg.sessionId && ref.sessionId !== msg.sessionId) return false;
+    if (ref.turn && ref.turn > 0 && msg.turn && msg.turn > 0 && msg.turn < ref.turn) return false;
+    return true;
+  };
+
+  if (opts?.activeLiveTurn && !refMatches(opts.activeLiveTurn)) return bots;
+  if (bot.liveTurn && !refMatches(bot.liveTurn)) return bots;
+  if (!bot.liveTurn && !opts?.activeLiveTurn) {
+    const botSid = bot.session?.id || bot.session?.sessionId || '';
+    if (botSid && msg.sessionId && botSid !== msg.sessionId) return bots;
+    if (bot.session?.turnCount && msg.turn && msg.turn > 0 && msg.turn < bot.session.turnCount) {
+      return bots;
+    }
+  }
+
+  const copy = [...bots];
+  copy[idx] = { ...bot, busy: false, liveTurn: undefined };
+  return copy;
+}
 
 export function findDurableAssistantForLiveTurn(
   msgsList: ReadonlyArray<ChatMessage> | undefined,

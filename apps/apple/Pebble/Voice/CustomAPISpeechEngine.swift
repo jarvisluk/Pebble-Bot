@@ -2,6 +2,205 @@ import Accelerate
 import AVFAudio
 import Foundation
 
+/// Structured transport error forwarded from Hub API calls so VoiceInputController
+/// can classify offline/timeout/network failures without depending on `API.swift`.
+struct VoiceASRTransportError: LocalizedError, Equatable, Sendable {
+    let code: String
+    let status: Int
+    let message: String
+
+    var errorDescription: String? { message }
+}
+
+enum VoiceASRErrorKind: String, Equatable, Sendable {
+    case hostOffline
+    case timeout
+    case network
+    case audioTooLarge
+    case notConfigured
+    case noSpeech
+    case permissionMic
+    case permissionSpeech
+    case generic
+
+    var isOfflineOrTimeout: Bool {
+        switch self {
+        case .hostOffline, .timeout, .network, .notConfigured:
+            return true
+        case .audioTooLarge, .noSpeech, .permissionMic, .permissionSpeech, .generic:
+            return false
+        }
+    }
+
+    var i18nKey: String {
+        switch self {
+        case .hostOffline: return "voiceErrHostOffline"
+        case .timeout: return "voiceErrTimeout"
+        case .network: return "voiceErrNetwork"
+        case .audioTooLarge: return "voiceErrAudioTooLarge"
+        case .notConfigured: return "voiceAsrNotConfigured"
+        case .noSpeech: return "voiceNoSpeechDetected"
+        case .permissionMic: return "voicePermissionRequired"
+        case .permissionSpeech: return "voiceSpeechPermissionRequired"
+        case .generic: return "voiceErrGeneric"
+        }
+    }
+}
+
+enum VoiceASRErrorClassifier {
+    static func classify(_ error: Error) -> VoiceASRErrorKind {
+        if let transport = error as? VoiceASRTransportError {
+            let code = transport.code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if code == "voice_asr_host_offline" || transport.status == 503 {
+                return .hostOffline
+            }
+            if code == "voice_asr_timeout" || transport.status == 408 || transport.status == 504 {
+                return .timeout
+            }
+            if code == "voice_asr_not_configured" {
+                return .notConfigured
+            }
+            if code == "voice_asr_audio_too_large" || transport.status == 413 {
+                return .audioTooLarge
+            }
+            if code == "voice_asr_audio_empty" {
+                return .noSpeech
+            }
+            if transport.status == 502 || code.hasPrefix("tunnel_") {
+                return .network
+            }
+        }
+        if let voiceErr = error as? VoiceRecognitionError {
+            switch voiceErr {
+            case .microphonePermissionDenied:
+                return .permissionMic
+            case .speechPermissionDenied:
+                return .permissionSpeech
+            case .noSpeechDetected:
+                return .noSpeech
+            case .modelUnavailable:
+                return .notConfigured
+            case .recognizerUnavailable:
+                return .hostOffline
+            case .audioEngineFailed, .runtimeFailed:
+                break
+            }
+        }
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .timedOut:
+                return .timeout
+            case .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet, .dnsLookupFailed:
+                return .network
+            default:
+                return .network
+            }
+        }
+        let lower = error.localizedDescription.lowercased()
+        if lower.contains("voice_asr_host_offline") || lower.contains("host is offline") {
+            return .hostOffline
+        }
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return .timeout
+        }
+        if lower.contains("offline") || lower.contains("cannot connect") || lower.contains("network") {
+            return .network
+        }
+        return .generic
+    }
+
+    static func formatDuration(_ durationSec: Double) -> String {
+        let rounded = max(1, Int(durationSec.isFinite ? durationSec.rounded() : 1))
+        if rounded < 60 { return "\(rounded)s" }
+        let mins = rounded / 60
+        let secs = rounded % 60
+        return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+struct PendingVoiceRecording: Equatable, Sendable {
+    let id: String
+    let fileURL: URL
+    let durationSec: Double
+    let engineMode: VoiceEngineMode
+    let language: VoiceLanguageOption
+    let hotwords: [String]
+    let createdAt: Date
+}
+
+/// Manages temporary local WAV files for failed voice dictations so captured audio
+/// is never lost on network/ASR failure and always cleaned up on success or discard.
+final class PendingVoiceRecordingStore: @unchecked Sendable {
+    static let maxRetentionAgeSec: TimeInterval = 24 * 60 * 60
+
+    private let directoryURL: URL
+    private let fileManager: FileManager
+
+    init(directoryURL: URL? = nil, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        if let directoryURL {
+            self.directoryURL = directoryURL
+        } else {
+            let base = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? fileManager.temporaryDirectory
+            self.directoryURL = base.appendingPathComponent("pebble-voice-pending", isDirectory: true)
+        }
+        purgeExpired()
+    }
+
+    func save(
+        wavData: Data,
+        durationSec: Double,
+        engineMode: VoiceEngineMode,
+        language: VoiceLanguageOption,
+        hotwords: [String]
+    ) -> PendingVoiceRecording? {
+        guard !wavData.isEmpty else { return nil }
+        do {
+            try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            let id = UUID().uuidString
+            let url = directoryURL.appendingPathComponent("pending_\(id).wav")
+            try wavData.write(to: url, options: .atomic)
+            return PendingVoiceRecording(
+                id: id,
+                fileURL: url,
+                durationSec: max(0.5, durationSec),
+                engineMode: engineMode,
+                language: language,
+                hotwords: hotwords,
+                createdAt: Date()
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    func readData(for recording: PendingVoiceRecording) -> Data? {
+        try? Data(contentsOf: recording.fileURL)
+    }
+
+    func delete(_ recording: PendingVoiceRecording?) {
+        guard let url = recording?.fileURL else { return }
+        try? fileManager.removeItem(at: url)
+    }
+
+    func purgeExpired(now: Date = Date()) {
+        guard let items = try? fileManager.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        for url in items where url.pathExtension.lowercased() == "wav" {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if now.timeIntervalSince(mtime) > Self.maxRetentionAgeSec {
+                try? fileManager.removeItem(at: url)
+            }
+        }
+    }
+}
+
 /// Encodes mono Float32 PCM samples into a 16-bit little-endian RIFF/WAVE payload.
 enum WavAudioEncoder {
     static func encodePCM16(samples: [Float], sampleRate: Int = 16_000) -> Data {
@@ -207,6 +406,9 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
     private let segmentLock = NSLock()
     private var segmentTasks: [Task<String?, Never>] = []
     private var completedSegments: [String] = []
+    private var lastChunkError: Error?
+    private var sessionSamples: [Float] = []
+    private static let maxSessionSamples = VoiceVadChunker.sampleRate * 300 // 5 minutes cap
 
     init(
         badgeLabel: String = "Custom API",
@@ -229,6 +431,29 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                 cont.resume()
             }
         }
+    }
+
+    private func appendSessionSamples(_ samples: [Float]) {
+        samples.withUnsafeBufferPointer { appendSessionSamples($0) }
+    }
+
+    private func appendSessionSamples(_ samples: UnsafeBufferPointer<Float>) {
+        guard !samples.isEmpty else { return }
+        segmentLock.lock()
+        let remaining = Self.maxSessionSamples - sessionSamples.count
+        if remaining > 0 {
+            let count = min(remaining, samples.count)
+            sessionSamples.append(contentsOf: samples.prefix(count))
+        }
+        segmentLock.unlock()
+    }
+
+    func takeCapturedAudioPCM16kHz() -> [Float]? {
+        segmentLock.lock()
+        let copy = sessionSamples
+        sessionSamples.removeAll(keepingCapacity: false)
+        segmentLock.unlock()
+        return copy.isEmpty ? nil : copy
     }
 
     private func enqueueChunkForStreamingTranscription(_ chunk: [Float], generation: UInt64) {
@@ -255,6 +480,13 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                 }
                 return text
             } catch {
+                if !Task.isCancelled {
+                    self.segmentLock.withLock {
+                        if self.runGeneration == generation {
+                            self.lastChunkError = error
+                        }
+                    }
+                }
                 return nil
             }
         }
@@ -302,6 +534,8 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             runGeneration &+= 1
             segmentTasks.removeAll()
             completedSegments.removeAll()
+            lastChunkError = nil
+            sessionSamples.removeAll(keepingCapacity: false)
             activeLanguage = language
             activeHotwords = hotwords
             onPartialCallback = onPartial
@@ -313,6 +547,7 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             try await captureSource.start(
                 onSamples: { [weak self] samples in
                     guard let self else { return }
+                    self.appendSessionSamples(samples)
                     if let chunk = self.chunker.append(samples) {
                         self.enqueueChunkForStreamingTranscription(chunk, generation: generation)
                     }
@@ -362,6 +597,7 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                             return
                         }
                         let samples = UnsafeBufferPointer(start: ptr, count: Int(converted.frameLength))
+                        self?.appendSessionSamples(samples)
                         if let completedChunk = chunkerRef.append(samples) {
                             self?.enqueueChunkForStreamingTranscription(completedChunk, generation: generation)
                         }
@@ -395,6 +631,9 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             if let remaining {
                 tailSamples = remaining
             } else if !hadStreamed && sourceSamples.count > VoiceVadChunker.defaultMinFinalSamples {
+                if segmentLock.withLock({ sessionSamples.isEmpty }) {
+                    appendSessionSamples(sourceSamples)
+                }
                 tailSamples = sourceSamples
             } else {
                 tailSamples = nil
@@ -448,7 +687,13 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
 
         let combined = Self.joinTranscriptSegments(orderedSegments)
         guard !combined.isEmpty else {
+            if let chunkErr = segmentLock.withLock({ lastChunkError }) {
+                throw chunkErr
+            }
             throw VoiceRecognitionError.noSpeechDetected
+        }
+        segmentLock.withLock {
+            sessionSamples.removeAll(keepingCapacity: false)
         }
         return combined
     }
@@ -461,6 +706,8 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             let copy = segmentTasks
             segmentTasks.removeAll()
             completedSegments.removeAll()
+            lastChunkError = nil
+            sessionSamples.removeAll(keepingCapacity: false)
             return copy
         }
         for task in tasksToCancel {

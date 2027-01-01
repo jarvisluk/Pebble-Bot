@@ -52,3 +52,6 @@
 "la.tool.subbots" = "分身並行";
 "la.tool.extension" = "呼叫工具";
 "la.tool.desktop" = "控制中";
+"la.takeover.otherBotsOne" = "另有 %@ 執行中";
+"la.takeover.otherBotsMany" = "另有 %@ 等 %d 個 Bot 執行中";
+"la.takeover.moreCount" = "另有 %d 項接管";

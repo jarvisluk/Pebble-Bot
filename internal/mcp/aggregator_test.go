@@ -126,12 +126,15 @@ done
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_must_be_stripped")
 
 	// 1. Normal server with lazy discovery (default: baseline tools/list stays lean).
+	hubStub := httptest.NewServer(http.NotFoundHandler())
+	defer hubStub.Close()
 	srv := NewServerWithOptions(ServerOptions{
-		HubURL:            "http://127.0.0.1:1",
+		HubURL:            hubStub.URL,
 		SelfBotID:         "bot1",
 		HostMCPConfigPath: cfgPath,
 		ExternalMCPAllow:  []string{"good:*", "broken:*"},
 		ExternalMCPDeny:   []string{"good__danger"},
+		DisableRemoteMCP:  true,
 	})
 	defer func() { _ = srv.Close() }()
 
@@ -211,11 +214,12 @@ done
 
 	// 2. Eager mode exposes allowed external tools directly in tools/list.
 	eagerSrv := NewServerWithOptions(ServerOptions{
-		HubURL:            "http://127.0.0.1:1",
+		HubURL:            hubStub.URL,
 		SelfBotID:         "bot1",
 		HostMCPConfigPath: cfgPath,
 		ExternalMCPAllow:  []string{"good:*"},
 		ExternalMCPEager:  true,
+		DisableRemoteMCP:  true,
 	})
 	defer func() { _ = eagerSrv.Close() }()
 	var eagerNames []string
@@ -230,11 +234,12 @@ done
 
 	// 3. Vault scope must never expose external MCP tools.
 	vaultSrv := NewServerWithOptions(ServerOptions{
-		HubURL:            "http://127.0.0.1:1",
+		HubURL:            hubStub.URL,
 		SelfBotID:         "bot1",
 		Toolset:           ToolsetVault,
 		HostMCPConfigPath: cfgPath,
 		ExternalMCPAllow:  []string{"good:*"},
+		DisableRemoteMCP:  true,
 	})
 	defer func() { _ = vaultSrv.Close() }()
 	if vaultSrv.externalToolsAllowed() {

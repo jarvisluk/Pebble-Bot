@@ -196,9 +196,7 @@ struct SettingsModelsTab: View {
                     customAsrSection
                     SettingsCustomAcpSection(saved: $saved, error: $error)
                     botModelOverridesSection
-                    if hub.resolvedUIMode.showDeveloperSettings {
-                        strictIsolationSection
-                    }
+                    strictIsolationSection
                 } else {
                     Section {
                         Text(hub.t("notConnectedHost")).foregroundStyle(p.mute)
@@ -216,9 +214,6 @@ struct SettingsModelsTab: View {
                 SettingsQuotaTab(error: $error)
                 if hub.isConnected {
                     SettingsContextStatsSection()
-                    if hub.resolvedUIMode.showDeveloperSettings {
-                        SettingsHarnessEvalSection()
-                    }
                 }
             }
         }

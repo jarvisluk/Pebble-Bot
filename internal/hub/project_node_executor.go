@@ -1432,6 +1432,7 @@ func (e localProjectNodeExecutor) Sync(ctx context.Context, args node.ProjectSyn
 			CredEnvVar:       credEnv,
 			ShadowWIP:        shadowWIP,
 			IncludeUntracked: includeUntracked,
+			SyncWorktrees:    true,
 			ExpectedRoot:     strings.TrimSpace(args.ExpectedRoot),
 		})
 		e.hub.recordMountSync(projectID, localNodeID, dir, "", false, perr)

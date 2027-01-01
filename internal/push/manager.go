@@ -2,6 +2,7 @@ package push
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -74,6 +76,7 @@ const (
 	eventQueueSize              = 256
 	defaultSyncedPushGraceDelay = 1500 * time.Millisecond
 	syncedMessagePushMaxAge     = 2 * time.Minute
+	taskAuthAlertFoldWindow     = 10 * time.Minute
 )
 
 type botRunState struct {
@@ -158,11 +161,15 @@ type Manager struct {
 	cloneOrderSeq                                                                      int
 	activeTakeover                                                                     map[string]*activeTakeoverEntry
 	recentlyEndedTakeovers                                                             map[string]time.Time
+	recentlyClearedTakeoverTasks                                                       map[string]time.Time
+	recentlyEndedUnifiedAt                                                             time.Time
+	lastUnifiedPhase                                                                   string
 	pendingTakeoverTimers                                                              map[string]*syncedPushTimerEntry
 	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots, mainApprovalBots map[string]bool
 	approvalSummary, botNames                                                          map[string]string
 	taskApprovals                                                                      map[string]map[string]string
 	recentTaskDoneAt                                                                   map[string]time.Time
+	recentFoldedAlerts                                                                 map[string]time.Time
 	nowFunc                                                                            func() time.Time
 	botProfiles                                                                        map[string]BotProfile
 	botLookup                                                                          BotLookupFunc
@@ -193,6 +200,8 @@ type Manager struct {
 	timerCh                                                                            chan func()
 	stopCh                                                                             chan struct{}
 	stopOnce                                                                           sync.Once
+	workerStarted                                                                      bool
+	closed                                                                             bool
 	ctx                                                                                context.Context
 	cancel                                                                             context.CancelFunc
 	wg                                                                                 sync.WaitGroup
@@ -244,12 +253,47 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 }
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]*activeTakeoverEntry), recentlyEndedTakeovers: make(map[string]time.Time), pendingTakeoverTimers: make(map[string]*syncedPushTimerEntry), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
+	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]*activeTakeoverEntry), recentlyEndedTakeovers: make(map[string]time.Time), recentlyClearedTakeoverTasks: make(map[string]time.Time), pendingTakeoverTimers: make(map[string]*syncedPushTimerEntry), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
+		m.workerStarted = true
 		m.wg.Add(1)
 		go m.worker()
 	}
 	return m
+}
+
+func (m *Manager) activeSender() Sender {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	s := m.sender
+	m.mu.Unlock()
+	return s
+}
+
+// SetSender hot-swaps the underlying push sender (e.g. when APNs credentials
+// are synced via encrypted Vault to a surviving always-on primary host) and
+// lazily starts the push event worker if it was not yet running.
+func (m *Manager) SetSender(sender Sender) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.sender = sender
+	startWorker := sender != nil && !m.workerStarted
+	if startWorker {
+		m.workerStarted = true
+		m.wg.Add(1)
+	}
+	m.mu.Unlock()
+	if startWorker {
+		go m.worker()
+	}
 }
 func (m *Manager) SetBotLookup(fn BotLookupFunc) {
 	if m == nil {
@@ -370,7 +414,7 @@ func (m *Manager) emitDiag(level, category, msg string, fields map[string]string
 	}
 }
 func (m *Manager) IsConfigured() bool {
-	return m != nil && m.sender != nil
+	return m.activeSender() != nil
 }
 func (m *Manager) SetCategories(cats config.PushCategoriesConfig) {
 	if m == nil {
@@ -481,6 +525,7 @@ func (m *Manager) Close() {
 	}
 	m.stopOnce.Do(func() {
 		m.mu.Lock()
+		m.closed = true
 		m.cancelStartTimerLocked()
 		m.cancelToolFlushLocked()
 		m.cancelEndTimerLocked()
@@ -546,8 +591,8 @@ func (m *Manager) cancelSyncedTimersLocked() {
 }
 func (m *Manager) Status() Status {
 	mode, configured := "disabled", false
-	if m != nil && m.sender != nil {
-		mode = m.sender.Mode()
+	if sender := m.activeSender(); sender != nil {
+		mode = sender.Mode()
 		configured = true
 	}
 	count := 0
@@ -560,7 +605,7 @@ func (m *Manager) Status() Status {
 }
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert":
 		return true
 	default:
 		return false
@@ -568,14 +613,14 @@ func isPushRelevantEvent(evtType string) bool {
 }
 func isAlertBearingEvent(evtType string) bool {
 	switch evtType {
-	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed":
+	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert":
 		return true
 	default:
 		return false
 	}
 }
 func (m *Manager) enqueueRawEvent(evt rawEvent) {
-	if m == nil || m.sender == nil || !isPushRelevantEvent(evt.Type) {
+	if m == nil || m.activeSender() == nil || !isPushRelevantEvent(evt.Type) {
 		return
 	}
 	select {
@@ -662,11 +707,89 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleTaskPausedQuota(evt.BotID, evt.Payload)
 	case "mesh_join_request":
 		m.handleMeshJoinRequest(evt.Payload)
+	case "remote_host_offline":
+		m.handleRemoteHostOffline(evt.Payload)
+	case "primary_host_offline_alert":
+		m.handlePrimaryHostOfflineAlert(evt.Payload)
 	}
+}
+
+type primaryHostOfflineAlertPayload struct {
+	HostID       string    `json:"hostId"`
+	HostName     string    `json:"hostName"`
+	OfflineSince time.Time `json:"offlineSince"`
+}
+
+// NotifyPrimaryHostOfflineAlert dispatches a single human-friendly, cross-host
+// deduplicated phone notification when an always-on primary host has been
+// unreachable for longer than the offline alert threshold (>2m).
+func (m *Manager) NotifyPrimaryHostOfflineAlert(hostID, hostName string, offlineSince time.Time) {
+	if m == nil || m.activeSender() == nil {
+		return
+	}
+	m.enqueueRawEvent(rawEvent{
+		Type: "primary_host_offline_alert",
+		Payload: primaryHostOfflineAlertPayload{
+			HostID:       strings.TrimSpace(hostID),
+			HostName:     strings.TrimSpace(hostName),
+			OfflineSince: offlineSince.UTC(),
+		},
+	})
+}
+
+func (m *Manager) handlePrimaryHostOfflineAlert(payload any) {
+	var p primaryHostOfflineAlertPayload
+	switch v := payload.(type) {
+	case primaryHostOfflineAlertPayload:
+		p = v
+	case *primaryHostOfflineAlertPayload:
+		if v != nil {
+			p = *v
+		}
+	default:
+		if !decodePayload(payload, &p) {
+			return
+		}
+	}
+	canonicalHostID := strings.ToLower(strings.TrimSpace(p.HostID))
+	if canonicalHostID == "" {
+		return
+	}
+	displayHost := strings.TrimSpace(p.HostName)
+	if displayHost == "" {
+		displayHost = strings.TrimSpace(p.HostID)
+	}
+	if displayHost == "" {
+		displayHost = "Primary host"
+	}
+	// Sanitize displayHost to never expose internal task/ripple IDs or RPC error codes.
+	displayHost = compactPreview(displayHost, 48)
+	ts := p.OfflineSince
+	if ts.IsZero() {
+		ts = m.now().UTC()
+	}
+	bucket := ts.UTC().Truncate(5 * time.Minute).Unix()
+	dedupKey := fmt.Sprintf("primary_host_offline:%s:%d", canonicalHostID, bucket)
+	collapseID := "primary-host-offline-" + canonicalHostID
+	alert := APSAlert{
+		Title: displayHost + " is offline",
+		Body:  displayHost + " has been unreachable for over 2 minutes. Active tasks were paused safely on online hosts.",
+	}
+	m.pushAlertWithOptions(
+		alert,
+		"time-sensitive",
+		collapseID,
+		"pebble://settings/remote",
+		"",
+		canonicalHostID,
+		"system_primary_host_offline",
+		dedupKey,
+		30*time.Minute,
+	)
 }
 func isActiveCloneStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
+	case state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
 		return true
 	default:
 		return false
@@ -780,16 +903,31 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	if botID = strings.TrimSpace(botID); botID == "" {
 		return
 	}
+	now := m.now()
 	m.mu.Lock()
 	var wasBusy bool
 	var name string
 	var startedAt time.Time
 	var steps int
+	var clearedTakeovers []*activeTakeoverEntry
 	if run := m.botRuns[botID]; run != nil && run.Busy {
 		wasBusy, name, startedAt, steps = true, run.BotName, run.StartedAt, run.StepCount
 	}
 	if name == "" {
 		name = m.botNames[botID]
+	}
+	for target, entry := range m.activeTakeover {
+		if entry != nil && entry.BotID == botID {
+			m.cancelPendingTakeoverTimerLocked(target)
+			delete(m.activeTakeover, target)
+			clearedTakeovers = append(clearedTakeovers, entry)
+			if m.recentlyEndedTakeovers == nil {
+				m.recentlyEndedTakeovers = make(map[string]time.Time)
+			}
+			for _, k := range entry.AliasKeys {
+				m.recentlyEndedTakeovers[k] = now
+			}
+		}
 	}
 	delete(m.botNames, botID)
 	delete(m.botProfiles, botID)
@@ -800,12 +938,22 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	delete(m.approvalSummary, botID)
 	delete(m.taskApprovals, botID)
 	delete(m.recentTaskDoneAt, botID)
-	if wasBusy {
+	if wasBusy || len(clearedTakeovers) > 0 {
 		m.botStateSeq++
 	}
 	m.mu.Unlock()
-	if wasBusy {
-		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, "")
+	for _, prev := range clearedTakeovers {
+		m.pushDesktopTakeoverEnd(prev)
+	}
+	if wasBusy || len(clearedTakeovers) > 0 {
+		m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{
+			allowStart:         false,
+			immediateEndIfIdle: len(clearedTakeovers) > 0,
+			finishedBotID:      botID,
+			finishedName:       name,
+			finishedStartedAt:  startedAt,
+			finishedSteps:      steps,
+		})
 	}
 }
 func (m *Manager) handleBotStatus(botID string, payload any) {
@@ -908,17 +1056,20 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		Alias        string `json:"alias"`
 		Title        string `json:"title"`
 		Delivery     string `json:"delivery"`
+		DeviceID     string `json:"deviceId"`
+		OriginHost   string `json:"originHost"`
+		Harness      string `json:"harness"`
 		Output       string `json:"output"`
 		Error        string `json:"error"`
 	}
 	switch p := payload.(type) {
 	case state.BotTask:
-		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.Output, p.Error
+		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.DeviceID, t.OriginHost, t.Harness, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.DeviceID, p.OriginHost, p.Harness, p.Output, p.Error
 	case *state.BotTask:
 		if p == nil {
 			return
 		}
-		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.Output, p.Error
+		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.DeviceID, t.OriginHost, t.Harness, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.DeviceID, p.OriginHost, p.Harness, p.Output, p.Error
 	default:
 		if !decodePayload(payload, &t) {
 			return
@@ -938,9 +1089,9 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 			taskLabel := cloneDisplayName(&activeCloneInfo{TaskID: taskID, Alias: strings.TrimSpace(t.Alias), Title: strings.TrimSpace(t.Title)})
 			taskBody := compactPreview(t.Output, 120)
 			if status == state.TaskStatusFailed {
-				taskBody = compactPreview(t.Error, 120)
+				taskBody = strings.TrimSpace(t.Error)
 			}
-			m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, taskBody)
+			m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, t.DeviceID, t.OriginHost, t.Harness, taskBody)
 		}
 		return
 	}
@@ -1029,11 +1180,35 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	if taskSummary != "" && taskLabel != "" {
 		taskSummary = compactPreview(fmt.Sprintf("%s: %s", taskLabel, taskSummary), 90)
 	}
-	var shouldSyncEnd, shouldSyncRemaining bool
+	var shouldSyncEnd, shouldSyncRemaining, immediateEndIfIdle bool
 	var startedAt time.Time
 	var steps int
 	var replyPreview string
-	if existed {
+	var clearedTakeovers []*activeTakeoverEntry
+	for target, entry := range m.activeTakeover {
+		if entry != nil && entry.TaskID == taskID {
+			m.cancelPendingTakeoverTimerLocked(target)
+			delete(m.activeTakeover, target)
+			clearedTakeovers = append(clearedTakeovers, entry)
+			if m.recentlyEndedTakeovers == nil {
+				m.recentlyEndedTakeovers = make(map[string]time.Time)
+			}
+			for _, k := range entry.AliasKeys {
+				m.recentlyEndedTakeovers[k] = now
+			}
+		}
+	}
+	var wasRecentlyClearedTakeover bool
+	if clearedAt, ok := m.recentlyClearedTakeoverTasks[taskID]; ok {
+		delete(m.recentlyClearedTakeoverTasks, taskID)
+		if now.Sub(clearedAt) <= 30*time.Second {
+			wasRecentlyClearedTakeover = true
+		}
+	}
+	if len(clearedTakeovers) > 0 || wasRecentlyClearedTakeover || status == state.TaskStatusCancelled || (removedInfo != nil && removedInfo.Status == state.TaskStatusWaitingTakeover) {
+		immediateEndIfIdle = true
+	}
+	if existed || len(clearedTakeovers) > 0 {
 		if botApprs := m.taskApprovals[botID]; botApprs != nil {
 			delete(botApprs, taskID)
 			if len(botApprs) == 0 {
@@ -1055,46 +1230,194 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 					run.LastPushAt = now
 					shouldSyncRemaining = true
 				}
+			} else if len(clearedTakeovers) > 0 {
+				run.LastPushAt = now
+				shouldSyncRemaining = true
 			} else if !m.activeApprovalBots[botID] {
 				m.scheduleToolFlushForRemainingLocked(now, run)
 			}
+		} else if len(clearedTakeovers) > 0 {
+			m.botStateSeq++
+			startedAt = clearedTakeovers[0].StartedAt
+			shouldSyncEnd = true
 		}
 	}
 	m.mu.Unlock()
+	for _, prev := range clearedTakeovers {
+		m.pushDesktopTakeoverEnd(prev)
+	}
 	if shouldSyncEnd {
-		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
+		m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{
+			allowStart:         false,
+			immediateEndIfIdle: immediateEndIfIdle,
+			finishedBotID:      botID,
+			finishedName:       name,
+			finishedStartedAt:  startedAt,
+			finishedSteps:      steps,
+			finishedSummary:    replyPreview,
+		})
 	} else if shouldSyncRemaining {
 		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 	}
 	if evtType == "task_completed" {
-		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, taskBody)
+		rawBody := taskBody
+		if status == state.TaskStatusFailed {
+			rawBody = strings.TrimSpace(t.Error)
+		}
+		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, t.DeviceID, t.OriginHost, t.Harness, rawBody)
 	}
 }
 func isPushNoReplyText(s string) bool {
 	clean := strings.Trim(strings.TrimSpace(s), " \t\r\n`*_\"'.。!") // i18n:allow-cjk
 	return strings.EqualFold(clean, "NO_REPLY")
 }
-func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, body string) {
+
+func (m *Manager) tryClaimLocalFoldWindow(key string, window time.Duration) bool {
+	if m == nil || key == "" || window <= 0 {
+		return true
+	}
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recentFoldedAlerts == nil {
+		m.recentFoldedAlerts = make(map[string]time.Time)
+	}
+	if prev, ok := m.recentFoldedAlerts[key]; ok && now.Sub(prev) < window {
+		return false
+	}
+	if len(m.recentFoldedAlerts) > 128 {
+		for k, ts := range m.recentFoldedAlerts {
+			if now.Sub(ts) >= window {
+				delete(m.recentFoldedAlerts, k)
+			}
+		}
+	}
+	m.recentFoldedAlerts[key] = now
+	return true
+}
+
+func inferHarnessLabelFromError(harnessName, rawErr string) string {
+	if h := strings.TrimSpace(harnessName); h != "" {
+		return h
+	}
+	low := strings.ToLower(strings.TrimSpace(rawErr))
+	for _, cand := range []string{"agy", "claude", "codex", "opencode", "dsh", "pi"} {
+		if strings.HasPrefix(low, cand+" ") || strings.Contains(low, " "+cand+" ") || strings.Contains(low, cand+":") {
+			return cand
+		}
+	}
+	return "Agent"
+}
+
+func normalizeAlertHostLabel(deviceID, originHost, selfHostID string) (key string, label string) {
+	dev := strings.TrimSpace(deviceID)
+	if dev == "" || strings.EqualFold(dev, "local") {
+		dev = cmp.Or(strings.TrimSpace(originHost), strings.TrimSpace(selfHostID), "local")
+	}
+	dev = strings.TrimPrefix(dev, "host:")
+	dev = strings.TrimPrefix(dev, "node:")
+	key = strings.ToLower(strings.TrimSpace(dev))
+	if key == "" {
+		key = "local"
+	}
+	label = strings.TrimSpace(dev)
+	if label == "" || strings.EqualFold(label, "local") {
+		label = "this host"
+	}
+	return key, label
+}
+
+func (m *Manager) pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harnessName, rawErr string) {
+	m.mu.Lock()
+	selfHost := m.selfHostID
+	m.mu.Unlock()
+	hostKey, hostLabel := normalizeAlertHostLabel(deviceID, originHost, selfHost)
+	harnessLabel := inferHarnessLabelFromError(harnessName, rawErr)
+	harnessKey := strings.ToLower(strings.TrimSpace(harnessLabel))
+	foldKey := "auth_expired:" + hostKey + ":" + harnessKey
+	if !m.tryClaimLocalFoldWindow(foldKey, taskAuthAlertFoldWindow) {
+		return
+	}
+	botName := m.resolveBotProfile(botID, "").Name
+	title := fmt.Sprintf("%s · Re-authentication required", botName)
+	if hostLabel != "this host" {
+		title = fmt.Sprintf("%s · Sign-in required", hostLabel)
+	}
+	body := fmt.Sprintf("%s login expired on %s, affecting background tasks for %s. Please sign in again.", harnessLabel, hostLabel, botName)
+	collapseID := "auth-expired-" + hostKey + "-" + harnessKey
+	m.pushAlertWithOptions(
+		APSAlert{Title: title, Body: body},
+		"time-sensitive",
+		collapseID,
+		"pebble://bot/"+url.PathEscape(botID),
+		botID,
+		"",
+		"task_failed",
+		foldKey,
+		taskAuthAlertFoldWindow,
+	)
+}
+
+var (
+	reUserFacingJSONRPC    = regexp.MustCompile(`(?i)\(?-32\d{3}\)?|\bjson-?rpc\b|\brpc\s+error\b|\bacp\s+session/new\s+error\b|\bexit\s+status\s+\d+\b`)
+	reUserFacingInternalID = regexp.MustCompile(`\b(?:tsk|rpl)_[A-Za-z0-9_]+\b`)
+)
+
+func sanitizeUserFacingErrorSummary(rawErr string) string {
+	trimmed := strings.TrimSpace(rawErr)
+	if trimmed == "" {
+		return "Task failed"
+	}
+	cls := harness.ClassifyError(errors.New(trimmed), "")
+	switch cls.Kind {
+	case harness.ErrorKindAuthRequired:
+		return "Sign-in or authorization expired. Please re-authenticate."
+	case harness.ErrorKindUsageLimit:
+		return "Model quota or rate limit reached."
+	case harness.ErrorKindTimeout:
+		return "Request timed out."
+	}
+	low := strings.ToLower(trimmed)
+	if strings.Contains(low, "remote device offline") || strings.Contains(low, "went offline") || strings.Contains(low, "node offline") {
+		return "Execution host went offline."
+	}
+	if strings.Contains(low, "dependency task") || strings.Contains(low, "tsk_") {
+		return "Waiting on an interrupted upstream task."
+	}
+	cleaned := reUserFacingInternalID.ReplaceAllString(trimmed, "background task")
+	cleaned = reUserFacingJSONRPC.ReplaceAllString(cleaned, "")
+	cleaned = strings.ReplaceAll(cleaned, "()", "")
+	cleaned = strings.TrimSpace(strings.Trim(cleaned, ":-;, "))
+	if cleaned == "" {
+		return "Task failed"
+	}
+	return compactPreview(cleaned, 120)
+}
+
+func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, deviceID, originHost, harnessName, body string) {
 	if strings.EqualFold(strings.TrimSpace(taskKind), state.TaskKindRoutine) {
 		return
 	}
-	shouldNotifyFailed := status == state.TaskStatusFailed && delivery != state.TaskDeliveryReceipt
+	// Product Rule: background sub-task failures are digested by the main Bot
+	// internally and must NOT bypass it to spam the user's phone lock screen.
+	// Only user-actionable failures (such as expired Harness/model login requiring
+	// re-authentication) trigger a strongly folded, human-readable alert.
+	if status == state.TaskStatusFailed {
+		if harness.ClassifyError(errors.New(strings.TrimSpace(body)), "").Kind == harness.ErrorKindAuthRequired {
+			m.pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harnessName, body)
+		}
+		return
+	}
 	shouldNotifySilentDone := status == state.TaskStatusCompleted && delivery == state.TaskDeliverySilent && strings.TrimSpace(replyToBotID) == "" && !isPushNoReplyText(body)
-	if !shouldNotifyFailed && !shouldNotifySilentDone {
+	if !shouldNotifySilentDone {
 		return
 	}
 	title := m.resolveBotProfile(botID, "").Name
 	if taskLabel != "" {
 		title = fmt.Sprintf("%s · %s", title, taskLabel)
 	}
-	kind := "task_completed"
-	if shouldNotifyFailed {
-		kind = "task_failed"
-		body = cmp.Or(body, "Task failed")
-	} else {
-		body = cmp.Or(body, "Task completed")
-	}
-	m.pushAlert(APSAlert{Title: title, Body: body}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", kind)
+	body = cmp.Or(compactPreview(body, 120), "Task completed")
+	m.pushAlert(APSAlert{Title: title, Body: body}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_completed")
 }
 func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	var p struct {
@@ -1363,6 +1686,7 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 		BotID       string `json:"botId"`
 		RoutineID   string `json:"routineId"`
 		RoutineName string `json:"routineName"`
+		Harness     string `json:"harness"`
 		Status      string `json:"status"`
 		Error       string `json:"error"`
 	}
@@ -1372,14 +1696,17 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 	if botID = cmp.Or(botID, run.BotID); botID == "" || !strings.EqualFold(strings.TrimSpace(run.Status), "error") {
 		return
 	}
+	if harness.ClassifyError(errors.New(strings.TrimSpace(run.Error)), "").Kind == harness.ErrorKindAuthRequired {
+		m.pushFoldedAuthRequiredAlert(botID, "", "", run.Harness, run.Error)
+		return
+	}
 	name, rtName := m.resolveBotProfile(botID, "").Name, strings.TrimSpace(run.RoutineName)
 	zzSet(rtName == "", &rtName, strings.TrimSpace(run.RoutineID))
-	errText, title := compactPreview(run.Error, 120), name
+	errText, title := sanitizeUserFacingErrorSummary(run.Error), name
 	if rtName != "" {
 		title = fmt.Sprintf("%s · %s", name, rtName)
 	}
-	body := errText
-	body = cmp.Or(body, "Routine failed")
+	body := cmp.Or(errText, "Routine failed")
 	collapse := "routine-" + botID
 	if run.RoutineID != "" {
 		collapse += "-" + run.RoutineID

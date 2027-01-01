@@ -53,6 +53,7 @@ type PortableBotMetaDelta struct {
 	UpdatedAt        string
 	UpdatedBy        string
 	DeletedSchedules []string
+	FieldUpdatedAt   map[string]string
 	Bot              BotConfig
 }
 
@@ -71,15 +72,16 @@ type PortableProjectMetaDelta struct {
 // during PlanPortableMerge so Hub can apply them directly without recomputing
 // merge decisions.
 type PortableMetaDelta struct {
-	PrimaryBotID        string
-	PrimaryBotUpdatedAt string
-	Bots                []PortableBotMetaDelta
-	Projects            []PortableProjectMetaDelta
+	PrimaryBotID           string
+	PrimaryBotUpdatedAt    string
+	SettingsFieldUpdatedAt map[string]string
+	Bots                   []PortableBotMetaDelta
+	Projects               []PortableProjectMetaDelta
 }
 
 // HasUpdates reports whether the delta contains any metadata transitions.
 func (d PortableMetaDelta) HasUpdates() bool {
-	return d.PrimaryBotID != "" || len(d.Bots) > 0 || len(d.Projects) > 0
+	return d.PrimaryBotID != "" || len(d.Bots) > 0 || len(d.Projects) > 0 || len(d.SettingsFieldUpdatedAt) > 0
 }
 
 type plannedBotOp struct {
@@ -164,6 +166,13 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 	if localHost == "" && cfg.Node != nil {
 		localHost = strings.TrimSpace(cfg.Node.ID)
 	}
+	var mergedSettingsFieldTS map[string]string
+	if len(bundle.SettingsFieldUpdatedAt) > 0 {
+		mergedSettingsFieldTS = maps.Clone(opts.LocalSettingsFieldUpdatedAt)
+		if mergedSettingsFieldTS == nil {
+			mergedSettingsFieldTS = make(map[string]string, len(bundle.SettingsFieldUpdatedAt))
+		}
+	}
 
 	nextDefHarness, nextDefHarnessAt, defHarnessChanged := applyPortableDefaultHarness(
 		cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt,
@@ -187,10 +196,10 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		plan.Result.Changed = true
 	}
 
-	nextDefModel, nextDefModels, nextDefModelsAt, defModelsChanged := applyPortableDefaultModels(
-		cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt,
-		bundle.DefaultModel, bundle.DefaultModels, bundle.DefaultModelsUpdatedAt,
-		remoteHost, localHost,
+	nextDefModel, nextDefModels, nextDefModelsAt, defModelsChanged := applyPortableDefaultModelsFieldLevel(
+		cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt, opts.LocalSettingsFieldUpdatedAt,
+		bundle.DefaultModel, bundle.DefaultModels, bundle.DefaultModelsUpdatedAt, bundle.SettingsFieldUpdatedAt,
+		remoteHost, localHost, mergedSettingsFieldTS,
 	)
 	if defModelsChanged {
 		plan.Changes.DefaultModels = true
@@ -198,10 +207,11 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		plan.Result.Changed = true
 	}
 
-	nextDeskHarness, nextDeskModel, nextDeskWorkerAt, deskWorkerChanged := applyPortableDesktopWorker(
-		cfg.DesktopHarness, cfg.DesktopModel, cfg.DesktopWorkerUpdatedAt,
-		bundle.DesktopHarness, bundle.DesktopModel, bundle.DesktopWorkerUpdatedAt,
-		remoteHost, localHost,
+	nextDeskHarness, nextDeskModel, nextDeskWorkerAt, deskWorkerChanged := applyPortableWorkerFieldLevel(
+		"desktop",
+		cfg.DesktopHarness, cfg.DesktopModel, cfg.DesktopWorkerUpdatedAt, opts.LocalSettingsFieldUpdatedAt,
+		bundle.DesktopHarness, bundle.DesktopModel, bundle.DesktopWorkerUpdatedAt, bundle.SettingsFieldUpdatedAt,
+		remoteHost, localHost, mergedSettingsFieldTS,
 	)
 	if deskWorkerChanged {
 		plan.Changes.DesktopWorker = true
@@ -209,10 +219,11 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		plan.Result.Changed = true
 	}
 
-	nextSubHarness, nextSubModel, nextSubWorkerAt, subWorkerChanged := applyPortableSubagentWorker(
-		cfg.SubagentHarness, cfg.SubagentModel, cfg.SubagentWorkerUpdatedAt,
-		bundle.SubagentHarness, bundle.SubagentModel, bundle.SubagentWorkerUpdatedAt,
-		remoteHost, localHost,
+	nextSubHarness, nextSubModel, nextSubWorkerAt, subWorkerChanged := applyPortableWorkerFieldLevel(
+		"subagent",
+		cfg.SubagentHarness, cfg.SubagentModel, cfg.SubagentWorkerUpdatedAt, opts.LocalSettingsFieldUpdatedAt,
+		bundle.SubagentHarness, bundle.SubagentModel, bundle.SubagentWorkerUpdatedAt, bundle.SettingsFieldUpdatedAt,
+		remoteHost, localHost, mergedSettingsFieldTS,
 	)
 	if subWorkerChanged {
 		plan.Changes.SubagentWorker = true
@@ -370,7 +381,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				remoteSessionCtx = nil
 			}
 			if idx, exists := byID[id]; exists {
-				if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+				useFieldMerge := !forceRemote && !mergeMode && len(pb.FieldUpdatedAt) > 0 && len(localMeta.FieldUpdatedAt) > 0
+				if !forceRemote && !mergeMode && !useFieldMerge && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
 					if skippedBots == nil {
 						skippedBots = make(map[string]bool)
 					}
@@ -386,7 +398,6 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				curMCPDeny := SanitizePortableMCPPolicyList(cur.MCPDeny)
 				curBins := SanitizePortableBins(cur.RequiresBins)
 				curSetupCmd := strings.TrimSpace(cur.SetupCommand)
-				nextName := name
 				curPermMode := portableBotPermissionMode(cur)
 				curTimeoutSec := portableBotTimeoutSec(cur)
 				curBrowserMode := sanitizePortableBrowserMode(cur.BrowserMode)
@@ -396,102 +407,287 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				curModelOpts := SanitizePortableModelOptions(cur.ModelOptions)
 				curHarnessWasInherited := cur.HarnessInherited || strings.TrimSpace(cur.Harness) == ""
 				curModelWasInherited := cur.ModelInherited || strings.TrimSpace(cur.Model) == ""
-				nextHarness, nextHarnessInherited := cur.Harness, cur.HarnessInherited
-				if pb.Harness != nil {
-					if rh := strings.TrimSpace(*pb.Harness); !ContainsEnvRef(rh) {
-						if !mergeMode || curRawHarness == "" {
-							if rh == "" {
-								if !curHarnessWasInherited {
-									nextHarness, nextHarnessInherited = defHarness, true
-								}
-							} else {
-								nextHarness, nextHarnessInherited = rh, false
-							}
-						}
-					}
-				}
-				nextModel, nextModelInherited := cur.Model, cur.ModelInherited
-				if pb.Model != nil {
-					if rm := strings.TrimSpace(*pb.Model); !ContainsEnvRef(rm) && !ContainsEnvRef(cur.Model) {
-						if !mergeMode || curRawModel == "" {
-							if rm == "" {
-								if !curModelWasInherited || nextHarness != cur.Harness {
-									nextModel, nextModelInherited = effCfg.DefaultModelFor(nextHarness), true
-								}
-							} else {
-								nextModel, nextModelInherited = rm, false
-							}
-						}
-					}
-				} else if nextHarness != cur.Harness && curModelWasInherited {
-					nextModel = effCfg.DefaultModelFor(nextHarness)
-				}
-				nextModelOpts := curModelOpts
-				if pb.ModelOptions != nil {
-					remOpts := SanitizePortableModelOptions(*pb.ModelOptions)
-					if mergeMode {
-						nextModelOpts = mergePortableModelOptions(curModelOpts, remOpts)
-					} else {
-						nextModelOpts = remOpts
-					}
-				}
 				curSubHarness, curSubModel := strings.TrimSpace(cur.SubagentHarness), strings.TrimSpace(cur.SubagentModel)
-				nextSubHarness, nextSubModel := curSubHarness, curSubModel
-				if pb.SubagentHarness != nil {
-					if rh := strings.TrimSpace(*pb.SubagentHarness); !ContainsEnvRef(rh) && !ContainsEnvRef(cur.SubagentHarness) {
-						if !mergeMode || curSubHarness == "" {
-							nextSubHarness = rh
-						}
-					}
-				}
-				if pb.SubagentModel != nil {
-					if rm := strings.TrimSpace(*pb.SubagentModel); ValidateModelID(rm) == nil && !ContainsEnvRef(rm) && !ContainsEnvRef(cur.SubagentModel) {
-						if !mergeMode || curSubModel == "" {
-							nextSubModel = rm
-						}
-					}
-				}
 				curDeskTarget, _ := NormalizeDesktopTarget(cur.DesktopTarget)
-				nextDeskTarget := curDeskTarget
-				if pb.DesktopTarget != nil {
-					if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
-						if !mergeMode || curDeskTarget == "" {
-							nextDeskTarget = normDT
+				curTag, _ := NormalizeBotTag(cur.Tag)
+				remTag, _ := NormalizeBotTag(pb.Tag)
+
+				var (
+					nextHarness, nextHarnessInherited = cur.Harness, cur.HarnessInherited
+					nextModel, nextModelInherited     = cur.Model, cur.ModelInherited
+					nextModelOpts                     = curModelOpts
+					nextSubHarness, nextSubModel      = curSubHarness, curSubModel
+					nextDeskTarget                    = curDeskTarget
+					nextName                          = name
+					nextTag                           = remTag
+					nextDesc                          = pb.Description
+					nextAvatar                        = pb.Avatar
+					nextColor                         = pb.Color
+					nextPrivate                       = pb.PrivateSessions
+					nextWorkspaceSandbox              = pb.WorkspaceSandbox
+					nextProjTarget                    = projTarget
+					nextAllowed                       = remoteAllowed
+					nextEnvRefs                       = remoteEnvRefs
+					nextMCPAllow                      = remoteMCPAllow
+					nextMCPDeny                       = remoteMCPDeny
+					nextBins                          = remoteBins
+					nextSetupCmd                      = remoteSetupCmd
+					nextAutoApprove                   = remoteAutoApprove
+					nextPermMode                      = remotePermMode
+					nextTimeoutSec                    = remoteTimeoutSec
+					nextBrowserMode                   = remoteBrowserMode
+					nextCoordApprove                  = remoteCoordApprove
+					nextSessionCtx                    = remoteSessionCtx
+					mergedBotFieldTS                  map[string]string
+					metaBotUpdatedAt                  = pb.UpdatedAt
+				)
+
+				if useFieldMerge {
+					mergedBotFieldTS = maps.Clone(localMeta.FieldUpdatedAt)
+					if mergedBotFieldTS == nil {
+						mergedBotFieldTS = make(map[string]string, len(pb.FieldUpdatedAt))
+					}
+					locHost := cmp.Or(strings.TrimSpace(localMeta.UpdatedBy), localHost)
+					maxTS := maxPortableTS(localMeta.UpdatedAt, pb.UpdatedAt)
+					pickBotField := func(field, remTie, locTie string) bool {
+						remTS := pickFieldTS(pb.FieldUpdatedAt, field, pb.UpdatedAt)
+						locTS := pickFieldTS(localMeta.FieldUpdatedAt, field, localMeta.UpdatedAt)
+						wins, winTS := fieldRemoteWins(remTS, locTS, by, locHost, remTie, locTie)
+						if winTS != "" {
+							mergedBotFieldTS[field] = winTS
+							maxTS = maxPortableTS(maxTS, winTS)
+						}
+						return wins
+					}
+
+					nextName = cur.Name
+					if pickBotField("name", name, strings.TrimSpace(cur.Name)) {
+						nextName = name
+					}
+					nextTag = curTag
+					if pickBotField("tag", remTag, curTag) {
+						nextTag = remTag
+					}
+					nextDesc = cur.Description
+					if pickBotField("description", pb.Description, cur.Description) {
+						nextDesc = pb.Description
+					}
+					nextAvatar = cur.Avatar
+					if pickBotField("avatar", pb.Avatar, cur.Avatar) {
+						nextAvatar = pb.Avatar
+					}
+					nextColor = cur.Color
+					if pickBotField("color", pb.Color, cur.Color) {
+						nextColor = pb.Color
+					}
+					nextPrivate = cur.PrivateSessions
+					if pickBotField("privateSessions", canonicalTieValue(pb.PrivateSessions), canonicalTieValue(cur.PrivateSessions)) {
+						nextPrivate = pb.PrivateSessions
+					}
+					nextWorkspaceSandbox = cur.WorkspaceSandbox
+					if pickBotField("workspaceSandbox", canonicalTieValue(pb.WorkspaceSandbox), canonicalTieValue(cur.WorkspaceSandbox)) {
+						nextWorkspaceSandbox = pb.WorkspaceSandbox
+					}
+					nextProjTarget = cur.ProjectTarget
+					if pickBotField("projectTarget", projTarget, cur.ProjectTarget) {
+						nextProjTarget = projTarget
+					}
+					nextAllowed = curAllowed
+					if pickBotField("allowedProjects", canonicalTieValue(remoteAllowed), canonicalTieValue(curAllowed)) {
+						nextAllowed = remoteAllowed
+					}
+					nextEnvRefs = curEnvRefs
+					if pickBotField("envRefs", canonicalTieValue(remoteEnvRefs), canonicalTieValue(curEnvRefs)) {
+						nextEnvRefs = remoteEnvRefs
+					}
+					nextMCPAllow = curMCPAllow
+					if pickBotField("mcpAllow", canonicalTieValue(remoteMCPAllow), canonicalTieValue(curMCPAllow)) {
+						nextMCPAllow = remoteMCPAllow
+					}
+					nextMCPDeny = curMCPDeny
+					if pickBotField("mcpDeny", canonicalTieValue(remoteMCPDeny), canonicalTieValue(curMCPDeny)) {
+						nextMCPDeny = remoteMCPDeny
+					}
+					nextBins = curBins
+					if pickBotField("requiresBins", canonicalTieValue(remoteBins), canonicalTieValue(curBins)) {
+						nextBins = remoteBins
+					}
+					nextSetupCmd = curSetupCmd
+					if pickBotField("setupCommand", remoteSetupCmd, curSetupCmd) {
+						nextSetupCmd = remoteSetupCmd
+					}
+					nextAutoApprove = cloneBoolPtr(cur.AutoApprove)
+					if pickBotField("autoApprove", formatOptBoolDigest(remoteAutoApprove), formatOptBoolDigest(cur.AutoApprove)) {
+						nextAutoApprove = remoteAutoApprove
+					}
+					nextPermMode = curPermMode
+					if pickBotField("permissionMode", remotePermMode, curPermMode) {
+						nextPermMode = remotePermMode
+					}
+					nextTimeoutSec = curTimeoutSec
+					if pickBotField("timeoutSec", canonicalTieValue(remoteTimeoutSec), canonicalTieValue(curTimeoutSec)) {
+						nextTimeoutSec = remoteTimeoutSec
+					}
+					nextBrowserMode = curBrowserMode
+					if pickBotField("browserMode", remoteBrowserMode, curBrowserMode) {
+						nextBrowserMode = remoteBrowserMode
+					}
+					nextCoordApprove = cloneBoolPtr(cur.CoordinatorCanApprove)
+					if pickBotField("coordinatorCanApprove", formatOptBoolDigest(remoteCoordApprove), formatOptBoolDigest(cur.CoordinatorCanApprove)) {
+						nextCoordApprove = remoteCoordApprove
+					}
+					nextSessionCtx = curSessionCtx
+					if pickBotField("sessionContext", canonicalTieValue(remoteSessionCtx), canonicalTieValue(curSessionCtx)) {
+						nextSessionCtx = remoteSessionCtx
+					}
+
+					if pb.Harness != nil {
+						if rh := strings.TrimSpace(*pb.Harness); !ContainsEnvRef(rh) {
+							if pickBotField("harness", rh, curRawHarness) {
+								if rh == "" {
+									if !curHarnessWasInherited {
+										nextHarness, nextHarnessInherited = defHarness, true
+									}
+								} else {
+									nextHarness, nextHarnessInherited = rh, false
+								}
+							}
+						}
+					}
+					modelPickedRemote := false
+					if pb.Model != nil {
+						if rm := strings.TrimSpace(*pb.Model); !ContainsEnvRef(rm) && !ContainsEnvRef(cur.Model) {
+							if pickBotField("model", rm, curRawModel) {
+								modelPickedRemote = true
+								if rm == "" {
+									if !curModelWasInherited || nextHarness != cur.Harness {
+										nextModel, nextModelInherited = effCfg.DefaultModelFor(nextHarness), true
+									}
+								} else {
+									nextModel, nextModelInherited = rm, false
+								}
+							}
+						}
+					}
+					if !modelPickedRemote && nextHarness != cur.Harness && curModelWasInherited {
+						nextModel = effCfg.DefaultModelFor(nextHarness)
+					}
+					if pb.ModelOptions != nil {
+						remOpts := SanitizePortableModelOptions(*pb.ModelOptions)
+						var optTS string
+						nextModelOpts, optTS = mergeModelOptionsFieldLevel(curModelOpts, remOpts, localMeta.FieldUpdatedAt, pb.FieldUpdatedAt, localMeta.UpdatedAt, pb.UpdatedAt, by, locHost, mergedBotFieldTS)
+						maxTS = maxPortableTS(maxTS, optTS)
+					}
+					if pb.SubagentHarness != nil {
+						if rh := strings.TrimSpace(*pb.SubagentHarness); !ContainsEnvRef(rh) && !ContainsEnvRef(cur.SubagentHarness) {
+							if pickBotField("subagentHarness", rh, curSubHarness) {
+								nextSubHarness = rh
+							}
+						}
+					}
+					if pb.SubagentModel != nil {
+						if rm := strings.TrimSpace(*pb.SubagentModel); ValidateModelID(rm) == nil && !ContainsEnvRef(rm) && !ContainsEnvRef(cur.SubagentModel) {
+							if pickBotField("subagentModel", rm, curSubModel) {
+								nextSubModel = rm
+							}
+						}
+					}
+					if pb.DesktopTarget != nil {
+						if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
+							if pickBotField("desktopTarget", normDT, curDeskTarget) {
+								nextDeskTarget = normDT
+							}
+						}
+					}
+					metaBotUpdatedAt = maxTS
+				} else {
+					if pb.Harness != nil {
+						if rh := strings.TrimSpace(*pb.Harness); !ContainsEnvRef(rh) {
+							if !mergeMode || curRawHarness == "" {
+								if rh == "" {
+									if !curHarnessWasInherited {
+										nextHarness, nextHarnessInherited = defHarness, true
+									}
+								} else {
+									nextHarness, nextHarnessInherited = rh, false
+								}
+							}
+						}
+					}
+					if pb.Model != nil {
+						if rm := strings.TrimSpace(*pb.Model); !ContainsEnvRef(rm) && !ContainsEnvRef(cur.Model) {
+							if !mergeMode || curRawModel == "" {
+								if rm == "" {
+									if !curModelWasInherited || nextHarness != cur.Harness {
+										nextModel, nextModelInherited = effCfg.DefaultModelFor(nextHarness), true
+									}
+								} else {
+									nextModel, nextModelInherited = rm, false
+								}
+							}
+						}
+					} else if nextHarness != cur.Harness && curModelWasInherited {
+						nextModel = effCfg.DefaultModelFor(nextHarness)
+					}
+					if pb.ModelOptions != nil {
+						remOpts := SanitizePortableModelOptions(*pb.ModelOptions)
+						if mergeMode {
+							nextModelOpts = mergePortableModelOptions(curModelOpts, remOpts)
+						} else {
+							nextModelOpts = remOpts
+						}
+					}
+					if pb.SubagentHarness != nil {
+						if rh := strings.TrimSpace(*pb.SubagentHarness); !ContainsEnvRef(rh) && !ContainsEnvRef(cur.SubagentHarness) {
+							if !mergeMode || curSubHarness == "" {
+								nextSubHarness = rh
+							}
+						}
+					}
+					if pb.SubagentModel != nil {
+						if rm := strings.TrimSpace(*pb.SubagentModel); ValidateModelID(rm) == nil && !ContainsEnvRef(rm) && !ContainsEnvRef(cur.SubagentModel) {
+							if !mergeMode || curSubModel == "" {
+								nextSubModel = rm
+							}
+						}
+					}
+					if pb.DesktopTarget != nil {
+						if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
+							if !mergeMode || curDeskTarget == "" {
+								nextDeskTarget = normDT
+							}
+						}
+					}
+					if mergeMode {
+						zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
+						zzSet(strings.TrimSpace(cur.Tag) != "", &nextTag, cur.Tag)
+						zzSet(strings.TrimSpace(cur.Description) != "", &nextDesc, cur.Description)
+						zzSet(strings.TrimSpace(cur.Avatar) != "", &nextAvatar, cur.Avatar)
+						zzSet(strings.TrimSpace(cur.Color) != "", &nextColor, cur.Color)
+						nextPrivate, nextWorkspaceSandbox = cur.PrivateSessions || pb.PrivateSessions, cur.WorkspaceSandbox || pb.WorkspaceSandbox
+						zzSet(strings.TrimSpace(cur.ProjectTarget) != "", &nextProjTarget, cur.ProjectTarget)
+						nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
+						nextEnvRefs = mergePortableEnvRefs(curEnvRefs, remoteEnvRefs)
+						nextMCPAllow = mergePortableMCPPolicyList(curMCPAllow, remoteMCPAllow)
+						nextMCPDeny = mergePortableMCPPolicyList(curMCPDeny, remoteMCPDeny)
+						nextBins = mergePortableBins(curBins, remoteBins)
+						zzSet(curSetupCmd != "", &nextSetupCmd, curSetupCmd)
+						if cur.AutoApprove != nil {
+							nextAutoApprove = cloneBoolPtr(cur.AutoApprove)
+						}
+						zzSet(curPermMode != "", &nextPermMode, curPermMode)
+						zzSet(curTimeoutSec > 0, &nextTimeoutSec, curTimeoutSec)
+						zzSet(curBrowserMode != "", &nextBrowserMode, curBrowserMode)
+						if cur.CoordinatorCanApprove != nil {
+							nextCoordApprove = cloneBoolPtr(cur.CoordinatorCanApprove)
+						}
+						if curSessionCtx != nil {
+							nextSessionCtx = curSessionCtx
 						}
 					}
 				}
 				nextRawHarness := portableBotHarness(BotConfig{Harness: nextHarness, HarnessInherited: nextHarnessInherited})
 				nextRawModel := portableBotModel(BotConfig{Model: nextModel, ModelInherited: nextModelInherited})
-				nextTag, _ := NormalizeBotTag(pb.Tag)
-				nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextMCPAllow, nextMCPDeny, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteMCPAllow, remoteMCPDeny, remoteBins, remoteSetupCmd
-				nextAutoApprove, nextPermMode, nextTimeoutSec, nextBrowserMode, nextCoordApprove, nextSessionCtx := remoteAutoApprove, remotePermMode, remoteTimeoutSec, remoteBrowserMode, remoteCoordApprove, remoteSessionCtx
-				if mergeMode {
-					zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
-					zzSet(strings.TrimSpace(cur.Tag) != "", &nextTag, cur.Tag)
-					zzSet(strings.TrimSpace(cur.Description) != "", &nextDesc, cur.Description)
-					zzSet(strings.TrimSpace(cur.Avatar) != "", &nextAvatar, cur.Avatar)
-					zzSet(strings.TrimSpace(cur.Color) != "", &nextColor, cur.Color)
-					nextPrivate, nextWorkspaceSandbox = cur.PrivateSessions || pb.PrivateSessions, cur.WorkspaceSandbox || pb.WorkspaceSandbox
-					zzSet(strings.TrimSpace(cur.ProjectTarget) != "", &nextProjTarget, cur.ProjectTarget)
-					nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
-					nextEnvRefs = mergePortableEnvRefs(curEnvRefs, remoteEnvRefs)
-					nextMCPAllow = mergePortableMCPPolicyList(curMCPAllow, remoteMCPAllow)
-					nextMCPDeny = mergePortableMCPPolicyList(curMCPDeny, remoteMCPDeny)
-					nextBins = mergePortableBins(curBins, remoteBins)
-					zzSet(curSetupCmd != "", &nextSetupCmd, curSetupCmd)
-					if cur.AutoApprove != nil {
-						nextAutoApprove = cloneBoolPtr(cur.AutoApprove)
-					}
-					zzSet(curPermMode != "", &nextPermMode, curPermMode)
-					zzSet(curTimeoutSec > 0, &nextTimeoutSec, curTimeoutSec)
-					zzSet(curBrowserMode != "", &nextBrowserMode, curBrowserMode)
-					if cur.CoordinatorCanApprove != nil {
-						nextCoordApprove = cloneBoolPtr(cur.CoordinatorCanApprove)
-					}
-					if curSessionCtx != nil {
-						nextSessionCtx = curSessionCtx
-					}
-				}
 				nextPermInherited := nextPermMode == "" && nextAutoApprove == nil
 				resolvedPermMode := nextPermMode
 				if nextPermInherited {
@@ -541,13 +737,17 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 						localMeta:   localMeta,
 						forceRemote: forceRemote,
 					})
+					if mergedBotFieldTS == nil && len(pb.FieldUpdatedAt) > 0 {
+						mergedBotFieldTS = maps.Clone(pb.FieldUpdatedAt)
+					}
 					plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
 						BotID:            id,
 						Upsert:           true,
 						UseLocalClock:    mergeMode,
-						UpdatedAt:        pb.UpdatedAt,
+						UpdatedAt:        metaBotUpdatedAt,
 						UpdatedBy:        by,
 						DeletedSchedules: CloneStringSlice(pb.DeletedSchedules),
+						FieldUpdatedAt:   mergedBotFieldTS,
 						Bot:              cur,
 					})
 				} else if len(pb.DeletedSchedules) > 0 {
@@ -673,6 +873,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				UpdatedAt:        pb.UpdatedAt,
 				UpdatedBy:        by,
 				DeletedSchedules: CloneStringSlice(pb.DeletedSchedules),
+				FieldUpdatedAt:   maps.Clone(pb.FieldUpdatedAt),
 				Bot:              nb,
 			})
 		}
@@ -687,7 +888,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 	}
 
 	if bundle.SessionContext != nil {
-		if nextSC, scChanged := applyPortableSessionContext(cfg.SessionContext, bundle.SessionContext, remoteHost, localHost); scChanged {
+		if nextSC, scChanged := applyPortableSessionContextFieldLevel(cfg.SessionContext, bundle.SessionContext, opts.LocalSettingsFieldUpdatedAt, bundle.SettingsFieldUpdatedAt, remoteHost, localHost, mergedSettingsFieldTS); scChanged {
 			plan.Changes.SessionContext = true
 			plan.nextSessionCtx = nextSC
 			plan.Result.Changed = true
@@ -739,7 +940,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 	}
 
 	if bundle.Memory != nil {
-		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory, remoteHost, localHost); memChanged {
+		if nextMem, memChanged := applyPortableMemoryFieldLevel(cfg.Memory, bundle.Memory, opts.LocalSettingsFieldUpdatedAt, bundle.SettingsFieldUpdatedAt, remoteHost, localHost, mergedSettingsFieldTS); memChanged {
 			plan.Changes.Memory = true
 			plan.nextMem = nextMem
 			plan.Result.Changed = true
@@ -767,7 +968,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		}
 	}
 	if bundle.VoicePrefs != nil {
-		if nextVP, vpChanged := applyPortableVoicePrefs(cfg.VoicePrefs, bundle.VoicePrefs, remoteHost, localHost); vpChanged {
+		if nextVP, vpChanged := applyPortableVoicePrefsFieldLevel(cfg.VoicePrefs, bundle.VoicePrefs, opts.LocalSettingsFieldUpdatedAt, bundle.SettingsFieldUpdatedAt, remoteHost, localHost, mergedSettingsFieldTS); vpChanged {
 			plan.Changes.VoicePrefs = true
 			plan.nextVoicePrefs = nextVP
 			plan.Result.Changed = true
@@ -789,14 +990,14 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		}
 	}
 	if bundle.VaultSecurity != nil {
-		if nextVS, vsChanged := applyPortableVaultSecurity(cfg.VaultSecurity, bundle.VaultSecurity, remoteHost, localHost); vsChanged {
+		if nextVS, vsChanged := applyPortableVaultSecurityFieldLevel(cfg.VaultSecurity, bundle.VaultSecurity, opts.LocalSettingsFieldUpdatedAt, bundle.SettingsFieldUpdatedAt, remoteHost, localHost, mergedSettingsFieldTS); vsChanged {
 			plan.Changes.VaultSecurity = true
 			plan.nextVaultSecurity = nextVS
 			plan.Result.Changed = true
 		}
 	}
 	if bundle.UIMode != nil {
-		if nextUM, umChanged := applyPortableUIMode(cfg.UIMode, bundle.UIMode, remoteHost, localHost); umChanged {
+		if nextUM, umChanged := applyPortableUIModeFieldLevel(cfg.UIMode, bundle.UIMode, opts.LocalSettingsFieldUpdatedAt, bundle.SettingsFieldUpdatedAt, remoteHost, localHost, mergedSettingsFieldTS); umChanged {
 			plan.Changes.UIMode = true
 			plan.nextUIMode = nextUM
 			plan.Result.Changed = true
@@ -810,24 +1011,27 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		}
 	}
 	if bundle.PushCategories != nil {
-		if nextPC, nextPCAt, nextPCBy, pcChanged := applyPortablePushCategories(
-			cfg.Push.Categories, cfg.PushCategoriesUpdatedAt, cfg.PushCategoriesUpdatedBy,
-			bundle.PushCategories, bundle.PushCategoriesUpdatedAt, bundle.PushCategoriesUpdatedBy,
-			remoteHost, localHost,
+		if nextPC, nextPCAt, nextPCBy, pcChanged := applyPortablePushCategoriesFieldLevel(
+			cfg.Push.Categories, cfg.PushCategoriesUpdatedAt, cfg.PushCategoriesUpdatedBy, opts.LocalSettingsFieldUpdatedAt,
+			bundle.PushCategories, bundle.PushCategoriesUpdatedAt, bundle.PushCategoriesUpdatedBy, bundle.SettingsFieldUpdatedAt,
+			remoteHost, localHost, mergedSettingsFieldTS,
 		); pcChanged {
 			plan.Changes.PushCategories = true
 			plan.nextPushCats, plan.nextPushCatsAt, plan.nextPushCatsBy = nextPC, nextPCAt, nextPCBy
 			plan.Result.Changed = true
 		}
 	}
-	if nextMCPAllow, nextMCPDeny, nextMCPAt, mcpChanged := applyPortableMCPPolicy(
-		cfg.MCPAllow, cfg.MCPDeny, cfg.MCPPolicyUpdatedAt,
-		bundle.MCPAllow, bundle.MCPDeny, bundle.MCPPolicyUpdatedAt,
-		remoteHost, localHost,
+	if nextMCPAllow, nextMCPDeny, nextMCPAt, mcpChanged := applyPortableMCPPolicyFieldLevel(
+		cfg.MCPAllow, cfg.MCPDeny, cfg.MCPPolicyUpdatedAt, opts.LocalSettingsFieldUpdatedAt,
+		bundle.MCPAllow, bundle.MCPDeny, bundle.MCPPolicyUpdatedAt, bundle.SettingsFieldUpdatedAt,
+		remoteHost, localHost, mergedSettingsFieldTS,
 	); mcpChanged {
 		plan.Changes.MCPPolicy = true
 		plan.nextMCPAllow, plan.nextMCPDeny, plan.nextMCPPolicyAt = nextMCPAllow, nextMCPDeny, nextMCPAt
 		plan.Result.Changed = true
+	}
+	if len(mergedSettingsFieldTS) > 0 && plan.Result.Changed {
+		plan.MetaDelta.SettingsFieldUpdatedAt = mergedSettingsFieldTS
 	}
 
 	if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
@@ -1114,6 +1318,9 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 	}
 	if p.Changes.VoiceASR && p.nextVoiceASR != nil {
 		raw.VoiceASR = applyVoiceASRPlanToRaw(raw.VoiceASR, p.nextVoiceASR)
+	}
+	if p.Changes.VoicePrefs {
+		raw.VoicePrefs = CloneVoicePrefsConfig(p.nextVoicePrefs)
 	}
 	if p.Changes.MeshSchedule && p.nextMesh != nil {
 		raw.Mesh = applyMeshSchedulePlanToRaw(raw.Mesh, p.nextMesh)

@@ -2,6 +2,7 @@ import '../../styles/features/tasks.css';
 import React, { useState } from 'react';
 import type { BotStatus, BotTask, DesktopTarget, NodeInfo, ResolvedLang, Ripple, StageRef, TakeoverRequest } from '../../types';
 import { formatPermissionClampBadgeText, parsePermissionClampPayload } from '../../lib/permissionClamp';
+import { formatTaskStatusReason } from '../../lib/taskLocalizedNotice';
 import { translate } from '../../lib/i18n';
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
 import { formatDurationMs } from '../../lib/theme';
@@ -11,6 +12,7 @@ import {
   findTaskTakeover,
   formatTaskCurrentAction,
   formatTaskProgressAgo,
+  isMemberWaitingOnDeps,
   isRippleActive,
   isRippleIdle,
   isSubBotBlocked,
@@ -118,7 +120,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
     const blockedMembers: BotTask[] = [];
     for (let i = 0; i < effectiveMembers.length; i += 1) {
       const mem = effectiveMembers[i];
-      if (isSubBotBlocked(mem.status)) blockedMembers.push(mem);
+      if (isSubBotBlocked(mem.status, mem.stalledAt)) blockedMembers.push(mem);
       else if (isSubBotRunning(mem.status)) runningMembers.push(mem);
     }
 
@@ -221,8 +223,8 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
                   key={m.id}
                   id={subBotAvatarSeed(m)}
                   bots={bots}
-                  busy={isSubBotRunning(m.status)}
-                  mood={isSubBotBlocked(m.status) ? 'wait' : isSubBotRunning(m.status) ? pebbleMoodFor(taskToolMap[m.id], '', false) : ''}
+                  busy={isSubBotRunning(m.status) && !isTaskStalled(m)}
+                  mood={isSubBotBlocked(m.status, m.stalledAt) ? 'wait' : isSubBotRunning(m.status) ? pebbleMoodFor(taskToolMap[m.id], '', false) : ''}
                   subBot
                   parentBotId={botId}
                   className="sub-card-av"
@@ -308,7 +310,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
 
   const metaParts: string[] = [];
   if (status === 'queued') {
-    if (task?.dependsOn && task.dependsOn.length > 0) metaParts.push(t('taskActionWaitingDeps'));
+    if (isMemberWaitingOnDeps(task) || (task?.dependsOn && task.dependsOn.length > 0)) metaParts.push(t('taskActionWaitingDeps'));
     if (task?.harness) metaParts.push(task.harness);
   } else if (status === 'running') {
     if (curAction) metaParts.push(curAction);
@@ -316,9 +318,14 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
     if (task?.recoveryState === 'auto_resumed') metaParts.push(t('taskResumedAfterRestart'));
     if (metaParts.length === 0) metaParts.push(t('processing'));
   } else if (status === 'waiting_confirm') {
-    metaParts.push(task?.recoverySummary || t('taskRecoveryConfirmBanner'));
-  } else if (status === 'failed' && task?.error) {
-    metaParts.push(task.recoveryState === 'device_offline' && task.recoverySummary ? task.recoverySummary : task.error.trim());
+    metaParts.push(formatTaskStatusReason(task, t, task?.recoverySummary) || t('taskRecoveryConfirmBanner'));
+  } else if (status === 'paused_offline') {
+    metaParts.push(formatTaskStatusReason(task, t, task?.recoverySummary) || t('taskRecoveryOfflineBanner'));
+  } else if (status === 'waiting' && curAction) {
+    metaParts.push(curAction);
+    if (task?.harness) metaParts.push(task.harness);
+  } else if ((status === 'failed' || status === 'cancelled') && (task?.statusReason || task?.error)) {
+    metaParts.push(formatTaskStatusReason(task, t, task.recoveryState === 'device_offline' && task.recoverySummary ? task.recoverySummary : task.error?.trim()));
   } else {
     if (task?.recoveryState === 'auto_resumed') metaParts.push(t('taskResumedAfterRestart'));
     if (task?.harness) metaParts.push(task.harness);

@@ -473,7 +473,14 @@ func (h *Hub) applyDefaultHarnessModelsChange(setHarness bool, harnessKind strin
 				if hc.prevHarness != "" {
 					text = fmt.Sprintf("Switched harness from %s to %s (continuing session %s).", hc.prevHarness, hc.bot.Harness, switched.ID)
 				}
-				h.appendMessage(state.ChatMessage{BotID: hc.bot.ID, SessionID: switched.ID, Role: "system", From: "system", Text: text})
+				h.appendMessage(state.ChatMessage{
+					BotID:     hc.bot.ID,
+					SessionID: switched.ID,
+					Role:      "system",
+					From:      "system",
+					Text:      text,
+					Notice:    state.NewLocalizedNotice(state.NoticeHarnessSwitched, map[string]string{"from": hc.prevHarness, "to": hc.bot.Harness, "sessionId": switched.ID}),
+				})
 			}
 		}
 	}
@@ -807,12 +814,17 @@ func (h *Hub) SetUIMode(patch *config.UIModeConfig) error {
 	norm := config.NormalizeUIModeConfig(patch)
 	h.lanesMu.Lock()
 	var prevUpdated string
+	var prevMode string
 	if h.cfg.UIMode != nil {
 		prevUpdated = h.cfg.UIMode.UpdatedAt
+		prevMode = h.cfg.UIMode.Mode
 	}
 	updatedAt := nextMonotonicEmbedTimestamp(prevUpdated)
 	if norm == nil {
 		norm = &config.UIModeConfig{}
+	}
+	if norm.Mode == "" && prevMode != "" {
+		norm.Mode = prevMode
 	}
 	norm.UpdatedAt = updatedAt
 	if norm.UpdatedBy == "" {

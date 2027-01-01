@@ -25,6 +25,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  buildHeadlessModeArgs,
+  captureScreenshotPng,
+  findHeadlessBrowser,
+} from './headless-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,33 +122,8 @@ function percentile(values, p) {
   return sorted[idx];
 }
 
-function findBrowser(preferred) {
-  if (preferred && fs.existsSync(preferred)) return preferred;
-  const macCandidates = [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  ];
-  for (const c of macCandidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  const names = [
-    'google-chrome',
-    'google-chrome-stable',
-    'chromium',
-    'chromium-browser',
-    'microsoft-edge',
-    'microsoft-edge-stable',
-  ];
-  for (const name of names) {
-    try {
-      const resolved = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      if (resolved && fs.existsSync(resolved)) return resolved;
-    } catch {
-      // ignore
-    }
-  }
-  throw new Error('No Chrome/Chromium/Edge binary found. Pass --browser <path>.');
+function findBrowser(preferred, headed = false) {
+  return findHeadlessBrowser(preferred, { headed });
 }
 
 async function allocateFreePort() {
@@ -391,11 +371,10 @@ class CDPClient {
 async function launchBrowser(browserBin, headed) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pebble-rt-browser-'));
   const args = [
-    ...(headed ? [] : ['--headless=new']),
+    ...buildHeadlessModeArgs(browserBin, { headed }),
     '--remote-debugging-port=0',
     '--disable-features=OverlayScrollbar',
     '--no-sandbox',
-    ...(process.platform === 'darwin' ? ['--disable-frame-rate-limit'] : ['--disable-gpu']),
     '--disable-dev-shm-usage',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
@@ -466,11 +445,8 @@ async function saveScreenshot(cdp, opts, name) {
   fs.mkdirSync(opts.outDir, { recursive: true });
   const filePath = path.join(opts.outDir, `${name}.png`);
   try {
-    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-    if (shot?.data) {
-      fs.writeFileSync(filePath, Buffer.from(shot.data, 'base64'));
-      return filePath;
-    }
+    await captureScreenshotPng(cdp, { outPath: filePath, headed: opts.headed });
+    return filePath;
   } catch {
     // ignore
   }
@@ -1800,7 +1776,7 @@ async function runCaseTC08(cdp, baseUrl, opts) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const selected = new Set(opts.cases || ALL_CASES);
-  const browserBin = findBrowser(opts.browser);
+  const browserBin = findBrowser(opts.browser, opts.headed);
   const runId = `web-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   activeTelemetryConfig = {
     runId,

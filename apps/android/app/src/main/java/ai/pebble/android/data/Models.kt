@@ -149,7 +149,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class LiveTurnStep(val seq: Long = 0L, val kind: String = "tool", val tool: String = "", val createdAt: Long = 0L, val order: Long = 0L)
 @Immutable @Serializable data class LiveTurnSegment(val seq: Long = 0L, val kind: String = "prose", val text: String = "", val createdAt: Long = 0L, val order: Long = 0L)
 @Immutable @Serializable data class LiveTurnPlan(val done: Int = 0, val total: Int = 0, val current: String? = null)
-@Immutable @Serializable data class LiveTurn(val turnId: String = "", val sessionId: String? = null, val turn: Int? = null, val startedAt: Long = 0L, val afterMessageId: String? = null, val steps: List<LiveTurnStep>? = null, val tools: List<String>? = null, val toolCount: Int = 0, val lastTool: String? = null, val text: String? = null, val segmentSeq: Long = 0L, val interimKind: String? = null, val interimText: String? = null, val segments: List<LiveTurnSegment>? = null, val plan: LiveTurnPlan? = null, val interimOrder: Long = 0L)
+@Immutable @Serializable data class LiveTurn(val turnId: String = "", val sessionId: String? = null, val turn: Int? = null, val startedAt: Long = 0L, val afterMessageId: String? = null, val steps: List<LiveTurnStep>? = null, val tools: List<String>? = null, val toolCount: Int = 0, val lastTool: String? = null, val text: String? = null, val segmentSeq: Long = 0L, val interimKind: String? = null, val interimText: String? = null, val segments: List<LiveTurnSegment>? = null, val plan: LiveTurnPlan? = null, val interimOrder: Long = 0L, val textOffset: Int? = null, val interimOffset: Int? = null)
 @Immutable @Serializable data class MessageMedia(val id: String, val kind: String? = null, val url: String, val mimeType: String? = null, val name: String? = null, val alt: String? = null, val size: Long? = null, val workspacePath: String? = null) {
     companion object {
         internal val PREVIEWABLE_IMAGE_EXTENSIONS: Set<String> = setOf(
@@ -259,7 +259,8 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
             !toHarness.isNullOrBlank() ||
             !tier.isNullOrBlank()
 }
-@Immutable @Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val forwardedFrom: MessageForwardedFrom? = null, val modelFallback: ModelFallbackInfo? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val generationDurationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null, val clientMsgId: String? = null, val sendStatus: MessageSendStatus? = null, val sendError: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val taskId: String? = null) { val body: String get() = text ?: ""; val isForwardable: Boolean get() = sendStatus == null && !id.startsWith("local_") && (role == "user" || role == "assistant") && forwardedFrom?.isMerged != true && (body.isNotBlank() || !media.isNullOrEmpty()) }
+@Immutable @Serializable data class LocalizedNotice(val code: String = "", val params: Map<String, String>? = null)
+@Immutable @Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val forwardedFrom: MessageForwardedFrom? = null, val modelFallback: ModelFallbackInfo? = null, val notice: LocalizedNotice? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val generationDurationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null, val clientMsgId: String? = null, val sendStatus: MessageSendStatus? = null, val sendError: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val taskId: String? = null, val interrupted: Boolean? = null, val interruptedReason: String? = null) { val body: String get() = text ?: ""; val isForwardable: Boolean get() = sendStatus == null && !id.startsWith("local_") && (role == "user" || role == "assistant") && forwardedFrom?.isMerged != true && (body.isNotBlank() || !media.isNullOrEmpty()) }
 @Immutable @Serializable data class MemoryItem(val id: String, val path: String? = null, val scope: String? = null, val botId: String? = null, val kind: String? = null, val title: String? = null, val text: String? = null, val snippet: String? = null, val why: String? = null, val tags: List<String>? = null, val status: String? = null, val pin: Boolean? = null, val confidence: Double? = null, val validFrom: String? = null, val validUntil: String? = null, val supersededBy: String? = null, val sourceSession: String? = null, val sourceAuthor: String? = null, val origin: String? = null, val score: Double? = null, val createdAt: String? = null, val updatedAt: String? = null)
 @Immutable @Serializable data class MemoryMagpieStatus(val installed: Boolean? = null, val hasLegacyItems: Boolean? = null, val legacyCount: Int? = null, val injectedHarnesses: List<String>? = null)
 @Immutable @Serializable data class MemoryCounts(val total: Int = 0, val active: Int = 0, val candidate: Int = 0, val superseded: Int = 0, val archived: Int = 0, val global: Int = 0, val bot: Int = 0, val project: Int = 0, val scopeAll: Int? = null, val scopeGlobal: Int? = null, val scopeBot: Int? = null)
@@ -395,7 +396,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class LocalASRInstallState(val active: Boolean = false, val modelId: String? = null, val stage: String? = null, val bytesDone: Long = 0L, val bytesTotal: Long = 0L, val error: String? = null)
 @Immutable @Serializable data class LocalASRStatus(val supported: Boolean = false, val platform: String? = null, val runtimeTag: String? = null, val runtimeInstalled: Boolean = false, val runtimeBytes: Long = 0L, val running: Boolean = false, val runningModel: String? = null, val idleTimeoutSec: Int = 300, val install: LocalASRInstallState? = null, val models: List<LocalASRModelInfo> = emptyList())
 @Immutable @Serializable data class LocalASRActionResp(val ok: Boolean? = null, val cancelled: Boolean? = null, val stopped: Boolean? = null, val status: LocalASRStatus? = null, val error: String? = null)
-@Immutable @Serializable data class VoiceASRConfig(val provider: String? = null, val localModel: String? = null, val preferredHost: String? = null, val ownerHostId: String? = null, val ownerHostName: String? = null, val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val configured: Boolean = false, val available: Boolean? = null, val effectiveLabel: String? = null, val routePeerId: String? = null, val routePeerName: String? = null, val routeIsLocal: Boolean? = null, val recommendedHostId: String? = null, val meshPeers: List<MeshASRPeerInfo> = emptyList(), val local: LocalASRStatus? = null)
+@Immutable @Serializable data class VoiceASRConfig(val provider: String? = null, val localModel: String? = null, val preferredHost: String? = null, val ownerHostId: String? = null, val ownerHostName: String? = null, val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val configured: Boolean = false, val available: Boolean? = null, val hostOffline: Boolean = false, val effectiveLabel: String? = null, val routePeerId: String? = null, val routePeerName: String? = null, val routeIsLocal: Boolean? = null, val recommendedHostId: String? = null, val meshPeers: List<MeshASRPeerInfo> = emptyList(), val local: LocalASRStatus? = null)
 @Immutable @Serializable data class HostLocalEmbedSettings(val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null)
 @Immutable @Serializable data class HostLocalASRSettings(val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null)
 @Immutable @Serializable data class HostSettingsResponse(
@@ -467,7 +468,7 @@ data class HostSettingsPatch(
     }
 }
 @Immutable @Serializable data class VoiceASRTestResp(val ok: Boolean = false, val endpoint: String? = null, val model: String? = null, val latencyMs: Long? = null, val routePeerId: String? = null, val routePeerName: String? = null, val error: String? = null)
-@Immutable @Serializable data class VoiceTranscribeResult(val text: String = "", val model: String? = null, val language: String? = null, val durationMs: Long? = null, val provider: String? = null, val routePeerId: String? = null, val routePeerName: String? = null, val routeIsLocal: Boolean? = null)
+@Immutable @Serializable data class VoiceTranscribeResult(val text: String = "", val model: String? = null, val language: String? = null, val durationMs: Long? = null, val provider: String? = null, val routePeerId: String? = null, val routePeerName: String? = null, val routeIsLocal: Boolean? = null, val fallbackUsed: Boolean = false)
 @Immutable @Serializable data class OnboardingInfo(val completed: Boolean? = null, val needsSetup: Boolean? = null, val meshInitialized: Boolean? = null, val localSetupCompleted: Boolean? = null, val needsLocalSetup: Boolean? = null, val deviceName: String? = null, val priorityTier: String? = null, val meshId: String? = null)
 @Immutable @Serializable data class UIModeNodeOverride(
     val mode: String? = null,
@@ -507,6 +508,12 @@ data class HostSettingsPatch(
         updatedBy?.takeIf { it.isNotBlank() }?.let { put("updatedBy", it) }
     }
 }
+@Immutable @Serializable data class LocalChatDetailPref(
+    val chatDetail: String,
+    val chatFlags: Map<String, Boolean>? = null,
+    val baseGlobalUpdatedAt: String = "",
+)
+
 @Immutable @Serializable data class ResolvedUIMode(
     val mode: String = "focus",
     val showDeveloperSettings: Boolean = false,
@@ -516,20 +523,64 @@ data class HostSettingsPatch(
     val categories: Map<String, Boolean> = emptyMap(),
     val isOverridden: Boolean = false,
     val legacyAutoDetected: Boolean = false,
+    val globalUpdatedAt: String? = null,
+    val isLocalOverride: Boolean = false,
 ) {
     fun chatFlag(key: String): Boolean {
         chatFlags[key]?.let { return it }
         return presetChatFlags(chatDetail)[key] == true
     }
 
+    fun applyingLocalOverride(pref: LocalChatDetailPref?): ResolvedUIMode {
+        if (pref == null || pref.chatDetail !in ALL_CHAT_DETAIL_LEVELS) return this
+        val serverAt = globalUpdatedAt.orEmpty().trim()
+        if (isGlobalTimestampNewer(serverAt, pref.baseGlobalUpdatedAt)) return this
+        val nextFlags = LinkedHashMap<String, Boolean>(presetChatFlags(pref.chatDetail))
+        pref.chatFlags?.forEach { (k, v) -> if (k in nextFlags) nextFlags[k] = v }
+        val preset = presetChatFlags(pref.chatDetail)
+        val custom = preset.any { (k, v) -> nextFlags[k] != v }
+        val nextCats = LinkedHashMap(categories)
+        nextCats["usageCost"] = (nextFlags["usageMetrics"] == true) || (nextFlags["contextCache"] == true)
+        nextCats["chat"] = nextFlags["devChips"] == true
+        return copy(
+            chatDetail = pref.chatDetail,
+            chatFlags = nextFlags,
+            chatCustom = custom,
+            categories = nextCats,
+            isLocalOverride = true,
+        )
+    }
+
     companion object {
+        val ALL_CHAT_DETAIL_LEVELS = setOf("minimal", "compact", "standard", "detailed")
+
         fun presetChatFlags(level: String): Map<String, Boolean> = when (level) {
             "minimal" -> mapOf("tools" to false, "thinking" to false, "subagents" to false, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
             "standard" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to false)
             "detailed" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to true)
             else -> mapOf("tools" to true, "thinking" to false, "subagents" to true, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
         }
+
+        fun isGlobalTimestampNewer(serverUpdatedAt: String, baseGlobalUpdatedAt: String): Boolean {
+            val srv = serverUpdatedAt.trim()
+            val base = baseGlobalUpdatedAt.trim()
+            if (srv.isEmpty()) return false
+            if (base.isEmpty()) return true
+            if (srv == base) return false
+            val srvInst = runCatching { java.time.Instant.parse(srv) }.getOrNull()
+            val baseInst = runCatching { java.time.Instant.parse(base) }.getOrNull()
+            if (srvInst != null && baseInst != null) {
+                return srvInst.isAfter(baseInst)
+            }
+            return srv > base
+        }
     }
+}
+internal object ChatDetailVisibility {
+    fun showContextCache(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("contextCache")
+    fun showRotationDividerMetrics(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("contextCache")
+    fun showRotationDebugTelemetry(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("devChips")
+    fun showThinking(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("thinking")
 }
 @Immutable @Serializable data class RoutineTimezoneCount(val timezone: String = "", val count: Int = 0, val utcOffsetSec: Int = 0)
 @Immutable @Serializable data class RoutineTimezoneSummary(val totalClockRoutines: Int = 0, val inheritCount: Int = 0, val pinned: List<RoutineTimezoneCount> = emptyList(), val defaultTimezoneOffsetSec: Int = 0)
@@ -781,12 +832,15 @@ private fun stripTaskDisplayWrappers(raw: String): String {
 
 @Immutable @Serializable data class TaskStallAlertView(val cardId: String = "", val status: String = "", val reason: String? = null, val label: String? = null, val summary: String? = null, val taskTitle: String? = null, val createdAt: String? = null, val resolvedAt: String? = null)
 
+@Immutable @Serializable data class WorktreeSyncStatus(val state: String? = null, val source: String? = null, val originHostId: String? = null, val originHostName: String? = null, val originOffline: Boolean? = null, val syncedAt: String? = null, val headSha: String? = null, val snapshotSha: String? = null, val hasUncommittedWip: Boolean? = null, val mayHaveUnsyncedTail: Boolean? = null, val warningCode: String? = null, val warning: String? = null)
+
 @Immutable @Serializable data class BotTask(
-    val id: String, val botId: String, val kind: String, val title: String? = null, val prompt: String = "", val status: String = "queued", val deviceId: String? = null, val placement: TaskPlacementView? = null, val harness: String? = null, val model: String? = null, val permissionMode: String? = null, val permissionClamp: PermissionClampInfo? = null, val workdir: String? = null, val workspaceId: String? = null, val isolation: String? = null, val branch: String? = null, val worktreeBranch: String? = null, val baseRef: String? = null, val worktreePath: String? = null, val checkpointRef: String? = null, val delivery: String? = null, val dependsOn: List<String>? = null, val parentTaskId: String? = null, val rippleId: String? = null, val alias: String? = null, val role: String? = null, val groupName: String? = null, val lastReadSeq: Long? = null, val forkedFrom: String? = null, val routineId: String? = null, val routineName: String? = null, val trigger: String? = null, val slotKey: String? = null, val runtimeSessionId: String? = null, val output: String? = null, val liveText: String? = null, val error: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val costUsd: Double? = null, val inputTokens: Int? = null, val outputTokens: Int? = null, val createdAt: String? = null, val startedAt: String? = null, val finishedAt: String? = null, val injectedAt: String? = null, val lastProgressAt: String? = null, val currentAction: String? = null, val stalledAt: String? = null, val stallAlertCardId: String? = null, val stallAlert: TaskStallAlertView? = null, val recoveryState: String? = null, val recoverySummary: String? = null, val pendingSummary: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null,
+    val id: String, val botId: String, val kind: String, val title: String? = null, val prompt: String = "", val status: String = "queued", val deviceId: String? = null, val placement: TaskPlacementView? = null, val harness: String? = null, val model: String? = null, val permissionMode: String? = null, val permissionClamp: PermissionClampInfo? = null, val statusReason: LocalizedNotice? = null, val workdir: String? = null, val workspaceId: String? = null, val isolation: String? = null, val branch: String? = null, val worktreeBranch: String? = null, val baseRef: String? = null, val worktreePath: String? = null, val checkpointRef: String? = null, val delivery: String? = null, val dependsOn: List<String>? = null, val parentTaskId: String? = null, val rippleId: String? = null, val alias: String? = null, val role: String? = null, val groupName: String? = null, val lastReadSeq: Long? = null, val forkedFrom: String? = null, val routineId: String? = null, val routineName: String? = null, val trigger: String? = null, val slotKey: String? = null, val runtimeSessionId: String? = null, val output: String? = null, val liveText: String? = null, val error: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val costUsd: Double? = null, val inputTokens: Int? = null, val outputTokens: Int? = null, val createdAt: String? = null, val startedAt: String? = null, val finishedAt: String? = null, val injectedAt: String? = null, val lastProgressAt: String? = null, val currentAction: String? = null, val stalledAt: String? = null, val stallAlertCardId: String? = null, val stallAlert: TaskStallAlertView? = null, val recoveryState: String? = null, val recoverySummary: String? = null, val pendingSummary: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null,
     val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null,
     val lastContextTokens: Int? = null, val lastContextWindowTokens: Int? = null, val contextWindowTokens: Int? = null,
     val replyToBotId: String? = null, val replyDelivery: String? = null,
-    val projectId: String? = null, val targetBranch: String? = null, val landToMain: Boolean? = null, val dependsOnAliases: List<String>? = null, val waitingOnDeps: List<String>? = null
+    val projectId: String? = null, val targetBranch: String? = null, val landToMain: Boolean? = null, val dependsOnAliases: List<String>? = null, val waitingOnDeps: List<String>? = null,
+    val worktreeSync: WorktreeSyncStatus? = null
 ) {
     val displayTitle: String
         get() {
@@ -804,10 +858,12 @@ private fun stripTaskDisplayWrappers(raw: String): String {
         get() = status == "running" && !stalledAt.isNullOrBlank()
     val isPendingSummary: Boolean
         get() = status == "completed" && pendingSummary
+    val isWaitingOnDeps: Boolean
+        get() = status == "queued" && (currentAction == "waiting_deps" || !waitingOnDeps.isNullOrEmpty())
     val isTerminal: Boolean
         get() = status == "completed" || status == "failed" || status == "cancelled"
     val isWaiting: Boolean
-        get() = status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota"
+        get() = status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline"
     val isStandingBy: Boolean
         get() = status == "waiting"
     val isActive: Boolean
@@ -873,9 +929,9 @@ private fun stripTaskDisplayWrappers(raw: String): String {
 @Serializable data class TasksResp(val tasks: List<BotTask>? = null)
 @Serializable data class TaskEventsResp(val events: List<BotTaskEvent>? = null)
 @Immutable @Serializable data class TaskDiffFile(val path: String, val status: String? = null, val additions: Int? = null, val deletions: Int? = null, val binary: Boolean? = null)
-@Serializable data class TaskDiffResult(val taskId: String, val branch: String? = null, val worktreePath: String? = null, val checkpointRef: String? = null, val files: List<TaskDiffFile> = emptyList(), val patch: String = "", val truncated: Boolean? = null)
+@Serializable data class TaskDiffResult(val taskId: String, val branch: String? = null, val worktreePath: String? = null, val checkpointRef: String? = null, val files: List<TaskDiffFile> = emptyList(), val patch: String = "", val truncated: Boolean? = null, val worktreeSync: WorktreeSyncStatus? = null)
 @Serializable data class TaskRollbackResult(val taskId: String, val rolledBack: Boolean = false, val removedWorktree: Boolean? = null, val branch: String? = null, val worktreePath: String? = null)
-@Serializable data class TaskLandResult(val taskId: String, val landed: Boolean = false, val clean: Boolean? = null, val branch: String? = null, val targetBranch: String? = null, val commitSha: String? = null, val appliedFiles: List<String>? = null, val conflicts: List<String>? = null, val removedWorktree: Boolean? = null, val error: String? = null)
+@Serializable data class TaskLandResult(val taskId: String, val landed: Boolean = false, val clean: Boolean? = null, val branch: String? = null, val targetBranch: String? = null, val commitSha: String? = null, val appliedFiles: List<String>? = null, val conflicts: List<String>? = null, val removedWorktree: Boolean? = null, val error: String? = null, val worktreeSync: WorktreeSyncStatus? = null)
 @Immutable @Serializable data class Ripple(val id: String, val botId: String, val title: String? = null, val goal: String? = null, val status: String = "active", val workdir: String? = null, val repoRoot: String? = null, val targetBranch: String? = null, val targetWorktreePath: String? = null, val setupCmd: String? = null, val coordinatorReadSeq: Long? = null, val maxTurns: Int? = null, val totalTurns: Int? = null, val totalCostUsd: Double? = null, val stallTimeoutSec: Int? = null, val postCount: Int? = null, val activeCount: Int? = null, val waitingCount: Int? = null, val pausedCount: Int? = null, val retiredCount: Int? = null, val latestPost: RipplePost? = null, val members: List<BotTask>? = null, val createdAt: String? = null, val updatedAt: String? = null, val finishedAt: String? = null, val projectId: String? = null, val landToMain: Boolean? = null, val waitingDepsCount: Int? = null) {
     val displayTitle: String
         get() { val t = title.orEmpty().trim(); if (t.isNotEmpty()) return t; val g = goal.orEmpty().trim(); if (g.isNotEmpty()) { val line = g.lineSequence().firstOrNull().orEmpty().trim(); return if (line.length > 48) line.take(48) + "…" else line }; return id }
@@ -887,7 +943,7 @@ private fun stripTaskDisplayWrappers(raw: String): String {
 @Serializable data class RipplePostsResp(val posts: List<RipplePost>? = null)
 @Serializable data class RippleMembersResp(val members: List<BotTask>? = null)
 @Serializable data class ModelsResp(val models: List<String>? = null, val modelNames: Map<String, String>? = null)
-@Serializable data class TextResp(val text: String? = null, val accepted: Boolean? = null, val messageId: String? = null, val clientMsgId: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null)
+@Serializable data class TextResp(val text: String? = null, val notice: LocalizedNotice? = null, val accepted: Boolean? = null, val messageId: String? = null, val clientMsgId: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null)
 @Serializable data class TaskQueueUpdateResp(val task: BotTask)
 @Serializable data class InterruptResp(val interrupted: Boolean? = null)
 @Serializable data class OkResp(val ok: Boolean? = null, val output: String? = null, val error: String? = null)
@@ -907,7 +963,8 @@ private fun stripTaskDisplayWrappers(raw: String): String {
 @Serializable data class SyncConflictsResp(val items: List<SyncConflictDetail>? = null)
 @Immutable @Serializable data class MeshPeerItem(val id: String, val name: String, val isSelf: Boolean = false, val isClientDevice: Boolean? = null, val online: Boolean = false, val os: String? = null, val arch: String? = null, val version: String? = null, val commit: String? = null, val installKind: String? = null, val minPeerVersion: String? = null, val updateState: String? = null, val selfBundleSupported: Boolean? = null, val compatStatus: String? = null, val compatReason: String? = null, val requiredVersion: String? = null, val scheduleMode: String = "auto", val scheduleRank: Int = 0, val priorityTier: String? = null, val priorityWeight: Int? = null, val onBattery: Boolean? = null, val activeTaskCount: Int? = null, val rttMs: Int? = null, val allowPeerView: Boolean = true, val allowPeerControl: Boolean = true, val allowPeerIntranet: Boolean = true, val desktopTarget: String? = null, val sourceKind: String? = null, val canRemove: Boolean = false, val workspaces: List<NodeWorkspace>? = null, val restrictWorkspaces: Boolean = false, val harnesses: List<String>? = null, val embeddingModels: List<String>? = null, val embeddingWarm: Boolean? = null, val asrModels: List<String>? = null, val asrWarm: Boolean? = null, val cpuCores: Int? = null, val memoryGb: Int? = null, val hasDiscreteGpu: Boolean? = null, val gpuName: String? = null, val gpuMemoryGb: Int? = null, val computeScore: Int? = null, val recommendedModelHost: Boolean? = null, val permissions: List<String>? = null, val maxPermissionMode: String? = null, val activeBots: List<ClusterBotBadge>? = null, val lastSyncAt: String? = null)
 @Serializable data class MeshDeviceScheduleResp(val deviceOrder: List<String> = emptyList(), val onDemandDevices: List<String> = emptyList(), val updatedAt: String? = null, val peers: List<MeshPeerItem>? = null)
-@Immutable @Serializable data class ClusterStatus(val selfHostId: String = "", val activeHostId: String = "", val roleState: String = "standalone", val recommendedModelHostId: String? = null, val version: String? = null, val minPeerVersion: String? = null, val minNodeVersion: String? = null, val minClientVersion: String? = null, val offline: Boolean? = null, val hosts: List<ClusterHostView> = emptyList(), val nodes: List<ClusterNodeView> = emptyList(), val peers: List<MeshPeerItem>? = null, val deviceOrder: List<String>? = null, val onDemandDevices: List<String>? = null, val deviceOrderUpdatedAt: String? = null, val mobileClients: List<ClusterMobileView> = emptyList(), val conflicts: List<SyncConflictDetail>? = null, val lastMergeSummary: String? = null, val lastMergedAt: String? = null, val mesh: MeshStatus? = null)
+@Immutable @Serializable data class PrimaryHostOfflineAlert(val hostId: String = "", val hostName: String = "", val offlineSince: String = "", val alertedAt: String = "", val durationSec: Long = 0L, val priorityTier: String? = null)
+@Immutable @Serializable data class ClusterStatus(val selfHostId: String = "", val activeHostId: String = "", val roleState: String = "standalone", val recommendedModelHostId: String? = null, val version: String? = null, val minPeerVersion: String? = null, val minNodeVersion: String? = null, val minClientVersion: String? = null, val offline: Boolean? = null, val hosts: List<ClusterHostView> = emptyList(), val nodes: List<ClusterNodeView> = emptyList(), val peers: List<MeshPeerItem>? = null, val deviceOrder: List<String>? = null, val onDemandDevices: List<String>? = null, val deviceOrderUpdatedAt: String? = null, val mobileClients: List<ClusterMobileView> = emptyList(), val conflicts: List<SyncConflictDetail>? = null, val offlinePrimaryHosts: List<PrimaryHostOfflineAlert>? = null, val lastMergeSummary: String? = null, val lastMergedAt: String? = null, val mesh: MeshStatus? = null)
 @Immutable @Serializable data class ClusterManifestHost(val hostId: String = "", val name: String = "", val os: String? = null, val arch: String? = null, val priority: Int = 10, val url: String? = null, val addresses: List<String>? = null, val pubKey: String? = null)
 @Immutable @Serializable data class ClusterManifest(val clusterId: String = "", val epoch: Long = 0L, val prevHash: String? = null, val rootPubKey: String? = null, val updatedAt: String? = null, val hosts: List<ClusterManifestHost> = emptyList(), val revokedHostIds: List<String>? = null, val signature: String? = null)
 @Serializable data class BotMergeItem(val botId: String = "", val classification: String = "", val localName: String? = null, val remoteName: String? = null, val localDescription: String? = null, val remoteDescription: String? = null, val localScheduleCount: Int = 0, val remoteScheduleCount: Int = 0, val remoteUpdatedAt: String? = null, val suggestedRenameId: String? = null, val defaultStrategy: String? = null, val strategyOptions: List<String>? = null, val diffFields: List<String>? = null) {
@@ -989,7 +1046,7 @@ enum class StageKind(val raw: String) {
         }
 }
 @Immutable data class StageTab(val id: String, val kind: StageKind, val rawKind: String, val title: String, val subtitle: String? = null, val botId: String? = null, val path: String? = null, val url: String? = null, val resourceUri: String? = null, val target: String? = null, val taskId: String? = null, val rippleId: String? = null, val terminalId: String? = null, val closable: Boolean = true) { val isDesktop: Boolean get() = kind == StageKind.DESKTOP; val isMediaFile: Boolean get() = kind == StageKind.FILE && url?.trim().orEmpty().startsWith("/api/media/") }
-@Immutable @Serializable data class TerminalSession(val id: String = "", val botId: String = "", val taskId: String? = null, val title: String = "", val target: String = "local", val targetName: String? = null, val cwd: String = "", val shell: String = "", val status: String = "running", val exitCode: Int? = null, val cols: Int = 80, val rows: Int = 24, val createdAt: String = "", val lastActivityAt: String = "")
+@Immutable @Serializable data class TerminalSession(val id: String = "", val botId: String = "", val taskId: String? = null, val title: String = "", val target: String = "local", val targetName: String? = null, val cwd: String = "", val shell: String = "", val status: String = "running", val disconnectReason: String? = null, val exitCode: Int? = null, val cols: Int = 80, val rows: Int = 24, val createdAt: String = "", val lastActivityAt: String = "")
 @Immutable @Serializable data class TerminalTarget(val id: String = "", val name: String = "", val local: Boolean = false, val kind: String = "", val os: String? = null, val arch: String? = null, val online: Boolean = true) {
     val displayName: String get() = name.takeIf { it.isNotBlank() } ?: id
 }
@@ -1219,7 +1276,21 @@ data class VaultOTPRequest(val itemId: String? = null, val url: String? = null, 
     }
 }
 @Immutable @Serializable data class VaultAuditEntry(val id: Long = 0, val itemId: String = "", val itemTitle: String = "", val actorKind: String = "", val actorId: String = "", val callerCwd: String? = null, val action: String = "", val createdAt: String = "")
-@Immutable @Serializable data class VaultStatus(val unlocked: Boolean = true, val suite: String = "pqc-v1", val activeKeyId: String = "", val keyCount: Int = 0, val kemPublicFingerprint: String = "", val totalItems: Int = 0, val systemKeyCount: Int = 0, val sshKeyCount: Int = 0, val websiteLoginCount: Int = 0, val passkeyCount: Int = 0, val personalInfoCount: Int = 0, val externalAgentEnabled: Boolean = true, val externalAgentTokenPath: String? = null, val sshAgentSockEnabled: Boolean = false, val sshAgentSockPath: String? = null, val recentAudit: List<VaultAuditEntry> = emptyList())
+@Immutable @Serializable data class VaultStatus(val unlocked: Boolean = true, val suite: String = "pqc-v1", val activeKeyId: String = "", val keyCount: Int = 0, val kemPublicFingerprint: String = "", val totalItems: Int = 0, val systemKeyCount: Int = 0, val sshKeyCount: Int = 0, val websiteLoginCount: Int = 0, val passkeyCount: Int = 0, val personalInfoCount: Int = 0, val externalAgentEnabled: Boolean = true, val externalAgentTokenPath: String? = null, val sshAgentSockEnabled: Boolean = false, val sshAgentSockPath: String? = null, val pendingConflictCount: Int = 0, val recentAudit: List<VaultAuditEntry> = emptyList())
+@Immutable @Serializable data class VaultConflictVersionView(val revision: String = "", val originHost: String? = null, val originPeerId: String? = null, val updatedAt: String = "", val deletedAt: String? = null, val isDeleted: Boolean = false, val isLocalOrigin: Boolean = false, val summary: VaultItemSummary = VaultItemSummary(id = "", kind = "", title = ""))
+@Immutable @Serializable data class VaultSyncConflict(val conflictId: String = "", val itemId: String = "", val kind: String = "", val subkind: String? = null, val title: String = "", val baseRevision: String? = null, val detectedAt: String = "", val localVersion: VaultConflictVersionView = VaultConflictVersionView(), val remoteVersion: VaultConflictVersionView = VaultConflictVersionView(), val conflictFields: List<String> = emptyList(), val fieldDiffs: List<VaultFieldDiff> = emptyList())
+@Serializable data class VaultConflictsListResp(val conflicts: List<VaultSyncConflict> = emptyList(), val pendingConflictCount: Int = 0)
+@Serializable data class VaultGetConflictResp(val conflict: VaultSyncConflict = VaultSyncConflict())
+data class VaultResolveConflictRequest(val strategy: String, val keepRevision: String? = null, val fieldSelections: Map<String, String>? = null, val copyTitle: String? = null) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("strategy", strategy)
+        keepRevision?.takeIf { it.isNotBlank() }?.let { put("keepRevision", it) }
+        fieldSelections?.takeIf { it.isNotEmpty() }?.let { put("fieldSelections", it) }
+        copyTitle?.takeIf { it.isNotBlank() }?.let { put("copyTitle", it) }
+    }
+}
+@Serializable data class VaultResolveConflictResult(val conflictId: String = "", val itemId: String = "", val strategy: String = "", val resolvedItem: VaultItemSummary? = null, val deleted: Boolean = false, val copyItem: VaultItemSummary? = null, val mergedFields: List<String> = emptyList())
+@Serializable data class VaultResolveConflictResp(val ok: Boolean = true, val result: VaultResolveConflictResult = VaultResolveConflictResult(), val pendingConflictCount: Int = 0)
 @Serializable data class VaultInstallAgentResult(val skillPath: String = "", val tokenPath: String = "", val mcpCommand: String = "", val mcpConfigJson: String = "")
 data class VaultUpsertInput(val kind: String, val subkind: String? = null, val title: String, val url: String? = null, val hosts: List<String>? = null, val username: String? = null, val password: String? = null, val env: Map<String, String>? = null, val generateSsh: Boolean? = null, val privateKey: String? = null, val passphrase: String? = null, val sshHost: String? = null, val sshPort: Int? = null, val totpSecret: String? = null, val otpType: String? = null, val otpCounter: Long? = null, val otpAlgorithm: String? = null, val otpDigits: Int? = null, val otpPeriod: Int? = null, val recoveryCodes: List<String>? = null, val generatePasskey: Boolean? = null, val passkeyRpId: String? = null, val passkeyRpName: String? = null, val passkeyCredentialId: String? = null, val passkeyUserHandle: String? = null, val passkeyUserDisplayName: String? = null, val passkeyAlgorithm: Int? = null, val passkeySignCount: Long? = null, val passkeyTransports: List<String>? = null, val passkeyBackupEligible: Boolean? = null, val passkeyBackupState: Boolean? = null, val passkeyPrivateKey: String? = null, val externalSource: String? = null, val customFields: Map<String, String>? = null, val note: String? = null, val targetNodeId: String? = null, val tags: List<String>? = null, val autoApprove: Boolean? = null, val allowedBots: List<String>? = null, val checkDuplicate: Boolean? = null, val dedupMode: String? = null, val dedupTargetId: String? = null) {
     fun toBodyMap(): Map<String, Any?> = buildMap { put("kind", kind); if (!subkind.isNullOrBlank()) put("subkind", subkind); put("title", title); url?.let { put("url", it) }; hosts?.let { put("hosts", it) }; username?.let { put("username", it) }; password?.let { put("password", it) }; env?.let { put("env", it) }; generateSsh?.let { put("generateSsh", it) }; privateKey?.let { put("privateKey", it) }; passphrase?.let { put("passphrase", it) }; sshHost?.let { put("sshHost", it) }; sshPort?.let { put("sshPort", it) }; totpSecret?.let { put("totpSecret", it) }; otpType?.takeIf { it.isNotBlank() }?.let { put("otpType", it) }; otpCounter?.let { put("otpCounter", it) }; otpAlgorithm?.takeIf { it.isNotBlank() }?.let { put("otpAlgorithm", it) }; otpDigits?.let { put("otpDigits", it) }; otpPeriod?.let { put("otpPeriod", it) }; recoveryCodes?.let { put("recoveryCodes", it) }; generatePasskey?.let { put("generatePasskey", it) }; passkeyRpId?.takeIf { it.isNotBlank() }?.let { put("passkeyRpId", it) }; passkeyRpName?.takeIf { it.isNotBlank() }?.let { put("passkeyRpName", it) }; passkeyCredentialId?.takeIf { it.isNotBlank() }?.let { put("passkeyCredentialId", it) }; passkeyUserHandle?.takeIf { it.isNotBlank() }?.let { put("passkeyUserHandle", it) }; passkeyUserDisplayName?.takeIf { it.isNotBlank() }?.let { put("passkeyUserDisplayName", it) }; passkeyAlgorithm?.let { put("passkeyAlgorithm", it) }; passkeySignCount?.let { put("passkeySignCount", it) }; passkeyTransports?.let { put("passkeyTransports", it) }; passkeyBackupEligible?.let { put("passkeyBackupEligible", it) }; passkeyBackupState?.let { put("passkeyBackupState", it) }; passkeyPrivateKey?.takeIf { it.isNotBlank() }?.let { put("passkeyPrivateKey", it) }; externalSource?.takeIf { it.isNotBlank() }?.let { put("externalSource", it) }; customFields?.let { put("customFields", it) }; note?.let { put("note", it) }; targetNodeId?.let { put("targetNodeId", it) }; tags?.let { put("tags", it) }; autoApprove?.let { put("autoApprove", it) }; allowedBots?.let { put("allowedBots", it) }; checkDuplicate?.let { put("checkDuplicate", it) }; dedupMode?.takeIf { it.isNotBlank() }?.let { put("dedupMode", it) }; dedupTargetId?.takeIf { it.isNotBlank() }?.let { put("dedupTargetId", it) } }
@@ -1229,6 +1300,20 @@ data class VaultImportRequest(val format: String? = null, val source: String? = 
 }
 @Serializable data class VaultImportPreviewItem(val title: String = "", val kind: String = "", val subkind: String? = null, val subtitle: String? = null, val envKeys: List<String> = emptyList(), val conflict: Boolean = false, val existingId: String? = null, val matchStatus: String? = null, val conflictReason: String? = null, val mergedFields: List<String> = emptyList())
 @Serializable data class VaultImportResult(val detectedFormat: String = "", val dryRun: Boolean = false, val total: Int = 0, val added: Int = 0, val updated: Int = 0, val skipped: Int = 0, val conflicts: Int = 0, val identical: Int = 0, val enriched: Int = 0, val availableKeys: List<String> = emptyList(), val preview: List<VaultImportPreviewItem> = emptyList())
+@Immutable @Serializable data class VaultBrowserProfile(val browser: String = "", val profileId: String = "", val displayName: String = "", val hasLoginData: Boolean = false)
+@Immutable @Serializable data class VaultBrowserAvailability(val browser: String = "", val displayName: String = "", val installed: Boolean = false, val profiles: List<VaultBrowserProfile> = emptyList(), val keychainHint: String? = null)
+@Immutable @Serializable data class VaultLocalBrowsersStatus(val supported: Boolean = false, val os: String = "", val browsers: List<VaultBrowserAvailability> = emptyList())
+data class VaultBrowserImportRequest(val browser: String, val profileId: String? = null, val onConflict: String? = null, val autoApprove: Boolean? = null, val dryRun: Boolean? = null) {
+    fun toBodyMap(): Map<String, Any?> = buildMap { put("browser", browser); profileId?.takeIf { it.isNotBlank() }?.let { put("profileId", it) }; onConflict?.takeIf { it.isNotBlank() }?.let { put("onConflict", it) }; autoApprove?.let { put("autoApprove", it) }; dryRun?.let { put("dryRun", it) } }
+}
+@Serializable data class VaultBrowserImportResult(
+    val detectedFormat: String = "browser", val dryRun: Boolean = false, val total: Int = 0, val added: Int = 0, val updated: Int = 0, val skipped: Int = 0, val conflicts: Int = 0, val identical: Int = 0, val enriched: Int = 0, val availableKeys: List<String> = emptyList(), val preview: List<VaultImportPreviewItem> = emptyList(),
+    val browser: String = "", val profileId: String = "", val profileName: String = "", val scannedRows: Int = 0, val decryptedRows: Int = 0, val skippedEmpty: Int = 0, val decryptFailed: Int = 0, val appBoundSkipped: Int = 0,
+) {
+    fun toImportResult(): VaultImportResult = VaultImportResult(
+        detectedFormat = detectedFormat, dryRun = dryRun, total = total, added = added, updated = updated, skipped = skipped, conflicts = conflicts, identical = identical, enriched = enriched, availableKeys = availableKeys, preview = preview,
+    )
+}
 data class VaultExportRequest(val format: String, val mode: String? = null, val passphrase: String? = null, val itemIds: List<String>? = null) {
     fun toBodyMap(): Map<String, Any?> = buildMap { put("format", format); mode?.takeIf { it.isNotBlank() }?.let { put("mode", it) }; passphrase?.takeIf { it.isNotEmpty() }?.let { put("passphrase", it) }; itemIds?.let { put("itemIds", it) } }
 }

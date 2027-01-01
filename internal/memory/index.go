@@ -128,11 +128,15 @@ func (s *Store) ensureSynced(ctx context.Context) error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if snap := s.diskCache.Load(); snap != nil && snap.isClean() {
+		s.mu.Unlock()
 		return nil
 	}
-	_, err := s.syncFromDiskLocked(ctx)
+	stats, err := s.syncFromDiskLocked(ctx)
+	s.mu.Unlock()
+	if err == nil && stats.Indexed > 0 {
+		s.triggerEmbedBackfill()
+	}
 	return err
 }
 func (s *Store) SyncFromDisk(ctx context.Context) (SyncStats, error) {
@@ -172,6 +176,9 @@ func (s *Store) runSyncFlight(ctx context.Context, cur *diskSyncFlight) (SyncSta
 	s.mu.Lock()
 	stats, err := s.syncFromDiskLocked(ctx)
 	s.mu.Unlock()
+	if err == nil && stats.Indexed > 0 {
+		s.triggerEmbedBackfill()
+	}
 	cur.stats, cur.err = stats, err
 
 	s.syncFlightMu.Lock()

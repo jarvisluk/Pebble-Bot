@@ -53,6 +53,7 @@ func TestWorkspacePanelAlignmentGuards(t *testing.T) {
 	// Android Workspace Panel: all sections share WorkspacePanelMetrics and avoid double-padded CardDivider.
 	androidComponents := read("apps/android/app/src/main/java/ai/pebble/android/ui/theme/Components.kt")
 	androidDetail := read("apps/android/app/src/main/java/ai/pebble/android/ui/bots/BotDetailScreen.kt")
+	androidArtifacts := read("apps/android/app/src/main/java/ai/pebble/android/ui/bots/BotPinnedArtifactsSection.kt")
 	androidRoutines := read("apps/android/app/src/main/java/ai/pebble/android/ui/bots/RoutinesSection.kt")
 	androidTasks := read("apps/android/app/src/main/java/ai/pebble/android/ui/chat/TaskStripComponents.kt")
 
@@ -60,10 +61,14 @@ func TestWorkspacePanelAlignmentGuards(t *testing.T) {
 		t.Errorf("Components.kt must define WorkspacePanelMetrics")
 	}
 	if !strings.Contains(androidDetail, "WorkspacePanelMetrics.cardHorizontalPadding") {
-		t.Errorf("BotDetailScreen.kt must use WorkspacePanelMetrics.cardHorizontalPadding across summary, context, and pinned artifacts cards")
+		t.Errorf("BotDetailScreen.kt must use WorkspacePanelMetrics.cardHorizontalPadding across summary and context cards")
 	}
-	if !strings.Contains(androidDetail, "WorkspacePanelMetrics.trailingIconButtonEndPadding(16.dp)") {
-		t.Errorf("BotDetailScreen.kt pinned artifact row must align trailing Close IconButton via trailingIconButtonEndPadding(16.dp)")
+	if !strings.Contains(androidArtifacts, "WorkspacePanelMetrics.trailingIconButtonEndPadding(16.dp)") {
+		t.Errorf("BotPinnedArtifactsSection.kt pinned artifact row must align trailing Close IconButton via trailingIconButtonEndPadding(16.dp)")
+	}
+	appleArtifacts := read("apps/apple/Pebble/Bots/BotPinnedArtifactsSection.swift")
+	if !strings.Contains(appleArtifacts, ".hubTouchTarget(alignment: .trailing)") {
+		t.Errorf("BotPinnedArtifactsSection.swift unpin button must align trailing glyph via .hubTouchTarget(alignment: .trailing)")
 	}
 	if !strings.Contains(androidRoutines, "endPadding = WorkspacePanelMetrics.trailingIconButtonEndPadding(20.dp)") {
 		t.Errorf("RoutinesSection.kt header must align trailing Add IconButton via trailingIconButtonEndPadding(20.dp)")

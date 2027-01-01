@@ -483,6 +483,11 @@ func sanitizeCardPromptBlock(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+const (
+	CardCodeStaleScheduleConfirm = "stale_schedule_confirm"
+	CardCodeStaleWakeupConfirm   = "stale_wakeup_confirm"
+)
+
 type ChatCardCreateRequest struct {
 	Kind           string                  `json:"kind,omitempty"`
 	Code           string                  `json:"code,omitempty"`
@@ -499,6 +504,7 @@ type ChatCardCreateRequest struct {
 	ContinuePrompt string                  `json:"continuePrompt,omitempty"`
 	TaskID         string                  `json:"taskId,omitempty"`
 	TaskTitle      string                  `json:"taskTitle,omitempty"`
+	ClientMsgID    string                  `json:"clientMsgId,omitempty"`
 }
 type ChatCardRespondRequest struct {
 	ActionID       string         `json:"actionId"`
@@ -632,7 +638,8 @@ func normalizeCardActionKind(raw string) (string, error) {
 	switch kind {
 	case "confirm", "dismiss", "apply_settings", "set_desktop_worker", "update_bot_model", "set_default_models",
 		"task_keep_waiting", "task_cancel", "task_redispatch", "task_resume",
-		"memory_revert_global", "memory_demote_to_project":
+		"memory_revert_global", "memory_demote_to_project",
+		"stale_wakeup_run", "stale_wakeup_cancel", "stale_routine_run", "stale_routine_cancel":
 		return kind, nil
 	default:
 		return "", fmt.Errorf("invalid card action kind %q", raw)
@@ -726,6 +733,20 @@ func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload
 		if requireFull {
 			if tid, _ := cardPayloadString(payload, "taskId", "task_id"); tid == "" {
 				return fmt.Errorf("%s requires taskId", actionKind)
+			}
+		}
+		return nil
+	case "stale_wakeup_run", "stale_wakeup_cancel":
+		if requireFull {
+			if wid, _ := cardPayloadString(payload, "wakeupId", "wakeup_id"); wid == "" {
+				return fmt.Errorf("%s requires wakeupId", actionKind)
+			}
+		}
+		return nil
+	case "stale_routine_run", "stale_routine_cancel":
+		if requireFull {
+			if rid, _ := cardPayloadString(payload, "routineId", "routine_id"); rid == "" {
+				return fmt.Errorf("%s requires routineId", actionKind)
 			}
 		}
 		return nil
@@ -1102,8 +1123,25 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 			}
 		}
 	}
+	clientMsgID := strings.TrimSpace(req.ClientMsgID)
+	if clientMsgID != "" && h.store != nil {
+		if existing, ok, err := h.store.GetMessageByClientMsgID(botID, clientMsgID); err == nil && ok {
+			return existing, nil
+		}
+	}
 	cardID := newCardID()
-	card := state.ChatCard{ID: cardID, Kind: kind, Code: strings.TrimSpace(req.Code), Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
+	cardCode := strings.TrimSpace(req.Code)
+	isBlockingWaitCard := (kind == "confirm" || kind == "choice" || kind == "list" || kind == "settings") &&
+		cardCode != CardCodeTakeoverProgress && cardCode != CardCodeTaskStalled && cardCode != CardCodeTaskRecoveryConfirm && cardCode != CardCodeTaskRecoveryOffline &&
+		(wakeOnResolve || taskID != "")
+	taskReqSeq := 0
+	if taskID != "" && isBlockingWaitCard {
+		taskReqSeq = h.nextTaskInteractionSeq(taskID)
+		if taskReqSeq > 0 && len(fields) < maxCardFields {
+			fields = append(fields, state.ChatCardField{Label: "Request", Value: fmt.Sprintf("#%d for this task", taskReqSeq)})
+		}
+	}
+	card := state.ChatCard{ID: cardID, Kind: kind, Code: cardCode, Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID}
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
@@ -1113,7 +1151,20 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 			sessID, turn = sess.ID, sess.TurnCount
 		}
 	}
-	saved := h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{ID: cardID, BotID: botID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + botID, Text: formatCardFallbackText(card), Card: &card})
+	saved := h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{ID: cardID, BotID: botID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + botID, Text: formatCardFallbackText(card), Card: &card, ClientMsgID: clientMsgID})
+	if isBlockingWaitCard {
+		h.registerPendingWaitCard(pendingWaitCardEntry{
+			cardID:         cardID,
+			botID:          botID,
+			taskID:         taskID,
+			taskAlias:      taskAlias,
+			taskTitle:      taskTitle,
+			title:          title,
+			kind:           kind,
+			taskRequestSeq: taskReqSeq,
+			createdAt:      h.now().UTC(),
+		})
+	}
 	if taskID == "" {
 		lane.recordUserOutbound()
 	} else {
@@ -1183,6 +1234,47 @@ func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, act
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Resumed", nil
+	case "stale_wakeup_run":
+		wid, _ := cardPayloadString(payload, "wakeupId", "wakeup_id")
+		if wid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("wakeupId is required")
+		}
+		if _, err := h.FireWakeupNow(ctx, "", wid); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusConfirmed, "Executed", nil
+	case "stale_wakeup_cancel":
+		wid, _ := cardPayloadString(payload, "wakeupId", "wakeup_id")
+		if wid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("wakeupId is required")
+		}
+		if _, err := h.CancelWakeup("", wid); err != nil && !errors.Is(err, ErrWakeupNotFound) {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusDismissed, "Cancelled", nil
+	case "stale_routine_run":
+		targetBotID, _ := cardPayloadString(payload, "botId", "bot_id")
+		targetBotID = cmp.Or(targetBotID, botID)
+		rid, _ := cardPayloadString(payload, "routineId", "routine_id")
+		if rid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("routineId is required")
+		}
+		if err := h.TriggerRoutineNow(ctx, targetBotID, rid); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		disabled := false
+		_, _ = h.UpdateRoutine(targetBotID, rid, RoutinePatch{Enabled: &disabled})
+		return state.ChatCardStatusConfirmed, "Executed", nil
+	case "stale_routine_cancel":
+		targetBotID, _ := cardPayloadString(payload, "botId", "bot_id")
+		targetBotID = cmp.Or(targetBotID, botID)
+		rid, _ := cardPayloadString(payload, "routineId", "routine_id")
+		if rid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("routineId is required")
+		}
+		disabled := false
+		_, _ = h.UpdateRoutine(targetBotID, rid, RoutinePatch{Enabled: &disabled})
+		return state.ChatCardStatusDismissed, "Cancelled", nil
 	case "memory_revert_global":
 		mid, _ := cardPayloadString(payload, "memoryId", "memory_id")
 		if mid == "" {
@@ -1587,6 +1679,7 @@ func (h *Hub) respondChatCardItem(ctx context.Context, cardID, itemID, actionID 
 	if !ok {
 		return nil, ErrCardNotFound
 	}
+	h.unregisterPendingWaitCard(card.ID)
 	h.publishUpdatedMessage(updated)
 
 	mutatedBots, mutatedSettings, mutatedMemory := false, false, false
@@ -1796,6 +1889,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	if !ok {
 		return nil, ErrCardNotFound
 	}
+	h.unregisterPendingWaitCard(card.ID)
 	h.publishUpdatedMessage(updated)
 	if updated.Card != nil && updated.Card.Code == CardCodeTaskStalled && strings.TrimSpace(updated.Card.TaskID) != "" {
 		if run := h.lookupTaskRun(updated.Card.TaskID); run != nil {
@@ -1849,4 +1943,87 @@ func buildCardDismissPrompt(card state.ChatCard) string {
 	}
 	b.WriteString("The user dismissed this card. Stop waiting on this action and either proceed without it or report concisely.")
 	return b.String()
+}
+
+// isExemptFromOfflineGhostCardCleanup returns true for durable cross-host cards
+// that MUST remain actionable on any surviving online host after their origin
+// host goes offline (notably vault_save_proposal / vault_save_overwrite and
+// stale schedule/wakeup decision cards).
+func isExemptFromOfflineGhostCardCleanup(card state.ChatCard) bool {
+	if IsVaultSaveProposalCardCode(card.Code) {
+		return true
+	}
+	switch strings.TrimSpace(card.Code) {
+	case "stale_schedule_confirm", "stale_wakeup_confirm", CardCodeDreamGlobalRule:
+		return true
+	}
+	for _, act := range card.Actions {
+		if act.Kind == CardActionVaultSaveApprove || act.Kind == CardActionVaultSaveReject {
+			return true
+		}
+	}
+	return false
+}
+
+// DismissGhostChatCardsForOfflineHost dismisses dangling pending interactive
+// chat cards owned by an offline host or its paused_offline tasks, while
+// strictly protecting cross-host vault_save_proposal cards from false voiding.
+func (h *Hub) DismissGhostChatCardsForOfflineHost(hostID string, pausedTaskIDs []string) []string {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" && len(pausedTaskIDs) == 0 {
+		return nil
+	}
+	pausedSet := make(map[string]bool, len(pausedTaskIDs))
+	for _, tid := range pausedTaskIDs {
+		if t := strings.TrimSpace(tid); t != "" {
+			pausedSet[t] = true
+		}
+	}
+	pendingMsgs, err := h.store.ListRecentPendingCards(200)
+	if err != nil || len(pendingMsgs) == 0 {
+		return nil
+	}
+	nowStr := h.now().UTC().Format(time.RFC3339)
+	var dismissed []string
+	for _, msg := range pendingMsgs {
+		if msg.Card == nil || msg.Card.Status != state.ChatCardStatusPending {
+			continue
+		}
+		card := *msg.Card
+		if isExemptFromOfflineGhostCardCleanup(card) {
+			continue
+		}
+		taskID := strings.TrimSpace(card.TaskID)
+		matchesTask := taskID != "" && pausedSet[taskID]
+		matchesOrigin := hostID != "" && matchesOfflineHostTarget(msg.OriginHost, hostID)
+		isLiveExecutionCard := card.Code == "takeover" ||
+			card.Code == CardCodeTaskStalled ||
+			card.WakeOnResolve ||
+			taskID != ""
+		if !matchesTask && !(matchesOrigin && isLiveExecutionCard) {
+			continue
+		}
+		if !matchesTask && taskID != "" {
+			if tk, ok, gErr := h.store.GetBotTask(taskID); gErr == nil && ok {
+				if !matchesOfflineHostTarget(tk.DeviceID, hostID) && !matchesOfflineHostTarget(tk.OriginHost, hostID) {
+					continue
+				}
+			}
+		}
+		card.Status = state.ChatCardStatusDismissed
+		card.ResolvedActionID = "host_offline"
+		card.ResolvedReason = "host_offline"
+		card.ResolvedLabel = "Host offline"
+		card.ErrorText = ""
+		card.ResolvedAt = nowStr
+		if updated, ok, uErr := h.store.UpdateMessageCardWithBase(msg, card); uErr == nil && ok {
+			h.unregisterPendingWaitCard(card.ID)
+			h.publishUpdatedMessage(updated)
+			dismissed = append(dismissed, card.ID)
+		}
+	}
+	return dismissed
 }

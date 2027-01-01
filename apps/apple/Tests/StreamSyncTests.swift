@@ -31,6 +31,48 @@ enum StreamSyncTests {
             cursor.seedFromBootstrap(eventCursor: "epNew:0", eventSeq: 0)
             expectEqual(cursor.lastEventId, "epNew:0", "new epoch at seq 0 updates cursor baseline")
         }
+        do {
+            // Reconnect/resume bootstrap cursor advancement + bootstrap floor replay drop.
+            var stored = SSECursorTracker()
+            expect(!stored.observe(event: "turn_chunk", eventId: "ep1:100", payloadSeq: 100), "pre-background cursor at ep1:100")
+            var liveReader = stored
+
+            // Resume/resync receives bootstrap snapshot at ep1:104.
+            stored.seedFromBootstrap(eventCursor: "ep1:104", eventSeq: 104)
+            expectEqual(stored.lastEventId, "ep1:104", "resume bootstrap advances stored lastEventId")
+            expectEqual(stored.bootstrapFloorEpoch, "ep1", "resume bootstrap records floor epoch")
+            expectEqual(stored.bootstrapFloorSeq, UInt64(104), "resume bootstrap records floor seq")
+
+            // Already-running SSE reader syncs the newly seeded bootstrap cursor/floor.
+            liveReader.syncBootstrapSeed(from: stored)
+            expectEqual(liveReader.lastEventId, "ep1:104", "live reader advances cursor to bootstrap seed")
+            expectEqual(liveReader.bootstrapFloorSeq, UInt64(104), "live reader receives bootstrap floor")
+            expect(liveReader.isCoveredByBootstrapFloor(event: "turn_chunk", eventId: "ep1:101", payloadSeq: 101), "drops stale replay seq < bootstrapFloorSeq")
+            expect(liveReader.isCoveredByBootstrapFloor(event: "bot_status", eventId: "ep1:104", payloadSeq: 104), "drops boundary replay seq == bootstrapFloorSeq")
+            expect(!liveReader.isCoveredByBootstrapFloor(event: "ready", eventId: "ep1:101", payloadSeq: 101), "never drops ready frames")
+            expect(!liveReader.isCoveredByBootstrapFloor(event: "resync_required", eventId: "ep1:101", payloadSeq: 101), "never drops resync_required frames")
+            expect(!liveReader.isCoveredByBootstrapFloor(event: "message", eventId: "ep1:105", payloadSeq: 105), "allows post-bootstrap seq > bootstrapFloorSeq")
+            expect(!liveReader.isCoveredByBootstrapFloor(event: "bot_status", eventId: "ep2:1", payloadSeq: 1), "does not drop frames from a different epoch")
+
+            // Observing seq 105 right after dropping 101..104 must NOT false-trigger skip resync.
+            expect(!liveReader.observe(event: "message", eventId: "ep1:105", payloadSeq: 105), "seq 105 after floor 104 is contiguous")
+            stored.mergeObserved(from: liveReader)
+            expectEqual(stored.lastEventId, "ep1:105", "mergeObserved advances stored cursor to 105")
+            expectEqual(stored.bootstrapFloorSeq, UInt64(104), "mergeObserved preserves bootstrap floor")
+
+            // Older reader merging back must NOT regress concurrently seeded bootstrap cursor.
+            var staleReader = SSECursorTracker()
+            _ = staleReader.observe(event: "turn_chunk", eventId: "ep1:102", payloadSeq: 102)
+            stored.mergeObserved(from: staleReader)
+            expectEqual(stored.lastEventId, "ep1:105", "older reader cannot regress stored cursor")
+            expectEqual(stored.bootstrapFloorSeq, UInt64(104), "older reader cannot regress bootstrap floor")
+
+            // Epoch-less seq-only fallback still drops <= floor.
+            var seqOnly = SSECursorTracker()
+            seqOnly.seedFromBootstrap(eventCursor: nil, eventSeq: 50)
+            expect(seqOnly.isCoveredByBootstrapFloor(event: "turn_chunk", eventId: "", payloadSeq: 50), "seq-only floor drops payloadSeq <= 50")
+            expect(!seqOnly.isCoveredByBootstrapFloor(event: "turn_chunk", eventId: "", payloadSeq: 51), "seq-only floor allows payloadSeq > 50")
+        }
         expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 0), 250_000_000, "retry attempt 0 backoff 250ms")
         expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 1), 750_000_000, "retry attempt 1 backoff 750ms")
         expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 2), 2_000_000_000, "retry attempt 2 backoff 2s")
@@ -50,6 +92,8 @@ enum StreamSyncTests {
         expect(!ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: false, hasMessages: false), "idle empty thread does not show loader")
         let t0 = Date(timeIntervalSince1970: 1_765_000_000)
         expect(!ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 1, isAppActive: true, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "single SSE failure does not trigger failover")
+        expect(ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 1, idleTimedOut: true, isAppActive: true, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "single SSE idle timeout triggers fast silent power-off failover")
+        expect(ForegroundFailoverPolicy.sseIdleTimeoutSeconds <= 12, "SSE idle timeout stays within fast failover budget")
         expect(ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 2, isAppActive: true, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "2 consecutive foreground SSE failures trigger silent failover")
         expect(!ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 3, isAppActive: false, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "backgrounded app does not trigger foreground failover")
         expect(!ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 3, isAppActive: true, hasActiveServer: true, isManagedMode: true, lastFailoverAt: nil, now: t0), "managed macOS mode does not trigger mobile failover")

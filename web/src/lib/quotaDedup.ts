@@ -11,6 +11,7 @@ import { parseIsoMs } from './theme.ts';
 export interface QuotaMachineInput {
   peerId: string;
   name: string;
+  offline?: boolean;
   resp?: HarnessQuotasResponse;
   error?: string;
 }
@@ -28,6 +29,7 @@ export interface QuotaAccountIdentity {
 export interface QuotaAccountDevice {
   peerId: string;
   peerName: string;
+  offline?: boolean;
   fetchedAt?: string;
 }
 
@@ -51,6 +53,8 @@ export interface QuotaAccountCard {
   identityKind: QuotaAccountIdentityKind;
   sourceHostName?: string;
   devices: QuotaAccountDevice[];
+  allOffline?: boolean;
+  offlineHostNames?: string[];
   quota: HarnessQuota;
   fetchedAt?: string;
   partialIssues: QuotaAccountIssue[];
@@ -184,6 +188,7 @@ export function resolveQuotaAccountIdentity(
 interface LiveEntry {
   peerId: string;
   peerName: string;
+  offline: boolean;
   quota: HarnessQuota;
   identity: QuotaAccountIdentity;
   fetchedAt?: string;
@@ -209,6 +214,7 @@ function inspectSynthetic(q: HarnessQuota): { anySynthetic: boolean; allSyntheti
 }
 
 function compareLiveEntries(a: LiveEntry, b: LiveEntry): number {
+  if (a.offline !== b.offline) return a.offline ? 1 : -1;
   if (a.anySynthetic !== b.anySynthetic) return a.anySynthetic ? 1 : -1;
   if (a.allSynthetic !== b.allSynthetic) return a.allSynthetic ? 1 : -1;
   if (a.hasData !== b.hasData) return a.hasData ? -1 : 1;
@@ -370,8 +376,9 @@ export function buildQuotaAccountView(
 
   for (const m of machines) {
     const resp = m.resp;
-    const nodeErr = (m.error || '').trim();
-    if (!resp && !nodeErr) {
+    const isOffline = Boolean(m.offline);
+    const nodeErr = isOffline ? '' : (m.error || '').trim();
+    if (!isOffline && !resp && !nodeErr) {
       hasPendingMachines = true;
     } else if (resp?.fetchedAt) {
       const ms = parseIsoMs(resp.fetchedAt);
@@ -424,6 +431,7 @@ export function buildQuotaAccountView(
         const entry: LiveEntry = {
           peerId: m.peerId,
           peerName: m.name || m.peerId,
+          offline: isOffline,
           quota: q,
           identity,
           fetchedAt: effectiveFetched,
@@ -435,7 +443,7 @@ export function buildQuotaAccountView(
         const bucket = liveByKey.get(identity.key);
         if (bucket) bucket.push(entry);
         else liveByKey.set(identity.key, [entry]);
-      } else if (q.status === 'needs_login' || q.status === 'error') {
+      } else if (!isOffline && (q.status === 'needs_login' || q.status === 'error')) {
         const trimmedAcct = (q.account || '').trim();
         pendingIssues.push({
           key: identity.key,
@@ -468,6 +476,7 @@ export function buildQuotaAccountView(
         deviceMap.set(dk, {
           peerId: e.peerId,
           peerName: e.peerName,
+          offline: e.offline,
           fetchedAt: e.fetchedAt,
         });
       }
@@ -475,6 +484,8 @@ export function buildQuotaAccountView(
     const devices = Array.from(deviceMap.values()).sort((a, b) =>
       (a.peerName || a.peerId).localeCompare(b.peerName || b.peerId),
     );
+    const offlineHostNames = devices.filter((d) => d.offline).map((d) => d.peerName || d.peerId);
+    const allOffline = devices.length > 0 && devices.every((d) => d.offline);
 
     const card: QuotaAccountCard = {
       key,
@@ -486,6 +497,8 @@ export function buildQuotaAccountView(
       identityKind: primary.identity.identityKind,
       sourceHostName: primary.identity.identityKind === 'host' ? primary.identity.sourceHostName : undefined,
       devices,
+      allOffline,
+      offlineHostNames,
       quota: mergedQuota,
       fetchedAt: primary.fetchedAt,
       partialIssues: [],

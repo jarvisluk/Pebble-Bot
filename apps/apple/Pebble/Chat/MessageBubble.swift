@@ -210,6 +210,8 @@ struct MessageBubble: View {
     var botId: String = ""
     var botName: String = ""
     var accentColor: Color? = nil
+    var checkAccentColor: Color? = nil
+    var checkOnAccentColor: Color? = nil
     var parentColorHex: String? = nil
     var inSidebar: Bool = false
     var hasLaterTurn: Bool = false
@@ -258,6 +260,8 @@ struct MessageBubble: View {
     }
 
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
+    private var resolvedCheckAccentColor: Color { checkAccentColor ?? resolvedAccentColor }
+    private var resolvedCheckOnAccentColor: Color { checkOnAccentColor ?? p.onAccent }
 
     static func buildActionCallbacks(
         msg: ChatMessage,
@@ -378,6 +382,8 @@ struct MessageBubble: View {
                 botId: botId,
                 resolvedBotName: resolvedBotName,
                 resolvedAccentColor: resolvedAccentColor,
+                resolvedCheckAccentColor: resolvedCheckAccentColor,
+                resolvedCheckOnAccentColor: resolvedCheckOnAccentColor,
                 inSidebar: inSidebar,
                 inferredRead: inferredRead,
                 deliveryStatus: deliveryStatus,
@@ -402,6 +408,8 @@ struct MessageBubble: View {
                 botId: botId,
                 resolvedBotName: resolvedBotName,
                 resolvedAccentColor: resolvedAccentColor,
+                resolvedCheckAccentColor: resolvedCheckAccentColor,
+                resolvedCheckOnAccentColor: resolvedCheckOnAccentColor,
                 inSidebar: inSidebar,
                 hasLaterTurn: hasLaterTurn,
                 isBotBusy: isBotBusy,
@@ -512,38 +520,66 @@ private struct MessageBubbleActionConfig {
     }
 }
 
+private struct MultiSelectCheckCircle: View {
+    @Environment(\.palette) private var p
+    let isSelected: Bool
+    let accentColor: Color
+    let onAccentColor: Color
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(isSelected ? accentColor : p.page)
+            Circle()
+                .strokeBorder(isSelected ? accentColor : p.s3, lineWidth: 1.5)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(AppFont.font(.caption, weight: .bold))
+                    .foregroundStyle(onAccentColor)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct MessageBubbleSelectableModifier: ViewModifier {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     let msg: ChatMessage
     let multiSelectMode: Bool
     let isSelected: Bool
-    let accentColor: Color
+    let checkAccentColor: Color
+    let checkOnAccentColor: Color
     let onToggleSelect: ((ChatMessage) -> Void)?
 
     @ViewBuilder func body(content: Content) -> some View {
         if multiSelectMode && msg.isForwardable {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(AppFont.font(.title))
-                    .foregroundStyle(isSelected ? accentColor : p.s3)
-                    .padding(.top, 8)
-                    .accessibilityHidden(true)
+                MultiSelectCheckCircle(
+                    isSelected: isSelected,
+                    accentColor: checkAccentColor,
+                    onAccentColor: checkOnAccentColor
+                )
+                .padding(.top, 9)
                 content
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .allowsHitTesting(false)
+                    .environment(\.chatMultiSelectActive, true)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .topLeading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isSelected ? p.sel : Color.clear)
             )
-            .contentShape(Rectangle())
-            .onTapGesture {
+            .hubMultiSelectRowTap {
                 onToggleSelect?(msg)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(hub.t("msgMultiSelectToggle"))
+            .accessibilityValue(isSelected ? "selected" : "unselected")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
             .accessibilityIdentifier("chat.select.row.\(msg.id)")
         } else {
@@ -644,6 +680,8 @@ private struct UserMessageBubbleView: View {
     let botId: String
     let resolvedBotName: String
     let resolvedAccentColor: Color
+    let resolvedCheckAccentColor: Color
+    let resolvedCheckOnAccentColor: Color
     let inSidebar: Bool
     let inferredRead: Bool
     let deliveryStatus: UserMessageDeliveryStatus?
@@ -721,7 +759,8 @@ private struct UserMessageBubbleView: View {
             msg: msg,
             multiSelectMode: multiSelectMode,
             isSelected: isSelected,
-            accentColor: resolvedAccentColor,
+            checkAccentColor: resolvedCheckAccentColor,
+            checkOnAccentColor: resolvedCheckOnAccentColor,
             onToggleSelect: onToggleSelect
         ))
     }
@@ -1351,6 +1390,8 @@ private struct AssistantMessageBubbleView: View {
     let botId: String
     let resolvedBotName: String
     let resolvedAccentColor: Color
+    let resolvedCheckAccentColor: Color
+    let resolvedCheckOnAccentColor: Color
     let inSidebar: Bool
     let hasLaterTurn: Bool
     let isBotBusy: Bool
@@ -1393,13 +1434,22 @@ private struct AssistantMessageBubbleView: View {
         let toolCalls = showUsageMetrics ? countToolCalls(msg.tools) : 0
         let dur = showUsageMetrics ? formatDurationMs(msg.durationMs) : ""
         let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
-        let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
+        let contextMeta = showContextCache
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }
         let modelFallbackHint = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
+        let interruptedHint: String = {
+            let reason = (msg.interruptedReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard msg.interrupted == true || !reason.isEmpty else { return "" }
+            switch reason {
+            case "host_offline": return hub.t("msgStreamInterruptedHostOffline")
+            case "hub_restart": return hub.t("msgStreamInterruptedRestart")
+            default: return hub.t("msgStreamInterrupted")
+            }
+        }()
         let actions = actionConfig.makeCallbacks(msg: msg, hub: hub, onViewSubsession: viewSubsessionCb, viewSubsessionSubtitle: subtaskOrigin?.subtitle)
-        let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || !modelFallbackHint.isEmpty || subtaskOrigin != nil))
+        let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || !modelFallbackHint.isEmpty || !interruptedHint.isEmpty || subtaskOrigin != nil))
 
         VStack(alignment: .leading, spacing: 6) {
             if showBubble {
@@ -1413,6 +1463,7 @@ private struct AssistantMessageBubbleView: View {
                     hasImages: hasImages,
                     meta: meta,
                     modelFallbackHint: modelFallbackHint,
+                    interruptedHint: interruptedHint,
                     hasSubtaskCue: subtaskOrigin != nil,
                     inSidebar: inSidebar,
                     isExpanded: isExpanded,
@@ -1430,6 +1481,7 @@ private struct AssistantMessageBubbleView: View {
                     assistantImages: assistantImages,
                     meta: meta,
                     modelFallbackHint: modelFallbackHint,
+                    interruptedHint: interruptedHint,
                     hasSubtaskCue: subtaskOrigin != nil,
                     inSidebar: inSidebar,
                     actions: actions,
@@ -1447,7 +1499,8 @@ private struct AssistantMessageBubbleView: View {
             msg: msg,
             multiSelectMode: multiSelectMode,
             isSelected: isSelected,
-            accentColor: resolvedAccentColor,
+            checkAccentColor: resolvedCheckAccentColor,
+            checkOnAccentColor: resolvedCheckOnAccentColor,
             onToggleSelect: onToggleSelect
         ))
     }
@@ -1489,6 +1542,7 @@ private struct AssistantBubbleCardView: View {
     let hasImages: Bool
     let meta: [String]
     let modelFallbackHint: String
+    let interruptedHint: String
     let hasSubtaskCue: Bool
     let inSidebar: Bool
     let isExpanded: Bool
@@ -1533,6 +1587,14 @@ private struct AssistantBubbleCardView: View {
                         }
                     )
                 }
+                if !hasImages && !interruptedHint.isEmpty {
+                    Text(verbatim: interruptedHint)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.busyInk)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat.message.interrupted")
+                }
                 if !hasImages && !modelFallbackHint.isEmpty {
                     Text(verbatim: modelFallbackHint)
                         .font(AppFont.font(.caption))
@@ -1571,6 +1633,7 @@ private struct AssistantStandaloneImagesView: View {
     let assistantImages: [MessageMedia]
     let meta: [String]
     let modelFallbackHint: String
+    let interruptedHint: String
     let hasSubtaskCue: Bool
     let inSidebar: Bool
     let actions: MessageActionCallbacks?
@@ -1594,6 +1657,16 @@ private struct AssistantStandaloneImagesView: View {
                 onViewSubsession: actions?.onViewSubsession,
                 viewSubsessionSubtitle: actions?.viewSubsessionSubtitle
             )
+            if !interruptedHint.isEmpty {
+                Text(verbatim: interruptedHint)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.busyInk)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("chat.message.interrupted")
+            }
             if !modelFallbackHint.isEmpty {
                 Text(verbatim: modelFallbackHint)
                     .font(AppFont.font(.caption))
@@ -1798,9 +1871,11 @@ private struct SystemMessageBubbleView: View {
     let radius: CGFloat
 
     var body: some View {
+        let translate: (String, [String: String]) -> String = { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
         if msg.from == "command" {
+            let displayCmd = formatLocalizedNotice(msg.notice, fallbackText: msg.body, t: translate)
             ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
-                Text(msg.body)
+                Text(displayCmd)
                     .font(AppFont.font(.secondary, design: .monospaced))
                     .foregroundStyle(p.text)
                     .textSelection(.enabled)
@@ -1810,6 +1885,7 @@ private struct SystemMessageBubbleView: View {
             let errTaskId = msg.stage?.taskId
             ChatErrorCard(
                 text: msg.body,
+                notice: msg.notice,
                 inSidebar: inSidebar,
                 taskId: errTaskId,
                 onOpenTask: (errTaskId ?? "").isEmpty ? nil : {
@@ -1823,8 +1899,9 @@ private struct SystemMessageBubbleView: View {
                 }
             )
         } else {
-            let sysFallback = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames, includeRoutineName: true) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
-            Text(sysFallback.isEmpty ? msg.body : sysFallback)
+            let sysFallback = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames, includeRoutineName: true, t: translate)
+            let displaySys = sysFallback.isEmpty ? formatLocalizedNotice(msg.notice, fallbackText: msg.body, t: translate) : sysFallback
+            Text(displaySys)
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
                 .multilineTextAlignment(.center)
@@ -1882,7 +1959,7 @@ struct AgentReplyBubble: View {
         let showUsageMetrics = hub.resolvedUIMode.chatFlag("usageMetrics")
         let showContextCache = hub.resolvedUIMode.chatFlag("contextCache")
         let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
-        let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
+        let contextMeta = showContextCache
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         return [clock.isEmpty ? nil : clock, tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta].compactMap { $0 }

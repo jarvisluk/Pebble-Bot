@@ -8,7 +8,8 @@ struct SettingsVoiceTab: View {
     @State private var vocabSyncTask: Task<Void, Never>? = nil
 
     var body: some View {
-        recognitionSection
+        syncedPrefsSection
+        localDictationSection
         dictionarySection
         if hub.isConnected {
             backendCrossLinkSection
@@ -52,23 +53,9 @@ struct SettingsVoiceTab: View {
         }
     }
 
-    private var recognitionSection: some View {
+    private var syncedPrefsSection: some View {
         @Bindable var vs = VoiceSettings.shared
         return Section {
-            HubSegmentedPicker(
-                selection: Binding(
-                    get: { vs.engineMode == .customApi ? VoiceEngineMode.customApi.rawValue : VoiceEngineMode.system.rawValue },
-                    set: { vs.engineMode = VoiceEngineMode(rawValue: $0) ?? .system }
-                ),
-                options: [
-                    (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
-                    (VoiceEngineMode.customApi.rawValue, hub.t("voiceEngineCustomApi")),
-                ]
-            )
-            Text(engineModeDescription(vs.engineMode == .local ? .system : vs.engineMode))
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
-
             HubMenuPicker(
                 title: hub.t("voiceLanguageLabel"),
                 selection: Binding(
@@ -86,13 +73,6 @@ struct SettingsVoiceTab: View {
                     (VoiceLanguageOption.en.rawValue, hub.t("voiceLangEn")),
                 ]
             )
-
-            Toggle(hub.t("voiceAutoFallback"), isOn: $vs.autoFallbackToSystem)
-                .tint(p.sageInk)
-            Toggle(hub.t("voiceUnfocusedLongPressToggle"), isOn: $vs.unfocusedLongPressEnabled)
-                .tint(p.sageInk)
-            Toggle(hub.t("voiceAutoSendAfterDictate"), isOn: $vs.autoSendAfterDictate)
-                .tint(p.sageInk)
             Toggle(
                 hub.t("voicePolishToggle"),
                 isOn: Binding(
@@ -107,9 +87,40 @@ struct SettingsVoiceTab: View {
             .tint(p.sageInk)
             .accessibilityIdentifier("voice.settings.polishToggle")
         } header: {
-            Text(hub.t("voiceRecognitionSection"))
+            Text(hub.t("voiceSyncedPrefsSection"))
         } footer: {
-            Text("\(hub.t("voiceSectionDesc"))\n\(hub.t("voicePrefsGlobalScopeHint"))")
+            Text(hub.t("voiceSyncedPrefsHint"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+    }
+
+    private var localDictationSection: some View {
+        @Bindable var vs = VoiceSettings.shared
+        return Section {
+            HubSegmentedPicker(
+                selection: Binding(
+                    get: { vs.engineMode == .customApi ? VoiceEngineMode.customApi.rawValue : VoiceEngineMode.system.rawValue },
+                    set: { vs.engineMode = VoiceEngineMode(rawValue: $0) ?? .system }
+                ),
+                options: [
+                    (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
+                    (VoiceEngineMode.customApi.rawValue, hub.t("voiceEngineCustomApi")),
+                ]
+            )
+            Text(engineModeDescription(vs.engineMode == .local ? .system : vs.engineMode))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+            Toggle(hub.t("voiceAutoFallback"), isOn: $vs.autoFallbackToSystem)
+                .tint(p.sageInk)
+            Toggle(hub.t("voiceUnfocusedLongPressToggle"), isOn: $vs.unfocusedLongPressEnabled)
+                .tint(p.sageInk)
+            Toggle(hub.t("voiceAutoSendAfterDictate"), isOn: $vs.autoSendAfterDictate)
+                .tint(p.sageInk)
+        } header: {
+            Text(hub.t("voiceLocalDictationSection"))
+        } footer: {
+            Text("\(hub.t("voiceSectionDesc"))\n\(hub.t("voiceLocalDictationHint"))")
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
         }

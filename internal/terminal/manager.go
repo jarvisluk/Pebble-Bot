@@ -19,9 +19,42 @@ import (
 	"time"
 )
 
-const StatusRunning, StatusExited, defaultReplayCapBytes, defaultTranscriptCapBytes, defaultMaxSessionsPerBot, defaultIdleTTL, defaultContextMaxBytes, defaultContextMaxLines = "running", "exited", 256 * 1024, 256 * 1024, 8, 30 * time.Minute, 4096, 80
+const StatusRunning, StatusExited, StatusDisconnected, defaultReplayCapBytes, defaultTranscriptCapBytes, defaultMaxSessionsPerBot, defaultIdleTTL, defaultContextMaxBytes, defaultContextMaxLines = "running", "exited", "disconnected", 256 * 1024, 256 * 1024, 8, 30 * time.Minute, 4096, 80
 
 var ErrSessionNotFound, ErrSessionClosed, ErrManagerClosed = errors.New("terminal session not found"), errors.New("terminal session is closed"), errors.New("terminal manager is closed")
+
+// DisconnectError signals that a remote terminal backend lost its transport or
+// target host (distinct from a normal process exit code such as 0).
+type DisconnectError struct {
+	Reason string
+	Err    error
+}
+
+func (e *DisconnectError) Error() string {
+	if e == nil {
+		return "terminal disconnected"
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("terminal disconnected (%s): %v", cmp.Or(e.Reason, "host_offline"), e.Err)
+	}
+	return fmt.Sprintf("terminal disconnected (%s)", cmp.Or(e.Reason, "host_offline"))
+}
+
+func (e *DisconnectError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// NewDisconnectError wraps a transport/host disconnect so waitLoop marks the
+// session disconnected rather than faking Exited (0).
+func NewDisconnectError(reason string, err error) error {
+	return &DisconnectError{
+		Reason: cmp.Or(strings.TrimSpace(reason), "host_offline"),
+		Err:    err,
+	}
+}
 
 type Backend interface {
 	Read(p []byte) (int, error)
@@ -67,20 +100,21 @@ func (b *localPTYBackend) Close() error {
 }
 
 type SessionInfo struct {
-	ID             string `json:"id"`
-	BotID          string `json:"botId"`
-	TaskID         string `json:"taskId,omitempty"`
-	Title          string `json:"title"`
-	Target         string `json:"target"`
-	TargetName     string `json:"targetName,omitempty"`
-	Cwd            string `json:"cwd"`
-	Shell          string `json:"shell"`
-	Status         string `json:"status"`
-	ExitCode       *int   `json:"exitCode,omitempty"`
-	Cols           uint16 `json:"cols"`
-	Rows           uint16 `json:"rows"`
-	CreatedAt      string `json:"createdAt"`
-	LastActivityAt string `json:"lastActivityAt"`
+	ID               string `json:"id"`
+	BotID            string `json:"botId"`
+	TaskID           string `json:"taskId,omitempty"`
+	Title            string `json:"title"`
+	Target           string `json:"target"`
+	TargetName       string `json:"targetName,omitempty"`
+	Cwd              string `json:"cwd"`
+	Shell            string `json:"shell"`
+	Status           string `json:"status"`
+	DisconnectReason string `json:"disconnectReason,omitempty"`
+	ExitCode         *int   `json:"exitCode,omitempty"`
+	Cols             uint16 `json:"cols"`
+	Rows             uint16 `json:"rows"`
+	CreatedAt        string `json:"createdAt"`
+	LastActivityAt   string `json:"lastActivityAt"`
 }
 type CreateOptions struct {
 	BotID, TaskID, Title, Target, TargetName, Cwd, Shell string
@@ -267,7 +301,7 @@ func (m *Manager) evictExcessLocked(botID string) []*Session {
 		s.mu.Lock()
 		cands[i] = evictCandidate{
 			sess:         s,
-			exited:       s.status == StatusExited,
+			exited:       s.status == StatusExited || s.status == StatusDisconnected,
 			lastActivity: s.lastActivityAt,
 		}
 		s.mu.Unlock()
@@ -343,6 +377,58 @@ func (m *Manager) Delete(id string) error {
 	s.Close()
 	m.emit("terminal_closed", info.BotID, info)
 	return nil
+}
+
+func matchesHostTarget(sessionTarget, offlineHostID string) bool {
+	target := strings.TrimSpace(sessionTarget)
+	host := strings.TrimSpace(offlineHostID)
+	if target == "" || host == "" || strings.EqualFold(target, "local") {
+		return false
+	}
+	if strings.EqualFold(target, host) {
+		return true
+	}
+	normTarget := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(target), "host:"), "node:")
+	normHost := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(host), "host:"), "node:")
+	return normTarget != "" && normHost != "" && normTarget == normHost
+}
+
+// CleanupOfflineHost transitions active remote sessions targeting hostID to
+// StatusDisconnected (never faking Exited(0)) and removes zombie sessions with
+// no active attached viewers so stale Stage terminal tabs are cleaned up.
+func (m *Manager) CleanupOfflineHost(hostID string) (disconnected []SessionInfo, closed []SessionInfo) {
+	if m == nil || strings.TrimSpace(hostID) == "" {
+		return nil, nil
+	}
+	var toDisconnect []*Session
+	var toClose []*Session
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		if !matchesHostTarget(s.target, hostID) {
+			continue
+		}
+		if s.subCount.Load() == 0 {
+			delete(m.sessions, id)
+			toClose = append(toClose, s)
+		} else {
+			toDisconnect = append(toDisconnect, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range toDisconnect {
+		s.MarkDisconnected("host_offline")
+		info := s.Info()
+		disconnected = append(disconnected, info)
+		m.emit("terminal_updated", info.BotID, info)
+	}
+	for _, s := range toClose {
+		s.MarkDisconnected("host_offline")
+		info := s.Info()
+		s.Close()
+		closed = append(closed, info)
+		m.emit("terminal_closed", info.BotID, info)
+	}
+	return disconnected, closed
 }
 func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
@@ -600,7 +686,7 @@ type Session struct {
 	createdAtStr                                      string
 	backend                                           Backend
 	mu                                                sync.Mutex
-	title, status                                     string
+	title, status, disconnectReason                   string
 	exitCode                                          *int
 	cols, rows                                        uint16
 	lastActivityAt                                    time.Time
@@ -665,7 +751,7 @@ func (s *Session) Info() SessionInfo {
 		s.lastActivityStr = s.lastActivityAt.Format(time.RFC3339)
 		s.lastActivityStrUnix = lastUnix
 	}
-	return SessionInfo{ID: s.id, BotID: s.botID, TaskID: s.taskID, Title: s.title, Target: s.target, TargetName: s.targetName, Cwd: s.cwd, Shell: s.shell, Status: s.status, ExitCode: ec, Cols: s.cols, Rows: s.rows, CreatedAt: createdStr, LastActivityAt: s.lastActivityStr}
+	return SessionInfo{ID: s.id, BotID: s.botID, TaskID: s.taskID, Title: s.title, Target: s.target, TargetName: s.targetName, Cwd: s.cwd, Shell: s.shell, Status: s.status, DisconnectReason: s.disconnectReason, ExitCode: ec, Cols: s.cols, Rows: s.rows, CreatedAt: createdStr, LastActivityAt: s.lastActivityStr}
 }
 func (s *Session) WriteInput(data []byte) error {
 	if len(data) == 0 {
@@ -957,10 +1043,40 @@ func (s *Session) appendOutput(data []byte) {
 	}
 	s.mu.Unlock()
 }
-func (s *Session) waitLoop(b Backend) {
-	code, _ := b.Wait()
+func (s *Session) MarkDisconnected(reason string) {
+	reason = cmp.Or(strings.TrimSpace(reason), "host_offline")
 	s.mu.Lock()
-	s.status, s.exitCode = StatusExited, &code
+	if s.status == StatusExited {
+		s.mu.Unlock()
+		return
+	}
+	s.status = StatusDisconnected
+	s.disconnectReason = reason
+	s.exitCode = nil
+	s.lastActivityAt = time.Now().UTC()
+	cur := s.backend
+	s.backend = nil
+	s.mu.Unlock()
+	if cur != nil {
+		_ = cur.Close()
+	}
+	s.doneOnce.Do(func() { close(s.doneCh) })
+}
+func (s *Session) waitLoop(b Backend) {
+	code, err := b.Wait()
+	var discErr *DisconnectError
+	isDisc := errors.As(err, &discErr)
+	s.mu.Lock()
+	if s.status == StatusDisconnected {
+		// Already transitioned by CleanupOfflineHost; never overwrite with Exited(0).
+	} else if isDisc {
+		s.status = StatusDisconnected
+		s.disconnectReason = cmp.Or(strings.TrimSpace(discErr.Reason), "host_offline")
+		s.exitCode = nil
+	} else {
+		s.status, s.exitCode = StatusExited, &code
+		s.disconnectReason = ""
+	}
 	s.lastActivityAt = time.Now().UTC()
 	cur := s.backend
 	s.backend = nil

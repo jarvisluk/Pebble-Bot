@@ -1168,7 +1168,6 @@ private fun HostNetworkSubTabSection(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HostMaintenanceSubTabSection(
     store: PebbleStore,
@@ -1178,13 +1177,6 @@ private fun HostMaintenanceSubTabSection(
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
 ) {
-    val p = LocalPalette.current
-    val scope = rememberCoroutineScope()
-    var showDebugLogs by remember(hostId) { mutableStateOf(false) }
-    var diagUploading by remember(hostId) { mutableStateOf(false) }
-    var diagNotice by remember(hostId) { mutableStateOf("") }
-    val canSyncDebugLogs = store.isConnected && store.supports("debug.logs")
-
     HostSoftwareUpdateSection(store = store, peerId = hostId, readOnly = readOnly)
 
     HostLocalEmbeddingSection(
@@ -1214,45 +1206,6 @@ private fun HostMaintenanceSubTabSection(
         onError = onError,
         onSaved = onSaved,
     )
-
-    ConfigSnapshotsSection(store = store, peerId = hostId, readOnly = readOnly)
-
-    if (!store.isConnected || store.supports("debug.logs")) {
-        SectionHeader(store.t("debugLogsSection"))
-        SectionCard {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = { showDebugLogs = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                    ) {
-                        Text(store.t("debugLogsOpenBtn"), fontSize = PebbleFont.secondary)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                diagUploading = true
-                                diagNotice = ""
-                                val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true)
-                                diagNotice = store.t("debugLogsUploaded", mapOf("n" to n))
-                                diagUploading = false
-                            }
-                        },
-                        enabled = canSyncDebugLogs && !diagUploading,
-                    ) {
-                        Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary)
-                    }
-                }
-                if (diagNotice.isNotEmpty()) {
-                    Text(diagNotice, color = p.text2, fontSize = PebbleFont.caption)
-                }
-            }
-        }
-        SectionFooter(store.t("debugLogsDesc"))
-        if (showDebugLogs) {
-            DiagnosticsLogsSheet(store = store, initialSourceId = hostId, onDismiss = { showDebugLogs = false })
-        }
-    }
 }
 
 @Composable

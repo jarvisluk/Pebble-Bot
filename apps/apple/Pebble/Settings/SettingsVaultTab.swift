@@ -4,6 +4,7 @@ private enum VaultSheetRoute: Identifiable {
     case edit(VaultItemSummary)
     case importItems
     case exportItems
+    case syncConflicts
     case dedupWizard
     case manualMerge([VaultItemSummary])
     var id: String {
@@ -12,6 +13,7 @@ private enum VaultSheetRoute: Identifiable {
         case let .edit(item): return "edit-\(item.id)"
         case .importItems: return "import"
         case .exportItems: return "export"
+        case .syncConflicts: return "sync-conflicts"
         case .dedupWizard: return "dedup-wizard"
         case let .manualMerge(items): return "manual-merge-\(items.map(\.id).joined(separator: ","))"
         }
@@ -78,11 +80,19 @@ struct SettingsVaultTab: View {
             } else {
                 overviewSection
                 itemsSection
-                movedHintsSection
+                VaultMovedHintsSectionView(biometricAuthError: biometricAuthError)
             }
         }
         .onAppear {
             syncVaultLockState()
+            if AppleCredentialExchangeCoordinator.shared.shouldAutoOpenImportSheet {
+                activeSheet = .importItems
+            }
+        }
+        .onChange(of: AppleCredentialExchangeCoordinator.shared.shouldAutoOpenImportSheet) { _, shouldOpen in
+            if shouldOpen && hub.isConnected && hub.vaultSupported && !isVaultAccessLocked {
+                activeSheet = .importItems
+            }
         }
         .onChange(of: hub.activeServerId) { _, _ in
             clearAllRevealedItems()
@@ -231,56 +241,11 @@ struct SettingsVaultTab: View {
         }
     }
 
-    private var movedHintsSection: some View {
-        Section {
-            Button {
-                router.selectSettingsTab(.local)
-            } label: {
-                HStack(spacing: 8) {
-                    Text(hub.t("vaultBiometricMovedHint"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            Button {
-                let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                router.openDeviceHost(selfId.isEmpty ? "self" : selfId, subTab: .maintenance)
-            } label: {
-                HStack(spacing: 8) {
-                    Text(hub.t("vaultBridgeMovedHint"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-        } footer: {
-            if !biometricAuthError.isEmpty {
-                Text(biometricAuthError).foregroundStyle(p.danger)
-            }
-        }
-    }
-
     private var overviewSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { Text(hub.t("vaultTitle")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Spacer(); Text(hub.t("vaultCount", ["n": hub.vaultItems.count])).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute) }
+                VaultSyncConflictsBannerView { activeSheet = .syncConflicts }
                 FlowLayout(spacing: 8) {
                     Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .passkey: .passkey; case .personal_info: .personal_info; case .all, .website_login: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
                     .controlSize(platformControlSize)
@@ -692,6 +657,17 @@ struct SettingsVaultTab: View {
                 onClose: { activeSheet = nil }
             )
             .hubSheetFrame(width: 480, height: 420)
+        case .syncConflicts:
+            VaultSyncConflictsSheet(
+                initialConflicts: hub.vaultSyncConflicts,
+                onClose: { activeSheet = nil },
+                onResolved: { msg in
+                    activeSheet = nil
+                    error = ""
+                    saved = msg
+                }
+            )
+            .hubSheetFrame(width: 600, height: 640)
         case .dedupWizard:
             VaultDedupWizardSheet(
                 onClose: { activeSheet = nil },
@@ -1270,95 +1246,385 @@ private struct VaultEditorSheet: View {
         }
     }
 }
+private enum VaultImportSourceTab: String, CaseIterable, Hashable {
+    case apple
+    case browser
+    case file
+    case developer
+}
+
 private struct VaultImportSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onImported: (VaultImportResult) -> Void; var onClose: () -> Void
+    @State private var tab: VaultImportSourceTab = .apple
     @State private var content = ""; @State private var filename = ""; @State private var passphrase = ""
-    @State private var format = "auto"; @State private var source = "auto"; @State private var dotEnvMode = "split"; @State private var groupTitle = ""; @State private var onConflict = "merge"; @State private var requireBotConfirm = true
-    @State private var preview: VaultImportResult? = nil; @State private var busy = false; @State private var formError = ""; @State private var showFileImporter = false
-    private var actionTitle: String { if let preview { return hub.t("vaultApplyImportBtn", ["count": preview.total]) }; return hub.t("vaultPreviewBtn") }
+    @State private var fileSource = "auto"; @State private var devFormat = "pebble_vault"
+    @State private var dotEnvMode = "split"; @State private var groupTitle = ""; @State private var onConflict = "merge"; @State private var requireBotConfirm = true
+    @State private var showPaste = false; @State private var showAppleManualFallback = false; @State private var browserFallbackCsv = false
+    @State private var browserStatus: VaultLocalBrowsersStatus? = nil; @State private var browserLoading = false
+    @State private var selectedBrowser = "chrome"; @State private var selectedProfileId = ""
+    @State private var browserScanMeta: (scanned: Int, decrypted: Int, skipped: Int)? = nil
+    @State private var preview: VaultImportResult? = nil; @State private var previewMode: String? = nil
+    @State private var busy = false; @State private var busyLabel = ""; @State private var formError = ""; @State private var showFileImporter = false
+
+    private var cxp: AppleCredentialExchangeCoordinator { AppleCredentialExchangeCoordinator.shared }
+
+    private var installedBrowsers: [VaultBrowserAvailability] {
+        (browserStatus?.browsers ?? []).filter { $0.installed && !$0.profiles.isEmpty }
+    }
+
+    private var activeBrowser: VaultBrowserAvailability? {
+        installedBrowsers.first { $0.browser == selectedBrowser } ?? installedBrowsers.first
+    }
+
+    private var hasAppleDirectPayload: Bool {
+        !(cxp.pendingCXFJSON ?? "").isEmpty
+    }
+
+    private var useBrowserDirect: Bool {
+        tab == .browser && !browserFallbackCsv
+    }
+
+    private var actionTitle: String {
+        if let preview { return hub.t("vaultApplyImportBtn", ["count": preview.total]) }
+        if useBrowserDirect { return hub.t("vaultImportBrowserScanBtn") }
+        return hub.t("vaultPreviewBtn")
+    }
+
+    private var actionDisabled: Bool {
+        if busy || cxp.isReceiving { return true }
+        if let preview { return preview.total == 0 }
+        if useBrowserDirect { return !(browserStatus?.supported == true && activeBrowser != nil) }
+        if tab == .apple && hasAppleDirectPayload { return false }
+        return content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         HubSheetScaffold(
             title: hub.t("vaultImportTitle"),
-            closeTitle: hub.t("cancel"),
-            onClose: onClose,
+            closeTitle: preview != nil ? hub.t("vaultImportBackToEdit") : hub.t("cancel"),
+            onClose: {
+                if preview != nil {
+                    resetPreview()
+                } else {
+                    cxp.clearPendingExchange()
+                    onClose()
+                }
+            },
             actionTitle: actionTitle,
-            actionDisabled: busy || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            loading: busy,
+            actionDisabled: actionDisabled,
+            loading: busy || cxp.isReceiving,
             onAction: {
-                Task { await runImport(dryRun: preview == nil) }
+                Task {
+                    if let mode = previewMode, preview != nil {
+                        if mode == "browser" {
+                            await runBrowserImport(dryRun: false)
+                        } else {
+                            await runFileOrDirectImport(dryRun: false)
+                        }
+                    } else if useBrowserDirect {
+                        await runBrowserImport(dryRun: true)
+                    } else {
+                        await runFileOrDirectImport(dryRun: true)
+                    }
+                }
             }
         ) {
             Form {
                 if !formError.isEmpty { Section { StatusText(text: formError) } }
-                Section {
-                    Button { showFileImporter = true } label: { Label(filename.isEmpty ? hub.t("vaultImportFileBtn") : filename, systemImage: "doc") }
-                    HubFormField(label: hub.t("vaultImportContentPh")) {
-                        HubMultilineTextEditor(
-                            text: $content,
-                            placeholder: hub.t("vaultImportContentPh"),
-                            accessibilityLabel: hub.t("vaultImportContentPh"),
-                            monospaced: true,
-                            minHeight: 112,
-                            maxHeight: 200
-                        )
-                        .onChange(of: content) { _, _ in preview = nil }
-                    }
-                    HubFormField(label: hub.t("vaultImportPassphrase")) {
-                        SecureField("", text: $passphrase).onChange(of: passphrase) { _, _ in preview = nil }
-                    }
-                }
-                Section {
-                    HubMenuPicker(title: hub.t("vaultImportFormatLabel"), selection: $format, options: [
-                        ("auto", hub.t("vaultImportFormatAuto")),
-                        ("cxf", hub.t("vaultImportFormatCxf")),
-                        ("csv", hub.t("vaultImportFormatCsv")),
-                        ("pebble_vault", hub.t("vaultImportFormatVault")),
-                        ("dotenv", hub.t("vaultImportFormatDotEnv")),
-                        ("ssh_key", hub.t("vaultImportFormatSshKey"))
-                    ]).onChange(of: format) { _, _ in preview = nil }
-                    HubMenuPicker(title: hub.t("vaultImportSourceLabel"), selection: $source, options: [
-                        ("auto", hub.t("vaultImportSourceAuto")),
-                        ("icloud", hub.t("vaultImportSourceIcloud")),
-                        ("chrome", hub.t("vaultImportSourceChrome")),
-                        ("edge", hub.t("vaultImportSourceEdge")),
-                        ("1password", hub.t("vaultImportSource1Password")),
-                        ("bitwarden", hub.t("vaultImportSourceBitwarden"))
-                    ]).onChange(of: source) { _, _ in preview = nil }
-                    if format == "auto" || format == "dotenv" {
-                        HubMenuPicker(title: hub.t("vaultDotEnvModeLabel"), selection: $dotEnvMode, options: [("split", hub.t("vaultDotEnvSplit")), ("group", hub.t("vaultDotEnvGroup"))]).onChange(of: dotEnvMode) { _, _ in preview = nil }
-                        if dotEnvMode == "group" { HubFormField(label: hub.t("vaultFieldTitle")) { TextField("Project .env", text: $groupTitle) } }
-                    }
-                    HubMenuPicker(title: hub.t("vaultConflictLabel"), selection: $onConflict, options: [
-                        ("merge", hub.t("vaultConflictMerge")),
-                        ("skip", hub.t("vaultConflictSkip")),
-                        ("overwrite", hub.t("vaultConflictOverwrite")),
-                        ("duplicate", hub.t("vaultConflictDuplicate"))
-                    ]).onChange(of: onConflict) { _, _ in preview = nil }
-                    Toggle(hub.t("vaultImportRequireConfirm"), isOn: $requireBotConfirm).tint(p.sageInk)
-                        .controlSize(platformSwitchControlSize)
-                }
-                if let preview {
+                if let cxpErr = cxp.lastError, !cxpErr.isEmpty { Section { StatusText(text: cxpErr) } }
+                if busy && !busyLabel.isEmpty {
                     Section {
-                        Text(hub.t("vaultImportSummaryRich", [
-                            "format": preview.detectedFormat,
-                            "total": preview.total,
-                            "identical": preview.identical ?? 0,
-                            "enriched": preview.enriched ?? 0,
-                            "conflicts": preview.conflicts
-                        ])).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text)
-                        if let items = preview.preview, !items.isEmpty {
-                            ForEach(Array(items.prefix(50).enumerated()), id: \.offset) { _, row in
-                                previewRow(row)
-                            }
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(platformInlineProgressControlSize)
+                            Text(busyLabel).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
                         }
                     }
                 }
+
+                Section {
+                    HubOptionGrid(
+                        selection: $tab,
+                        options: [
+                            (.apple, hub.t("vaultImportTabApple")),
+                            (.browser, hub.t("vaultImportTabBrowser")),
+                            (.file, hub.t("vaultImportTabFile")),
+                            (.developer, hub.t("vaultImportTabDev")),
+                        ],
+                        columns: 2
+                    )
+                    .onChange(of: tab) { _, next in
+                        browserFallbackCsv = false
+                        resetPreview()
+                        if next == .browser && browserStatus == nil && !browserLoading {
+                            Task { await loadBrowsers() }
+                        }
+                    }
+                }
+
+                if let preview {
+                    previewSection(preview)
+                } else {
+                    sourceInputSection
+                    importOptionsSection
+                }
             }.hubForm()
-        }.fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .data, .plainText, .commaSeparatedText, .item]) { result in
-            guard case let .success(url) = result else { return }; let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let text = try? String(contentsOf: url, encoding: .utf8) { filename = url.lastPathComponent; content = text; preview = nil; formError = "" }
+        }
+        .ownerPINPromptAlert(scope: .vaultImport)
+        .task {
+            if cxp.shouldAutoOpenImportSheet || hasAppleDirectPayload {
+                tab = .apple
+                cxp.shouldAutoOpenImportSheet = false
+            }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .data, .plainText, .commaSeparatedText, .item]) { result in
+            guard case let .success(url) = result else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                filename = url.lastPathComponent
+                content = text
+                resetPreview()
+            }
         }
     }
+
+    @ViewBuilder private var sourceInputSection: some View {
+        switch tab {
+        case .apple:
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(hub.t("vaultImportAppleDirectTitle"), systemImage: "lock.shield")
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    if hasAppleDirectPayload {
+                        Text(hub.t("vaultImportAppleDirectReceived", ["count": cxp.pendingItemCount]))
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.sageInk)
+                        Text(hub.t("vaultImportAppleDirectReceivedSub"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Button(hub.t("vaultImportAppleDirectClearBtn")) {
+                            cxp.clearPendingExchange()
+                            resetPreview()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    } else if AppleCredentialExchangeCoordinator.supportsNativeDirectTransfer {
+                        Text(hub.t("vaultImportAppleDirectDesc"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                        Text(hub.t("vaultImportAppleDirectSteps"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Button {
+                            AppleCredentialExchangeCoordinator.openApplePasswords()
+                        } label: {
+                            Label(hub.t("vaultImportAppleOpenPasswordsBtn"), systemImage: "key.fill")
+                                .hubProminentForeground()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .controlSize(platformControlSize)
+                    } else {
+                        Text(hub.t("vaultImportAppleDirectOlderOSHint"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                }
+                .padding(.vertical, 2)
+                if !hasAppleDirectPayload {
+                    DisclosureGroup(hub.t("vaultImportAppleFallbackToggle"), isExpanded: $showAppleManualFallback) {
+                        fileAndPasteControls
+                    }
+                }
+            }
+
+        case .browser:
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(hub.t("vaultImportBrowserTitle"), systemImage: "globe")
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .foregroundStyle(p.text)
+                        Spacer()
+                        Button(hub.t("vaultImportBrowserRefreshBtn")) {
+                            Task { await loadBrowsers() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(busy || browserLoading)
+                    }
+                    Text(hub.t("vaultImportBrowserDesc"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                }
+                .padding(.vertical, 2)
+
+                if browserLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(platformInlineProgressControlSize)
+                        Text(hub.t("loading")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
+                    }
+                } else if browserStatus?.supported != true {
+                    Text(hub.t("vaultImportBrowserUnsupportedHost"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                    fileAndPasteControls
+                } else if installedBrowsers.isEmpty {
+                    Text(hub.t("vaultImportBrowserNotInstalled"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                    fileAndPasteControls
+                } else if !browserFallbackCsv {
+                    HubMenuPicker(
+                        title: hub.t("vaultImportBrowserSelectLabel"),
+                        selection: $selectedBrowser,
+                        options: installedBrowsers.map { ($0.browser, $0.displayName) }
+                    )
+                    .onChange(of: selectedBrowser) { _, _ in
+                        selectedProfileId = activeBrowser?.profiles.first?.profileId ?? ""
+                        resetPreview()
+                    }
+                    if let profiles = activeBrowser?.profiles, !profiles.isEmpty {
+                        HubMenuPicker(
+                            title: hub.t("vaultImportBrowserProfileLabel"),
+                            selection: $selectedProfileId,
+                            options: profiles.map { ($0.profileId, $0.displayName) }
+                        )
+                        .onChange(of: selectedProfileId) { _, _ in resetPreview() }
+                    }
+                    Text(hub.t("vaultImportBrowserKeychainNote"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                    Button(hub.t("vaultImportBrowserFallbackCsv")) {
+                        browserFallbackCsv = true
+                        resetPreview()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                } else {
+                    Button(hub.t("vaultImportBrowserTitle")) {
+                        browserFallbackCsv = false
+                        resetPreview()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    fileAndPasteControls
+                }
+            }
+
+        case .file:
+            Section {
+                HubMenuPicker(title: hub.t("vaultImportSourceLabel"), selection: $fileSource, options: [
+                    ("auto", hub.t("vaultImportSourceAuto")),
+                    ("1password", hub.t("vaultImportSource1Password")),
+                    ("bitwarden", hub.t("vaultImportSourceBitwarden")),
+                    ("chrome", hub.t("vaultImportSourceChrome")),
+                    ("edge", hub.t("vaultImportSourceEdge")),
+                    ("icloud", hub.t("vaultImportSourceIcloud"))
+                ]).onChange(of: fileSource) { _, _ in resetPreview() }
+                fileAndPasteControls
+            }
+
+        case .developer:
+            Section {
+                HubMenuPicker(title: hub.t("vaultImportDevKindLabel"), selection: $devFormat, options: [
+                    ("pebble_vault", hub.t("vaultImportFormatVault")),
+                    ("dotenv", hub.t("vaultImportFormatDotEnv")),
+                    ("ssh_key", hub.t("vaultImportFormatSshKey"))
+                ]).onChange(of: devFormat) { _, _ in resetPreview() }
+                if devFormat == "dotenv" {
+                    HubMenuPicker(title: hub.t("vaultDotEnvModeLabel"), selection: $dotEnvMode, options: [
+                        ("split", hub.t("vaultDotEnvSplit")),
+                        ("group", hub.t("vaultDotEnvGroup"))
+                    ]).onChange(of: dotEnvMode) { _, _ in resetPreview() }
+                    if dotEnvMode == "group" {
+                        HubFormField(label: hub.t("vaultFieldTitle")) { TextField("Project .env", text: $groupTitle) }
+                    }
+                } else {
+                    HubFormField(label: hub.t("vaultImportPassphrase")) {
+                        SecureField("", text: $passphrase).onChange(of: passphrase) { _, _ in resetPreview() }
+                    }
+                }
+                fileAndPasteControls
+            }
+        }
+    }
+
+    @ViewBuilder private var fileAndPasteControls: some View {
+        Button { showFileImporter = true } label: {
+            Label(filename.isEmpty ? hub.t("vaultImportFileBtn") : filename, systemImage: "doc")
+        }
+        Toggle(hub.t("vaultImportPasteToggle"), isOn: $showPaste)
+            .tint(p.accent)
+            .controlSize(platformSwitchControlSize)
+        if showPaste || tab == .developer {
+            HubFormField(label: hub.t("vaultImportContentPh")) {
+                HubMultilineTextEditor(
+                    text: $content,
+                    placeholder: hub.t("vaultImportContentPh"),
+                    accessibilityLabel: hub.t("vaultImportContentPh"),
+                    monospaced: true,
+                    minHeight: 96,
+                    maxHeight: 180
+                )
+                .onChange(of: content) { _, _ in resetPreview() }
+            }
+        }
+    }
+
+    private var importOptionsSection: some View {
+        Section {
+            HubMenuPicker(title: hub.t("vaultConflictLabel"), selection: $onConflict, options: [
+                ("merge", hub.t("vaultConflictMerge")),
+                ("skip", hub.t("vaultConflictSkip")),
+                ("overwrite", hub.t("vaultConflictOverwrite")),
+                ("duplicate", hub.t("vaultConflictDuplicate"))
+            ]).onChange(of: onConflict) { _, _ in resetPreview() }
+            Toggle(hub.t("vaultImportRequireConfirm"), isOn: $requireBotConfirm).tint(p.sageInk)
+                .controlSize(platformSwitchControlSize)
+        } header: {
+            Text(hub.t("vaultImportOptionsTitle")).font(AppFont.sectionHeader)
+        } footer: {
+            Text(hub.t("vaultImportRequireConfirmDesc"))
+        }
+    }
+
+    private func previewSection(_ preview: VaultImportResult) -> some View {
+        let items = preview.preview ?? []
+        let newCount = items.isEmpty ? preview.added : items.filter { ($0.matchStatus ?? ($0.conflict ? "conflict" : "new")).lowercased() == "new" }.count
+        let enrichedCount = items.isEmpty ? (preview.enriched ?? 0) : items.filter { let s = ($0.matchStatus ?? "").lowercased(); return s == "enrichable" || s == "enriched" }.count
+        let identicalCount = items.isEmpty ? (preview.identical ?? 0) : items.filter { ($0.matchStatus ?? "").lowercased() == "identical" }.count
+        let conflictCount = items.isEmpty ? preview.conflicts : items.filter { ($0.matchStatus ?? ($0.conflict ? "conflict" : "")).lowercased() == "conflict" }.count
+
+        return Section {
+            FlowLayout(spacing: 6) {
+                Tag(text: hub.t("vaultImportPreviewNewCount", ["n": newCount]), bg: p.s1, fg: p.accent)
+                Tag(text: hub.t("vaultImportPreviewEnrichedCount", ["n": enrichedCount]), bg: p.s1, fg: p.sageInk)
+                Tag(text: hub.t("vaultImportPreviewIdenticalCount", ["n": identicalCount]), bg: p.s1, fg: p.mute)
+                Tag(text: hub.t("vaultImportPreviewConflictCount", ["n": conflictCount]), bg: p.s1, fg: p.busyInk)
+            }
+            if let meta = browserScanMeta {
+                Text(hub.t("vaultImportBrowserScanSummary", [
+                    "scanned": meta.scanned,
+                    "decrypted": meta.decrypted,
+                    "skipped": meta.skipped
+                ]))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+            }
+            if items.isEmpty {
+                Text(previewMode == "browser" ? hub.t("vaultImportBrowserEmptyResult") : hub.t("vaultImportPreviewEmpty"))
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.mute)
+            } else {
+                ForEach(Array(items.prefix(60).enumerated()), id: \.offset) { _, row in
+                    previewRow(row)
+                }
+            }
+        }
+    }
+
     private func previewRow(_ row: VaultImportPreviewItem) -> some View {
         let status = (row.matchStatus ?? (row.conflict ? "conflict" : "new")).lowercased()
         let badgeText: String
@@ -1366,7 +1632,7 @@ private struct VaultImportSheet: View {
         switch status {
         case "identical":
             badgeText = hub.t("vaultMatchIdentical"); badgeColor = p.mute
-        case "enrichable":
+        case "enrichable", "enriched":
             badgeText = hub.t("vaultMatchEnriched"); badgeColor = p.sageInk
         case "conflict":
             badgeText = hub.t("vaultMatchConflict"); badgeColor = p.busyInk
@@ -1390,23 +1656,120 @@ private struct VaultImportSheet: View {
             }
         }.padding(.vertical, 2)
     }
-    private func runImport(dryRun: Bool) async {
-        guard !busy, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        busy = true; formError = ""; defer { busy = false }
-        let req = VaultImportRequest(
-            format: format == "auto" ? nil : format,
-            source: source == "auto" ? nil : source,
-            content: content,
-            filename: filename.isEmpty ? nil : filename,
-            passphrase: passphrase.isEmpty ? nil : passphrase,
-            keyPassphrase: passphrase.isEmpty ? nil : passphrase,
-            title: groupTitle.isEmpty ? nil : groupTitle,
-            dotEnvMode: dotEnvMode,
+
+    private func resetPreview() {
+        preview = nil
+        previewMode = nil
+        browserScanMeta = nil
+        formError = ""
+    }
+
+    private func loadBrowsers() async {
+        guard !browserLoading else { return }
+        browserLoading = true
+        defer { browserLoading = false }
+        do {
+            let status = try await hub.fetchVaultImportBrowsers()
+            browserStatus = status
+            let installed = status.browsers.filter { $0.installed && !$0.profiles.isEmpty }
+            if let first = installed.first(where: { $0.browser == selectedBrowser }) ?? installed.first {
+                selectedBrowser = first.browser
+                selectedProfileId = first.profiles.first?.profileId ?? ""
+            }
+        } catch {
+            browserStatus = VaultLocalBrowsersStatus(supported: false, os: "", browsers: [])
+        }
+    }
+
+    private func runBrowserImport(dryRun: Bool) async {
+        guard !busy, let browser = activeBrowser else { return }
+        busy = true
+        busyLabel = dryRun ? hub.t("vaultImportBrowserScanning") : hub.t("vaultImportBrowserApplying")
+        formError = ""
+        defer {
+            busy = false
+            busyLabel = ""
+        }
+        let req = VaultBrowserImportRequest(
+            browser: browser.browser,
+            profileId: selectedProfileId.isEmpty ? browser.profiles.first?.profileId : selectedProfileId,
             onConflict: onConflict,
             autoApprove: !requireBotConfirm,
             dryRun: dryRun
         )
-        do { let res = try await hub.importVaultItems(req); if dryRun { preview = res } else { onImported(res) } } catch { formError = error.localizedDescription }
+        do {
+            let res = try await hub.importVaultFromBrowser(req, pinScope: .vaultImport)
+            browserScanMeta = (res.scannedRows, res.decryptedRows, res.skippedEmpty + res.decryptFailed + res.appBoundSkipped)
+            if dryRun {
+                preview = res.asImportResult
+                previewMode = "browser"
+            } else {
+                onImported(res.asImportResult)
+            }
+        } catch {
+            formError = AppleCredentialExchangeCoordinator.localizedBrowserError(
+                error,
+                translate: { hub.t($0) },
+                ownerAuthFallback: { hub.ownerAuthErrorText($0, fallback: hub.t("opFailed")) }
+            )
+        }
+    }
+
+    private func runFileOrDirectImport(dryRun: Bool) async {
+        let isAppleDirect = (tab == .apple && hasAppleDirectPayload)
+        let payloadContent = isAppleDirect ? (cxp.pendingCXFJSON ?? "") : content
+        guard !busy, !payloadContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        busy = true
+        busyLabel = dryRun ? hub.t("vaultPreviewBtn") : hub.t("vaultImportBrowserApplying")
+        formError = ""
+        defer {
+            busy = false
+            busyLabel = ""
+        }
+        let resolvedFormat: String?
+        let resolvedSource: String?
+        if isAppleDirect {
+            resolvedFormat = "cxf"
+            resolvedSource = "icloud"
+        } else {
+            switch tab {
+            case .apple:
+                resolvedFormat = nil; resolvedSource = "icloud"
+            case .browser:
+                resolvedFormat = "csv"; resolvedSource = selectedBrowser == "edge" ? "edge" : "chrome"
+            case .developer:
+                resolvedFormat = devFormat; resolvedSource = nil
+            case .file:
+                resolvedFormat = nil; resolvedSource = fileSource == "auto" ? nil : fileSource
+            }
+        }
+        let req = VaultImportRequest(
+            format: resolvedFormat,
+            source: resolvedSource,
+            content: payloadContent,
+            filename: (!isAppleDirect && !filename.isEmpty) ? filename : nil,
+            passphrase: (tab == .developer && !passphrase.isEmpty) ? passphrase : nil,
+            keyPassphrase: (tab == .developer && !passphrase.isEmpty) ? passphrase : nil,
+            title: (tab == .developer && !groupTitle.isEmpty) ? groupTitle : nil,
+            dotEnvMode: (tab == .developer && devFormat == "dotenv") ? dotEnvMode : nil,
+            onConflict: onConflict,
+            autoApprove: !requireBotConfirm,
+            dryRun: dryRun
+        )
+        do {
+            let res = try await hub.importVaultItems(req)
+            if dryRun {
+                preview = res
+                previewMode = isAppleDirect ? "apple_direct" : "file"
+            } else {
+                if isAppleDirect {
+                    cxp.clearPendingExchange()
+                }
+                onImported(res)
+            }
+        } catch {
+            formError = error.localizedDescription
+        }
     }
 }
 private struct VaultExportSheet: View {

@@ -45,6 +45,7 @@ private final class MockVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable
     var stopError: Error?
     var finalText: String
     var partialToEmit: String?
+    var capturedPCM: [Float]?
     var cancelled = false
     var started = false
     var lastHotwords: [String] = []
@@ -54,13 +55,21 @@ private final class MockVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable
         startError: Error? = nil,
         stopError: Error? = nil,
         finalText: String = "hello pebble",
-        partialToEmit: String? = "partial"
+        partialToEmit: String? = "partial",
+        capturedPCM: [Float]? = nil
     ) {
         self.engineBadgeLabel = badge
         self.startError = startError
         self.stopError = stopError
         self.finalText = finalText
         self.partialToEmit = partialToEmit
+        self.capturedPCM = capturedPCM
+    }
+
+    func takeCapturedAudioPCM16kHz() -> [Float]? {
+        let out = capturedPCM
+        capturedPCM = nil
+        return out
     }
 
     func start(
@@ -1175,6 +1184,142 @@ struct VoiceInputTestsRunner {
             }
         }
         check(outArr != nil && outArr == outPtr, "VoiceVadChunker UnsafeBufferPointer append matches Array append")
+
+        // 29. Batch 2-2: ASR offline auto-fallback & preserved audio retry / switch / discard cleanup
+        check(VoiceASRErrorClassifier.classify(VoiceASRTransportError(code: "voice_asr_host_offline", status: 503, message: "offline")) == .hostOffline, "classifies voice_asr_host_offline as .hostOffline")
+        check(VoiceASRErrorClassifier.classify(VoiceASRTransportError(code: "voice_asr_timeout", status: 504, message: "timeout")) == .timeout, "classifies voice_asr_timeout as .timeout")
+        check(VoiceASRErrorClassifier.classify(URLError(.timedOut)) == .timeout, "classifies URLError.timedOut as .timeout")
+        check(VoiceASRErrorClassifier.formatDuration(4.2) == "4s" && VoiceASRErrorClassifier.formatDuration(65) == "1:05", "formats pending audio duration cleanly")
+
+        let pendingTempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-voice-pending-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: pendingTempDir) }
+        let testPendingStore = PendingVoiceRecordingStore(directoryURL: pendingTempDir)
+        let fakeSpeechPCM = [Float](repeating: 0.2, count: 16_000) // 1s
+
+        // 29a. Auto-fallback when Mac mini ASR goes offline mid-dictation: transcribes preserved WAV via Apple Speech and deletes temp file
+        let fbSettings = VoiceSettings(defaults: defaults)
+        fbSettings.engineMode = .customApi
+        fbSettings.autoFallbackToSystem = true
+        let offlineEngine = MockVoiceEngine(
+            badge: "Custom API",
+            stopError: VoiceASRTransportError(code: "voice_asr_host_offline", status: 503, message: "host offline"),
+            partialToEmit: nil,
+            capturedPCM: fakeSpeechPCM
+        )
+        var systemFallbackFileExistedDuringCall = false
+        var systemFallbackFileURL: URL?
+        let offlineFbCtrl = VoiceInputController(
+            settings: fbSettings,
+            pendingStore: testPendingStore,
+            systemEngineFactory: { MockVoiceEngine(badge: "Sys") },
+            customApiEngineFactory: { offlineEngine },
+            permissionStatusProvider: { .success(()) },
+            micPermissionRequester: { .success(()) },
+            systemFileTranscribeHandler: { url, _, _ in
+                systemFallbackFileExistedDuringCall = FileManager.default.fileExists(atPath: url.path)
+                systemFallbackFileURL = url
+                return "recovered via apple speech"
+            }
+        )
+        offlineFbCtrl.isCustomApiConfigured = { true }
+        await offlineFbCtrl.start()
+        var fbResult = ""
+        await offlineFbCtrl.stopAndCommitStreaming(onRawReady: { fbResult = $0 }, onPolished: { _, _ in })
+        check(fbResult == "recovered via apple speech", "offline Custom API auto-falls back to Apple Speech on preserved WAV")
+        check(systemFallbackFileExistedDuringCall, "preserved WAV existed on disk while Apple Speech transcribed it")
+        check(offlineFbCtrl.pendingRecording == nil && offlineFbCtrl.fallbackNoticeVisible && offlineFbCtrl.fallbackNoticeKey == "voiceAsrHostOfflineFallback", "sets offline fallback notice and clears pendingRecording on auto-recovery")
+        if let url = systemFallbackFileURL {
+            check(!FileManager.default.fileExists(atPath: url.path), "temp WAV file deleted immediately after auto-fallback success")
+        }
+
+        // 29b. Preserved WAV kept on failure when auto-fallback is off -> one-tap Retry succeeds and deletes temp file
+        let retrySettings = VoiceSettings(defaults: defaults)
+        retrySettings.engineMode = .customApi
+        retrySettings.autoFallbackToSystem = false
+        let failingEngine = MockVoiceEngine(
+            badge: "Custom API",
+            stopError: VoiceASRTransportError(code: "voice_asr_timeout", status: 504, message: "timed out"),
+            partialToEmit: nil,
+            capturedPCM: fakeSpeechPCM
+        )
+        let retryCtrl = VoiceInputController(
+            settings: retrySettings,
+            pendingStore: testPendingStore,
+            systemEngineFactory: { MockVoiceEngine(badge: "Sys") },
+            customApiEngineFactory: { failingEngine },
+            permissionStatusProvider: { .success(()) },
+            micPermissionRequester: { .success(()) }
+        )
+        retryCtrl.isCustomApiConfigured = { true }
+        retryCtrl.customApiTranscribeHandler = { data, _, _, _, _ in
+            return data.count > 44 ? "retried hub transcript" : ""
+        }
+        await retryCtrl.start()
+        _ = await retryCtrl.stopAndCommit()
+        let savedPending = retryCtrl.pendingRecording
+        check(savedPending != nil && retryCtrl.lastErrorKind == .timeout, "preserves recording and classifies timeout on failure")
+        if let savedPending {
+            check(FileManager.default.fileExists(atPath: savedPending.fileURL.path), "persisted WAV file exists on disk during error state")
+            var retriedText = ""
+            await retryCtrl.retryPendingRecording(onRawReady: { retriedText = $0 }, onPolished: { _, _ in })
+            check(retriedText == "retried hub transcript" && retryCtrl.pendingRecording == nil && retryCtrl.state == .idle, "retryPendingRecording succeeds on preserved WAV")
+            check(!FileManager.default.fileExists(atPath: savedPending.fileURL.path), "temp WAV file deleted immediately after retry success")
+        }
+
+        // 29c. Switch engine on preserved WAV transcribes via alternate engine and deletes temp file
+        let switchEngineMock = MockVoiceEngine(
+            badge: "Custom API",
+            stopError: VoiceASRTransportError(code: "voice_asr_host_offline", status: 503, message: "offline"),
+            partialToEmit: nil,
+            capturedPCM: fakeSpeechPCM
+        )
+        let switchCtrl = VoiceInputController(
+            settings: retrySettings,
+            pendingStore: testPendingStore,
+            systemEngineFactory: { MockVoiceEngine(badge: "Sys") },
+            customApiEngineFactory: { switchEngineMock },
+            permissionStatusProvider: { .success(()) },
+            micPermissionRequester: { .success(()) },
+            systemFileTranscribeHandler: { _, _, _ in "switched to apple speech" }
+        )
+        switchCtrl.isCustomApiConfigured = { true }
+        await switchCtrl.start()
+        _ = await switchCtrl.stopAndCommit()
+        let switchPending = switchCtrl.pendingRecording
+        check(switchPending != nil && switchCtrl.canSwitchEngineForPending && switchCtrl.targetSwitchEngineForPending == .system, "offers switch to system speech for failed customApi recording")
+        var switchedText = ""
+        await switchCtrl.switchEngineAndRetryPending(onRawReady: { switchedText = $0 }, onPolished: { _, _ in })
+        check(switchedText == "switched to apple speech" && retrySettings.engineMode == .system && switchCtrl.pendingRecording == nil, "switchEngineAndRetryPending switches mode, transcribes saved WAV, and clears pending state")
+        if let switchPending {
+            check(!FileManager.default.fileExists(atPath: switchPending.fileURL.path), "temp WAV file deleted after switch-engine success")
+        }
+
+        // 29d. Discard deletes temp WAV file immediately and resets to idle
+        retrySettings.engineMode = .customApi
+        let discardEngineMock = MockVoiceEngine(
+            badge: "Custom API",
+            stopError: VoiceASRTransportError(code: "voice_asr_host_offline", status: 503, message: "offline"),
+            partialToEmit: nil,
+            capturedPCM: fakeSpeechPCM
+        )
+        let discardCtrl = VoiceInputController(
+            settings: retrySettings,
+            pendingStore: testPendingStore,
+            systemEngineFactory: { MockVoiceEngine(badge: "Sys") },
+            customApiEngineFactory: { discardEngineMock },
+            permissionStatusProvider: { .success(()) },
+            micPermissionRequester: { .success(()) }
+        )
+        discardCtrl.isCustomApiConfigured = { true }
+        await discardCtrl.start()
+        _ = await discardCtrl.stopAndCommit()
+        let discardPending = discardCtrl.pendingRecording
+        check(discardPending != nil, "preserves recording prior to discard")
+        discardCtrl.discardPendingRecording()
+        check(discardCtrl.pendingRecording == nil && discardCtrl.state == .idle, "discardPendingRecording clears state")
+        if let discardPending {
+            check(!FileManager.default.fileExists(atPath: discardPending.fileURL.path), "discardPendingRecording removes temp WAV file from disk")
+        }
 
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

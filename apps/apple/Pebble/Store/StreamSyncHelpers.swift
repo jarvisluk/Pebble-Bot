@@ -10,6 +10,7 @@ struct ForegroundResumeTracker {
 }
 struct SSECursorTracker {
     private(set) var lastEventId: String = ""; private(set) var lastEpoch: String = ""; private(set) var lastSeq: UInt64 = 0
+    private(set) var bootstrapFloorEpoch: String = ""; private(set) var bootstrapFloorSeq: UInt64 = 0
 
     @inline(__always)
     private static func isASCIIWhitespace(_ b: UInt8) -> Bool {
@@ -89,17 +90,52 @@ struct SSECursorTracker {
         return (parsed.epoch.isEmpty ? "" : String(parsed.epoch), parsed.seq)
     }
 
+    /// Returns true when an incoming SSE frame is already covered by a bootstrap snapshot
+    /// (`seq <= bootstrapFloorSeq` within the same epoch, or unscoped when epoch is absent),
+    /// so stale replay frames cannot resurrect already-finished turns or stale busy states.
+    func isCoveredByBootstrapFloor(event: String, eventId: String, payloadSeq: UInt64?) -> Bool {
+        if event == "ready" || event == "resync_required" { return false }
+        guard bootstrapFloorSeq > 0 else { return false }
+        let trimmedIdSlice = Self.trimCursorSlice(eventId)
+        let evEpoch: Substring
+        let evSeq: UInt64
+        if !trimmedIdSlice.isEmpty, let parsed = Self.parseCursorSlice(trimmedIdSlice), parsed.seq > 0 {
+            evEpoch = parsed.epoch
+            evSeq = parsed.seq
+        } else if let pSeq = payloadSeq, pSeq > 0 {
+            evEpoch = trimmedIdSlice[trimmedIdSlice.endIndex..<trimmedIdSlice.endIndex]
+            evSeq = pSeq
+        } else {
+            return false
+        }
+        if !bootstrapFloorEpoch.isEmpty && !evEpoch.isEmpty && bootstrapFloorEpoch != evEpoch {
+            return false
+        }
+        return evSeq <= bootstrapFloorSeq
+    }
+
     mutating func observe(event: String, eventId: String, payloadSeq: UInt64?, payloadEpoch: String? = nil, payloadLatestSeq: UInt64? = nil) -> Bool {
         let trimmedIdSlice = Self.trimCursorSlice(eventId)
         if event == "resync_required" {
             if let parsed = Self.parseCursorSlice(trimmedIdSlice) {
                 lastEventId = String(trimmedIdSlice)
-                if !parsed.epoch.isEmpty && lastEpoch != parsed.epoch { lastEpoch = String(parsed.epoch) }
+                if !parsed.epoch.isEmpty && lastEpoch != parsed.epoch {
+                    let nextEpoch = String(parsed.epoch)
+                    lastEpoch = nextEpoch
+                    if !bootstrapFloorEpoch.isEmpty && bootstrapFloorEpoch != nextEpoch {
+                        bootstrapFloorEpoch = nextEpoch
+                        bootstrapFloorSeq = 0
+                    }
+                }
                 lastSeq = parsed.seq
             } else if let latest = payloadLatestSeq {
                 let cleanEpoch = Self.trimCursorSlice(payloadEpoch ?? "")
                 if !cleanEpoch.isEmpty {
                     let epochStr = String(cleanEpoch)
+                    if !bootstrapFloorEpoch.isEmpty && bootstrapFloorEpoch != epochStr {
+                        bootstrapFloorEpoch = epochStr
+                        bootstrapFloorSeq = 0
+                    }
                     lastEpoch = epochStr
                     lastEventId = "\(epochStr):\(latest)"
                     lastSeq = latest
@@ -133,19 +169,97 @@ struct SSECursorTracker {
     mutating func seedFromBootstrap(eventCursor: String?, eventSeq: UInt64?) {
         let trimmed = Self.trimCursorSlice(eventCursor ?? "")
         if !trimmed.isEmpty, let parsed = Self.parseCursorSlice(trimmed) {
-            let hasEpochZero = !parsed.epoch.isEmpty && parsed.seq == 0 && lastEventId.isEmpty && lastSeq == 0
-            let hasPositive = parsed.seq > 0 && (lastSeq == 0 || (!parsed.epoch.isEmpty && lastEpoch != parsed.epoch) || parsed.seq > lastSeq)
-            let epochSwitchedAtZero = !parsed.epoch.isEmpty && parsed.seq == 0 && !lastEpoch.isEmpty && lastEpoch != parsed.epoch
+            let epochStr = parsed.epoch.isEmpty ? "" : String(parsed.epoch)
+            let epochChanged = !epochStr.isEmpty && !lastEpoch.isEmpty && lastEpoch != epochStr
+            let hasEpochZero = !epochStr.isEmpty && parsed.seq == 0 && lastEventId.isEmpty && lastSeq == 0
+            let hasPositive = parsed.seq > 0 && (lastSeq == 0 || epochChanged || (!epochStr.isEmpty && lastEpoch.isEmpty) || parsed.seq > lastSeq)
+            let epochSwitchedAtZero = epochChanged && parsed.seq == 0
             if hasPositive || hasEpochZero || epochSwitchedAtZero {
                 lastEventId = String(trimmed)
-                if !parsed.epoch.isEmpty { lastEpoch = String(parsed.epoch) }
+                if !epochStr.isEmpty { lastEpoch = epochStr }
                 lastSeq = parsed.seq
+            }
+            if !epochStr.isEmpty {
+                if bootstrapFloorEpoch != epochStr {
+                    bootstrapFloorEpoch = epochStr
+                    bootstrapFloorSeq = parsed.seq
+                } else if parsed.seq > bootstrapFloorSeq {
+                    bootstrapFloorSeq = parsed.seq
+                }
+            } else if parsed.seq > bootstrapFloorSeq {
+                bootstrapFloorSeq = parsed.seq
             }
             return
         }
-        if let seq = eventSeq, seq > 0, (lastSeq == 0 || seq > lastSeq) {
-            lastEventId = lastEpoch.isEmpty ? "\(seq)" : "\(lastEpoch):\(seq)"
-            lastSeq = seq
+        if let seq = eventSeq, seq > 0 {
+            if lastSeq == 0 || seq > lastSeq {
+                lastEventId = lastEpoch.isEmpty ? "\(seq)" : "\(lastEpoch):\(seq)"
+                lastSeq = seq
+            }
+            if seq > bootstrapFloorSeq {
+                bootstrapFloorSeq = seq
+                if bootstrapFloorEpoch.isEmpty && !lastEpoch.isEmpty {
+                    bootstrapFloorEpoch = lastEpoch
+                }
+            }
+        }
+    }
+
+    /// Pulls any newer bootstrap floor/cursor seeded concurrently on `EventStream`
+    /// into a live SSE reader's local cursor without regressing an already-ahead stream.
+    mutating func syncBootstrapSeed(from stored: SSECursorTracker) {
+        guard stored.bootstrapFloorSeq > 0 || !stored.bootstrapFloorEpoch.isEmpty else { return }
+        if !stored.bootstrapFloorEpoch.isEmpty && bootstrapFloorEpoch != stored.bootstrapFloorEpoch {
+            bootstrapFloorEpoch = stored.bootstrapFloorEpoch
+            bootstrapFloorSeq = stored.bootstrapFloorSeq
+            if !stored.lastEventId.isEmpty {
+                lastEventId = stored.lastEventId
+                lastEpoch = stored.lastEpoch
+                lastSeq = stored.lastSeq
+            }
+            return
+        }
+        if stored.bootstrapFloorSeq > bootstrapFloorSeq {
+            bootstrapFloorSeq = stored.bootstrapFloorSeq
+            if bootstrapFloorEpoch.isEmpty && !stored.bootstrapFloorEpoch.isEmpty {
+                bootstrapFloorEpoch = stored.bootstrapFloorEpoch
+            }
+        }
+        let sameOrEmptyEpoch = lastEpoch.isEmpty || stored.lastEpoch.isEmpty || lastEpoch == stored.lastEpoch
+        if sameOrEmptyEpoch && stored.lastSeq > lastSeq && !stored.lastEventId.isEmpty {
+            lastEventId = stored.lastEventId
+            if !stored.lastEpoch.isEmpty { lastEpoch = stored.lastEpoch }
+            lastSeq = stored.lastSeq
+        }
+    }
+
+    /// Merges an SSE reader's observed cursor back into the shared stored cursor
+    /// while preserving any concurrently seeded newer bootstrap cursor/floor.
+    mutating func mergeObserved(from observed: SSECursorTracker) {
+        if !observed.lastEpoch.isEmpty && !lastEpoch.isEmpty && observed.lastEpoch != lastEpoch {
+            // Keep the newer bootstrap epoch if stored has a bootstrap floor on a different epoch.
+            if !bootstrapFloorEpoch.isEmpty && bootstrapFloorEpoch == lastEpoch && observed.bootstrapFloorEpoch != bootstrapFloorEpoch {
+                return
+            }
+            lastEventId = observed.lastEventId
+            lastEpoch = observed.lastEpoch
+            lastSeq = observed.lastSeq
+            if !observed.bootstrapFloorEpoch.isEmpty {
+                bootstrapFloorEpoch = observed.bootstrapFloorEpoch
+                bootstrapFloorSeq = observed.bootstrapFloorSeq
+            }
+            return
+        }
+        if observed.lastSeq > lastSeq || (lastEventId.isEmpty && !observed.lastEventId.isEmpty) {
+            lastEventId = observed.lastEventId
+            if !observed.lastEpoch.isEmpty { lastEpoch = observed.lastEpoch }
+            lastSeq = observed.lastSeq
+        }
+        if observed.bootstrapFloorSeq > bootstrapFloorSeq && (bootstrapFloorEpoch.isEmpty || observed.bootstrapFloorEpoch.isEmpty || bootstrapFloorEpoch == observed.bootstrapFloorEpoch) {
+            bootstrapFloorSeq = observed.bootstrapFloorSeq
+            if bootstrapFloorEpoch.isEmpty && !observed.bootstrapFloorEpoch.isEmpty {
+                bootstrapFloorEpoch = observed.bootstrapFloorEpoch
+            }
         }
     }
 }
@@ -185,9 +299,11 @@ enum ChatSyncIndicatorPolicy {
 }
 enum ForegroundFailoverPolicy {
     static let sseConsecutiveFailureThreshold = 2
-    static let failoverCooldownSeconds: TimeInterval = 8
+    static let sseIdleTimeoutSeconds: TimeInterval = 10
+    static let failoverCooldownSeconds: TimeInterval = 6
     static func shouldTriggerFailover(
         consecutiveFailures: Int,
+        idleTimedOut: Bool = false,
         isAppActive: Bool,
         hasActiveServer: Bool,
         isManagedMode: Bool,
@@ -195,7 +311,8 @@ enum ForegroundFailoverPolicy {
         now: Date = Date()
     ) -> Bool {
         guard isAppActive, hasActiveServer, !isManagedMode else { return false }
-        guard consecutiveFailures >= sseConsecutiveFailureThreshold else { return false }
+        let threshold = idleTimedOut ? 1 : sseConsecutiveFailureThreshold
+        guard consecutiveFailures >= threshold else { return false }
         if let lastFailoverAt, now.timeIntervalSince(lastFailoverAt) < failoverCooldownSeconds {
             return false
         }

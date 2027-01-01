@@ -41,6 +41,7 @@ private val RE_INLINE_LINK_STRIP = Regex("""!?\[([^\]]+)\]\([^)]+\)""")
 private val RE_HTML_TAG_STRIP = Regex("""<[^>]+>""")
 private val RE_SLUG_UNSAFE = Regex("""[/\\:*?"<>|\u0000-\u001F`~#(){}\[\],;!@$%^&+=]+""")
 private val RE_WHITESPACE_OR_DASH = Regex("""[\s\-_]+""")
+private val RE_TRAILING_ATX_HASHES = Regex("""\s+#+\s*$""")
 
 private val MARKDOWN_EXTENSIONS = setOf("md", "markdown")
 private val HTML_EXTENSIONS = setOf("html", "htm", "xhtml")
@@ -314,7 +315,7 @@ private fun extractMarkdownHeadingSlug(text: String): String? {
         val match = RE_ATX_HEADING.matchEntire(raw) ?: continue
         var heading = match.groupValues[1].trim()
         // Strip optional closing ATX hashes (e.g. "## Title ##")
-        heading = heading.replace(Regex("""\s+#+\s*$"""), "").trim()
+        heading = RE_TRAILING_ATX_HASHES.replace(heading, "").trim()
         // Strip inline markdown links/images, tags, emphasis, and backticks
         heading = RE_INLINE_LINK_STRIP.replace(heading, "$1")
         heading = RE_HTML_TAG_STRIP.replace(heading, " ")

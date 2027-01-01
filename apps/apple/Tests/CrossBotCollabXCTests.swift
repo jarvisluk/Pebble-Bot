@@ -43,9 +43,9 @@ final class CrossBotCollabXCTests: XCTestCase {
         let mixed = [collabRunning, collabBlocked, regularWorker, regularDesktop, regularRipple, regularRoutine, regularDone]
 
         let summary = subBotHeaderSummary(mixed)
-        XCTAssertEqual(summary.runningCount, 3)
+        XCTAssertEqual(summary.runningCount, 2)
         XCTAssertEqual(summary.blockedCount, 1)
-        XCTAssertEqual(summary.totalLiveCount, 4)
+        XCTAssertEqual(summary.totalLiveCount, 3)
         XCTAssertEqual(summary.firstRunning?.id, "reg_run")
         XCTAssertEqual(summary.firstBlocked?.id, "reg_blk")
 
@@ -56,7 +56,7 @@ final class CrossBotCollabXCTests: XCTestCase {
         channel.sync(from: mixed)
         XCTAssertEqual(channel.headerSummary, summary)
         XCTAssertEqual(channel.blockedDockTasks.map(\.id), ["reg_blk"])
-        XCTAssertEqual(channel.liveStandaloneTasks.map(\.id), ["reg_run", "reg_blk", "reg_rt"])
+        XCTAssertEqual(channel.liveStandaloneTasks.map(\.id), ["reg_run", "reg_blk"])
 
         let crossBotOnly = [collabRunning, collabBlocked]
         let emptySummary = subBotHeaderSummary(crossBotOnly)
@@ -71,6 +71,46 @@ final class CrossBotCollabXCTests: XCTestCase {
         XCTAssertEqual(channel.headerSummary.totalLiveCount, 0)
         XCTAssertTrue(channel.blockedDockTasks.isEmpty)
         XCTAssertTrue(channel.liveStandaloneTasks.isEmpty)
+    }
+
+    @MainActor
+    func testRunningCountExcludesQueuedWaitingDepsWhileKeepingTasksVisible() {
+        var tasks: [BotTask] = [
+            BotTask(id: "run_1", botId: "forge", kind: "worker", prompt: "Batch merge", status: "running"),
+            BotTask(id: "run_2", botId: "forge", kind: "worker", prompt: "Ripple fix", status: "running"),
+        ]
+        for idx in 1...8 {
+            var dep = BotTask(id: "queued_\(idx)", botId: "forge", kind: "worker", prompt: "Queued \(idx)", status: "queued")
+            dep.currentAction = "waiting_deps"
+            dep.dependsOn = ["run_1"]
+            dep.waitingOnDeps = ["run_1"]
+            tasks.append(dep)
+        }
+
+        XCTAssertTrue(isSubBotRunning("running"))
+        XCTAssertFalse(isSubBotRunning("queued"))
+        XCTAssertFalse(isSubBotLive("queued"))
+
+        let summary = subBotHeaderSummary(tasks)
+        XCTAssertEqual(summary.runningCount, 2)
+        XCTAssertEqual(summary.blockedCount, 0)
+        XCTAssertEqual(summary.totalLiveCount, 2)
+
+        let channel = BotTaskSummaryChannel()
+        channel.sync(from: tasks)
+        XCTAssertEqual(channel.headerSummary.runningCount, 2)
+        XCTAssertEqual(channel.headerSummary.totalLiveCount, 2)
+        XCTAssertEqual(channel.liveStandaloneTasks.map(\.id), ["run_1", "run_2"])
+
+        let queuedRipple = Ripple(id: "rpl_dep", botId: "forge", title: "Dep Ripple", status: "active", activeCount: 0, waitingDepsCount: 8)
+        var queuedMember = BotTask(id: "qm_1", botId: "forge", kind: "worker", prompt: "Wait", status: "queued")
+        queuedMember.rippleId = "rpl_dep"
+        queuedMember.currentAction = "waiting_deps"
+        XCTAssertFalse(isRippleIdle(queuedRipple, tasks: [queuedMember]))
+        XCTAssertFalse(isRippleIdle(queuedRipple, tasks: []))
+
+        let snap = RippleMembersSnapshot.build(tasks: [queuedMember], fallbackMembers: [], rippleId: "rpl_dep")
+        XCTAssertEqual(snap.runningAnyCount, 0)
     }
 
     func testChatMessageTaskIdCodableBackwardCompatible() throws {

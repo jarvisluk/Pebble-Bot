@@ -17,6 +17,19 @@ import (
 	"sync/atomic"
 )
 
+const (
+	BotLoadStateIdle      = "idle"
+	BotLoadStateBusy      = "busy"
+	BotLoadStateCongested = "congested"
+)
+
+type BotLoadHealth struct {
+	State                   string `json:"state"`
+	QueuedCount             int    `json:"queuedCount"`
+	MaxQueueWaitSec         int64  `json:"maxQueueWaitSec"`
+	RecentConsecutiveErrors int    `json:"recentConsecutiveErrors"`
+}
+
 type BotStatus struct {
 	ID                    string                       `json:"id"`
 	Name                  string                       `json:"name"`
@@ -49,12 +62,15 @@ type BotStatus struct {
 	SetupCommand          string                       `json:"setupCommand,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
 	ArchivedSessions      int                          `json:"archivedSessions,omitempty"`
-	Busy                  bool                         `json:"busy"`
-	ActiveTaskCount       int                          `json:"activeTaskCount,omitempty"`
-	Compacting            bool                         `json:"compacting,omitempty"`
-	SupportsSteer         bool                         `json:"supportsSteer,omitempty"`
-	Queued                int64                        `json:"queued"`
-	QueueHeld             bool                         `json:"queueHeld,omitempty"`
+	Busy                    bool                         `json:"busy"`
+	LoadState               string                       `json:"loadState,omitempty"`
+	ActiveTaskCount         int                          `json:"activeTaskCount,omitempty"`
+	Compacting              bool                         `json:"compacting,omitempty"`
+	SupportsSteer           bool                         `json:"supportsSteer,omitempty"`
+	Queued                  int64                        `json:"queued"`
+	MaxQueueWaitSec         int64                        `json:"maxQueueWaitSec,omitempty"`
+	RecentConsecutiveErrors int                          `json:"recentConsecutiveErrors,omitempty"`
+	QueueHeld               bool                         `json:"queueHeld,omitempty"`
 	QueuedItems           []state.QueuedItem           `json:"queuedItems,omitempty"`
 	PendingWakeups        []state.DeferredWakeup       `json:"pendingWakeups,omitempty"`
 	Session               *state.SessionRecord         `json:"session,omitempty"`
@@ -73,12 +89,16 @@ type BotDetail struct {
 	Instructions string `json:"instructions"`
 }
 type BotRosterEntry struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Tag             string `json:"tag,omitempty"`
-	Description     string `json:"description,omitempty"`
-	IsPrimary       bool   `json:"isPrimary,omitempty"`
-	PrivateSessions bool   `json:"privateSessions,omitempty"`
+	ID                      string `json:"id"`
+	Name                    string `json:"name"`
+	Tag                     string `json:"tag,omitempty"`
+	Description             string `json:"description,omitempty"`
+	IsPrimary               bool   `json:"isPrimary,omitempty"`
+	PrivateSessions         bool   `json:"privateSessions,omitempty"`
+	LoadState               string `json:"loadState,omitempty"`
+	QueuedCount             int    `json:"queuedCount"`
+	MaxQueueWaitSec         int64  `json:"maxQueueWaitSec"`
+	RecentConsecutiveErrors int    `json:"recentConsecutiveErrors"`
 }
 type CreateBotRequest struct {
 	ID                    string            `json:"id"`
@@ -172,7 +192,7 @@ func (h *Hub) activeTaskCountForBot(botID string) int {
 	defer h.tasksMu.Unlock()
 	count := 0
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && st.run.botID == botID && strings.TrimSpace(st.run.replyToBotID) == "" {
+		if st != nil && st.run != nil && !st.run.isQueued() && st.run.botID == botID && strings.TrimSpace(st.run.replyToBotID) == "" {
 			count++
 		}
 	}
@@ -194,7 +214,7 @@ func (h *Hub) borrowActiveTaskCountsByBot() map[string]int {
 	}
 	var counts map[string]int
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && st.run.botID != "" && strings.TrimSpace(st.run.replyToBotID) == "" {
+		if st != nil && st.run != nil && !st.run.isQueued() && st.run.botID != "" && strings.TrimSpace(st.run.replyToBotID) == "" {
 			if counts == nil {
 				counts = activeTaskCountsPool.Get().(map[string]int)
 			}
@@ -224,7 +244,7 @@ func (h *Hub) activeTaskCountsByBot() map[string]int {
 	}
 	var counts map[string]int
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && st.run.botID != "" && strings.TrimSpace(st.run.replyToBotID) == "" {
+		if st != nil && st.run != nil && !st.run.isQueued() && st.run.botID != "" && strings.TrimSpace(st.run.replyToBotID) == "" {
 			if counts == nil {
 				counts = make(map[string]int, len(h.tasks))
 			}
@@ -247,13 +267,120 @@ func (h *Hub) Bots() []config.BotConfig {
 	}
 	return out
 }
+func (h *Hub) recordBotConsecutiveError(botID string) int {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return 0
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[strings.TrimSpace(botID)]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return 0
+	}
+	return int(lane.consecutiveErrors.Add(1))
+}
+
+func (h *Hub) resetBotConsecutiveErrors(botID string) {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[strings.TrimSpace(botID)]
+	h.lanesMu.RUnlock()
+	if lane != nil {
+		lane.consecutiveErrors.Store(0)
+	}
+}
+
+func (h *Hub) BotLoadHealthSnapshot(botID string) BotLoadHealth {
+	out := BotLoadHealth{State: BotLoadStateIdle}
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return out
+	}
+	bid := strings.TrimSpace(botID)
+	now := h.now().UTC()
+
+	h.lanesMu.RLock()
+	lane := h.lanes[bid]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return out
+	}
+
+	busy := lane.busy.Load()
+	queueHeld := lane.queueHeld.Load()
+	consecErrs := int(lane.consecutiveErrors.Load())
+
+	queuedItems := lane.snapshotQueuedItems()
+	queuedCount := len(queuedItems)
+	var maxWaitSec int64
+	considerQueuedAt := func(raw string) {
+		if ts := parseCreatedAtOrZero(raw); !ts.IsZero() {
+			if sec := int64(now.Sub(ts).Seconds()); sec > maxWaitSec {
+				maxWaitSec = sec
+			}
+		}
+	}
+	for _, qi := range queuedItems {
+		considerQueuedAt(qi.CreatedAt)
+	}
+
+	activeTasks := 0
+	h.tasksMu.RLock()
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && st.run.botID == bid {
+			activeTasks++
+		}
+	}
+	h.tasksMu.RUnlock()
+
+	if h.store != nil {
+		if queuedTasks, err := h.store.ListBotTasks(bid, state.TaskListFilter{Status: state.TaskStatusQueued, Limit: 200}); err == nil {
+			for _, tk := range queuedTasks {
+				queuedCount++
+				considerQueuedAt(tk.CreatedAt)
+			}
+		}
+	}
+
+	if !busy && queuedCount == 0 && !queueHeld {
+		if remote, ok := h.lookupRemoteBotLive(bid); ok {
+			if remote.Busy {
+				busy = true
+			}
+			if remote.QueueHeld {
+				queueHeld = true
+			}
+			if int(remote.Queued) > queuedCount {
+				queuedCount = int(remote.Queued)
+			}
+			for _, qi := range remote.QueuedItems {
+				considerQueuedAt(qi.CreatedAt)
+			}
+		}
+	}
+
+	loadState := BotLoadStateIdle
+	switch {
+	case queuedCount >= 3 || maxWaitSec >= 300 || queueHeld || consecErrs >= 3:
+		loadState = BotLoadStateCongested
+	case busy || queuedCount > 0 || activeTasks > 0:
+		loadState = BotLoadStateBusy
+	}
+	return BotLoadHealth{
+		State:                   loadState,
+		QueuedCount:             queuedCount,
+		MaxQueueWaitSec:         maxWaitSec,
+		RecentConsecutiveErrors: consecErrs,
+	}
+}
+
 func (h *Hub) BotRoster() []BotRosterEntry {
 	h.lanesMu.RLock()
-	defer h.lanesMu.RUnlock()
-	out := make([]BotRosterEntry, 0, len(h.order))
+	base := make([]BotRosterEntry, 0, len(h.order))
 	for _, id := range h.order {
 		b := h.lanes[id].bot
-		out = append(out, BotRosterEntry{
+		base = append(base, BotRosterEntry{
 			ID:              b.ID,
 			Name:            b.Name,
 			Tag:             b.Tag,
@@ -262,7 +389,15 @@ func (h *Hub) BotRoster() []BotRosterEntry {
 			PrivateSessions: b.PrivateSessions,
 		})
 	}
-	return out
+	h.lanesMu.RUnlock()
+	for i := range base {
+		lh := h.BotLoadHealthSnapshot(base[i].ID)
+		base[i].LoadState = lh.State
+		base[i].QueuedCount = lh.QueuedCount
+		base[i].MaxQueueWaitSec = lh.MaxQueueWaitSec
+		base[i].RecentConsecutiveErrors = lh.RecentConsecutiveErrors
+	}
+	return base
 }
 func (h *Hub) hasBot(botID string) bool {
 	h.lanesMu.RLock()
@@ -766,6 +901,10 @@ func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount i
 		}
 	}
 	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), SubagentHarness: snap.bot.SubagentHarness, SubagentModel: snap.bot.SubagentModel, IsPrimary: snap.isPrimary, HarnessInherited: snap.bot.HarnessInherited, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), PermissionModeInherited: snap.bot.PermissionModeInherited, WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, EffectiveCoordinatorCanApprove: snap.effectiveCoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, ComposerPrediction: composerPred, RoutineErrorCount: routineErrorCount, UnreadCount: unreadSum.UnreadCount, LastReadAt: unreadSum.LastReadAt, LastReadMsgID: unreadSum.LastReadMsgID, FirstUnreadMsgID: unreadSum.FirstUnreadMsgID, ManualUnread: unreadSum.ManualUnread}
+	lh := h.BotLoadHealthSnapshot(snap.bot.ID)
+	st.LoadState = lh.State
+	st.MaxQueueWaitSec = lh.MaxQueueWaitSec
+	st.RecentConsecutiveErrors = lh.RecentConsecutiveErrors
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy
@@ -1626,7 +1765,14 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				if prevHarness != "" {
 					text = fmt.Sprintf("Switched harness from %s to %s (continuing session %s).", prevHarness, bot.Harness, switched.ID)
 				}
-				h.appendMessage(state.ChatMessage{BotID: botID, SessionID: switched.ID, Role: "system", From: "system", Text: text})
+				h.appendMessage(state.ChatMessage{
+					BotID:     botID,
+					SessionID: switched.ID,
+					Role:      "system",
+					From:      "system",
+					Text:      text,
+					Notice:    state.NewLocalizedNotice(state.NoticeHarnessSwitched, map[string]string{"from": prevHarness, "to": bot.Harness, "sessionId": switched.ID}),
+				})
 			}
 		}
 		st, _ = h.statusOne(botID)
@@ -1656,10 +1802,8 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.clearSessionAllow(botID)
 	}
 	h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
-	h.GoBackground(func() {
-		h.syncSingleBotPortableMetaWithNotify(botID, func() {
-			h.notifyLocalSyncChange("portable", "bot:"+botID)
-		})
+	h.syncSingleBotPortableMetaInMemoryAndPersistAsync(botID, func() {
+		h.notifyLocalSyncChange("portable", "bot:"+botID)
 	})
 	return &st, nil
 }

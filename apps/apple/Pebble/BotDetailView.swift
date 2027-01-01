@@ -27,7 +27,7 @@ struct BotDetailView: View {
                     }
                 }
                 ContextFillBarView(state: fillState)
-                if hub.showContextStatsInChat(for: botId) { ContextThermalStatusRow(session: session, botId: botId) }
+                if hub.resolvedUIMode.chatFlag("contextCache") { ContextThermalStatusRow(session: session, botId: botId) }
             }.padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding).padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding).frame(maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous))
         }
     }
@@ -245,17 +245,6 @@ struct BotDetailView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background(p.formCard, in: RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous))
-        }
-    }
-    private func pinnedArtifactSymbol(_ art: PinnedArtifact) -> String {
-        let ext = fastLowercasedPathExtension(art.path)
-        switch ext {
-        case "xlsx", "csv", "tsv": return "tablecells"
-        case "html", "htm", "xhtml", "svg": return "chevron.left.forwardslash.chevron.right"
-        case "md", "markdown", "mdx": return "doc.richtext"
-        case "pdf": return "doc.richtext.fill"
-        case "png", "jpg", "jpeg", "gif", "webp": return "photo"
-        default: return "doc.text"
         }
     }
     private var desktopPreviewCard: some View {

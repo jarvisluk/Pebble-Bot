@@ -1040,6 +1040,155 @@ class VoiceInputTest {
         assertTrue("Expected streamed partial 'first part' before finalization, got $streamedPartials", streamedPartials.contains("first part"))
     }
 
+    @Test
+    fun batch2_2_offlineAutoFallbackTranscribesPreservedWavAndDeletesTempFile() = runTest {
+        val tempDir = java.nio.file.Files.createTempDirectory("pebble-voice-test-fb").toFile()
+        try {
+            val store = PendingVoiceRecordingStore(tempDir)
+            val custom = FakeVoiceEngine(VoiceEngineMode.CUSTOM_API)
+            val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+            var committed = ""
+            var notice = ""
+            var fileExistedDuringFallback = false
+            var seenFile: File? = null
+
+            val controller = VoiceInputController(
+                settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.CUSTOM_API, autoFallbackToSystem = true) },
+                systemEngine = system,
+                localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+                customApiEngine = custom,
+                hasAudioPermission = { true },
+                onRequestAudioPermission = {},
+                onCommitText = { text, _ -> committed = text },
+                hostOfflineFallbackNoticeText = { "Primary ASR host offline — using system speech recognition" },
+                coroutineScope = this,
+                pendingStore = store,
+                systemFileTranscriber = { wavFile, _, _ ->
+                    fileExistedDuringFallback = wavFile.isFile
+                    seenFile = wavFile
+                    "recovered via android system speech"
+                },
+                onFallbackNotice = { notice = it },
+            )
+
+            controller.start()
+            val fakeWav = encodePcm16ToWav(ByteArray(32_000) { 1 }, 16_000)
+            custom.listener?.onErrorWithAudio(
+                code = VoiceEngineErrorCode.HOST_OFFLINE,
+                message = "host offline",
+                recoverable = false,
+                capturedWavBytes = fakeWav,
+                durationSec = 1.0,
+            )
+            testScheduler.advanceUntilIdle()
+
+            assertEquals("recovered via android system speech", committed)
+            assertTrue(fileExistedDuringFallback)
+            assertEquals("Primary ASR host offline — using system speech recognition", notice)
+            assertNull(controller.pendingRecording.value)
+            assertEquals(VoiceInputUiState.Idle, controller.state.value)
+            assertFalse("Temp WAV file must be deleted after auto-fallback success", seenFile?.exists() == true)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batch2_2_preservedAudioRetrySwitchAndDiscardLifecycle() = runTest {
+        val tempDir = java.nio.file.Files.createTempDirectory("pebble-voice-test-retry").toFile()
+        try {
+            val store = PendingVoiceRecordingStore(tempDir)
+            val custom = FakeVoiceEngine(VoiceEngineMode.CUSTOM_API)
+            val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+            val committed = mutableListOf<String>()
+            var activeMode = VoiceEngineMode.CUSTOM_API
+
+            val controller = VoiceInputController(
+                settingsProvider = { VoiceSettings(engineMode = activeMode, autoFallbackToSystem = false) },
+                systemEngine = system,
+                localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+                customApiEngine = custom,
+                hasAudioPermission = { true },
+                onRequestAudioPermission = {},
+                onCommitText = { text, _ -> committed.add(text) },
+                coroutineScope = this,
+                pendingStore = store,
+                retryCustomApiTranscribe = { wav, _, _, _, _ ->
+                    if (wav.size > 44) "retried via backup mesh host" else ""
+                },
+                systemFileTranscriber = { wavFile, _, _ ->
+                    if (wavFile.isFile) "switched to system engine" else null
+                },
+                errorMessageResolver = { code, _ -> voiceErrorI18nKey(code) },
+                onEngineModeChanged = { activeMode = it },
+            )
+
+            // 1. Timeout error retains WAV file on disk and enables Retry.
+            controller.start()
+            val fakeWav = encodePcm16ToWav(ByteArray(32_000) { 2 }, 16_000)
+            custom.listener?.onErrorWithAudio(
+                code = VoiceEngineErrorCode.TIMEOUT,
+                message = "raw timeout",
+                recoverable = false,
+                capturedWavBytes = fakeWav,
+                durationSec = 2.0,
+            )
+            testScheduler.advanceUntilIdle()
+            val err1 = controller.state.value as VoiceInputUiState.Error
+            assertEquals("voiceErrTimeout", err1.message)
+            assertTrue(err1.hasPendingAudio && err1.canSwitchEngine)
+            val pending1 = controller.pendingRecording.value
+            assertTrue(pending1?.file?.isFile == true)
+
+            // Retry succeeds and deletes temp WAV.
+            controller.retryPendingRecording()
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf("retried via backup mesh host"), committed)
+            assertNull(controller.pendingRecording.value)
+            assertFalse(pending1?.file?.exists() == true)
+
+            // 2. Host offline -> switch engine to SYSTEM transcribes saved WAV and deletes temp WAV.
+            controller.start()
+            custom.listener?.onErrorWithAudio(
+                code = VoiceEngineErrorCode.HOST_OFFLINE,
+                message = "offline",
+                recoverable = false,
+                capturedWavBytes = fakeWav,
+                durationSec = 1.5,
+            )
+            testScheduler.advanceUntilIdle()
+            val pending2 = controller.pendingRecording.value
+            assertTrue(pending2?.file?.isFile == true)
+
+            controller.switchEngineAndRetryPending()
+            testScheduler.advanceUntilIdle()
+            assertEquals(VoiceEngineMode.SYSTEM, activeMode)
+            assertEquals("switched to system engine", committed.last())
+            assertNull(controller.pendingRecording.value)
+            assertFalse(pending2?.file?.exists() == true)
+
+            // 3. Discard deletes temp WAV immediately.
+            activeMode = VoiceEngineMode.CUSTOM_API
+            controller.start()
+            custom.listener?.onErrorWithAudio(
+                code = VoiceEngineErrorCode.NETWORK,
+                message = "net err",
+                recoverable = false,
+                capturedWavBytes = fakeWav,
+                durationSec = 1.0,
+            )
+            testScheduler.advanceUntilIdle()
+            val pending3 = controller.pendingRecording.value
+            assertTrue(pending3?.file?.isFile == true)
+            controller.discardPendingRecording()
+            assertEquals(VoiceInputUiState.Idle, controller.state.value)
+            assertNull(controller.pendingRecording.value)
+            assertFalse(pending3?.file?.exists() == true)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun findRepoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (dir != null) {

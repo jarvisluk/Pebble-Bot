@@ -54,7 +54,6 @@ fun MemorySettingsTab(
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
-    val showDev = store.resolvedUIMode.showDeveloperSettings
     var userMd by remember { mutableStateOf("") }
     var userMdTouched by remember { mutableStateOf(false) }
     var userMdSaving by remember { mutableStateOf(false) }
@@ -261,11 +260,6 @@ fun MemorySettingsTab(
         }
     }
 
-    LaunchedEffect(showDev, router.memorySubTab) {
-        if (!showDev && router.memorySubTab == MemorySubTab.DIAGNOSTICS) {
-            router.memorySubTab = MemorySubTab.CONTEXT
-        }
-    }
     LaunchedEffect(userMdDirty, indexDirty, configDirty, router.memorySubTab) {
         if (router.memorySubTab != MemorySubTab.CONTEXT) {
             router.updateSettingsDirty(SettingsTab.MEMORY, userMdDirty || indexDirty || configDirty)
@@ -326,15 +320,12 @@ fun MemorySettingsTab(
     SettingsScopeHint(store.t("scopeHintGlobal"))
 
     val candidateCount = mem?.counts?.candidate ?: memStatus?.counts?.candidate ?: 0
-    val subTabs = buildList {
-        add(MemorySubTab.ITEMS to if (candidateCount > 0) "${store.t("memorySubItems")} ($candidateCount)" else store.t("memorySubItems"))
-        add(MemorySubTab.PROFILE to store.t("memorySubProfile"))
-        add(MemorySubTab.POLICY to store.t("memorySubPolicy"))
-        add(MemorySubTab.CONTEXT to store.t("memorySubContext"))
-        if (showDev) {
-            add(MemorySubTab.DIAGNOSTICS to store.t("memorySubDiagnostics"))
-        }
-    }
+    val subTabs = listOf(
+        MemorySubTab.ITEMS to if (candidateCount > 0) "${store.t("memorySubItems")} ($candidateCount)" else store.t("memorySubItems"),
+        MemorySubTab.PROFILE to store.t("memorySubProfile"),
+        MemorySubTab.POLICY to store.t("memorySubPolicy"),
+        MemorySubTab.CONTEXT to store.t("memorySubContext"),
+    )
     ai.pebble.android.ui.theme.PebbleSegmentedSelector(
         options = subTabs,
         selected = router.memorySubTab,
@@ -351,17 +342,6 @@ fun MemorySettingsTab(
                 onError = onError,
                 onSaved = onSaved,
             )
-            return
-        }
-        MemorySubTab.DIAGNOSTICS -> {
-            if (showDev) {
-                ContextDiagnosticsSection(
-                    store = store,
-                    onError = onError,
-                    onSaved = onSaved,
-                    onConfirm = onConfirm,
-                )
-            }
             return
         }
         MemorySubTab.POLICY -> {

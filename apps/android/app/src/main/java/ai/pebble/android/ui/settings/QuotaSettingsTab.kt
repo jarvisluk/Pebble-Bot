@@ -340,25 +340,32 @@ internal fun QuotaBucketsSection(
     val selfId = store.effectiveSelfHostId
     fun resolveMachines(): List<QuotaMachineTarget> {
         val byPeer = LinkedHashMap<String, QuotaMachineTarget>()
-        fun appendTarget(rawId: String, rawName: String?) {
+        fun appendTarget(rawId: String, rawName: String?, offline: Boolean) {
             val id = rawId.trim()
             if (id.isEmpty()) return
             val key = id.lowercase(Locale.US)
-            if (byPeer.containsKey(key)) return
+            val existing = byPeer[key]
+            if (existing != null) {
+                if (existing.offline && !offline) {
+                    byPeer[key] = existing.copy(offline = false)
+                }
+                return
+            }
             val cleanName = rawName?.trim()?.ifBlank { null }
                 ?: byNode[id]?.peerName?.trim()?.ifBlank { null }
                 ?: id
-            byPeer[key] = QuotaMachineTarget(peerId = id, name = cleanName)
+            byPeer[key] = QuotaMachineTarget(peerId = id, name = cleanName, offline = offline)
         }
+        // Pass 1: online machines first.
         store.clusterStatus?.peers.orEmpty()
             .filter { it.online && it.isClientDevice != true && it.scheduleMode != "client_only" && it.id.isNotBlank() }
-            .forEach { peer -> appendTarget(peer.id, peer.name) }
+            .forEach { peer -> appendTarget(peer.id, peer.name, offline = false) }
         store.clusterStatus?.hosts.orEmpty()
             .filter { it.online && it.priorityTier != "client_only" && it.hostId.isNotBlank() }
-            .forEach { host -> appendTarget(host.hostId, host.name) }
+            .forEach { host -> appendTarget(host.hostId, host.name, offline = false) }
         store.nodes
             .filter { it.connected == true && it.id.isNotBlank() }
-            .forEach { node -> appendTarget(node.id, node.name) }
+            .forEach { node -> appendTarget(node.id, node.name, offline = false) }
         if (selfId.isNotEmpty() && !byPeer.containsKey(selfId.lowercase(Locale.US))) {
             val selfName = store.clusterStatus?.hosts.orEmpty()
                 .firstOrNull { it.hostId.equals(selfId, ignoreCase = true) }?.name?.ifBlank { null }
@@ -367,8 +374,18 @@ internal fun QuotaBucketsSection(
                 ?: store.effectiveSelfDeviceName.ifBlank { null }
                 ?: byNode[selfId]?.peerName?.ifBlank { null }
                 ?: selfId
-            appendTarget(selfId, selfName)
+            appendTarget(selfId, selfName, offline = false)
         }
+        // Pass 2: offline hosts/peers so accounts bound to offline hosts remain visible (greyed out).
+        store.clusterStatus?.peers.orEmpty()
+            .filter { !it.online && it.isClientDevice != true && it.scheduleMode != "client_only" && it.id.isNotBlank() }
+            .forEach { peer -> appendTarget(peer.id, peer.name, offline = true) }
+        store.clusterStatus?.hosts.orEmpty()
+            .filter { !it.online && it.priorityTier != "client_only" && it.hostId.isNotBlank() }
+            .forEach { host -> appendTarget(host.hostId, host.name, offline = true) }
+        store.nodes
+            .filter { it.connected != true && it.id.isNotBlank() }
+            .forEach { node -> appendTarget(node.id, node.name, offline = true) }
         return byPeer.values.sortedBy { it.name.lowercase(Locale.US) }
     }
 
@@ -376,15 +393,16 @@ internal fun QuotaBucketsSection(
         resolveMachines()
     }
 
-    val nodesSig = remember(machines) { machines.joinToString(",") { it.peerId } }
+    val nodesSig = remember(machines) { machines.joinToString(",") { "${it.peerId}:${if (it.offline) "0" else "1"}" } }
 
     suspend fun loadAll(fresh: Boolean) {
         if (!store.isConnected) return
         if (fresh || store.clusterStatus == null) {
             runCatching { store.fetchClusterStatus() }
         }
-        val targets = resolveMachines()
-        val hasAnyCached = targets.any { byNode.containsKey(it.peerId) }
+        val allTargets = resolveMachines()
+        val targets = allTargets.filter { !it.offline }
+        val hasAnyCached = allTargets.any { byNode.containsKey(it.peerId) }
         if (fresh) refreshing = true else if (!hasAnyCached) loading = true
         onError("")
         try {
@@ -432,19 +450,20 @@ internal fun QuotaBucketsSection(
                 QuotaNodeInput(
                     machine = m,
                     resp = byNode[m.peerId],
-                    error = nodeErrors[m.peerId],
+                    error = if (m.offline) null else nodeErrors[m.peerId],
                 )
             },
             accountAliases = effectiveAliases,
         )
     }
 
+    val onlineMachines = remember(machines) { machines.filter { !it.offline } }
     val hasAnyResp = remember(machines, byNode, nodeErrors) {
-        machines.any { byNode[it.peerId] != null || !nodeErrors[it.peerId].isNullOrBlank() }
+        machines.any { byNode[it.peerId] != null || (!it.offline && !nodeErrors[it.peerId].isNullOrBlank()) }
     }
     val allLoadedEmpty = !loading &&
         machines.isNotEmpty() &&
-        machines.all { byNode[it.peerId] != null || !nodeErrors[it.peerId].isNullOrBlank() } &&
+        onlineMachines.all { byNode[it.peerId] != null || !nodeErrors[it.peerId].isNullOrBlank() } &&
         dedupView.cards.isEmpty() &&
         dedupView.bottomIssues.isEmpty()
 
@@ -575,7 +594,10 @@ internal fun QuotaBucketsSection(
             key(card.dedupKey) {
                 SectionCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (card.allOffline) 0.62f else 1f)
+                            .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
@@ -635,7 +657,14 @@ internal fun QuotaBucketsSection(
                                 horizontalAlignment = Alignment.End,
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                SemanticStatusLabel(text = store.t("quotaStatusReady"), color = p.sageInk)
+                                if (card.allOffline) {
+                                    SemanticStatusLabel(
+                                        text = store.t("quotaHostOffline", mapOf("host" to card.offlineHostNames.joinToString(", "))),
+                                        color = p.mute,
+                                    )
+                                } else {
+                                    SemanticStatusLabel(text = store.t("quotaStatusReady"), color = p.sageInk)
+                                }
                                 if (card.sourceHosts.size > 1) {
                                     Text(
                                         text = resCtx.getString(R.string.quota_shared_hosts, card.sourceHosts.size),

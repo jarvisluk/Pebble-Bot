@@ -20,7 +20,6 @@ enum LiveActivityCloneTracker {
     ]
     static let activeCloneStatuses: Set<String> = [
         "running",
-        "queued",
         "waiting_approval",
         "waiting_question",
         "waiting_secret",
@@ -103,7 +102,6 @@ enum LiveActivityCloneTracker {
         struct Candidate {
             var order: Int
             var isBlocked: Bool
-            var isQueued: Bool
             var snapshot: LiveActivitySubBotSnapshot
         }
 
@@ -143,9 +141,6 @@ enum LiveActivityCloneTracker {
                     if let lastTool = task.tools?.last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.trimmingCharacters(in: .whitespacesAndNewlines), !lastTool.isEmpty {
                         return lastTool.count > 44 ? String(lastTool.prefix(43)) + "…" : lastTool
                     }
-                    if task.status == "queued" {
-                        return "Queued"
-                    }
                     return "Thinking…"
                 }
             }()
@@ -160,12 +155,11 @@ enum LiveActivityCloneTracker {
                 phase: blocked ? "approval" : "running",
                 statusText: statusText
             )
-            candidates.append(Candidate(order: idx, isBlocked: blocked, isQueued: task.status == "queued", snapshot: snap))
+            candidates.append(Candidate(order: idx, isBlocked: blocked, snapshot: snap))
         }
 
         candidates.sort { lhs, rhs in
             if lhs.isBlocked != rhs.isBlocked { return lhs.isBlocked }
-            if lhs.isQueued != rhs.isQueued { return !lhs.isQueued }
             return lhs.order < rhs.order
         }
 
@@ -198,6 +192,10 @@ struct LiveActivitySessionSnapshot: Equatable {
     var stepCount: Int
     var startedAt: Double
     var summary: String?
+    var takeoverReason: String? = nil
+    var takeoverTarget: String? = nil
+    var takeoverCount: Int? = nil
+    var targetName: String? = nil
     var activeTaskCount: Int?
     var queuedCount: Int?
     var recentTools: [String]?
@@ -223,6 +221,73 @@ enum LiveActivityStatePlanner {
     static let maxDisplayBots = 4
     static let idleDismissDelaySeconds: TimeInterval = 120
     static let updateCoalesceNanoseconds: UInt64 = 150_000_000
+
+    static func aggregateUnified(
+        takeovers: [LiveActivityTakeoverSnapshot],
+        bots: [LiveActivityBotSnapshot],
+        now: Double
+    ) -> LiveActivitySessionSnapshot? {
+        guard !takeovers.isEmpty else {
+            return aggregateActive(bots, now: now)
+        }
+        let sortedTakeovers = takeovers.sorted { lhs, rhs in
+            if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }
+            if lhs.target != rhs.target { return lhs.target < rhs.target }
+            return (lhs.botId ?? "") < (rhs.botId ?? "")
+        }
+        let primary = sortedTakeovers[0]
+        let primaryBotId = (primary.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let otherBots = bots
+            .filter { primaryBotId.isEmpty || $0.botId != primaryBotId }
+            .sorted { lhs, rhs in
+                let lhsApr = lhs.phase == "approval" || lhs.blockedSubBotCount > 0
+                let rhsApr = rhs.phase == "approval" || rhs.blockedSubBotCount > 0
+                if lhsApr != rhsApr { return lhsApr }
+                if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }
+                return lhs.botId < rhs.botId
+            }
+
+        let displayedOtherBots = Array(otherBots.prefix(maxDisplayBots)).map { item -> LiveActivityBotSnapshot in
+            var copy = item
+            copy.recentTools = []
+            copy.subBots = []
+            return copy
+        }
+        let totalSteps = bots.reduce(0) { $0 + $1.stepCount }
+        let resolvedStart = primary.startedAt > 0 ? primary.startedAt : now
+        let cleanedReason = LiveActivityTakeoverPlanner.compactReason(primary.takeoverReason)
+        let resolvedReason = cleanedReason.isEmpty ? primary.takeoverReason : cleanedReason
+        let resolvedSubBots: [LiveActivitySubBotSnapshot]? = primary.subBots?.map { sub in
+            var copy = sub
+            copy.statusText = resolvedReason
+            return copy
+        }
+
+        return LiveActivitySessionSnapshot(
+            phase: "takeover",
+            statusText: primary.statusText,
+            stepCount: totalSteps,
+            startedAt: resolvedStart,
+            summary: nil,
+            takeoverReason: resolvedReason,
+            takeoverTarget: primary.target,
+            takeoverCount: sortedTakeovers.count,
+            targetName: primary.targetName,
+            activeTaskCount: primary.activeTaskCount,
+            queuedCount: nil,
+            recentTools: nil,
+            botId: primaryBotId,
+            botName: primary.botName ?? primaryBotId,
+            botAvatar: primary.botAvatar,
+            botColor: primary.botColor,
+            bots: displayedOtherBots,
+            totalActiveBots: otherBots.count,
+            subBots: resolvedSubBots,
+            overflowSubBotCount: nil,
+            blockedSubBotCount: primary.blockedSubBotCount
+        )
+    }
 
     static func aggregateActive(_ inputs: [LiveActivityBotSnapshot], now: Double) -> LiveActivitySessionSnapshot? {
         let total = inputs.count
@@ -394,6 +459,61 @@ struct LiveActivityTakeoverSnapshot: Equatable {
 }
 
 enum LiveActivityTakeoverPlanner {
+    private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s)\]>,"']+"#, options: [.caseInsensitive])
+    private static let parenPathRegex = try? NSRegularExpression(pattern: #"\s*\(\s*(?:(?:/[A-Za-z0-9._~@%+-]+){3,}(?:/[^\s)\]>,"']*)?|[A-Za-z]:\\(?:[^\s\\)\]>,"']+\\){2,}[^\s)\]>,"']*)\s*\)"#, options: [])
+    private static let unixPathRegex = try? NSRegularExpression(pattern: #"(?:/[A-Za-z0-9._~@%+-]+){3,}(?:/[^\s)\]>,"']*)?"#, options: [])
+    private static let winPathRegex = try? NSRegularExpression(pattern: #"[A-Za-z]:\\(?:[^\s\\)\]>,"']+\\){2,}[^\s)\]>,"']*"#, options: [])
+    private static let emptyParensRegex = try? NSRegularExpression(pattern: #"\(\s*\)|\[\s*\]"#, options: [])
+    private static let multiSpaceRegex = try? NSRegularExpression(pattern: #"\s+"#, options: [])
+
+    static func compactReason(_ raw: String, maxChars: Int = 120) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+
+        if let re = urlRegex {
+            let matches = re.matches(in: s, range: NSRange(s.startIndex..., in: s))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: s) else { continue }
+                let token = String(s[r])
+                let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?"))
+                let suffix = String(token.dropFirst(trimmed.count))
+                if let url = URL(string: trimmed), let host = url.host?.lowercased(), !host.isEmpty {
+                    let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                    s.replaceSubrange(r, with: cleanHost + suffix)
+                }
+            }
+        }
+
+        if let re = parenPathRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+
+        for re in [unixPathRegex, winPathRegex].compactMap({ $0 }) {
+            let matches = re.matches(in: s, range: NSRange(s.startIndex..., in: s))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: s) else { continue }
+                let token = String(s[r])
+                let clean = token.trimmingCharacters(in: CharacterSet(charactersIn: "/\\.,;:!?"))
+                let sep: Character = clean.contains("\\") ? "\\" : "/"
+                let base = clean.split(separator: sep).last.map(String.init) ?? ""
+                let replacement = (!base.isEmpty && base.count <= 36) ? base : ""
+                s.replaceSubrange(r, with: replacement)
+            }
+        }
+
+        if let re = emptyParensRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+        if let re = multiSpaceRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
+        }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if maxChars > 0, s.count > maxChars {
+            return String(s.prefix(maxChars - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return s
+    }
+
     static func normalizedTarget(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "local" : trimmed
@@ -419,7 +539,8 @@ enum LiveActivityTakeoverPlanner {
         let target = normalizedTarget(item.target)
         let targetDisplay = resolvedTargetDisplayName(target: target, targetName: item.targetName)
         let rawReason = (item.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let reason = rawReason.isEmpty ? "Waiting for takeover" : rawReason
+        let compactedReason = compactReason(rawReason)
+        let reason = compactedReason.isEmpty ? (rawReason.isEmpty ? "Waiting for takeover" : rawReason) : compactedReason
 
         let cleanBotId = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedBotId: String? = cleanBotId.isEmpty ? nil : cleanBotId

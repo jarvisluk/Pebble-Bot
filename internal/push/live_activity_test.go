@@ -3,6 +3,7 @@ package push
 import (
 	"bot-hub/internal/state"
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -226,9 +227,9 @@ func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) 
 	cs := latestState()
 	tbFailIf(t, cs == nil, "expected live activity content state")
 	tbGotEq(t, cs.Phase, "running", "expected running phase, got %q")
-	tbGotEq(t, cs.ActiveTaskCount, 4, "expected ActiveTaskCount=4, got %d")
-	tbGotEq(t, cs.OverflowSubBotCount, 1, "expected OverflowSubBotCount=1, got %d")
-	tbGotEq(t, len(cs.SubBots), 3, "expected 3 displayed sub-bots, got %d")
+	tbGotEq(t, cs.ActiveTaskCount, 3, "expected ActiveTaskCount=3 (excluding queued t3), got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 0, "expected OverflowSubBotCount=0, got %d")
+	tbGotEq(t, len(cs.SubBots), 3, "expected 3 displayed running sub-bots, got %d")
 	tbGotEq(t, cs.SubBots[0].Label, "@swift-ui", "expected @swift-ui first, got %q")
 	tbGotEq(t, cs.SubBots[0].StatusText, "edit_file LiveActivityView", "expected live tool on sub-bot t1, got %q")
 	tbFailIf(t, cs.SubBots[0].Color == "#7aaa98", "sub-bot pebble color must contrast with parent bot #7aaa98, got %q", cs.SubBots[0].Color)
@@ -248,12 +249,57 @@ func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) 
 	cs = latestState()
 	tbFailIf(t, cs == nil, "expected approval content state")
 	tbGotEq(t, cs.Phase, "approval", "expected phase elevated to approval when sub-bot blocked, got %q")
+	tbGotEq(t, cs.ActiveTaskCount, 4, "expected ActiveTaskCount=4 once t3 enters waiting_approval, got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 1, "expected OverflowSubBotCount=1 once 4 sub-bots active, got %d")
 	tbGotEq(t, cs.BlockedSubBotCount, 1, "expected BlockedSubBotCount=1, got %d")
 	tbGotEq(t, cs.SubBots[0].TaskID, "t3", "expected blocked sub-bot t3 sorted first, got %q")
 	tbGotEq(t, cs.SubBots[0].Phase, "approval", "expected blocked sub-bot phase=approval, got %q")
 	tbGotEq(t, cs.SubBots[0].StatusText, "bash: systemctl restart", "expected task approval summary on t3, got %q")
 	// Main bot is still running go test, so main statusText stays main bot's work rather than swallowing sub-bots.
 	tbGotEq(t, cs.StatusText, "Running go test ./internal/mesh", "expected main status preserved while sub-bot awaits approval, got %q")
+}
+
+func TestManagerLiveActivityExcludesQueuedWaitingDepsTasks(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID: "iphone-1", Platform: "ios", Env: "sandbox", BundleID: "local.pebble.mobile",
+		PushToken: "push-tok", LiveActivityStartToken: "start-tok", Enabled: true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay = 0, 0
+	defer mgr.Close()
+	clock := time.Date(2027, 1, 1, 1, 46, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+
+	// 8 queued (waiting_deps) tasks alone must NOT start a Live Activity or count as active sub-bots.
+	for i := 1; i <= 8; i++ {
+		mgr.processEvent(rawEvent{Type: "task_created", BotID: "forge", Payload: map[string]any{
+			"id":            fmt.Sprintf("q%d", i),
+			"botId":         "forge",
+			"title":         fmt.Sprintf("Queued %d", i),
+			"status":        state.TaskStatusQueued,
+			"currentAction": "waiting_deps",
+		}})
+	}
+	tbGotEq(t, len(sender.list()), 0, "queued waiting_deps tasks alone must not trigger Live Activity, got %d pushes")
+
+	// Start 2 genuinely running tasks alongside the 8 queued tasks -> ActiveTaskCount must be 2 (not 10).
+	mgr.processEvent(rawEvent{Type: "task_updated", BotID: "forge", Payload: map[string]any{
+		"id": "r1", "botId": "forge", "alias": "merge", "status": state.TaskStatusRunning,
+	}})
+	mgr.processEvent(rawEvent{Type: "task_updated", BotID: "forge", Payload: map[string]any{
+		"id": "r2", "botId": "forge", "alias": "ripple", "status": state.TaskStatusRunning,
+	}})
+	_, cs, activeBots := mgr.buildUnifiedBotActivitySnapshot()
+	tbGotEq(t, activeBots, 1, "expected 1 active bot, got %d")
+	tbGotEq(t, cs.ActiveTaskCount, 2, "expected ActiveTaskCount=2 (excluding 8 queued waiting_deps), got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 0, "expected OverflowSubBotCount=0, got %d")
+	tbGotEq(t, len(cs.SubBots), 2, "expected only 2 running sub-bots displayed, got %d")
+	tbGotEq(t, cs.StatusText, "2 sub-bots working", "expected StatusText='2 sub-bots working', got %q")
 }
 
 func TestManagerLiveActivityExcludesCrossBotTasks(t *testing.T) {
@@ -292,12 +338,19 @@ func TestManagerLiveActivityExcludesCrossBotTasks(t *testing.T) {
 	}})
 	tbGotEq(t, len(sender.list()), 0, "completed silent cross-bot task must not trigger push alert, got %d requests")
 
-	// 3. Failed cross-bot task STILL sends a failure alert (without polluting Live Activity).
+	// 3. Ordinary failed cross-bot task does NOT bypass main bot to push a lock-screen alert.
 	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "prism", Payload: state.BotTask{
 		ID: "tsk_cb_2", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check deploy", Status: state.TaskStatusFailed, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent, Error: "connection refused",
 	}})
 	reqs := sender.list()
-	tbFailIf(t, len(reqs) != 1 || reqs[0].PushType != PushTypeAlert, "expected 1 failure alert for failed cross-bot task, got %+v", reqs)
+	tbFailIf(t, len(reqs) != 0, "expected ordinary failed cross-bot task not to push alert, got %+v", reqs)
+
+	// 3b. User-actionable auth-expired failure DOES push a single human-readable alert.
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_cb_2b", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check deploy", Status: state.TaskStatusFailed, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent, DeviceID: "acer", Harness: "agy", Error: "agy acp session/new error (-32000): Authentication required",
+	}})
+	reqs = sender.list()
+	tbFailIf(t, len(reqs) != 1 || reqs[0].PushType != PushTypeAlert, "expected 1 auth-expired alert for failed cross-bot task, got %+v", reqs)
 
 	// 4. Normal sub-bot task alongside a cross-bot task only counts the normal sub-bot in Live Activity.
 	mgr.processEvent(rawEvent{Type: "task_created", BotID: "prism", Payload: state.BotTask{
@@ -626,11 +679,11 @@ func TestTakeoverLiveActivityBotAndSubBotMetadataAndImmediateEnd(t *testing.T) {
 
 	laPl, _ := reqs[1].Payload.(APNSPayload)
 	tbFailIf(t, reqs[1].PushType != PushTypeLiveActivity || laPl.APS.Event != "start", "expected liveactivity start, got %+v", reqs[1])
-	tbFailIf(t, laPl.APS.Attributes == nil || laPl.APS.Attributes.Kind != "desktop" || laPl.APS.Attributes.BotID != "beacon" || laPl.APS.Attributes.BotName != "Beacon" || laPl.APS.Attributes.BotAvatar != "pebble-2" || laPl.APS.Attributes.BotColor != "#c4605e" || laPl.APS.Attributes.TargetName != "Predator",
-		"LA attributes missing bot identity/targetName: %+v", laPl.APS.Attributes)
+	tbFailIf(t, laPl.APS.Attributes == nil || laPl.APS.Attributes.Kind != "bot" || laPl.APS.Attributes.BotID != "beacon" || laPl.APS.Attributes.BotName != "Beacon" || laPl.APS.Attributes.BotAvatar != "pebble-2" || laPl.APS.Attributes.BotColor != "#c4605e" || laPl.APS.Attributes.TargetName != "Predator",
+		"LA attributes missing unified bot identity/targetName: %+v", laPl.APS.Attributes)
 	cs := laPl.APS.ContentState
 	tbFailNowIf(t, cs == nil, "expected non-nil ContentState")
-	tbFailIf(t, cs.Phase != "takeover" || cs.BotID != "beacon" || cs.BotName != "Beacon" || cs.BotAvatar != "pebble-2" || cs.BotColor != "#c4605e" || cs.TargetName != "Predator",
+	tbFailIf(t, cs.Phase != "takeover" || cs.TakeoverTarget != "local" || cs.TakeoverCount != 1 || cs.BotID != "beacon" || cs.BotName != "Beacon" || cs.BotAvatar != "pebble-2" || cs.BotColor != "#c4605e" || cs.TargetName != "Predator",
 		"LA content-state missing bot identity: %+v", cs)
 	if len(cs.SubBots) != 1 {
 		t.Fatalf("expected 1 sub-bot item on takeover LA, got %+v", cs.SubBots)
@@ -638,24 +691,35 @@ func TestTakeoverLiveActivityBotAndSubBotMetadataAndImmediateEnd(t *testing.T) {
 	tbFailIf(t, cs.SubBots[0].TaskID != "tsk_ph_1" || cs.SubBots[0].Label != "@posthog" || cs.SubBots[0].Phase != "takeover" || cs.SubBots[0].Color == "" || cs.SubBots[0].Color == "#c4605e",
 		"unexpected sub-bot item: %+v", cs.SubBots[0])
 
-	// 2. Simulate iOS connected via peer Mac mini registering activity token under canonical host alias key
+	// 2. Register both unified "bots" token and legacy desktop alias token
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok-unified"))
 	tbMust(t, store.SetPushActivityToken("iphone-1", "desktop:host:predator-a0c1", "act-tok-remote-alias"))
 
-	// 3. Revoke / clear takeover -> must immediately end via alias key with dismissal-date == clock.Unix() and clear token
+	// 3. Revoke / clear takeover -> must immediately end BOTH unified and legacy desktop tokens with dismissal-date == clock.Unix()
 	clock = clock.Add(15 * time.Second)
 	beforeEnd := len(sender.list())
 	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{"items": []map[string]any{}}})
 	endReqs := sender.list()[beforeEnd:]
-	if len(endReqs) != 1 {
-		t.Fatalf("expected 1 immediate end LA push via alias key, got %d: %+v", len(endReqs), endReqs)
+	if len(endReqs) != 2 {
+		t.Fatalf("expected 2 immediate end LA pushes (legacy desktop + unified bots), got %d: %+v", len(endReqs), endReqs)
 	}
-	tbFailIf(t, endReqs[0].Token != "act-tok-remote-alias", "expected end sent to alias token, got %q", endReqs[0].Token)
-	endPl, _ := endReqs[0].Payload.(APNSPayload)
-	tbFailIf(t, endPl.APS.Event != "end" || endPl.APS.DismissalDate != clock.Unix(), "expected immediate dismissal-date=%d, got %+v", clock.Unix(), endPl.APS)
+	var sawLegacyEnd, sawUnifiedEnd bool
+	for _, r := range endReqs {
+		endPl, _ := r.Payload.(APNSPayload)
+		tbFailIf(t, endPl.APS.Event != "end" || endPl.APS.DismissalDate != clock.Unix(), "expected immediate dismissal-date=%d, got %+v", clock.Unix(), endPl.APS)
+		if r.Token == "act-tok-remote-alias" {
+			sawLegacyEnd = true
+		}
+		if r.Token == "act-tok-unified" {
+			sawUnifiedEnd = true
+		}
+	}
+	tbFailIf(t, !sawLegacyEnd || !sawUnifiedEnd, "expected both legacy and unified tokens ended: %+v", endReqs)
 
 	dev, ok, err := store.GetPushDevice("iphone-1")
 	tbFailIf(t, err != nil || !ok, "GetPushDevice failed: ok=%v err=%v", ok, err)
 	tbGotEq(t, dev.ActivityTokens["desktop:host:predator-a0c1"], "", "expected desktop activity token cleared after immediate end, got %q")
+	tbGotEq(t, dev.ActivityTokens[unifiedBotActivityKey], "", "expected unified bots activity token cleared after immediate end, got %q")
 }
 
 func TestTakeoverLiveActivityDelayedTokenRegistrationTriggersImmediateEnd(t *testing.T) {
@@ -720,10 +784,228 @@ func TestTakeoverLiveActivityDelayedTokenRegistrationTriggersImmediateEnd(t *tes
 	tbFailIf(t, lateReqs[0].Token != "late-act-tok" || endPl.APS.Event != "end" || endPl.APS.DismissalDate != clock.Unix(),
 		"expected immediate end on late-act-tok with dismissal-date=%d, got req=%+v aps=%+v", clock.Unix(), lateReqs[0], endPl.APS)
 
-	// Unrelated desktop activity key (never ended locally) must NOT trigger spurious end.
+	// Unrelated peer desktop token (never ended locally) must NOT trigger spurious end.
 	beforeUnrelated := len(sender.list())
 	tbMust(t, store.SetPushActivityToken("iphone-race", "desktop:host:other-peer", "other-peer-tok"))
 	mgr.OnActivityTokenRegistered("iphone-race", "desktop:host:other-peer", "other-peer-tok")
 	drainTimerQueue()
 	tbGotEq(t, len(sender.list())-beforeUnrelated, 0, "unrelated peer desktop token must not be ended, got %d pushes")
+}
+
+func TestUnifiedSingleCardTakeoverWithRunningBotsDowngradeAndImmediateEnd(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-uni",
+		Platform:               "ios",
+		Env:                    "production",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-uni",
+		LiveActivityStartToken: "start-uni",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-uni", unifiedBotActivityKey, "act-uni-1"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay, mgr.syncedPushGraceDelay = 0, 2*time.Minute, -1
+	defer mgr.Close()
+
+	clock := time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+	mgr.SetSelfHostID("mac-mini")
+	mgr.SetBotLookup(func(botID string) (BotProfile, bool) {
+		switch botID {
+		case "forge":
+			return BotProfile{ID: "forge", Name: "Forge", Avatar: "pebble-1", Color: "#d9774b", Index: 0}, true
+		case "prism":
+			return BotProfile{ID: "prism", Name: "Prism", Avatar: "pebble-3", Color: "#5b8bb5", Index: 4}, true
+		case "beacon":
+			return BotProfile{ID: "beacon", Name: "Beacon", Avatar: "pebble-2", Color: "#c4605e", Index: 6}, true
+		}
+		return BotProfile{}, false
+	})
+	mgr.SetTaskLookup(func(taskID string) (TaskProfile, bool) {
+		if taskID == "tsk_ph" {
+			return TaskProfile{ID: "tsk_ph", BotID: "beacon", Alias: "posthog", Title: "PostHog Login"}, true
+		}
+		return TaskProfile{}, false
+	})
+
+	// 1. Two running bots (plus queued waiting_deps tasks that must stay excluded).
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "forge", Payload: map[string]any{"id": "forge", "name": "Forge", "busy": true}})
+	clock = clock.Add(2 * time.Second)
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "prism", Payload: map[string]any{"id": "prism", "name": "Prism", "busy": true}})
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "forge", Payload: map[string]any{
+		"id": "q-wait-1", "botId": "forge", "status": state.TaskStatusQueued, "currentAction": "waiting_deps",
+	}})
+
+	// 2. Takeover arrives with noisy URL + deep path -> MUST update SAME "bots" activity in-place (NEVER push-to-start a second card).
+	beforeTakeover := len(sender.list())
+	clock = clock.Add(3 * time.Second)
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id":           "to_uni_1",
+			"target":       "host:predator-a0c1",
+			"targetName":   "Predator",
+			"botId":        "beacon",
+			"botName":      "Beacon",
+			"taskId":       "tsk_ph",
+			"originHostId": "mac-mini",
+			"reason":       "Please solve CAPTCHA at https://us.posthog.com/login?next=/project/999/dashboard (/Users/zippy/Library/Application Support/bot-hub/profile)",
+		}},
+	}})
+	afterTakeover := sender.list()[beforeTakeover:]
+	var laStarts, laUpdates int
+	var takeoverCS *LiveActivityContentState
+	for _, r := range afterTakeover {
+		if r.PushType != PushTypeLiveActivity {
+			continue
+		}
+		pl, _ := r.Payload.(APNSPayload)
+		switch pl.APS.Event {
+		case "start":
+			laStarts++
+		case "update":
+			laUpdates++
+			tbGotEq(t, r.Token, "act-uni-1", "unified takeover must update existing bots token, got %q")
+			takeoverCS = pl.APS.ContentState
+		}
+	}
+	tbGotEq(t, laStarts, 0, "must NOT push-to-start a second Live Activity when unified card is active, got %d starts")
+	tbGotEq(t, laUpdates, 1, "expected 1 in-place update on unified token, got %d")
+	tbFailNowIf(t, takeoverCS == nil, "expected takeover content state")
+	tbGotEq(t, takeoverCS.Phase, "takeover", "expected phase=takeover, got %q")
+	tbGotEq(t, takeoverCS.TakeoverTarget, "host:predator-a0c1", "expected TakeoverTarget preserved, got %q")
+	tbGotEq(t, takeoverCS.TakeoverCount, 1, "expected TakeoverCount=1, got %d")
+	tbGotEq(t, takeoverCS.TotalActiveBots, 2, "expected 2 other active bots (Forge, Prism), got %d")
+	tbFailIf(t, len(takeoverCS.Bots) != 2 || takeoverCS.Bots[0].BotID != "forge" || takeoverCS.Bots[1].BotID != "prism",
+		"expected Forge and Prism in other active bots summary, got %+v", takeoverCS.Bots)
+	tbFailIf(t, takeoverCS.Bots[0].ActiveSubBotCount != 0, "queued waiting_deps task must remain excluded from ActiveSubBotCount, got %d", takeoverCS.Bots[0].ActiveSubBotCount)
+	tbFailIf(t, strings.Contains(takeoverCS.TakeoverReason, "https://") || strings.Contains(takeoverCS.TakeoverReason, "/Users/zippy"),
+		"takeoverReason must strip URL query/path noise, got %q", takeoverCS.TakeoverReason)
+	tbFailIf(t, !strings.Contains(takeoverCS.TakeoverReason, "us.posthog.com"),
+		"takeoverReason should retain clean hostname, got %q", takeoverCS.TakeoverReason)
+
+	// 3. Cancel takeover while Forge & Prism are still running -> immediately downgrades unified card back to running!
+	beforeClear := len(sender.list())
+	clock = clock.Add(5 * time.Second)
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{"items": []map[string]any{}}})
+	clearReqs := sender.list()[beforeClear:]
+	if len(clearReqs) != 1 {
+		t.Fatalf("expected 1 downgrade update after takeover cancel with running bots, got %d: %+v", len(clearReqs), clearReqs)
+	}
+	downPl, _ := clearReqs[0].Payload.(APNSPayload)
+	tbFailIf(t, downPl.APS.Event != "update" || downPl.APS.ContentState == nil, "expected downgrade update, got %+v", downPl.APS)
+	tbGotEq(t, downPl.APS.ContentState.Phase, "running", "expected phase=running after takeover cancel, got %q")
+	tbGotEq(t, downPl.APS.ContentState.TotalActiveBots, 2, "expected 2 running bots restored, got %d")
+	tbGotEq(t, downPl.APS.ContentState.TakeoverTarget, "", "expected TakeoverTarget cleared, got %q")
+}
+
+func TestTakeoverCancelTaskImmediateEndAndDelayedUnifiedTokenCleanup(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-cancel",
+		Platform:               "ios",
+		Env:                    "production",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-cancel",
+		LiveActivityStartToken: "start-cancel",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-cancel", unifiedBotActivityKey, "act-cancel-1"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay, mgr.syncedPushGraceDelay = 0, 2*time.Minute, -1
+	defer mgr.Close()
+
+	clock := time.Date(2027, 1, 1, 8, 10, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+	mgr.SetSelfHostID("predator-a0c1")
+
+	// 1. Sub-bot task enters waiting_takeover + takeover event emitted.
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "beacon", Payload: map[string]any{
+		"id": "tsk_to_cancel", "botId": "beacon", "alias": "login", "status": state.TaskStatusWaitingTakeover,
+	}})
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id": "to_c_1", "target": "local", "botId": "beacon", "taskId": "tsk_to_cancel", "originHostId": "predator-a0c1", "reason": "Scan QR",
+		}},
+	}})
+
+	// 2. CancelTask order: first takeover(items: []), then task_completed(status: cancelled).
+	// Even with idleEndDelay = 2m, cancelling a takeover task must IMMEDIATELY end the Live Activity (NOT 2m cooldown).
+	clock = clock.Add(10 * time.Second)
+	beforeCancel := len(sender.list())
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{"items": []map[string]any{}}})
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "beacon", Payload: map[string]any{
+		"id": "tsk_to_cancel", "botId": "beacon", "status": state.TaskStatusCancelled,
+	}})
+	cancelReqs := sender.list()[beforeCancel:]
+	var sawImmediateEnd bool
+	for _, r := range cancelReqs {
+		if r.PushType != PushTypeLiveActivity {
+			continue
+		}
+		pl, _ := r.Payload.(APNSPayload)
+		if pl.APS.Event == "end" && pl.APS.DismissalDate == clock.Unix() && r.Token == "act-cancel-1" {
+			sawImmediateEnd = true
+		}
+	}
+	tbFailIf(t, !sawImmediateEnd, "cancelling waiting_takeover task must immediately end unified LA (dismissal-date=%d), got %+v", clock.Unix(), cancelReqs)
+
+	// 3. Delayed unified "bots" token registration after takeover cancel must trigger catch-up immediate end.
+	clock = clock.Add(5 * time.Second)
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id": "to_c_2", "target": "local", "botId": "beacon", "originHostId": "predator-a0c1", "reason": "Verify OTP",
+		}},
+	}})
+	clock = clock.Add(2 * time.Second)
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{"items": []map[string]any{}}})
+	beforeLate := len(sender.list())
+
+	clock = clock.Add(3 * time.Second)
+	tbMust(t, store.SetPushActivityToken("iphone-cancel", unifiedBotActivityKey, "late-unified-tok"))
+	mgr.OnActivityTokenRegistered("iphone-cancel", unifiedBotActivityKey, "late-unified-tok")
+
+	done := make(chan struct{})
+	mgr.enqueueTimerAction(func() { close(done) })
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out draining manager timer queue")
+	}
+	lateReqs := sender.list()[beforeLate:]
+	if len(lateReqs) != 1 {
+		t.Fatalf("expected 1 catch-up immediate end for delayed unified token, got %d: %+v", len(lateReqs), lateReqs)
+	}
+	latePl, _ := lateReqs[0].Payload.(APNSPayload)
+	tbFailIf(t, lateReqs[0].Token != "late-unified-tok" || latePl.APS.Event != "end" || latePl.APS.DismissalDate != clock.Unix(),
+		"expected immediate end on late-unified-tok, got req=%+v aps=%+v", lateReqs[0], latePl.APS)
+
+	// 4. Remote host going offline while holding an active takeover clears it and ends unified LA immediately.
+	clock = clock.Add(5 * time.Second)
+	tbMust(t, store.SetPushActivityToken("iphone-cancel", unifiedBotActivityKey, "act-offline-to"))
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id": "to_remote_off", "target": "host:acer", "botId": "beacon", "originHostId": "acer", "reason": "Login",
+		}},
+	}})
+	beforeOffline := len(sender.list())
+	clock = clock.Add(4 * time.Second)
+	mgr.processEvent(rawEvent{Type: "remote_host_offline", Payload: remoteHostOfflinePayload{HostID: "acer"}})
+	offlineReqs := sender.list()[beforeOffline:]
+	var sawOfflineEnd bool
+	for _, r := range offlineReqs {
+		if r.PushType == PushTypeLiveActivity {
+			pl, _ := r.Payload.(APNSPayload)
+			if pl.APS.Event == "end" && pl.APS.DismissalDate == clock.Unix() && r.Token == "act-offline-to" {
+				sawOfflineEnd = true
+			}
+		}
+	}
+	tbFailIf(t, !sawOfflineEnd, "remote host offline must immediately clear takeover and end unified LA, got %+v", offlineReqs)
 }

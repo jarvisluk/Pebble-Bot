@@ -306,9 +306,21 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			}
 			if wRows, wErr := s.reader().Query(
 				`
-				SELECT routine_id, last_checked_at
-				FROM routine_watch_state
-				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
+				SELECT w.routine_id, w.last_checked_at
+				FROM routine_watch_state w
+				WHERE w.bot_id = ? AND w.last_exit_code != 0 AND w.routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
+				  AND NOT (
+					w.last_checked_at != '' AND EXISTS (
+						SELECT 1
+						FROM routine_runs r
+						WHERE r.bot_id = w.bot_id AND r.routine_id = w.routine_id
+						  AND r.status IN ('ok', 'silent')
+						  AND (
+							(r.finished_at != '' AND r.finished_at > w.last_checked_at)
+							OR (r.started_at != '' AND r.started_at > w.last_checked_at)
+						  )
+					)
+				  )
 			`,
 				wArgs...,
 			); wErr == nil {
@@ -348,6 +360,30 @@ func IsWatchErrorAcked(ack RoutineErrorAck, lastCheckedAt string) bool {
 		return true
 	}
 	return NormalizeTimestampUTC(ackedAt) >= NormalizeTimestampUTC(checked)
+}
+
+// IsWatchErrorSupersededByRun reports whether a failed watch snapshot has been
+// superseded by a strictly newer healthy routine run ("ok" or "silent"),
+// preventing stale watch errors from reviving ghost red dots after reconnect.
+func IsWatchErrorSupersededByRun(ws *RoutineWatchState, run *RoutineRun) bool {
+	if ws == nil || run == nil || ws.LastExitCode == 0 {
+		return false
+	}
+	checked := strings.TrimSpace(ws.LastCheckedAt)
+	if checked == "" {
+		return false
+	}
+	if run.Status != "ok" && run.Status != "silent" {
+		return false
+	}
+	normChecked := NormalizeTimestampUTC(checked)
+	if fin := strings.TrimSpace(run.FinishedAt); fin != "" && NormalizeTimestampUTC(fin) > normChecked {
+		return true
+	}
+	if st := strings.TrimSpace(run.StartedAt); st != "" && NormalizeTimestampUTC(st) > normChecked {
+		return true
+	}
+	return false
 }
 func (s *Store) loadRoutineErrorAckMap(botID string) (map[string]RoutineErrorAck, error) {
 	if cached, ver, hit := s.routineAckMapCache.get(botID); hit {
@@ -651,6 +687,106 @@ func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 		s.routineWatchCache.bump()
 	}
 	return err
+}
+
+type RoutineFailureState struct {
+	BotID               string `json:"botId"`
+	RoutineID           string `json:"routineId"`
+	ConsecutiveFailures int    `json:"consecutiveFailures"`
+	FirstFailedAt       string `json:"firstFailedAt,omitempty"`
+	LastFailedAt        string `json:"lastFailedAt,omitempty"`
+	LastErrorSig        string `json:"lastErrorSig,omitempty"`
+	LastEscalatedCount  int    `json:"lastEscalatedCount,omitempty"`
+	LastEscalatedAt     string `json:"lastEscalatedAt,omitempty"`
+}
+
+func (s *Store) GetRoutineFailureState(botID, routineID string) (RoutineFailureState, bool) {
+	if s == nil || s.reader() == nil {
+		return RoutineFailureState{}, false
+	}
+	bid, rid := strings.TrimSpace(botID), strings.TrimSpace(routineID)
+	if bid == "" || rid == "" {
+		return RoutineFailureState{}, false
+	}
+	var st RoutineFailureState
+	if err := s.reader().QueryRow(
+		`
+		SELECT bot_id, routine_id, consecutive_failures, first_failed_at, last_failed_at, last_error_sig, last_escalated_count, last_escalated_at
+		FROM routine_failure_state
+		WHERE bot_id = ? AND routine_id = ?
+	`,
+		bid, rid,
+	).Scan(
+		&st.BotID, &st.RoutineID, &st.ConsecutiveFailures, &st.FirstFailedAt, &st.LastFailedAt, &st.LastErrorSig, &st.LastEscalatedCount, &st.LastEscalatedAt,
+	); err != nil {
+		return RoutineFailureState{}, false
+	}
+	return st, true
+}
+
+func (s *Store) UpsertRoutineFailureState(st RoutineFailureState) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	bid, rid := strings.TrimSpace(st.BotID), strings.TrimSpace(st.RoutineID)
+	if bid == "" || rid == "" {
+		return fmt.Errorf("bot_id and routine_id are required")
+	}
+	_, err := s.db.Exec(
+		`
+		INSERT INTO routine_failure_state(
+			bot_id, routine_id, consecutive_failures, first_failed_at, last_failed_at,
+			last_error_sig, last_escalated_count, last_escalated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			consecutive_failures = excluded.consecutive_failures,
+			first_failed_at = excluded.first_failed_at,
+			last_failed_at = excluded.last_failed_at,
+			last_error_sig = excluded.last_error_sig,
+			last_escalated_count = excluded.last_escalated_count,
+			last_escalated_at = excluded.last_escalated_at
+	`,
+		bid, rid, st.ConsecutiveFailures, NormalizeTimestampUTC(st.FirstFailedAt), NormalizeTimestampUTC(st.LastFailedAt),
+		st.LastErrorSig, st.LastEscalatedCount, NormalizeTimestampUTC(st.LastEscalatedAt),
+	)
+	return err
+}
+
+func (s *Store) DeleteRoutineFailureState(botID, routineID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		DELETE FROM routine_failure_state
+		WHERE bot_id = ? AND routine_id = ?
+	`, strings.TrimSpace(botID), strings.TrimSpace(routineID))
+	return err
+}
+
+func (s *Store) ListFailingRoutineStates() ([]RoutineFailureState, error) {
+	if s == nil || s.reader() == nil {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`
+		SELECT bot_id, routine_id, consecutive_failures, first_failed_at, last_failed_at, last_error_sig, last_escalated_count, last_escalated_at
+		FROM routine_failure_state
+		WHERE consecutive_failures > 0
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutineFailureState
+	for rows.Next() {
+		var st RoutineFailureState
+		if scanErr := rows.Scan(
+			&st.BotID, &st.RoutineID, &st.ConsecutiveFailures, &st.FirstFailedAt, &st.LastFailedAt, &st.LastErrorSig, &st.LastEscalatedCount, &st.LastEscalatedAt,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
 }
 func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, error) {
 	zzSet(limit <= 0, &limit, 5)

@@ -281,4 +281,70 @@ final class StallCardTerminalXCTests: XCTestCase {
             "Re-dispatched (tsk_new_2)"
         )
     }
+
+    func testLocalizedNoticeDecodingAndFormatting() throws {
+        let msgJSON = """
+        {
+          "id": "msg_reset_1",
+          "botId": "alpha",
+          "role": "system",
+          "from": "system",
+          "text": "Session reset (previous: ses_42). Workspace and memory/ preserved.",
+          "notice": { "code": "session_reset", "params": { "sessionId": "ses_42" } }
+        }
+        """
+        let decodedMsg = try JSONDecoder().decode(ChatMessage.self, from: Data(msgJSON.utf8))
+        XCTAssertEqual(decodedMsg.notice?.code, "session_reset")
+        XCTAssertEqual(decodedMsg.notice?.params?["sessionId"], "ses_42")
+
+        let taskJSON = """
+        {
+          "id": "tsk_wait_1",
+          "botId": "alpha",
+          "kind": "worker",
+          "prompt": "build",
+          "status": "queued",
+          "currentAction": "waiting_deps",
+          "statusReason": { "code": "waiting_deps" }
+        }
+        """
+        let decodedTask = try JSONDecoder().decode(BotTask.self, from: Data(taskJSON.utf8))
+        XCTAssertTrue(decodedTask.isWaitingOnDeps)
+        XCTAssertEqual(decodedTask.statusReason?.code, "waiting_deps")
+
+        let respJSON = """
+        { "text": "No active session to reset.", "notice": { "code": "session_reset_none" } }
+        """
+        let decodedResp = try JSONDecoder().decode(TextResp.self, from: Data(respJSON.utf8))
+        XCTAssertEqual(decodedResp.notice?.code, "session_reset_none")
+
+        let prevLang = L.lang
+        defer { L.lang = prevLang }
+        L.lang = "zh-CN"
+        let tVars: (String, [String: String]) -> String = { k, vars in vars.isEmpty ? L.t(k) : L.t(k, vars) }
+
+        XCTAssertEqual(apiErrorCodeToI18nKey("bot_queue_full"), "apiErrBotQueueFull")
+        XCTAssertEqual(apiErrorCodeToI18nKey("hub_draining"), "apiErrHubDraining")
+
+        let resetZh = formatLocalizedNotice(decodedMsg.notice, fallbackText: decodedMsg.body, t: tVars)
+        XCTAssertEqual(resetZh, L.t("noticeSessionReset", ["sessionId": "ses_42"]))
+        XCTAssertEqual(formatLocalizedNotice(nil, fallbackText: "Stopped", t: tVars), L.t("noticeTurnStopped"))
+        XCTAssertEqual(formatLocalizedNotice(nil, fallbackText: "No response returned.", t: tVars), L.t("noticeNoResponse"))
+
+        let offlineReason = formatTaskStatusReason(
+            LocalizedNotice(code: "host_offline", params: ["host": "mac-mini", "branch": "feat/a"]),
+            fallbackText: nil,
+            t: tVars
+        )
+        XCTAssertEqual(offlineReason, L.t("taskReasonHostOfflineBranch", ["host": "mac-mini", "branch": "feat/a"]))
+        XCTAssertEqual(localizeTaskReasonText("Cancelled by user", t: tVars), L.t("taskReasonCancelledByUser"))
+
+        let errParsed = parseChatError("Task failed: task runner fenced out without an active replacement runner")
+        XCTAssertEqual(errParsed.taskKind, "failed")
+        XCTAssertEqual(formatChatErrorTitle(errParsed, t: tVars), L.t("chatErrorTaskFailedTitle"))
+        XCTAssertEqual(
+            formatChatErrorPill(errParsed, t: tVars),
+            L.t("chatErrorTaskFailed", ["summary": L.t("taskReasonFencedOrphan")])
+        )
+    }
 }

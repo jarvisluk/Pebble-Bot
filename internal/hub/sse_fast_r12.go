@@ -223,6 +223,10 @@ func appendLiveTurnChunkPayloadJSON(dst []byte, p *liveTurnChunkPayload) []byte 
 	dst = strconv.AppendInt(dst, int64(p.Turn), 10)
 	dst = append(dst, `,"chunk":`...)
 	dst = appendJSONStringSSE(dst, p.Chunk)
+	if p.TextOffset != nil {
+		dst = append(dst, `,"textOffset":`...)
+		dst = strconv.AppendInt(dst, int64(*p.TextOffset), 10)
+	}
 	dst = append(dst, `,"startedAt":`...)
 	dst = strconv.AppendInt(dst, p.StartedAt, 10)
 	if p.AfterMessageID != "" {
@@ -244,6 +248,10 @@ func appendLiveTurnChunkPayloadJSON(dst []byte, p *liveTurnChunkPayload) []byte 
 	if p.InterimText != "" {
 		dst = append(dst, `,"interimText":`...)
 		dst = appendJSONStringSSE(dst, p.InterimText)
+	}
+	if p.InterimOffset != nil {
+		dst = append(dst, `,"interimOffset":`...)
+		dst = strconv.AppendInt(dst, int64(*p.InterimOffset), 10)
 	}
 	if len(p.Segments) > 0 {
 		dst = append(dst, `,"segments":`...)

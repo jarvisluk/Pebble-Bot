@@ -24,10 +24,12 @@ import (
 const CardCodeTakeoverProgress = "takeover_progress"
 
 type activeTakeoverCard struct {
-	cardID   string
-	botID    string
-	taskID   string
-	inFlight bool
+	cardID         string
+	botID          string
+	taskID         string
+	taskRequestSeq int
+	createdAt      time.Time
+	inFlight       bool
 }
 
 type takeoverCardResolution struct {
@@ -756,10 +758,12 @@ func (h *Hub) appendTakeoverProgressCard(req desktop.TakeoverRequest) {
 	targetName := cmp.Or(strings.TrimSpace(req.TargetName), strings.TrimSpace(req.Target))
 	taskID := strings.TrimSpace(req.TaskID)
 	var taskAlias, taskTitle, rippleID string
+	taskReqSeq := 0
 	if taskID != "" {
 		taskAlias, taskTitle, rippleID = h.lookupTaskAttribution(taskID)
+		taskReqSeq = h.nextTaskInteractionSeq(taskID)
 	}
-	fields := make([]state.ChatCardField, 0, 3)
+	fields := make([]state.ChatCardField, 0, 4)
 	if targetName != "" {
 		fields = append(fields, state.ChatCardField{Label: "Device", Value: targetName})
 	}
@@ -772,6 +776,9 @@ func (h *Hub) appendTakeoverProgressCard(req desktop.TakeoverRequest) {
 			taskLabel = taskID
 		}
 		fields = append(fields, state.ChatCardField{Label: "Task", Value: taskLabel})
+		if taskReqSeq > 0 {
+			fields = append(fields, state.ChatCardField{Label: "Request", Value: fmt.Sprintf("#%d for this task", taskReqSeq)})
+		}
 	}
 	if app := strings.TrimSpace(req.App); app != "" {
 		fields = append(fields, state.ChatCardField{Label: "App", Value: app})
@@ -821,12 +828,19 @@ func (h *Hub) appendTakeoverProgressCard(req desktop.TakeoverRequest) {
 				Payload: map[string]any{"takeoverId": takeoverID},
 			},
 		},
-		Status:        state.ChatCardStatusPending,
-		WakeOnResolve: false,
-		TaskID:        taskID,
-		TaskAlias:     taskAlias,
-		TaskTitle:     taskTitle,
-		RippleID:      rippleID,
+		Status:         state.ChatCardStatusPending,
+		WakeOnResolve:  false,
+		TaskID:         taskID,
+		TaskAlias:      taskAlias,
+		TaskTitle:      taskTitle,
+		TaskRequestSeq: taskReqSeq,
+		RippleID:       rippleID,
+	}
+	createdAt := h.now().UTC()
+	if h.nowFunc.Load() == nil {
+		if parsed := parseCreatedAtOrZero(req.CreatedAt); !parsed.IsZero() {
+			createdAt = parsed
+		}
 	}
 	h.takeoverCardsMu.Lock()
 	settled, alreadySettled := h.settledTakeoverCards[takeoverID]
@@ -841,9 +855,11 @@ func (h *Hub) appendTakeoverProgressCard(req desktop.TakeoverRequest) {
 			h.activeTakeoverCards = make(map[string]*activeTakeoverCard)
 		}
 		h.activeTakeoverCards[takeoverID] = &activeTakeoverCard{
-			cardID: cardID,
-			botID:  botID,
-			taskID: taskID,
+			cardID:         cardID,
+			botID:          botID,
+			taskID:         taskID,
+			taskRequestSeq: taskReqSeq,
+			createdAt:      createdAt,
 		}
 	}
 	h.takeoverCardsMu.Unlock()
@@ -1059,6 +1075,8 @@ func (h *Hub) CancelLocalTakeover(key string) bool {
 			h.desktop.CancelTakeoversByTask(tid)
 		} else if bid := strings.TrimSpace(it.BotID); bid != "" {
 			h.desktop.CancelMainSessionTakeoversByBot(bid)
+		} else if it.ID != "" {
+			_, _ = h.desktop.RevokeTakeover(it.ID, "cancelled")
 		}
 	}
 	for _, id := range ids {
@@ -1127,6 +1145,8 @@ func (h *Hub) cancelTakeoverFromCard(ctx context.Context, takeoverID, originHost
 					h.desktop.CancelTakeoversByTask(tid)
 				} else if bid := strings.TrimSpace(it.BotID); bid != "" {
 					h.desktop.CancelMainSessionTakeoversByBot(bid)
+				} else if it.ID != "" {
+					_, _ = h.desktop.RevokeTakeover(it.ID, "cancelled")
 				}
 			}
 			return nil

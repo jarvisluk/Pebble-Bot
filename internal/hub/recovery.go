@@ -25,10 +25,11 @@ const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 24
 var errTaskShutdownRecoverable = errors.New("task interrupted by hub shutdown; scheduled for recovery")
 
 type HubOptions struct {
-	RunnerClient          *runnerd.Client
-	DisableAutoRecovery   bool
-	SkipStartupSettlement bool
-	InstanceLock          *InstanceLock
+	RunnerClient            *runnerd.Client
+	DisableAutoRecovery     bool
+	SkipStartupSettlement   bool
+	InstanceLock            *InstanceLock
+	ClusterReconcileTimeout time.Duration
 }
 
 func randomRunSuffix() string {
@@ -103,7 +104,13 @@ func (h *Hub) shouldAutoRecoverShutdown(isAutoCompact, isSlash bool, recoveryCou
 	return recoveryCount < maxAutoRecoveries
 }
 func buildCrashRecoveryPrompt(originalPrompt string, tools []string, partialText string) string {
+	return buildCrashRecoveryPromptWithCount(originalPrompt, tools, partialText, 0)
+}
+func buildCrashRecoveryPromptWithCount(originalPrompt string, tools []string, partialText string, recoveryCount int) string {
 	var notes []string
+	if recoveryCount > 0 {
+		notes = append(notes, fmt.Sprintf("Cumulative crash recovery attempt #%d.", recoveryCount))
+	}
 	if len(tools) > 0 {
 		shown := tools
 		zzIf(len(shown) > 12, func() { shown = shown[len(shown)-12:] })
@@ -328,10 +335,45 @@ type inFlightRecoveryAction struct {
 	attachMode bool
 }
 type startupRecoveryPlan struct {
-	actions      []inFlightRecoveryAction
-	queuedTasks  []state.BotTask
-	settledTasks []state.BotTask
-	settledBots  []state.InFlightRun
+	actions             []inFlightRecoveryAction
+	queuedTasks         []state.BotTask
+	settledTasks        []state.BotTask
+	settledBots         []state.InFlightRun
+	pausedOnRejoinTasks []state.BotTask
+}
+
+func (h *Hub) pauseTaskOnClusterRestart(task state.BotTask, tools []string, partialText string) (state.BotTask, bool) {
+	if h == nil || h.store == nil || state.IsTaskTerminalStatus(task.Status) || task.Status == state.TaskStatusPausedOffline {
+		return task, false
+	}
+	summary := buildTaskRecoverySummary(task, tools, partialText)
+	if summary == "" {
+		summary = state.CleanAutoTitle(task.Prompt, 160)
+	}
+	note := "Node restarted in cluster; paused for cluster sync reconciliation and main bot decision (not auto-restarted)"
+	if summary != "" {
+		summary = note + " · " + summary
+	} else {
+		summary = note
+	}
+	task.Status = state.TaskStatusPausedOffline
+	task.Error = note
+	task.StalledAt = ""
+	task.CurrentAction = "host_offline"
+	task.RecoveryState = state.TaskRecoveryDeviceOffline
+	task.RecoverySummary = summary
+	task.StatusReason = state.NewLocalizedNotice(state.TaskReasonClusterRestartReconcile, nil)
+	task.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+	if err := h.store.UpdateBotTask(task); err != nil {
+		return task, false
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+		"status":        state.TaskStatusPausedOffline,
+		"recoveryState": state.TaskRecoveryDeviceOffline,
+		"reason":        "cluster_restart_reconcile",
+		"reasonCode":    state.TaskReasonClusterRestartReconcile,
+	})
+	return task, true
 }
 
 func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
@@ -343,8 +385,10 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 		botConfigured[b.ID] = true
 	}
 	protectedTaskIDs, attachProtectedTaskIDs, now := make(map[string]bool), make(map[string]bool), h.now().UTC()
+	clusterMode := h.hasConfiguredClusterPeers()
 	var actions []inFlightRecoveryAction
 	var settledBots []state.InFlightRun
+	var pausedOnRejoinTasks []state.BotTask
 	rows, err := h.store.ListRunningInFlightRuns()
 	if err == nil && len(rows) > 0 {
 		runnerRuns := make(map[string]runnerd.RunSummary)
@@ -384,16 +428,43 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			if ts, ok := parseTimestamp(refTS); ok && now.Sub(ts) > maxInFlightRecoveryAge {
 				tooOld = true
 			}
-			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
+			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries || (clusterMode && row.OwnerKind == state.InFlightOwnerBot) {
 				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
-					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					if partial := strings.TrimSpace(row.PartialText); partial != "" && !IsNoReplyMarker(partial) {
+						h.appendMessage(state.ChatMessage{
+							BotID:             row.BotID,
+							SessionID:         row.SessionID,
+							Turn:              row.TurnNum,
+							Tools:             row.Tools,
+							Role:              "assistant",
+							From:              "bot:" + row.BotID,
+							Text:              partial,
+							ClientMsgID:       "freeze:restart:" + row.RunID,
+							Interrupted:       true,
+							InterruptedReason: "hub_restart",
+						})
+					} else {
+						h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown", Notice: state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)})
+					}
 					settledBots = append(settledBots, row)
 				}
 				continue
 			}
 			if row.OwnerKind == state.InFlightOwnerTask {
-				if tk, ok, _ := h.store.GetBotTask(row.OwnerID); !ok || tk.Status == state.TaskStatusCancelled || tk.Status == state.TaskStatusCompleted || tk.Status == state.TaskStatusFailed {
+				tk, ok, _ := h.store.GetBotTask(row.OwnerID)
+				if !ok || tk.Status == state.TaskStatusCancelled || tk.Status == state.TaskStatusCompleted || tk.Status == state.TaskStatusFailed {
 					_ = h.store.DeleteInFlightRun(row.RunID)
+					continue
+				}
+				if clusterMode {
+					// Product Rule: when a cluster node restarts/rejoins, never blindly
+					// batch-restart pre-crash tasks before reconciling with the surviving
+					// cluster. Mark them paused_offline and hand off to the main Bot.
+					_ = h.store.DeleteInFlightRun(row.RunID)
+					protectedTaskIDs[row.OwnerID] = true
+					if paused, ok := h.pauseTaskOnClusterRestart(tk, row.Tools, row.PartialText); ok {
+						pausedOnRejoinTasks = append(pausedOnRejoinTasks, paused)
+					}
 					continue
 				}
 				protectedTaskIDs[row.OwnerID] = true
@@ -418,13 +489,47 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 					continue
 				}
 				protectedTaskIDs[tk.ID] = true
+				if clusterMode {
+					if paused, ok := h.pauseTaskOnClusterRestart(tk, nil, ""); ok {
+						pausedOnRejoinTasks = append(pausedOnRejoinTasks, paused)
+					}
+					continue
+				}
 				queuedTasks = append(queuedTasks, tk)
+			}
+		}
+		if clusterMode {
+			// In cluster mode, also pause any pre-crash in-flight tasks that lack an
+			// in_flight_runs row (e.g., abrupt power cut or synced remote tasks) so
+			// SettleInterruptedTasksReturningExcept never fails them prematurely before
+			// first-round cluster reconciliation.
+			for _, st := range []string{
+				state.TaskStatusRunning,
+				state.TaskStatusWaitingApproval,
+				state.TaskStatusWaitingQuestion,
+				state.TaskStatusWaitingSecret,
+				state.TaskStatusWaitingTakeover,
+			} {
+				if lingering, lErr := h.store.ListBotTasks("", state.TaskListFilter{Status: st, Limit: 200}); lErr == nil {
+					for _, tk := range lingering {
+						if protectedTaskIDs[tk.ID] || !botConfigured[tk.BotID] {
+							continue
+						}
+						if tk.Kind != state.TaskKindWorker && tk.Kind != state.TaskKindDesktop {
+							continue
+						}
+						protectedTaskIDs[tk.ID] = true
+						if paused, ok := h.pauseTaskOnClusterRestart(tk, nil, ""); ok {
+							pausedOnRejoinTasks = append(pausedOnRejoinTasks, paused)
+						}
+					}
+				}
 			}
 		}
 	}
 	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
 	_, _ = h.store.RecoverInFlightDeliveriesExcept(attachProtectedTaskIDs)
-	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks, settledBots: settledBots}
+	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks, settledBots: settledBots, pausedOnRejoinTasks: pausedOnRejoinTasks}
 }
 func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	for _, act := range plan.actions {
@@ -437,6 +542,9 @@ func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	}
 	for _, tk := range plan.queuedTasks {
 		h.resumeQueuedTaskOnStartup(tk)
+	}
+	if len(plan.pausedOnRejoinTasks) > 0 && !h.isClosed() {
+		h.scheduleRestartPausedTasksNotification(plan.pausedOnRejoinTasks)
 	}
 	if !h.isClosed() {
 		for _, row := range plan.settledBots {
@@ -505,7 +613,8 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 		attachRunID = row.RunID
 		log.Printf("[pebble] reattaching in-flight bot turn bot=%s run=%s", row.BotID, row.RunID)
 	} else {
-		overridePrompt = buildCrashRecoveryPrompt(row.Prompt, row.Tools, row.PartialText)
+		h.RecordModelHarnessFailure(lane.bot.Harness, lane.bot.Model, ModelFailureKindCrash, row.BotID, "")
+		overridePrompt = buildCrashRecoveryPromptWithCount(row.Prompt, row.Tools, row.PartialText, row.RecoveryCount)
 		log.Printf("[pebble] auto-recovering interrupted bot turn bot=%s run=%s attempt=%d/%d", row.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
 	}
 	lane.enqueueMu.Lock()
@@ -631,7 +740,9 @@ func (h *Hub) launchRecoveredTaskFromInFlight(row state.InFlightRun, attachMode 
 		attachRunID = row.RunID
 		log.Printf("[tasks] reattaching in-flight task=%s bot=%s run=%s", task.ID, task.BotID, row.RunID)
 	} else {
-		overridePrompt = buildCrashRecoveryPrompt(prompt, row.Tools, row.PartialText)
+		h.seedTaskCrashRecovery(task.ID, row.RecoveryCount)
+		h.RecordModelHarnessFailure(task.Harness, task.Model, ModelFailureKindCrash, task.BotID, task.ID)
+		overridePrompt = buildCrashRecoveryPromptWithCount(prompt, row.Tools, row.PartialText, row.RecoveryCount)
 		log.Printf("[tasks] auto-recovering interrupted task=%s bot=%s run=%s attempt=%d/%d", task.ID, task.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
 	}
 	mcpRole := strings.TrimSpace(meta.MCPRole)

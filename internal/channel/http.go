@@ -9,9 +9,6 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
-	"github.com/jarvisluk/pebble-kit/coalesce"
-	"github.com/jarvisluk/pebble-kit/compat"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -28,6 +25,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/coalesce"
+	"github.com/jarvisluk/pebble-kit/compat"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"io"
 	"io/fs"
 	"log"
@@ -51,205 +51,212 @@ type RoutineScheduler interface {
 	TriggerWebhook(ctx context.Context, botID, routineID, payload string) (*state.RoutineRun, error)
 }
 type HTTPServer struct {
-	hub                                                 *hub.Hub
-	cfgMu                                               sync.RWMutex
-	cfg                                                 config.HTTPConfig
-	deviceTokensGen                                     uint64
-	authIdx                                             atomic.Pointer[authTokenIndex]
-	hasDynamicTokens                                    atomic.Bool
-	dynamicTokens                                       sync.Map // [32]byte -> deviceTokenEntry
-	dynamicRevokedTokens                                sync.Map // [32]byte -> struct{}
-	dynamicTrustedPeers                                 sync.Map // mesh.PeerID -> struct{}
-	peerMeshTrustSnap                                   atomic.Pointer[map[mesh.PeerID]struct{}]
-	manifestTrustSnap                                   atomic.Pointer[httpManifestTrustSnapshot]
-	srv                                                 *http.Server
-	schedMu                                             sync.RWMutex
-	sched                                               RoutineScheduler
-	updaterMu                                           sync.RWMutex
-	updater                                             *update.Manager
-	bundleSem                                           chan struct{}
-	peerAutoUpdateIdleOverride                          time.Duration
-	peerAutoFollowCooldown                              time.Duration
-	lastAutoFollowAt                                    time.Time
-	tailcat                                             tailcatServe
-	tailscale                                           tailscaleServe
-	meshHTTP                                            meshHTTPServe
-	nodesOnce                                           sync.Once
-	fallbackNodes                                       *node.Registry
-	deskCoordOnce                                       sync.Once
-	fallbackDesk                                        *desktop.Coordinator
-	desktopSessionCoordsMu                              sync.Mutex
-	desktopSessionCoords                                map[string]*desktop.SessionCoordinator
-	deskPoolOnce                                        sync.Once
-	fallbackEngineMu                                    sync.Mutex
-	fallbackEngine                                      *desktop.EnginePool
-	fallbackStatusEngine                                *desktop.Engine
-	syncOnce                                            sync.Once
-	syncSvc                                             *syncer.Syncer
-	portableCache                                       portableExportCache
-	frameCachePtr                                       atomic.Pointer[desktopFrameCache]
-	gitHandlerOnce                                      sync.Once
-	gitHandler                                          *project.SmartHTTPHandler
-	ensuredProjectMirrors                               sync.Map // projectID -> struct{}
-	localGitProxyMu                                     sync.Mutex
-	localGitProxies                                     map[localGitProxyKey]*cachedLocalGitProxy
-	fleetOnce                                           sync.Once
-	fleetRt                                             *cluster.FleetRuntime
-	fleetObsMu                                          sync.Mutex
-	fleetPeerObs                                        map[string]cluster.PeerObservation
-	fleetOfferDedupMu                                   sync.Mutex
-	fleetOfferLastAt                                    map[string]time.Time
-	fleetWakeMu                                         sync.Mutex
-	fleetWakeCh                                         chan struct{}
-	fleetLastWake                                       time.Time
-	clusterMu                                           sync.Mutex
-	hostIdentity                                        *cluster.HostIdentity
-	manifestState                                       *cluster.ClusterManifest
-	autoSyncMu                                          sync.Mutex
-	autoSyncRunning                                     bool
-	autoSyncInFlight                                    atomic.Bool
-	autoSyncIntervalOverride                            time.Duration
-	warmAsyncTimeoutOverride                            time.Duration
-	warmConfirmTimeoutOverride                          time.Duration
-	warmConfirmBackoffOverride                          time.Duration
-	warmControlTimeoutOverride                          time.Duration
-	fastSyncMu                                                                                         sync.Mutex
-	fastSyncTimer                                                                                      *time.Timer
-	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncReadState, fastSyncFiles bool
-	fastSyncLastPortableDone                                                                           time.Time
-	fastSyncLastMsgDone                                                                                time.Time
-	fastSyncBotIDs                                                                                     map[string]struct{}
-	fastSyncMsgUIDs                                                                                    map[string]struct{}
-	fastSyncDebounceOverride                                                                           time.Duration
-	fastSyncDispatcher                                                                                 *coalesce.PeerDispatcher[string, fastPeerSyncTask]
-	fastSyncSentHashMu                                                                                 sync.Mutex
-	fastSyncLastSentHash                                                                               map[string]string
-	settingsTopoCacheMu                                                                                sync.Mutex
-	settingsTopoCachedAt                                                                               time.Time
-	settingsTopoGen                                                                                    uint64
-	settingsTopoRefreshing                                                                             bool
-	settingsTopoWaitCh                                                                                 chan struct{}
-	settingsTopoHarnesses                                                                              []hub.HarnessInfo
-	settingsTopoMeshPeers                                                                              []meshPeerView
-	settingsTopoLocalCap                                                                               execplane.PeerCapability
-	settingsTopoCapsByID                                                                               map[string]execplane.PeerCapability
-	settingsTopoExtraCaps                                                                              []execplane.PeerCapability
-	settingsTopoComputeOverride                                                                        func(context.Context) (settingsTopoSnapshot, int64, int64)
-	modelsCache                                                                                        modelsCacheState
-	peerDesktopStateMu                                                                                 sync.Mutex
-	peerDesktopStateCache                                                                              map[string]*peerDesktopStateCacheEntry
-	localDeskStatus                                                                                    localDeskStatusCacheState
-	intranetServicesMu                                                                                 sync.Mutex
-	intranetServicesCache                                                                              map[intranetServicesCacheKey]*intranetServicesCacheEntry
-	intranetServicesGen                                                                                uint64
-	reconnectSyncMu                                                               sync.Mutex
-	reconnectSyncInFlight                                                         map[string]bool
-	liveSyncMu                                          sync.Mutex
-	liveSyncHeartbeatTimer                              *time.Timer
-	liveReaperRunning                                   bool
-	liveSyncActiveBots                                  map[string]bool
-	liveSyncPeerBackoff                                 map[string]time.Time
-	liveSyncNeedsReconcile                              map[string]bool
-	liveSyncOfflinePeers                                map[string]bool
-	liveSyncMeshIDCache                                 map[string]mesh.PeerID
-	liveSyncCoalescer                                   *coalesce.LeadingCoalescer[liveSyncPending]
-	liveSyncDispatcher                                  *coalesce.PeerDispatcher[string, livePeerPayload]
-	liveSyncDebounceOverride                            time.Duration
-	liveSyncHeartbeatOverride                           time.Duration
-	liveSyncReapOverride                                time.Duration
-	meshReplayMu                                        sync.Mutex
-	meshReplayLastGen                                   uint64
-	meshReplayLastRemoteGen                             uint64
-	meshReplayInit                                      bool
-	meshReplayDirty                                     bool
-	meshReplayDirtyMinHLC                               eventlog.HLC
-	meshReplayPendingMinHLC                             eventlog.HLC
-	meshReplayWantMedia                                 bool
-	meshReplayMediaDirty                                bool
-	mediaEnsureSF                                       singleflightGroup[string, bool]
-	mediaTicketsMu                                      sync.RWMutex
-	mediaTickets                                        map[string]mediaTicket
-	fileTicketsMu                                       sync.RWMutex
-	fileTickets                                         map[string]fileTicket
-	mediaServeCache                                     mediaServeCache
-	wsFileContentCache                                  wsFileContentCache
-	baseMu                                              sync.Mutex
-	baseCtx                                             context.Context
-	baseCancel                                          context.CancelFunc
-	wsWG, bgWG                                          sync.WaitGroup
-	sseResetMu                                          sync.Mutex
-	sseReset                                            chan struct{}
-	sseClosed                                           bool
-	sseConns                                            map[uint64]*sseDeadlineGuard
-	sseConnSeq                                          uint64
-	sseClientPresenceMu                                 sync.Mutex
-	sseClientPresenceCounts                             map[string]int
-	presenceSyncMu                                      sync.Mutex
-	presenceSyncTimer                                   *time.Timer
-	presenceSyncOrigin                                  string
-	presenceSyncSnap                                    []hub.ClientPresence
-	presenceSyncDebounceOverride                        time.Duration
-	virtualSupOnce                                      sync.Once
-	virtualSup                                          bool
-	hevcSupportedOverride                               *bool
-	v2ViewersMu                                         sync.Mutex
-	v2Viewers                                           map[string]int
-	v2MaxViewers                                        int
-	v2LocalHooks                                        *desktopV2LocalHooks
-	activeVideoStreamsMu                                sync.Mutex
-	activeVideoStreamTargets                            map[string]int
-	activeVideoStreamsCount                             atomic.Int64
-	nodeVideoMu                                         sync.Mutex
-	nodeVideoPending                                    map[string]*nodeVideoRendezvousEntry
-	diagLogsOnce                                        sync.Once
-	fallbackDiagLogs                                    *diaglog.Store
-	diagHostNameOnce                                    sync.Once
-	diagHostName                                        string
-	diagHTTPHandlerOnce                                 sync.Once
-	diagHTTPHandler                                     *diaglog.HTTPHandler
-	speedtestHandlerOnce                                sync.Once
-	speedtestHandler                                    *diaglog.SpeedtestHandler
-	meshBridgeMu                                        sync.Mutex
-	meshBridgeClosed                                    bool
-	meshBridge                                          *DesktopMeshBridge
-	peerMeshMu                                          sync.Mutex
-	peerMeshEndpoints                                   map[string]peerMeshEndpoint
-	peerMeshUpgradeAt                                   map[mesh.PeerID]time.Time
-	peerMeshUpgrading                                   map[mesh.PeerID]chan struct{}
-	activeMeshSync                                      map[mesh.PeerID]int
-	meshSyncSF                                          singleflightGroup[mesh.PeerID, MeshSyncPeerResult]
-	meshSyncFailCache                                   map[mesh.PeerID]meshSyncFailure
-	lastMeshSync                                        *MeshSyncSnapshot
-	meshOnboard                                         meshOnboardingState
-	intranetOnce                                        sync.Once
-	intranetScanner                                     *intranet.Scanner
-	intranetSessions                                    *intranet.SessionManager
-	intranetForwards                                    *intranet.ForwardManager
-	intranetMesh                                        *intranet.MeshServer
-	startedAt                                           time.Time
-	healthNowFn                                         func() time.Time
-	healthHarnessesFn                                   func(context.Context) []hub.HarnessInfo
-	healthCacheTTL                                      time.Duration
-	healthCache                                         healthReportCacheState
-	harnessesCacheTTL                                   time.Duration
-	harnessesCache                                      harnessesCacheState
-	harnessesComputeFn                                  func(context.Context, bool) (peerHarnessesResponse, error)
-	botMsgHTTPMu                                        sync.Mutex
-	botMsgHTTPSeq                                       uint64
-	botMsgHTTPCache                                     map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
-	directMeshLinkMu                                    sync.Mutex
-	directMeshLinkVal                                   string
-	directMeshLinkExp                                   time.Time
-	meshEntryLinksVal                                   []string
-	meshEntryLinksExp                                   time.Time
-	bootstrapCache                                      bootstrapSubCache
-	ownerAuthMu                                         sync.RWMutex
-	ownerAuthVerifier                                   OwnerAuthVerifier
-	ownerAuthTimeout                                    time.Duration
-	ownerAuthClock                                      func() time.Time
-	ownerPINLockout                                     ownerPINLockoutState
-	loginLimiter                                        *ipRateLimiter
-	meshJoinLimiter                                     *ipRateLimiter
+	hub                                                                                                                                                                        *hub.Hub
+	cfgMu                                                                                                                                                                      sync.RWMutex
+	cfg                                                                                                                                                                        config.HTTPConfig
+	deviceTokensGen                                                                                                                                                            uint64
+	authIdx                                                                                                                                                                    atomic.Pointer[authTokenIndex]
+	hasDynamicTokens                                                                                                                                                           atomic.Bool
+	dynamicTokens                                                                                                                                                              sync.Map // [32]byte -> deviceTokenEntry
+	dynamicRevokedTokens                                                                                                                                                       sync.Map // [32]byte -> struct{}
+	dynamicTrustedPeers                                                                                                                                                        sync.Map // mesh.PeerID -> struct{}
+	peerMeshTrustSnap                                                                                                                                                          atomic.Pointer[map[mesh.PeerID]struct{}]
+	manifestTrustSnap                                                                                                                                                          atomic.Pointer[httpManifestTrustSnapshot]
+	srv                                                                                                                                                                        *http.Server
+	schedMu                                                                                                                                                                    sync.RWMutex
+	sched                                                                                                                                                                      RoutineScheduler
+	updaterMu                                                                                                                                                                  sync.RWMutex
+	updater                                                                                                                                                                    *update.Manager
+	bundleSem                                                                                                                                                                  chan struct{}
+	peerAutoUpdateIdleOverride                                                                                                                                                 time.Duration
+	peerAutoFollowCooldown                                                                                                                                                     time.Duration
+	lastAutoFollowAt                                                                                                                                                           time.Time
+	tailcat                                                                                                                                                                    tailcatServe
+	tailscale                                                                                                                                                                  tailscaleServe
+	meshHTTP                                                                                                                                                                   meshHTTPServe
+	nodesOnce                                                                                                                                                                  sync.Once
+	fallbackNodes                                                                                                                                                              *node.Registry
+	deskCoordOnce                                                                                                                                                              sync.Once
+	fallbackDesk                                                                                                                                                               *desktop.Coordinator
+	desktopSessionCoordsMu                                                                                                                                                     sync.Mutex
+	desktopSessionCoords                                                                                                                                                       map[string]*desktop.SessionCoordinator
+	deskPoolOnce                                                                                                                                                               sync.Once
+	fallbackEngineMu                                                                                                                                                           sync.Mutex
+	fallbackEngine                                                                                                                                                             *desktop.EnginePool
+	fallbackStatusEngine                                                                                                                                                       *desktop.Engine
+	syncOnce                                                                                                                                                                   sync.Once
+	syncSvc                                                                                                                                                                    *syncer.Syncer
+	portableCache                                                                                                                                                              portableExportCache
+	frameCachePtr                                                                                                                                                              atomic.Pointer[desktopFrameCache]
+	gitHandlerOnce                                                                                                                                                             sync.Once
+	gitHandler                                                                                                                                                                 *project.SmartHTTPHandler
+	ensuredProjectMirrors                                                                                                                                                      sync.Map // projectID -> struct{}
+	localGitProxyMu                                                                                                                                                            sync.Mutex
+	localGitProxies                                                                                                                                                            map[localGitProxyKey]*cachedLocalGitProxy
+	fleetOnce                                                                                                                                                                  sync.Once
+	fleetRt                                                                                                                                                                    *cluster.FleetRuntime
+	fleetObsMu                                                                                                                                                                 sync.Mutex
+	fleetPeerObs                                                                                                                                                               map[string]cluster.PeerObservation
+	peerLANWebURLs                                                                                                                                                             map[string]string
+	fleetOfferDedupMu                                                                                                                                                          sync.Mutex
+	fleetOfferLastAt                                                                                                                                                           map[string]time.Time
+	fleetWakeMu                                                                                                                                                                sync.Mutex
+	fleetWakeCh                                                                                                                                                                chan struct{}
+	fleetLastWake                                                                                                                                                              time.Time
+	clusterMu                                                                                                                                                                  sync.Mutex
+	hostIdentity                                                                                                                                                               *cluster.HostIdentity
+	manifestState                                                                                                                                                              *cluster.ClusterManifest
+	autoSyncMu                                                                                                                                                                 sync.Mutex
+	autoSyncRunning                                                                                                                                                            bool
+	autoSyncInFlight                                                                                                                                                           atomic.Bool
+	autoSyncIntervalOverride                                                                                                                                                   time.Duration
+	warmAsyncTimeoutOverride                                                                                                                                                   time.Duration
+	warmConfirmTimeoutOverride                                                                                                                                                 time.Duration
+	warmConfirmBackoffOverride                                                                                                                                                 time.Duration
+	warmControlTimeoutOverride                                                                                                                                                 time.Duration
+	voiceASRForwardTimeoutOverride                                                                                                                                             time.Duration
+	voiceASRFailoverTimeoutOverride                                                                                                                                            time.Duration
+	fastSyncMu                                                                                                                                                                 sync.Mutex
+	fastSyncTimer                                                                                                                                                              *time.Timer
+	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncReadState, fastSyncCompaction, fastSyncPinnedArtifacts, fastSyncFiles bool
+	fastSyncLastPortableDone                                                                                                                                                   time.Time
+	fastSyncLastMsgDone                                                                                                                                                        time.Time
+	fastSyncBotIDs                                                                                                                                                             map[string]struct{}
+	fastSyncMsgUIDs                                                                                                                                                            map[string]struct{}
+	fastSyncDebounceOverride                                                                                                                                                   time.Duration
+	fastSyncDispatcher                                                                                                                                                         *coalesce.PeerDispatcher[string, fastPeerSyncTask]
+	fastSyncSentHashMu                                                                                                                                                         sync.Mutex
+	fastSyncLastSentHash                                                                                                                                                       map[string]string
+	settingsTopoCacheMu                                                                                                                                                        sync.Mutex
+	settingsTopoCachedAt                                                                                                                                                       time.Time
+	settingsTopoGen                                                                                                                                                            uint64
+	settingsTopoRefreshing                                                                                                                                                     bool
+	settingsTopoWaitCh                                                                                                                                                         chan struct{}
+	settingsTopoHarnesses                                                                                                                                                      []hub.HarnessInfo
+	settingsTopoMeshPeers                                                                                                                                                      []meshPeerView
+	settingsTopoLocalCap                                                                                                                                                       execplane.PeerCapability
+	settingsTopoCapsByID                                                                                                                                                       map[string]execplane.PeerCapability
+	settingsTopoExtraCaps                                                                                                                                                      []execplane.PeerCapability
+	settingsTopoComputeOverride                                                                                                                                                func(context.Context) (settingsTopoSnapshot, int64, int64)
+	modelsCache                                                                                                                                                                modelsCacheState
+	peerDesktopStateMu                                                                                                                                                         sync.Mutex
+	peerDesktopStateCache                                                                                                                                                      map[string]*peerDesktopStateCacheEntry
+	localDeskStatus                                                                                                                                                            localDeskStatusCacheState
+	intranetServicesMu                                                                                                                                                         sync.Mutex
+	intranetServicesCache                                                                                                                                                      map[intranetServicesCacheKey]*intranetServicesCacheEntry
+	intranetServicesGen                                                                                                                                                        uint64
+	reconnectSyncMu                                                                                                                                                            sync.Mutex
+	reconnectSyncInFlight                                                                                                                                                      map[string]bool
+	liveSyncMu                                                                                                                                                                 sync.Mutex
+	liveSyncHeartbeatTimer                                                                                                                                                     *time.Timer
+	liveReaperRunning                                                                                                                                                          bool
+	liveSyncActiveBots                                                                                                                                                         map[string]bool
+	liveSyncPeerBackoff                                                                                                                                                        map[string]time.Time
+	liveSyncNeedsReconcile                                                                                                                                                     map[string]bool
+	liveSyncOfflinePeers                                                                                                                                                       map[string]bool
+	liveSyncMeshIDCache                                                                                                                                                        map[string]mesh.PeerID
+	liveSyncCoalescer                                                                                                                                                          *coalesce.LeadingCoalescer[liveSyncPending]
+	liveSyncDispatcher                                                                                                                                                         *coalesce.PeerDispatcher[string, livePeerPayload]
+	liveSyncDebounceOverride                                                                                                                                                   time.Duration
+	liveSyncHeartbeatOverride                                                                                                                                                  time.Duration
+	liveSyncReapOverride                                                                                                                                                       time.Duration
+	peerOfflineConfirmMu                                                                                                                                                       sync.Mutex
+	peerOfflineTimers                                                                                                                                                          map[mesh.PeerID]*time.Timer
+	peerOfflineConfirmGraceOverride                                                                                                                                            time.Duration
+	meshReplayMu                                                                                                                                                               sync.Mutex
+	meshReplayLastGen                                                                                                                                                          uint64
+	meshReplayLastRemoteGen                                                                                                                                                    uint64
+	meshReplayInit                                                                                                                                                             bool
+	meshReplayDirty                                                                                                                                                            bool
+	meshReplayDirtyMinHLC                                                                                                                                                      eventlog.HLC
+	meshReplayPendingMinHLC                                                                                                                                                    eventlog.HLC
+	meshReplayWantMedia                                                                                                                                                        bool
+	meshReplayMediaDirty                                                                                                                                                       bool
+	mediaEnsureSF                                                                                                                                                              singleflightGroup[string, bool]
+	wsFileEnsureSF                                                                                                                                                             singleflightGroup[string, bool]
+	mediaTicketsMu                                                                                                                                                             sync.RWMutex
+	mediaTickets                                                                                                                                                               map[string]mediaTicket
+	fileTicketsMu                                                                                                                                                              sync.RWMutex
+	fileTickets                                                                                                                                                                map[string]fileTicket
+	mediaServeCache                                                                                                                                                            mediaServeCache
+	wsFileContentCache                                                                                                                                                         wsFileContentCache
+	baseMu                                                                                                                                                                     sync.Mutex
+	baseCtx                                                                                                                                                                    context.Context
+	baseCancel                                                                                                                                                                 context.CancelFunc
+	wsWG, bgWG                                                                                                                                                                 sync.WaitGroup
+	sseResetMu                                                                                                                                                                 sync.Mutex
+	sseReset                                                                                                                                                                   chan struct{}
+	sseClosed                                                                                                                                                                  bool
+	sseConns                                                                                                                                                                   map[uint64]*sseDeadlineGuard
+	sseConnSeq                                                                                                                                                                 uint64
+	sseClientPresenceMu                                                                                                                                                        sync.Mutex
+	sseClientPresenceCounts                                                                                                                                                    map[string]int
+	presenceSyncMu                                                                                                                                                             sync.Mutex
+	presenceSyncTimer                                                                                                                                                          *time.Timer
+	presenceSyncOrigin                                                                                                                                                         string
+	presenceSyncSnap                                                                                                                                                           []hub.ClientPresence
+	presenceSyncDebounceOverride                                                                                                                                               time.Duration
+	virtualSupOnce                                                                                                                                                             sync.Once
+	virtualSup                                                                                                                                                                 bool
+	hevcSupportedOverride                                                                                                                                                      *bool
+	v2ViewersMu                                                                                                                                                                sync.Mutex
+	v2Viewers                                                                                                                                                                  map[string]int
+	v2MaxViewers                                                                                                                                                               int
+	v2LocalHooks                                                                                                                                                               *desktopV2LocalHooks
+	activeVideoStreamsMu                                                                                                                                                       sync.Mutex
+	activeVideoStreamTargets                                                                                                                                                   map[string]int
+	activeVideoStreamsCount                                                                                                                                                    atomic.Int64
+	nodeVideoMu                                                                                                                                                                sync.Mutex
+	nodeVideoPending                                                                                                                                                           map[string]*nodeVideoRendezvousEntry
+	diagLogsOnce                                                                                                                                                               sync.Once
+	fallbackDiagLogs                                                                                                                                                           *diaglog.Store
+	diagHostNameOnce                                                                                                                                                           sync.Once
+	diagHostName                                                                                                                                                               string
+	diagHTTPHandlerOnce                                                                                                                                                        sync.Once
+	diagHTTPHandler                                                                                                                                                            *diaglog.HTTPHandler
+	speedtestHandlerOnce                                                                                                                                                       sync.Once
+	speedtestHandler                                                                                                                                                           *diaglog.SpeedtestHandler
+	meshBridgeMu                                                                                                                                                               sync.Mutex
+	meshBridgeClosed                                                                                                                                                           bool
+	meshBridge                                                                                                                                                                 *DesktopMeshBridge
+	peerMeshMu                                                                                                                                                                 sync.Mutex
+	peerMeshEndpoints                                                                                                                                                          map[string]peerMeshEndpoint
+	peerMeshUpgradeAt                                                                                                                                                          map[mesh.PeerID]time.Time
+	peerMeshUpgrading                                                                                                                                                          map[mesh.PeerID]chan struct{}
+	activeMeshSync                                                                                                                                                             map[mesh.PeerID]int
+	meshSyncSF                                                                                                                                                                 singleflightGroup[mesh.PeerID, MeshSyncPeerResult]
+	meshSyncFailCache                                                                                                                                                          map[mesh.PeerID]meshSyncFailure
+	lastMeshSync                                                                                                                                                               *MeshSyncSnapshot
+	meshOnboard                                                                                                                                                                meshOnboardingState
+	intranetOnce                                                                                                                                                               sync.Once
+	intranetScanner                                                                                                                                                            *intranet.Scanner
+	intranetSessions                                                                                                                                                           *intranet.SessionManager
+	intranetForwards                                                                                                                                                           *intranet.ForwardManager
+	intranetMesh                                                                                                                                                               *intranet.MeshServer
+	startedAt                                                                                                                                                                  time.Time
+	healthNowFn                                                                                                                                                                func() time.Time
+	healthHarnessesFn                                                                                                                                                          func(context.Context) []hub.HarnessInfo
+	healthCacheTTL                                                                                                                                                             time.Duration
+	healthCache                                                                                                                                                                healthReportCacheState
+	harnessesCacheTTL                                                                                                                                                          time.Duration
+	harnessesCache                                                                                                                                                             harnessesCacheState
+	harnessesComputeFn                                                                                                                                                         func(context.Context, bool) (peerHarnessesResponse, error)
+	botMsgHTTPMu                                                                                                                                                               sync.Mutex
+	botMsgHTTPSeq                                                                                                                                                              uint64
+	botMsgHTTPCache                                                                                                                                                            map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
+	directMeshLinkMu                                                                                                                                                           sync.Mutex
+	directMeshLinkVal                                                                                                                                                          string
+	directMeshLinkExp                                                                                                                                                          time.Time
+	meshEntryLinksVal                                                                                                                                                          []string
+	meshEntryLinksExp                                                                                                                                                          time.Time
+	bootstrapCache                                                                                                                                                             bootstrapSubCache
+	ownerAuthMu                                                                                                                                                                sync.RWMutex
+	ownerAuthVerifier                                                                                                                                                          OwnerAuthVerifier
+	ownerAuthTimeout                                                                                                                                                           time.Duration
+	ownerAuthClock                                                                                                                                                             func() time.Time
+	ownerPINLockout                                                                                                                                                            ownerPINLockoutState
+	loginLimiter                                                                                                                                                               *ipRateLimiter
+	meshJoinLimiter                                                                                                                                                            *ipRateLimiter
 }
 type botMsgHTTPCacheKey struct {
 	botID string
@@ -539,10 +546,15 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/vault/dedup/ignores", s.handleVaultDedupIgnoresList)
 	mux.HandleFunc("POST /api/vault/dedup/ignores", s.handleVaultDedupIgnoresAdd)
 	mux.HandleFunc("DELETE /api/vault/dedup/ignores", s.handleVaultDedupIgnoresDelete)
+	mux.HandleFunc("GET /api/vault/conflicts", s.handleVaultListConflicts)
+	mux.HandleFunc("GET /api/vault/conflicts/{id}", s.handleVaultGetConflict)
+	mux.HandleFunc("POST /api/vault/conflicts/{id}/resolve", s.handleVaultResolveConflict)
 	mux.HandleFunc("POST /api/vault/checkout", s.handleVaultCheckout)
 	mux.HandleFunc("POST /api/vault/passkey/assert", s.handleVaultPasskeyAssert)
 	mux.HandleFunc("POST /api/vault/otp", s.handleVaultOTP)
 	mux.HandleFunc("POST /api/vault/import", s.handleVaultImport)
+	mux.HandleFunc("GET /api/vault/import/browsers", s.handleVaultImportBrowsers)
+	mux.HandleFunc("POST /api/vault/import/browser", s.handleVaultImportFromBrowser)
 	mux.HandleFunc("POST /api/vault/export", s.handleVaultExport)
 	mux.HandleFunc("GET /api/sync/vault", s.handleSyncVaultGet)
 	mux.HandleFunc("POST /api/sync/vault", s.handleSyncVaultPost)
@@ -825,6 +837,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.initIntranet()
 	return s
 }
+
 var (
 	httpListenDrainRetryTimeout = 40 * time.Second
 	httpListenOtherPebbleGrace  = 3 * time.Second
@@ -1587,11 +1600,11 @@ func originHostMatches(origin, reqHost string) bool {
 }
 
 var (
-	canonicalHeaderProtocol     = http.CanonicalHeaderKey(protocol.HeaderProtocol)
-	canonicalHeaderVersion      = http.CanonicalHeaderKey(protocol.HeaderVersion)
-	canonicalHeaderApp          = http.CanonicalHeaderKey(compat.HeaderApp)
-	canonicalHeaderH2C          = http.CanonicalHeaderKey("X-Pebble-H2C")
-	canonicalHeaderAcceptGzip   = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
+	canonicalHeaderProtocol        = http.CanonicalHeaderKey(protocol.HeaderProtocol)
+	canonicalHeaderVersion         = http.CanonicalHeaderKey(protocol.HeaderVersion)
+	canonicalHeaderApp             = http.CanonicalHeaderKey(compat.HeaderApp)
+	canonicalHeaderH2C             = http.CanonicalHeaderKey("X-Pebble-H2C")
+	canonicalHeaderAcceptGzip      = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
 	canonicalHeaderContentType     = "Content-Type"
 	canonicalHeaderCacheControl    = "Cache-Control"
 	canonicalHeaderVary            = "Vary"
@@ -1848,6 +1861,7 @@ const sseMaxFlushBatch = 16
 var sseWriteTimeout = 10 * time.Second
 
 var sseReadyFrame, ssePingFrame = []byte("event: ready\ndata: {}\n\n"), []byte(": ping\n\n")
+var sseKeepaliveInterval = 6 * time.Second
 
 func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) error {
 	if guard != nil && !guard.setWriteDeadline(time.Now().Add(sseWriteTimeout)) {
@@ -1866,6 +1880,7 @@ func flushSSE(rc *http.ResponseController, guard *sseDeadlineGuard) error {
 	}
 	return err
 }
+
 type sseReadyFrameCacheEntry struct {
 	epoch string
 	wire  []byte
@@ -1986,7 +2001,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if err := flushSSE(rc, guard); err != nil {
 		return
 	}
-	keepalive := time.NewTicker(25 * time.Second)
+	keepalive := time.NewTicker(sseKeepaliveInterval)
 	defer keepalive.Stop()
 	var batchBuf []byte
 	for {
@@ -2197,6 +2212,8 @@ func writeHubErr(w http.ResponseWriter, err error) {
 	}
 	status, code := http.StatusBadRequest, project.ErrorCode(err)
 	switch {
+	case errors.Is(err, hub.ErrKeepWaitingReasonRequired):
+		status, code = http.StatusBadRequest, "keep_waiting_reason_required"
 	case errors.Is(err, hub.ErrProjectNotFound):
 		status, code = http.StatusNotFound, cmp.Or(code, "project_not_found")
 	case errors.Is(err, hub.ErrProjectExists):
@@ -2205,14 +2222,36 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		status, code = http.StatusServiceUnavailable, cmp.Or(code, "node_offline")
 	case errors.Is(err, scheduler.ErrTargetDeviceOffline):
 		status, code = http.StatusBadGateway, cmp.Or(code, "target_device_offline")
-	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, hub.ErrWorktreeNotFound), errors.Is(err, project.ErrMirrorNotFound):
-		status = http.StatusNotFound
+	case errors.Is(err, hub.ErrBotNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "bot_not_found")
+	case errors.Is(err, hub.ErrRoutineNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "routine_not_found")
+	case errors.Is(err, state.ErrTaskNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "task_not_found")
+	case errors.Is(err, state.ErrRippleNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "ripple_not_found")
+	case errors.Is(err, hub.ErrWorktreeNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "worktree_not_found")
+	case errors.Is(err, project.ErrMirrorNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "mirror_not_found")
 	case errors.Is(err, hub.ErrForbidden), errors.Is(err, hub.ErrProjectForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):
-		status = http.StatusForbidden
-	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, hub.ErrUnlandedWorktreeChanges), errors.Is(err, project.ErrRootCommitMismatch), errors.Is(err, project.ErrRepoBusy), errors.Is(err, project.ErrMountConflict), errors.Is(err, project.ErrNodeAlreadyMounted):
-		status = http.StatusConflict
+		status, code = http.StatusForbidden, cmp.Or(code, "forbidden")
+	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning):
+		status, code = http.StatusConflict, cmp.Or(code, "routine_already_running")
+	case errors.Is(err, hub.ErrLandConflict):
+		status, code = http.StatusConflict, cmp.Or(code, "land_conflict")
+	case errors.Is(err, hub.ErrUnlandedWorktreeChanges):
+		status, code = http.StatusConflict, cmp.Or(code, "worktree_unlanded_changes")
+	case errors.Is(err, project.ErrRootCommitMismatch):
+		status, code = http.StatusConflict, cmp.Or(code, "root_commit_mismatch")
+	case errors.Is(err, project.ErrRepoBusy):
+		status, code = http.StatusConflict, cmp.Or(code, "repo_busy")
+	case errors.Is(err, project.ErrMountConflict):
+		status, code = http.StatusConflict, cmp.Or(code, "mount_conflict")
+	case errors.Is(err, project.ErrNodeAlreadyMounted):
+		status, code = http.StatusConflict, cmp.Or(code, "node_already_mounted")
 	case errors.Is(err, project.ErrPayloadTooLarge):
-		status = http.StatusRequestEntityTooLarge
+		status, code = http.StatusRequestEntityTooLarge, cmp.Or(code, "payload_too_large")
 	case code == project.ErrCodeUpstreamSyncFailed:
 		status = http.StatusBadGateway
 	}

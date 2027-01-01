@@ -12,7 +12,9 @@ import kotlinx.coroutines.CancellationException
 import android.net.Uri; import android.os.SystemClock; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.background; import androidx.compose.foundation.clickable; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Checkbox; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableLongStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.VaultDedupMergeResponse; import ai.pebble.android.data.VaultDuplicateDetectedPayload; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultExportResult; import ai.pebble.android.data.VaultOTPCountdownAnchor; import ai.pebble.android.data.canSelectForManualMerge; import ai.pebble.android.data.containsIgnoreCaseAsciiFast; import ai.pebble.android.data.parseVaultDuplicateError
-import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultAccessGate; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
+import ai.pebble.android.data.VaultBrowserAvailability
+import ai.pebble.android.data.VaultBrowserImportRequest
+import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultLocalBrowsersStatus; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultAccessGate; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
 internal enum class VaultFilter(val raw: String, val labelKey: String) {
     ALL("all", "vaultFilterAll"),
     PERSONAL("personal_info", "vaultFilterPersonal"),
@@ -149,7 +151,7 @@ internal fun formatVaultEnvText(env: Map<String, String>?): String {
 }
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class) @Composable
 fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
-    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; val otpAnchors = remember { mutableStateMapOf<String, VaultOTPCountdownAnchor>() }; var otpNowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }; val refreshingOtpIds = remember { mutableStateMapOf<String, Boolean>() }; var advancingOtpId by remember { mutableStateOf<String?>(null) }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var showDedupWizard by remember { mutableStateOf(false) }; var selectMode by remember { mutableStateOf(false) }; var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }; var showManualMerge by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
+    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; val otpAnchors = remember { mutableStateMapOf<String, VaultOTPCountdownAnchor>() }; var otpNowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }; val refreshingOtpIds = remember { mutableStateMapOf<String, Boolean>() }; var advancingOtpId by remember { mutableStateOf<String?>(null) }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var showSyncConflicts by remember { mutableStateOf(false) }; var showDedupWizard by remember { mutableStateOf(false) }; var selectMode by remember { mutableStateOf(false) }; var selectedIds by remember { mutableStateOf<List<String>>(emptyList()) }; var showManualMerge by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
     fun storeRevealedItem(rev: VaultRevealedItem, nowMs: Long = SystemClock.elapsedRealtime()) {
         revealedMap[rev.item.id] = rev
         if (rev.isTimeBasedOtp()) {
@@ -405,6 +407,38 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         SectionCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Text(text = store.t("vaultTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold); Spacer(Modifier.weight(1f)); Text(text = store.t("vaultCount", mapOf("n" to store.vaultItems.size)), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) }
+                val pendingSyncConflictCount = maxOf(store.vaultSyncConflicts.size, store.vaultStatus?.pendingConflictCount ?: 0)
+                if (pendingSyncConflictCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PebbleDimens.rowShape)
+                            .background(p.s1)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = store.t("vaultSyncConflictsBannerTitle", mapOf("n" to pendingSyncConflictCount)),
+                                color = p.busyInk,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = store.t("vaultSyncConflictsBannerDesc"),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                        Button(
+                            onClick = { showSyncConflicts = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        ) {
+                            Text(store.t("vaultSyncConflictsReviewBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
@@ -711,6 +745,14 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                     }
                 }
             },
+        )
+    }
+    if (showSyncConflicts) {
+        VaultSyncConflictsSheet(
+            store = store,
+            initialConflicts = store.vaultSyncConflicts,
+            onDismiss = { showSyncConflicts = false },
+            onResolvedToast = { msg -> onError(""); onSaved(msg) },
         )
     }
     if (showDedupWizard) {
@@ -1256,167 +1298,711 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
         }
     }
 }
+internal enum class VaultImportSourceTab(val raw: String, val labelKey: String) {
+    APPLE("apple", "vaultImportTabApple"),
+    BROWSER("browser", "vaultImportTabBrowser"),
+    FILE("file", "vaultImportTabFile"),
+    DEVELOPER("developer", "vaultImportTabDev"),
+}
+
+internal data class VaultImportPreviewCounts(
+    val newCount: Int,
+    val enrichedCount: Int,
+    val identicalCount: Int,
+    val conflictCount: Int,
+)
+
+internal fun summarizeVaultImportPreviewCounts(res: VaultImportResult): VaultImportPreviewCounts {
+    if (res.preview.isEmpty()) {
+        return VaultImportPreviewCounts(
+            newCount = res.added,
+            enrichedCount = res.enriched,
+            identicalCount = res.identical,
+            conflictCount = res.conflicts,
+        )
+    }
+    var n = 0
+    var e = 0
+    var id = 0
+    var c = 0
+    for (item in res.preview) {
+        when ((item.matchStatus ?: if (item.conflict) "conflict" else "new").lowercase()) {
+            "identical" -> id += 1
+            "enrichable", "enriched" -> e += 1
+            "conflict" -> c += 1
+            else -> n += 1
+        }
+    }
+    return VaultImportPreviewCounts(newCount = n, enrichedCount = e, identicalCount = id, conflictCount = c)
+}
+
+internal fun mapVaultBrowserErrorCodeToKey(code: String?): String? = when (code?.trim()?.lowercase()) {
+    "browser_keychain_denied" -> "vaultBrowserErrKeychainDenied"
+    "browser_keychain_locked" -> "vaultBrowserErrKeychainLocked"
+    "browser_keychain_not_found" -> "vaultBrowserErrKeychainNotFound"
+    "browser_app_bound_encryption" -> "vaultBrowserErrAppBound"
+    "browser_not_found" -> "vaultBrowserErrNotFound"
+    "browser_profile_not_found" -> "vaultBrowserErrProfileNotFound"
+    "browser_unsupported_os" -> "vaultBrowserErrUnsupportedOS"
+    "browser_decrypt_failed" -> "vaultBrowserErrDecryptFailed"
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 private fun VaultImportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, onImported: (VaultImportResult) -> Unit) {
-    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var format by remember { mutableStateOf("auto") }; var formatMenuOpen by remember { mutableStateOf(false) }
-    var source by remember { mutableStateOf("auto") }; var sourceMenuOpen by remember { mutableStateOf(false) }
-    var content by remember { mutableStateOf("") }; var filename by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var dotEnvMode by remember { mutableStateOf("split") }; var groupTitle by remember { mutableStateOf("") }; var onConflict by remember { mutableStateOf("merge") }; var requireConfirm by remember { mutableStateOf(true) }; var preview by remember { mutableStateOf<VaultImportResult?>(null) }; var busy by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }
-    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri == null) return@rememberLauncherForActivityResult; scope.launch { val text = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } }.getOrNull() }; if (text != null) { content = text; filename = uri.lastPathSegment?.substringAfterLast('/') ?: "import"; preview = null; formError = "" } } }
-    fun runImport(dryRun: Boolean) {
-        if (busy || content.isBlank()) return; busy = true; formError = ""
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val authenticator = remember(context) { OwnerAuthPromptHelper.defaultAuthenticator(context) }
+
+    var tab by remember { mutableStateOf(VaultImportSourceTab.APPLE) }
+    var fileSource by remember { mutableStateOf("auto") }
+    var fileSourceMenuOpen by remember { mutableStateOf(false) }
+    var devFormat by remember { mutableStateOf("pebble_vault") }
+    var devFormatMenuOpen by remember { mutableStateOf(false) }
+    var content by remember { mutableStateOf("") }
+    var filename by remember { mutableStateOf("") }
+    var showPaste by remember { mutableStateOf(false) }
+    var passphrase by remember { mutableStateOf("") }
+    var dotEnvMode by remember { mutableStateOf("split") }
+    var groupTitle by remember { mutableStateOf("") }
+    var onConflict by remember { mutableStateOf("merge") }
+    var requireConfirm by remember { mutableStateOf(true) }
+
+    var browserStatus by remember { mutableStateOf<VaultLocalBrowsersStatus?>(null) }
+    var browserLoading by remember { mutableStateOf(false) }
+    var selectedBrowser by remember { mutableStateOf("chrome") }
+    var selectedProfileId by remember { mutableStateOf("") }
+    var browserMenuOpen by remember { mutableStateOf(false) }
+    var profileMenuOpen by remember { mutableStateOf(false) }
+    var browserFallbackCsv by remember { mutableStateOf(false) }
+    var browserScanSummary by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+
+    var preview by remember { mutableStateOf<VaultImportResult?>(null) }
+    var previewMode by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var busyLabel by remember { mutableStateOf("") }
+    var formError by remember { mutableStateOf("") }
+
+    var pendingPinBrowserReq by remember { mutableStateOf<VaultBrowserImportRequest?>(null) }
+    var pinError by remember { mutableStateOf("") }
+    var pinBusy by remember { mutableStateOf(false) }
+
+    val installedBrowsers = remember(browserStatus) {
+        browserStatus?.browsers?.filter { it.installed && it.profiles.isNotEmpty() }.orEmpty()
+    }
+    val activeBrowser: VaultBrowserAvailability? = remember(installedBrowsers, selectedBrowser) {
+        installedBrowsers.firstOrNull { it.browser == selectedBrowser } ?: installedBrowsers.firstOrNull()
+    }
+    LaunchedEffect(activeBrowser) {
+        val b = activeBrowser ?: return@LaunchedEffect
+        if (b.profiles.none { it.profileId == selectedProfileId }) {
+            selectedProfileId = b.profiles.firstOrNull()?.profileId.orEmpty()
+        }
+    }
+
+    fun resetPreview() {
+        preview = null
+        previewMode = null
+        browserScanSummary = null
+        formError = ""
+    }
+
+    fun loadBrowsers() {
+        if (browserLoading) return
+        browserLoading = true
+        scope.launch {
+            runCatching { store.fetchVaultImportBrowsers() }
+                .onSuccess { status ->
+                    browserStatus = status
+                    val avail = status.browsers.filter { it.installed && it.profiles.isNotEmpty() }
+                    val first = avail.firstOrNull { it.browser == selectedBrowser } ?: avail.firstOrNull()
+                    if (first != null) {
+                        selectedBrowser = first.browser
+                        selectedProfileId = first.profiles.firstOrNull()?.profileId.orEmpty()
+                    }
+                }
+                .onFailure {
+                    browserStatus = VaultLocalBrowsersStatus(supported = false, os = "", browsers = emptyList())
+                }
+            browserLoading = false
+        }
+    }
+
+    LaunchedEffect(tab) {
+        if (tab == VaultImportSourceTab.BROWSER && browserStatus == null && !browserLoading) {
+            loadBrowsers()
+        }
+    }
+
+    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (text != null) {
+                content = text
+                filename = uri.lastPathSegment?.substringAfterLast('/') ?: "import"
+                resetPreview()
+            }
+        }
+    }
+
+    fun runFileImport(dryRun: Boolean) {
+        if (busy || content.isBlank()) return
+        busy = true
+        busyLabel = if (dryRun) store.t("vaultPreviewBtn") else store.t("vaultImportBrowserApplying")
+        formError = ""
+        val resolvedFormat: String? = when (tab) {
+            VaultImportSourceTab.DEVELOPER -> devFormat
+            VaultImportSourceTab.BROWSER -> "csv"
+            else -> null
+        }
+        val resolvedSource: String? = when (tab) {
+            VaultImportSourceTab.APPLE -> "icloud"
+            VaultImportSourceTab.BROWSER -> if (selectedBrowser == "edge") "edge" else "chrome"
+            VaultImportSourceTab.FILE -> if (fileSource == "auto") null else fileSource
+            VaultImportSourceTab.DEVELOPER -> null
+        }
         val req = VaultImportRequest(
-            format = if (format == "auto") null else format,
-            source = if (source == "auto") null else source,
+            format = resolvedFormat,
+            source = resolvedSource,
             content = content,
             filename = filename.ifBlank { null },
-            passphrase = passphrase.ifEmpty { null },
-            keyPassphrase = passphrase.ifEmpty { null },
-            title = groupTitle.ifBlank { null },
-            dotEnvMode = dotEnvMode,
+            passphrase = if (tab == VaultImportSourceTab.DEVELOPER && passphrase.isNotEmpty()) passphrase else null,
+            keyPassphrase = if (tab == VaultImportSourceTab.DEVELOPER && passphrase.isNotEmpty()) passphrase else null,
+            title = if (tab == VaultImportSourceTab.DEVELOPER && groupTitle.isNotBlank()) groupTitle else null,
+            dotEnvMode = if (tab == VaultImportSourceTab.DEVELOPER && devFormat == "dotenv") dotEnvMode else null,
             onConflict = onConflict,
             autoApprove = !requireConfirm,
             dryRun = dryRun,
         )
         scope.launch {
             runCatching { store.importVaultItems(req) }
-                .onSuccess { res -> if (dryRun) { preview = res } else { onImported(res) } }
+                .onSuccess { res ->
+                    if (dryRun) {
+                        preview = res
+                        previewMode = "file"
+                    } else {
+                        onImported(res)
+                    }
+                }
                 .onFailure { err -> formError = err.message ?: "" }
             busy = false
+            busyLabel = ""
         }
     }
-    val importFormatOptions = listOf(
-        "auto" to "vaultImportFormatAuto",
-        "cxf" to "vaultImportFormatCxf",
-        "csv" to "vaultImportFormatCsv",
+
+    fun formatBrowserThrowable(err: Throwable): String {
+        val code = (err as? HubException)?.code
+        val key = mapVaultBrowserErrorCodeToKey(code)
+        if (key != null) return store.t(key)
+        return OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, err, store.t("opFailed"))
+    }
+
+    fun runBrowserImport(dryRun: Boolean) {
+        val br = activeBrowser ?: return
+        if (busy || pinBusy) return
+        busy = true
+        busyLabel = if (dryRun) store.t("vaultImportBrowserScanning") else store.t("vaultImportBrowserApplying")
+        formError = ""
+        val req = VaultBrowserImportRequest(
+            browser = br.browser,
+            profileId = selectedProfileId.ifBlank { br.profiles.firstOrNull()?.profileId },
+            onConflict = onConflict,
+            autoApprove = !requireConfirm,
+            dryRun = dryRun,
+        )
+        val promptTitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_prompt_title)
+        val promptSubtitle = store.t("ownerAuthReasonVaultBrowserImport")
+        val cancelLabel = store.t("cancel")
+        scope.launch {
+            try {
+                when (
+                    val res = executeWithPlanAOwnerAuth(
+                        action = OwnerAuthProtocol.ACTION_VAULT_BROWSER_IMPORT,
+                        title = promptTitle,
+                        subtitle = promptSubtitle,
+                        cancelLabel = cancelLabel,
+                        authenticator = authenticator,
+                        localErrorMessage = { OwnerAuthStrings.errorMessageForLocalResult(context, store.resolvedLang, it) },
+                        throwableErrorMessage = { formatBrowserThrowable(it) },
+                    ) { headers ->
+                        store.importVaultFromBrowser(req, ownerAuthHeaders = headers)
+                    }
+                ) {
+                    is OwnerAuthExecutionResult.Success -> {
+                        val bRes = res.value
+                        browserScanSummary = Triple(
+                            bRes.scannedRows,
+                            bRes.decryptedRows,
+                            bRes.skippedEmpty + bRes.decryptFailed + bRes.appBoundSkipped,
+                        )
+                        if (dryRun) {
+                            preview = bRes.toImportResult()
+                            previewMode = "browser"
+                        } else {
+                            onImported(bRes.toImportResult())
+                        }
+                    }
+                    is OwnerAuthExecutionResult.NeedsPinFallback -> {
+                        pendingPinBrowserReq = req
+                        pinError = res.message
+                    }
+                    is OwnerAuthExecutionResult.Failed -> {
+                        formError = res.message
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                busy = false
+                busyLabel = ""
+            }
+        }
+    }
+
+    val fileSourceOptions = listOf(
+        "auto" to "vaultImportSourceAuto",
+        "1password" to "vaultImportSource1Password",
+        "bitwarden" to "vaultImportSourceBitwarden",
+        "chrome" to "vaultImportSourceChrome",
+        "edge" to "vaultImportSourceEdge",
+        "icloud" to "vaultImportSourceIcloud",
+    )
+    val devFormatOptions = listOf(
         "pebble_vault" to "vaultImportFormatVault",
         "dotenv" to "vaultImportFormatDotEnv",
         "ssh_key" to "vaultImportFormatSsh",
     )
-    val importSourceOptions = listOf(
-        "auto" to "vaultImportSourceAuto",
-        "icloud" to "vaultImportSourceIcloud",
-        "chrome" to "vaultImportSourceChrome",
-        "edge" to "vaultImportSourceEdge",
-        "1password" to "vaultImportSource1Password",
-        "bitwarden" to "vaultImportSourceBitwarden",
-    )
-    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
-        Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .imePadding() .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-            Text(text = store.t("vaultImportTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }
-            OutlinedButton(onClick = { openDocLauncher.launch(arrayOf("*/*")) }) { Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.secondary, color = p.text) }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(store.t("vaultImportFormatLabel"), color = p.mute, fontSize = PebbleFont.caption)
-                OutlinedButton(onClick = { formatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    val curKey = importFormatOptions.firstOrNull { it.first == format }?.second ?: "vaultImportFormatAuto"
-                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
-                }
-                DropdownMenu(expanded = formatMenuOpen, onDismissRequest = { formatMenuOpen = false }) {
-                    importFormatOptions.forEach { (fmt, key) ->
-                        DropdownMenuItem(text = { Text(store.t(key), fontSize = PebbleFont.body) }, onClick = { format = fmt; formatMenuOpen = false; preview = null })
-                    }
+
+    val useBrowserDirect = tab == VaultImportSourceTab.BROWSER && !browserFallbackCsv
+    val canRunPrimary = when {
+        busy || pinBusy -> false
+        preview != null -> (preview?.total ?: 0) > 0
+        useBrowserDirect -> browserStatus?.supported == true && activeBrowser != null
+        else -> content.isNotBlank()
+    }
+
+    ModalBottomSheet(onDismissRequest = { if (!busy && !pinBusy) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text = store.t("vaultImportTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold)
+            if (formError.isNotEmpty()) {
+                StatusTextBanner(text = formError, error = true)
+            }
+            if (busy && busyLabel.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
+                    Text(text = busyLabel, color = p.mute, fontSize = PebbleFont.caption)
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(store.t("vaultImportSourceLabel"), color = p.mute, fontSize = PebbleFont.caption)
-                OutlinedButton(onClick = { sourceMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    val curKey = importSourceOptions.firstOrNull { it.first == source }?.second ?: "vaultImportSourceAuto"
-                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
-                }
-                DropdownMenu(expanded = sourceMenuOpen, onDismissRequest = { sourceMenuOpen = false }) {
-                    importSourceOptions.forEach { (src, key) ->
-                        DropdownMenuItem(text = { Text(store.t(key), fontSize = PebbleFont.body) }, onClick = { source = src; sourceMenuOpen = false; preview = null })
-                    }
-                }
-            }
-            OutlinedTextField(value = content, onValueChange = { content = it; preview = null }, minLines = 4, maxLines = 8, placeholder = { Text(store.t("vaultImportContentPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = passphrase, onValueChange = { passphrase = it; preview = null }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultImportPassphrase"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
-            if (format == "auto" || format == "dotenv") {
-                Text(store.t("vaultDotEnvModeLabel"), color = p.mute, fontSize = PebbleFont.caption)
-                val envModes = listOf("split" to store.t("vaultDotEnvSplit"), "group" to store.t("vaultDotEnvGroup"))
-                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = envModes, selected = dotEnvMode, fontSize = PebbleFont.caption, onSelect = { dotEnvMode = it; preview = null })
-                if (dotEnvMode == "group") { OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, singleLine = true, label = { Text(store.t("vaultFieldTitle"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
-            }
-            Text(store.t("vaultConflictLabel"), color = p.mute, fontSize = PebbleFont.caption)
-            val conflictModes = listOf(
-                "merge" to store.t("vaultConflictMerge"),
-                "skip" to store.t("vaultConflictSkip"),
-                "overwrite" to store.t("vaultConflictOverwrite"),
-                "duplicate" to store.t("vaultConflictDuplicate"),
-            )
+
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                conflictModes.forEach { (m, label) ->
+                VaultImportSourceTab.entries.forEach { tEntry ->
                     FilterChip(
-                        selected = onConflict == m,
-                        onClick = { onConflict = m; preview = null },
-                        label = { Text(text = label, fontSize = PebbleFont.caption) },
+                        selected = tab == tEntry,
+                        enabled = !busy && !pinBusy,
+                        onClick = {
+                            tab = tEntry
+                            browserFallbackCsv = false
+                            resetPreview()
+                        },
+                        label = { Text(text = store.t(tEntry.labelKey), fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.sel, selectedLabelColor = p.text, labelColor = p.text2),
                     )
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(store.t("vaultImportRequireConfirm"), color = p.text, fontSize = PebbleFont.body)
-                    Text(store.t("vaultImportRequireConfirmDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                }
-                PebbleSwitch(checked = requireConfirm, onCheckedChange = { requireConfirm = it })
-            }
-            preview?.let { pv ->
-                Column(modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape).background(p.s1).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = store.t(
-                            "vaultImportSummaryDetailed",
-                            mapOf(
-                                "format" to pv.detectedFormat,
-                                "total" to pv.total,
-                                "identical" to pv.identical,
-                                "enriched" to pv.enriched,
-                                "conflicts" to pv.conflicts,
+
+            val currentPreview = preview
+            if (currentPreview != null) {
+                val counts = remember(currentPreview) { summarizeVaultImportPreviewCounts(currentPreview) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.s1)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TagPill(text = store.t("vaultImportPreviewNewCount", mapOf("n" to counts.newCount)), bg = p.card, fg = p.accent)
+                        TagPill(text = store.t("vaultImportPreviewEnrichedCount", mapOf("n" to counts.enrichedCount)), bg = p.card, fg = p.sageInk)
+                        TagPill(text = store.t("vaultImportPreviewIdenticalCount", mapOf("n" to counts.identicalCount)), bg = p.card, fg = p.mute)
+                        TagPill(text = store.t("vaultImportPreviewConflictCount", mapOf("n" to counts.conflictCount)), bg = p.card, fg = p.busyInk)
+                    }
+                    browserScanSummary?.let { (scanned, decrypted, skipped) ->
+                        Text(
+                            text = store.t(
+                                "vaultImportBrowserScanSummary",
+                                mapOf("scanned" to scanned, "decrypted" to decrypted, "skipped" to skipped),
                             ),
-                        ),
-                        color = p.text,
-                        fontSize = PebbleFont.secondary,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    pv.preview.take(20).forEach { item ->
-                        val statusKey = when (item.matchStatus) {
-                            "identical" -> "vaultImportMatchIdentical"
-                            "enrichable", "enriched" -> "vaultImportMatchEnriched"
-                            "conflict" -> "vaultImportMatchConflict"
-                            else -> "vaultImportMatchNew"
-                        }
-                        val statusColor = when (item.matchStatus) {
-                            "identical" -> p.mute
-                            "enrichable", "enriched" -> p.sageInk
-                            "conflict" -> p.busyInk
-                            else -> p.text
-                        }
-                        val detail = buildString {
-                            if (item.mergedFields.isNotEmpty()) append(item.mergedFields.joinToString(", "))
-                            item.conflictReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                                if (isNotEmpty()) append(" · ")
-                                append(reason)
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
+                    }
+                    if (currentPreview.preview.isEmpty()) {
+                        Text(
+                            text = store.t(if (previewMode == "browser") "vaultImportBrowserEmptyResult" else "vaultImportPreviewEmpty"),
+                            color = p.mute,
+                            fontSize = PebbleFont.secondary,
+                        )
+                    } else {
+                        currentPreview.preview.take(25).forEach { item ->
+                            val statusKey = when (item.matchStatus) {
+                                "identical" -> "vaultImportMatchIdentical"
+                                "enrichable", "enriched" -> "vaultImportMatchEnriched"
+                                "conflict" -> "vaultImportMatchConflict"
+                                else -> "vaultImportMatchNew"
+                            }
+                            val statusColor = when (item.matchStatus) {
+                                "identical" -> p.mute
+                                "enrichable", "enriched" -> p.sageInk
+                                "conflict" -> p.busyInk
+                                else -> p.text
+                            }
+                            val detail = buildString {
+                                if (item.mergedFields.isNotEmpty()) append(item.mergedFields.joinToString(", "))
+                                item.conflictReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                                    if (isNotEmpty()) append(" · ")
+                                    append(reason)
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(text = item.title.ifBlank { item.kind }, color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(text = store.t(statusKey), color = statusColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (detail.isNotEmpty()) {
+                                    Text(text = detail, color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(text = item.title.ifBlank { item.kind }, color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(text = store.t(statusKey), color = statusColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                            }
-                            if (detail.isNotEmpty()) {
-                                Text(text = detail, color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (currentPreview.preview.size > 25) {
+                            Text(text = store.t("vaultImportMoreItems", mapOf("count" to (currentPreview.preview.size - 25))), color = p.mute, fontSize = PebbleFont.caption)
+                        }
+                    }
+                }
+            } else {
+                when (tab) {
+                    VaultImportSourceTab.APPLE -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(PebbleDimens.rowShape)
+                                .background(p.s1)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(text = store.t("vaultImportAppleDirectTitle"), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                            Text(text = store.t("vaultImportAppleDirectNonAppleHint"), color = p.mute, fontSize = PebbleFont.caption)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilledTonalButton(onClick = { openDocLauncher.launch(arrayOf("*/*")) }, enabled = !busy) {
+                                    Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.caption)
+                                }
+                                OutlinedButton(onClick = { showPaste = !showPaste }, enabled = !busy) {
+                                    Text(text = store.t("vaultImportPasteToggle"), fontSize = PebbleFont.caption, color = p.text)
+                                }
                             }
                         }
                     }
-                    if (pv.preview.size > 20) {
-                        Text(text = store.t("vaultImportMoreItems", mapOf("count" to (pv.preview.size - 20))), color = p.mute, fontSize = PebbleFont.caption)
+
+                    VaultImportSourceTab.BROWSER -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(PebbleDimens.rowShape)
+                                .background(p.s1)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(text = store.t("vaultImportBrowserTitle"), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { loadBrowsers() }, enabled = !busy && !browserLoading) {
+                                    Text(text = store.t("vaultImportBrowserRefreshBtn"), color = p.accent, fontSize = PebbleFont.caption)
+                                }
+                            }
+                            Text(text = store.t("vaultImportBrowserDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                            when {
+                                browserLoading -> {
+                                    Text(text = store.t("loading"), color = p.mute, fontSize = PebbleFont.caption)
+                                }
+                                browserStatus?.supported != true -> {
+                                    Text(text = store.t("vaultImportBrowserUnsupportedHost"), color = p.mute, fontSize = PebbleFont.caption)
+                                    FilledTonalButton(onClick = { browserFallbackCsv = true; openDocLauncher.launch(arrayOf("*/*")) }) {
+                                        Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.caption)
+                                    }
+                                }
+                                installedBrowsers.isEmpty() -> {
+                                    Text(text = store.t("vaultImportBrowserNotInstalled"), color = p.mute, fontSize = PebbleFont.caption)
+                                    FilledTonalButton(onClick = { browserFallbackCsv = true; openDocLauncher.launch(arrayOf("*/*")) }) {
+                                        Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.caption)
+                                    }
+                                }
+                                !browserFallbackCsv -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(store.t("vaultImportBrowserSelectLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                                        OutlinedButton(onClick = { browserMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                            Text(activeBrowser?.displayName ?: "", color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                            Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                                        }
+                                        DropdownMenu(expanded = browserMenuOpen, onDismissRequest = { browserMenuOpen = false }) {
+                                            installedBrowsers.forEach { b ->
+                                                DropdownMenuItem(
+                                                    text = { Text(b.displayName, fontSize = PebbleFont.body) },
+                                                    onClick = {
+                                                        selectedBrowser = b.browser
+                                                        selectedProfileId = b.profiles.firstOrNull()?.profileId.orEmpty()
+                                                        browserMenuOpen = false
+                                                        resetPreview()
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val profiles = activeBrowser?.profiles.orEmpty()
+                                    if (profiles.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(store.t("vaultImportBrowserProfileLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                                            OutlinedButton(onClick = { profileMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                                val curLabel = profiles.firstOrNull { it.profileId == selectedProfileId }?.displayName ?: profiles.first().displayName
+                                                Text(curLabel, color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                                Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                                            }
+                                            DropdownMenu(expanded = profileMenuOpen, onDismissRequest = { profileMenuOpen = false }) {
+                                                profiles.forEach { prof ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(prof.displayName, fontSize = PebbleFont.body) },
+                                                        onClick = {
+                                                            selectedProfileId = prof.profileId
+                                                            profileMenuOpen = false
+                                                            resetPreview()
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(text = store.t("vaultImportBrowserKeychainNote"), color = p.mute, fontSize = PebbleFont.caption)
+                                    TextButton(onClick = { browserFallbackCsv = true; resetPreview() }) {
+                                        Text(text = store.t("vaultImportBrowserFallbackCsv"), color = p.text2, fontSize = PebbleFont.caption)
+                                    }
+                                }
+                                else -> {
+                                    TextButton(onClick = { browserFallbackCsv = false; resetPreview() }) {
+                                        Text(text = store.t("vaultImportBrowserTitle"), color = p.accent, fontSize = PebbleFont.caption)
+                                    }
+                                    FilledTonalButton(onClick = { openDocLauncher.launch(arrayOf("*/*")) }) {
+                                        Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.caption)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VaultImportSourceTab.FILE -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(store.t("vaultImportSourceLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                                OutlinedButton(onClick = { fileSourceMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                    val curKey = fileSourceOptions.firstOrNull { it.first == fileSource }?.second ?: "vaultImportSourceAuto"
+                                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                                }
+                                DropdownMenu(expanded = fileSourceMenuOpen, onDismissRequest = { fileSourceMenuOpen = false }) {
+                                    fileSourceOptions.forEach { (src, key) ->
+                                        DropdownMenuItem(text = { Text(store.t(key), fontSize = PebbleFont.body) }, onClick = { fileSource = src; fileSourceMenuOpen = false; resetPreview() })
+                                    }
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilledTonalButton(onClick = { openDocLauncher.launch(arrayOf("*/*")) }, enabled = !busy) {
+                                    Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.caption)
+                                }
+                                OutlinedButton(onClick = { showPaste = !showPaste }, enabled = !busy) {
+                                    Text(text = store.t("vaultImportPasteToggle"), fontSize = PebbleFont.caption, color = p.text)
+                                }
+                            }
+                        }
+                    }
+
+                    VaultImportSourceTab.DEVELOPER -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(store.t("vaultImportDevKindLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                                OutlinedButton(onClick = { devFormatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                    val curKey = devFormatOptions.firstOrNull { it.first == devFormat }?.second ?: "vaultImportFormatVault"
+                                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                                }
+                                DropdownMenu(expanded = devFormatMenuOpen, onDismissRequest = { devFormatMenuOpen = false }) {
+                                    devFormatOptions.forEach { (fmt, key) ->
+                                        DropdownMenuItem(text = { Text(store.t(key), fontSize = PebbleFont.body) }, onClick = { devFormat = fmt; devFormatMenuOpen = false; resetPreview() })
+                                    }
+                                }
+                            }
+                            if (devFormat == "dotenv") {
+                                Text(store.t("vaultDotEnvModeLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                                val envModes = listOf("split" to store.t("vaultDotEnvSplit"), "group" to store.t("vaultDotEnvGroup"))
+                                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = envModes, selected = dotEnvMode, fontSize = PebbleFont.caption, onSelect = { dotEnvMode = it; resetPreview() })
+                                if (dotEnvMode == "group") {
+                                    OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, singleLine = true, label = { Text(store.t("vaultFieldTitle"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                                }
+                            } else {
+                                OutlinedTextField(value = passphrase, onValueChange = { passphrase = it; resetPreview() }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultImportPassphrase"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                            }
+                            FilledTonalButton(onClick = { openDocLauncher.launch(arrayOf("*/*")) }, enabled = !busy) {
+                                Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.caption)
+                            }
+                        }
+                    }
+                }
+
+                if (!useBrowserDirect && (showPaste || tab == VaultImportSourceTab.DEVELOPER)) {
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it; resetPreview() },
+                        minLines = 4,
+                        maxLines = 8,
+                        placeholder = { Text(store.t("vaultImportContentPh"), fontSize = PebbleFont.secondary, color = p.mute) },
+                        textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont),
+                        colors = pebbleFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Text(store.t("vaultConflictLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                val conflictModes = listOf(
+                    "merge" to store.t("vaultConflictMerge"),
+                    "skip" to store.t("vaultConflictSkip"),
+                    "overwrite" to store.t("vaultConflictOverwrite"),
+                    "duplicate" to store.t("vaultConflictDuplicate"),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    conflictModes.forEach { (m, label) ->
+                        FilterChip(
+                            selected = onConflict == m,
+                            onClick = { onConflict = m; resetPreview() },
+                            label = { Text(text = label, fontSize = PebbleFont.caption) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.sel, selectedLabelColor = p.text, labelColor = p.text2),
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("vaultImportRequireConfirm"), color = p.text, fontSize = PebbleFont.body)
+                        Text(store.t("vaultImportRequireConfirmDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                    PebbleSwitch(checked = requireConfirm, onCheckedChange = { requireConfirm = it })
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                if (preview != null) {
+                    TextButton(onClick = { resetPreview() }, enabled = !busy && !pinBusy) {
+                        Text(store.t("vaultImportBackToEdit"), color = p.text2, fontSize = PebbleFont.secondary)
+                    }
+                } else {
+                    TextButton(onClick = onDismiss, enabled = !busy && !pinBusy) {
+                        Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.secondary)
+                    }
+                }
+                Spacer(Modifier.size(8.dp))
+                Button(
+                    onClick = {
+                        when {
+                            preview != null -> {
+                                if (previewMode == "browser") runBrowserImport(dryRun = false)
+                                else runFileImport(dryRun = false)
+                            }
+                            useBrowserDirect -> runBrowserImport(dryRun = true)
+                            else -> runFileImport(dryRun = true)
+                        }
+                    },
+                    enabled = canRunPrimary,
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                ) {
+                    LoadingContent(loading = busy, color = p.onAccent) {
+                        Text(
+                            text = when {
+                                preview != null -> store.t("vaultApplyImportBtn", mapOf("count" to (preview?.total ?: 0)))
+                                useBrowserDirect -> store.t("vaultImportBrowserScanBtn")
+                                else -> store.t("vaultPreviewBtn")
+                            },
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) { Unit; TextButton(onClick = onDismiss, enabled = !busy) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.secondary) }; Spacer(Modifier.size(8.dp)); Button(onClick = { runImport(dryRun = preview == null) }, enabled = !busy && content.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(text = preview?.let { store.t("vaultApplyImportBtn", mapOf("count" to it.total)) } ?: store.t("vaultPreviewBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) } }
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    val pinReq = pendingPinBrowserReq
+    if (pinReq != null) {
+        OwnerPinFallbackDialog(
+            lang = store.resolvedLang,
+            cancelText = store.t("cancel"),
+            busy = pinBusy,
+            errorMessage = pinError,
+            onDismiss = {
+                pendingPinBrowserReq = null
+                pinError = ""
+                pinBusy = false
+            },
+            onSubmit = { pin ->
+                if (pinBusy) return@OwnerPinFallbackDialog
+                pinBusy = true
+                pinError = ""
+                scope.launch {
+                    try {
+                        val bRes = store.importVaultFromBrowser(
+                            pinReq,
+                            ownerAuthHeaders = OwnerAuthCredentials.HostPin(pin).toHeaders(),
+                        )
+                        pendingPinBrowserReq = null
+                        pinError = ""
+                        browserScanSummary = Triple(
+                            bRes.scannedRows,
+                            bRes.decryptedRows,
+                            bRes.skippedEmpty + bRes.decryptFailed + bRes.appBoundSkipped,
+                        )
+                        if (pinReq.dryRun == true) {
+                            preview = bRes.toImportResult()
+                            previewMode = "browser"
+                        } else {
+                            onImported(bRes.toImportResult())
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        val code = (err as? HubException)?.code.orEmpty()
+                        val msg = formatBrowserThrowable(err)
+                        if (OwnerAuthProtocol.isPinFallbackCode(code)) {
+                            pinError = msg
+                        } else {
+                            pendingPinBrowserReq = null
+                            pinError = ""
+                            formError = msg
+                        }
+                    } finally {
+                        pinBusy = false
+                    }
+                }
+            },
+        )
     }
 }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable

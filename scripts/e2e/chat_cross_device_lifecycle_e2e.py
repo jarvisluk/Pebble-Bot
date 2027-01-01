@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import re
 import secrets
 import shlex
@@ -952,14 +953,114 @@ class SimpleWSClient:
             pass
 
 
+def is_headless_shell_binary(path: str) -> bool:
+    return os.path.basename(path.replace("\\", "/")).lower() in (
+        "chrome-headless-shell",
+        "chrome-headless-shell.exe",
+        "headless_shell",
+        "headless_shell.exe",
+    )
+
+
+def _natural_ver_key(name: str) -> list[tuple[int, int | str]]:
+    parts = re.split(r"(\d+)", name)
+    return [(1, int(p)) if p.isdigit() else (0, p) for p in parts if p]
+
+
+def _find_darwin_headless_shell() -> str:
+    in_path = shutil.which("chrome-headless-shell")
+    if in_path and os.path.isfile(in_path) and os.access(in_path, os.X_OK):
+        return in_path
+    for direct in ("/opt/homebrew/bin/chrome-headless-shell", "/usr/local/bin/chrome-headless-shell"):
+        if os.path.isfile(direct) and os.access(direct, os.X_OK):
+            return direct
+    home = os.path.expanduser("~")
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    arch_subdirs = (
+        ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac", "chrome-headless-shell-mac-x64"]
+        if arch == "arm64"
+        else ["chrome-headless-shell-mac-x64", "chrome-headless-shell-mac", "chrome-headless-shell-mac-arm64"]
+    )
+    t3_arches = ["mac-arm64", "mac", "mac-x64"] if arch == "arm64" else ["mac-x64", "mac", "mac-arm64"]
+
+    def scan_dir(root: str) -> str:
+        if not os.path.isdir(root):
+            return ""
+        for rel in ("chrome-headless-shell", *(os.path.join(sub, "chrome-headless-shell") for sub in arch_subdirs)):
+            p = os.path.join(root, rel)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+        try:
+            entries = sorted(
+                (e.name for e in os.scandir(root) if e.is_dir()),
+                key=_natural_ver_key,
+                reverse=True,
+            )
+        except OSError:
+            return ""
+        for d in entries:
+            base = os.path.join(root, d)
+            for rel in ("chrome-headless-shell", *(os.path.join(sub, "chrome-headless-shell") for sub in arch_subdirs), os.path.join("chrome-mac", "headless_shell")):
+                p = os.path.join(base, rel)
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    return p
+        return ""
+
+    search_roots = [
+        os.path.join(home, "Library", "Caches", "pebble", "chrome-headless-shell"),
+        os.path.join(home, ".cache", "pebble", "chrome-headless-shell"),
+    ]
+    pw_env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if pw_env and pw_env != "0":
+        search_roots.append(pw_env)
+    search_roots.extend([
+        os.path.join(home, "Library", "Caches", "ms-playwright"),
+        os.path.join(home, ".cache", "ms-playwright"),
+        os.path.join(home, ".cache", "puppeteer", "chrome-headless-shell"),
+        os.path.join(home, "Library", "Caches", "puppeteer", "chrome-headless-shell"),
+        *(os.path.join(home, ".t3", "tools", "chrome-headless-shell", a) for a in t3_arches),
+        os.path.join(home, ".agent-browser", "browsers"),
+    ])
+    for root in search_roots:
+        found = scan_dir(root)
+        if found:
+            return found
+    return ""
+
+
 def find_browser_binary() -> str:
+    if sys.platform == "darwin":
+        shell = _find_darwin_headless_shell()
+        if shell:
+            return shell
     for cand in (
+        "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     ):
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
-    raise RuntimeError("neither Google Chrome nor Microsoft Edge found")
+    for name in ("chrome-headless-shell", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"):
+        resolved = shutil.which(name)
+        if resolved and os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+            return resolved
+    raise RuntimeError("neither chrome-headless-shell, Google Chrome, Chromium, nor Microsoft Edge found")
+
+
+def build_headless_browser_args(browser: str, width: int, height: int, profile_dir: str, cdp_port: int) -> list[str]:
+    mode_args = ["--disable-gpu"] if is_headless_shell_binary(browser) else ["--headless=new", "--disable-gpu"]
+    return [
+        browser,
+        *mode_args,
+        "--disable-gpu-sandbox",
+        "--no-first-run",
+        "--no-default-browser-check",
+        f"--window-size={width},{height}",
+        f"--user-data-dir={profile_dir}",
+        f"--remote-debugging-port={cdp_port}",
+        "about:blank",
+    ]
 
 
 class WebCDPClient:
@@ -979,17 +1080,7 @@ class WebCDPClient:
 
     def start(self) -> None:
         browser = find_browser_binary()
-        args = [
-            browser,
-            "--headless=new",
-            "--disable-gpu-sandbox",
-            "--no-first-run",
-            "--no-default-browser-check",
-            f"--window-size={self.width},{self.height}",
-            f"--user-data-dir={self.profile_dir}",
-            f"--remote-debugging-port={self.cdp_port}",
-            "about:blank",
-        ]
+        args = build_headless_browser_args(browser, self.width, self.height, self.profile_dir, self.cdp_port)
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
@@ -1198,6 +1289,40 @@ class WebCDPClient:
     def screenshot(self, path: Path) -> bool:
         if not self.ws:
             return False
+        if sys.platform == "darwin":
+            tmp_dir = tempfile.mkdtemp(prefix="pebble-cdp-shot-")
+            tmp_pdf = Path(tmp_dir) / "page.pdf"
+            try:
+                self.ws.call("Emulation.setEmulatedMedia", {"media": "screen"})
+                res = self.ws.call("Page.printToPDF", {
+                    "printBackground": True,
+                    "preferCSSPageSize": False,
+                    "paperWidth": self.width / 96.0,
+                    "paperHeight": self.height / 96.0,
+                    "marginTop": 0,
+                    "marginBottom": 0,
+                    "marginLeft": 0,
+                    "marginRight": 0,
+                    "pageRanges": "1",
+                })
+                data = res.get("data")
+                if not data:
+                    return False
+                tmp_pdf.write_bytes(base64.b64decode(data))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    ["/usr/bin/sips", "-s", "format", "png", "-z", str(self.height), str(self.width), str(tmp_pdf), "--out", str(path)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return path.is_file()
+            finally:
+                try:
+                    self.ws.call("Emulation.setEmulatedMedia", {"media": ""})
+                except Exception:
+                    pass
+                shutil.rmtree(tmp_dir, ignore_errors=True)
         res = self.ws.call("Page.captureScreenshot", {"format": "png"})
         data = res.get("data")
         if not data:

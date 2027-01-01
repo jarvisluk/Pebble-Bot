@@ -423,6 +423,7 @@ private struct QuotaAccountCardView: View {
             }
         }
         .padding(.vertical, 4)
+        .opacity(card.allOffline ? 0.62 : 1.0)
     }
 
     private var headerView: some View {
@@ -440,7 +441,13 @@ private struct QuotaAccountCardView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 Spacer(minLength: 4)
-                if card.partialIssues.isEmpty {
+                if card.allOffline {
+                    QuotaSemanticStatusView(
+                        text: hub.t("quotaHostOffline", ["host": card.offlineHostNames.joined(separator: ", ")]),
+                        color: p.mute
+                    )
+                    .layoutPriority(1)
+                } else if card.partialIssues.isEmpty {
                     QuotaSemanticStatusView(text: hub.t("quotaStatusReady"), color: p.sageInk)
                         .layoutPriority(1)
                 } else {
@@ -863,23 +870,31 @@ struct SettingsQuotaTab: View {
     private var machines: [QuotaMachineTarget] {
         var list: [QuotaMachineTarget] = []
         var seen: Set<String> = []
-        func appendTarget(id rawId: String, name rawName: String?) {
+        func appendTarget(id rawId: String, name rawName: String?, offline: Bool) {
             let trimmedId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedId.isEmpty else { return }
-            guard seen.insert(trimmedId.lowercased()).inserted else { return }
+            let key = trimmedId.lowercased()
+            if seen.contains(key) {
+                if !offline, let idx = list.firstIndex(where: { $0.peerId.lowercased() == key && $0.offline }) {
+                    list[idx] = QuotaMachineTarget(peerId: list[idx].peerId, name: list[idx].name, offline: false)
+                }
+                return
+            }
+            seen.insert(key)
             let cleanName = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let fallbackName = (byNode[trimmedId]?.peerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let title = !cleanName.isEmpty ? cleanName : (!fallbackName.isEmpty ? fallbackName : trimmedId)
-            list.append(QuotaMachineTarget(peerId: trimmedId, name: title))
+            list.append(QuotaMachineTarget(peerId: trimmedId, name: title, offline: offline))
         }
+        // Pass 1: online machines first.
         for peer in hub.clusterStatus?.peers ?? [] where peer.online && peer.isClientDevice != true && peer.scheduleMode != "client_only" {
-            appendTarget(id: peer.id, name: peer.name)
+            appendTarget(id: peer.id, name: peer.name, offline: false)
         }
         for host in hub.clusterStatus?.hosts ?? [] where host.online && host.priorityTier != "client_only" {
-            appendTarget(id: host.hostId, name: host.name)
+            appendTarget(id: host.hostId, name: host.name, offline: false)
         }
         for node in hub.nodes where node.connected == true {
-            appendTarget(id: node.id, name: node.name)
+            appendTarget(id: node.id, name: node.name, offline: false)
         }
         let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !selfId.isEmpty && !seen.contains(selfId.lowercased()) {
@@ -891,7 +906,17 @@ struct SettingsQuotaTab: View {
                 let resolved = hub.selfDeviceDisplayName
                 return resolved.isEmpty ? selfId : resolved
             }()
-            appendTarget(id: selfId, name: selfName)
+            appendTarget(id: selfId, name: selfName, offline: false)
+        }
+        // Pass 2: offline hosts/peers so accounts bound to offline hosts remain visible (greyed out).
+        for peer in hub.clusterStatus?.peers ?? [] where !peer.online && peer.isClientDevice != true && peer.scheduleMode != "client_only" {
+            appendTarget(id: peer.id, name: peer.name, offline: true)
+        }
+        for host in hub.clusterStatus?.hosts ?? [] where !host.online && host.priorityTier != "client_only" {
+            appendTarget(id: host.hostId, name: host.name, offline: true)
+        }
+        for node in hub.nodes where node.connected != true {
+            appendTarget(id: node.id, name: node.name, offline: true)
         }
         return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -904,7 +929,7 @@ struct SettingsQuotaTab: View {
             nodeErrors: nodeErrors,
             accountAliases: alertsAliasesLoaded ? alertAccountAliases : nil
         )
-        let currentSignature = currentMachines.map(\.peerId).joined(separator: ",")
+        let currentSignature = currentMachines.map { "\($0.peerId):\($0.offline ? "0" : "1")" }.joined(separator: ",")
         let updatedText = aggregation.latestFetchedAt.map { Self.updatedAtFormatter.string(from: $0) }
 
         Section {
@@ -1071,8 +1096,9 @@ struct SettingsQuotaTab: View {
         if fresh || hub.clusterStatus == nil {
             _ = try? await hub.fetchClusterStatus()
         }
-        let targets = machines
-        let hasAnyCached = targets.contains { byNode[$0.peerId] != nil }
+        let allTargets = machines
+        let targets = allTargets.filter { !$0.offline }
+        let hasAnyCached = allTargets.contains { byNode[$0.peerId] != nil }
         if fresh {
             refreshing = true
         } else if !hasAnyCached {

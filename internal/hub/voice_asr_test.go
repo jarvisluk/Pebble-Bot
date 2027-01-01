@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -294,5 +295,58 @@ func TestMergeVoiceASRExpandedPlaintextAPIKeyClearsVaultRef(t *testing.T) {
 	merged := mergeVoiceASRExpanded(cur, VoiceASRConfigPatch{APIKey: &newKey})
 	if merged.APIKey != newKey || merged.APIKeyVaultRef != "" {
 		t.Fatalf("expected plaintext apiKey override to clear APIKeyVaultRef, got key=%q ref=%q", merged.APIKey, merged.APIKeyVaultRef)
+	}
+}
+
+func TestHubVoiceASRUnreachableFallsBackToLocalWhisper(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfg := &config.HubConfig{
+		ProjectRoot:    dir,
+		DefaultHarness: "opencode",
+		Bots:           []config.BotConfig{{ID: "assistant", Name: "Assistant", Workspace: dir, Harness: "opencode"}},
+	}
+	h := New(cfg, nil, nil, harness.NewDefaultRegistry(cfg))
+	defer h.Close()
+
+	// Point custom ASR at a closed server so dial immediately fails with offline error.
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := deadSrv.URL
+	deadSrv.Close()
+
+	prov := config.VoiceASRProviderCustom
+	mdl := "custom-whisper"
+	if err := h.SetVoiceASRConfig(VoiceASRConfigPatch{Provider: &prov, BaseURL: &deadURL, Model: &mdl}); err != nil {
+		t.Fatalf("SetVoiceASRConfig: %v", err)
+	}
+
+	wav := buildSilentWav16kHz(1600)
+	// Without local whisper installed, returns ErrVoiceASRHostOffline.
+	if _, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{Audio: wav}); !errors.Is(err, ErrVoiceASRHostOffline) {
+		t.Fatalf("expected ErrVoiceASRHostOffline when custom ASR dead and no local model, got %v", err)
+	}
+
+	// Simulate an installed local whisper preset + transcribe hook -> automatic local fallback!
+	preset, ok := FindLocalASRPreset("whisper-small-q5")
+	if !ok {
+		t.Fatal("missing whisper-small-q5 preset")
+	}
+	modelsDir := h.localWhisper.modelsDir()
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		t.Fatalf("mkdir modelsDir: %v", err)
+	}
+	if err := os.WriteFile(h.localWhisper.modelFilePath(preset), []byte("fake-ggml-model"), 0o600); err != nil {
+		t.Fatalf("write fake model: %v", err)
+	}
+	h.SetLocalASRTranscribeHookForTesting(func(ctx context.Context, modelID string, req VoiceTranscribeRequest) (*VoiceTranscribeResult, error) {
+		return &VoiceTranscribeResult{Text: "local fallback transcript", Model: modelID}, nil
+	})
+
+	res, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{Audio: wav})
+	if err != nil {
+		t.Fatalf("expected local whisper fallback to succeed, got %v", err)
+	}
+	if res.Text != "local fallback transcript" || !res.FallbackUsed || res.Provider != config.VoiceASRProviderLocal || res.Model != "whisper-small-q5" {
+		t.Fatalf("unexpected fallback result: %+v", res)
 	}
 }

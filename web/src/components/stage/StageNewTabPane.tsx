@@ -10,13 +10,15 @@ import type {
 import { fetchIntranetServices } from '../../lib/api';
 import { setIntranetPortHidden } from '../../lib/apiMesh'; import { translate } from '../../lib/i18n';
 import {
+  effectiveTaskStatusKey,
+  effectiveTaskStatusTone,
   formatTaskPlacement,
   isCrossBotTask,
   isRippleActive,
+  isSubBotLive,
   isTaskActive,
   resolveRemoteDeviceName,
   taskDisplayTitle,
-  taskStatusTone,
 } from '../../lib/tasks';
 import { StageIcon } from './StageIcon';
 interface StageNewTabPaneProps {
@@ -105,7 +107,7 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
   );
   const totalSubBots = orderedTasks.length + (onOpenRipple ? orderedRipples.length : 0);
   const activeSubBots =
-    orderedTasks.filter((tk) => isTaskActive(tk.status)).length +
+    orderedTasks.filter((tk) => isSubBotLive(tk.status, tk.stalledAt)).length +
     (onOpenRipple ? orderedRipples.filter((rp) => isRippleActive(rp.status)).length : 0);
   const subBotsSummary =
     totalSubBots === 0
@@ -376,7 +378,7 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
                 )}
                 <div className="stage-launcher-list">
                   {orderedTasks.map((task) => {
-                    const active = isTaskActive(task.status); const tone = taskStatusTone(task.status); const remoteName = resolveRemoteDeviceName(task.deviceId, nodes); const placement = formatTaskPlacement(task, nodes, t); const statusKey = `taskStatus_${task.status}`;
+                    const live = isSubBotLive(task.status, task.stalledAt); const tone = effectiveTaskStatusTone(task); const remoteName = resolveRemoteDeviceName(task.deviceId, nodes); const placement = formatTaskPlacement(task, nodes, t); const statusKey = effectiveTaskStatusKey(task);
                     const statusLbl =
                       translate(lang, statusKey) === statusKey ? task.status : t(statusKey);
                     const descParts = placement
@@ -400,7 +402,7 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
                           </span>
                         </span>
                         <span className={`task-pill ${tone}`}>
-                          {active && <span className="task-dot pulse" />}
+                          {live && <span className="task-dot pulse" />}
                           <span>{statusLbl}</span>
                         </span>
                       </button>

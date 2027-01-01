@@ -333,3 +333,24 @@ final class SplitColumnWidthStore: @unchecked Sendable {
         defaults.removeObject(forKey: bounds.storageKey)
     }
 }
+
+enum ChatHeaderTitleLayoutPolicy {
+    /// Computes the maximum width for the leading-aligned iOS/iPadOS chat header title pill
+    /// so long bot names tail-truncate cleanly without squeezing trailing toolbar buttons or task pills.
+    static func maxWidth(
+        containerWidth: CGFloat,
+        compact: Bool,
+        hasRunningTasks: Bool,
+        hasBlockedTasks: Bool
+    ) -> CGFloat {
+        let width = (containerWidth.isFinite && containerWidth > 0) ? containerWidth : (compact ? 375 : 700)
+        if compact {
+            let leadingReserve: CGFloat = 68
+            let trailingReserve: CGFloat = hasBlockedTasks ? 178 : (hasRunningTasks ? 140 : 116)
+            return max(116, floor(width - leadingReserve - trailingReserve))
+        }
+        let leadingReserve: CGFloat = 72
+        let trailingReserve: CGFloat = hasBlockedTasks ? 284 : (hasRunningTasks ? 246 : 216)
+        return max(140, min(420, floor(width - leadingReserve - trailingReserve)))
+    }
+}

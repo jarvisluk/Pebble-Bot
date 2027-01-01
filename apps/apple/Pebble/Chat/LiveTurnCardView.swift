@@ -572,8 +572,10 @@ struct LiveTurnCardView: View {
 
     var body: some View {
         if let live {
+            let showThinking = ChatDetailVisibility.showThinking(uiMode: hub.resolvedUIMode)
             let (sortedSteps, label) = derivedMemo.resolveStepsAndLabel(for: live, activeTool: activeTool) { k, vars in hub.t(k, vars) }
-            let timelineItems = derivedMemo.resolveTimeline(for: live, preSortedSteps: sortedSteps)
+            let rawTimelineItems = derivedMemo.resolveTimeline(for: live, preSortedSteps: sortedSteps)
+            let timelineItems = filterLiveTimelineItems(rawTimelineItems, showThinking: showThinking)
             let expanded = isExpanded(for: live)
             let visibleItems = visibleLiveTimelineItems(from: timelineItems, expanded: expanded)
             let canToggle = !timelineItems.isEmpty

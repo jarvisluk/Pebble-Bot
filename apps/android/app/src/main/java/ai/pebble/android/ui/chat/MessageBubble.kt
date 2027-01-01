@@ -1,6 +1,7 @@
 package ai.pebble.android.ui.chat
 import android.content.Intent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.gestures.detectTapGestures; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.defaultMinSize; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.InlineTextContent; import androidx.compose.foundation.text.appendInlineContent; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.saveable.rememberSaveable; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.layout.layout; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
@@ -43,17 +44,22 @@ internal fun CollapsibleBubbleBody(
     fadeColor: Color = LocalPalette.current.card,
     toggleColor: Color = LocalPalette.current.text2,
     underlineColor: Color = toggleColor.copy(alpha = 0.45f),
+    interactionEnabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val currentOnToggle by rememberUpdatedState(onToggle)
     val currentOnLongClick by rememberUpdatedState(onLongClick)
-    val hasLongClick = onLongClick != null
-    val bodyToggleModifier = Modifier.pointerInput(hasLongClick) {
-        detectTapGestures(
-            onTap = { currentOnToggle() },
-            onLongPress = if (hasLongClick) { { currentOnLongClick?.invoke() } } else null,
-        )
+    val hasLongClick = interactionEnabled && onLongClick != null
+    val bodyToggleModifier = if (interactionEnabled) {
+        Modifier.pointerInput(hasLongClick) {
+            detectTapGestures(
+                onTap = { currentOnToggle() },
+                onLongPress = if (hasLongClick) { { currentOnLongClick?.invoke() } } else null,
+            )
+        }
+    } else {
+        Modifier
     }
     if (!expanded) {
         Box(
@@ -99,7 +105,7 @@ internal fun CollapsibleBubbleBody(
                     .align(Alignment.BottomEnd)
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = { currentOnToggle() })
+                    .then(if (interactionEnabled) Modifier.clickable(role = Role.Button, onClick = { currentOnToggle() }) else Modifier)
                     .testTag("chat.bubble.expandToggle")
                     .semantics {
                         stateDescription = "collapsed"
@@ -157,7 +163,7 @@ internal fun CollapsibleBubbleBody(
                         }
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = { currentOnToggle() })
+                        .then(if (interactionEnabled) Modifier.clickable(role = Role.Button, onClick = { currentOnToggle() }) else Modifier)
                         .padding(start = 12.dp)
                         .testTag("chat.bubble.expandToggle")
                         .semantics {
@@ -344,37 +350,78 @@ internal fun resolveSubtaskMessageOrigin(
     )
 }
 
+@Composable
+private fun MultiSelectCheckCircle(
+    selected: Boolean,
+    accentColor: Color,
+    onAccentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (selected) accentColor else p.page)
+            .border(1.5.dp, if (selected) accentColor else p.s3, CircleShape),
+    ) {
+        if (selected) {
+            Icon(
+                painter = painterResource(PebbleIcons.Check),
+                contentDescription = null,
+                tint = onAccentColor,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, supportsSteer: Boolean = false, inferredRead: Boolean = false, userStatus: UserMessageDeliveryStatus? = null, showUserStatus: Boolean = true, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onStartMultiSelect: ((ChatMessage) -> Unit)? = null, onOpenMergedForward: ((ChatMessage) -> Unit)? = null, multiSelectMode: Boolean = false, isSelected: Boolean = false, onToggleSelect: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, onSteerQueued: ((ChatMessage) -> Unit)? = null, onDeleteQueued: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val canForward = onForward != null && msg.isForwardable; val canStartMultiSelect = onStartMultiSelect != null && msg.isForwardable; val hasActionMenu = onReply != null || canForward || canStartMultiSelect || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, checkAccentColor: Color? = null, checkOnAccentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, supportsSteer: Boolean = false, inferredRead: Boolean = false, userStatus: UserMessageDeliveryStatus? = null, showUserStatus: Boolean = true, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onStartMultiSelect: ((ChatMessage) -> Unit)? = null, onOpenMergedForward: ((ChatMessage) -> Unit)? = null, multiSelectMode: Boolean = false, isSelected: Boolean = false, onToggleSelect: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, onSteerQueued: ((ChatMessage) -> Unit)? = null, onDeleteQueued: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
+    val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val resolvedCheckAccent = checkAccentColor ?: resolvedAccent; val resolvedCheckOnAccent = checkOnAccentColor ?: p.onAccent; val canForward = onForward != null && msg.isForwardable; val canStartMultiSelect = onStartMultiSelect != null && msg.isForwardable; val hasActionMenu = onReply != null || canForward || canStartMultiSelect || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     @Composable
     fun WrapSelectable(content: @Composable () -> Unit) {
         if (multiSelectMode && msg.isForwardable) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (isSelected) p.sel else Color.Transparent)
-                    .clickable(
-                        role = androidx.compose.ui.semantics.Role.Checkbox,
-                        onClickLabel = store.t("msgMultiSelectToggle"),
-                        onClick = { onToggleSelect?.invoke(msg) },
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .testTag("chat.select.row.${msg.id}"),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .background(if (isSelected) p.sel else Color.Transparent),
             ) {
-                Icon(
-                    painter = painterResource(if (isSelected) PebbleIcons.CheckCircle else PebbleIcons.CheckBoxOutlineBlank),
-                    contentDescription = null,
-                    tint = if (isSelected) resolvedAccent else p.s3,
-                    modifier = Modifier.padding(top = 8.dp).size(22.dp),
-                )
-                Box(modifier = Modifier.weight(1f)) {
-                    content()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MultiSelectCheckCircle(
+                        selected = isSelected,
+                        accentColor = resolvedCheckAccent,
+                        onAccentColor = resolvedCheckOnAccent,
+                        modifier = Modifier
+                            .padding(top = 9.dp)
+                            .testTag("chat.select.check.${msg.id}"),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        content()
+                    }
                 }
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .toggleable(
+                            value = isSelected,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggleSelect?.invoke(msg) },
+                        )
+                        .semantics {
+                            contentDescription = store.t("msgMultiSelectToggle")
+                        }
+                        .testTag("chat.select.row.${msg.id}"),
+                )
             }
         } else {
             content()
@@ -502,7 +549,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             }
                         }
                         if (!isCollapsible) {
-                            if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } }
+                            if (userActionMenuEnabled || multiSelectMode) { userBody() } else { SelectionContainer { userBody() } }
                         } else {
                             val expandKey = if (!msg.clientMsgId.isNullOrBlank()) msg.clientMsgId else msg.id
                             var localExpanded by rememberSaveable(expandKey) { mutableStateOf(false) }
@@ -517,6 +564,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 fadeColor = soft,
                                 toggleColor = userToggleColor,
                                 underlineColor = userUnderlineColor,
+                                interactionEnabled = !multiSelectMode,
                                 onToggle = toggleExpanded,
                                 onLongClick = if (userActionMenuEnabled) {
                                     {
@@ -527,7 +575,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     null
                                 },
                             ) {
-                                if (!userActionMenuEnabled && expanded) {
+                                if (!userActionMenuEnabled && !multiSelectMode && expanded) {
                                     SelectionContainer { userBody() }
                                 } else {
                                     userBody()
@@ -767,8 +815,9 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
             val assistantHasActionMenu = !multiSelectMode && (hasActionMenu || onViewSubsession != null)
             val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
-            val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
-            val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
+            val showCtxStats = ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)
+            val showDevChips = ai.pebble.android.data.ChatDetailVisibility.showRotationDebugTelemetry(store.resolvedUIMode)
+            val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, showDevChips, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
             val modelFallbackHint = remember(msg.modelFallback, store.settings?.harnesses, store.modelsGeneration, store.langRevision) {
                 ai.pebble.android.data.formatModelFallbackNotice(
@@ -778,7 +827,16 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     modelNames = store.modelNames,
                 ) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
             }
-            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || modelFallbackHint.isNotEmpty() || subtaskOrigin != null))
+            val interruptedHint = remember(msg.interrupted, msg.interruptedReason, store.langRevision) {
+                val reason = msg.interruptedReason?.trim().orEmpty()
+                if (msg.interrupted != true && reason.isEmpty()) ""
+                else when (reason) {
+                    "host_offline" -> store.t("msgStreamInterruptedHostOffline")
+                    "hub_restart" -> store.t("msgStreamInterruptedRestart")
+                    else -> store.t("msgStreamInterrupted")
+                }
+            }
+            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || modelFallbackHint.isNotEmpty() || interruptedHint.isNotEmpty() || subtaskOrigin != null))
             WrapSelectable {
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showBubble) {
@@ -809,7 +867,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         LocalMarkdownMessageContext provides msgCtx,
                                     ) {
-                                        MarkdownText(text = displayBody, selectable = !assistantHasActionMenu)
+                                        MarkdownText(text = displayBody, selectable = !assistantHasActionMenu && !multiSelectMode)
                                     }
                                 } else {
                                     var localExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
@@ -821,6 +879,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         expanded = expanded,
                                         expandLabel = store.t("expand"),
                                         collapseLabel = store.t("collapse"),
+                                        interactionEnabled = !multiSelectMode,
                                         onToggle = toggleExpanded,
                                         onLongClick = if (assistantHasActionMenu) {
                                             {
@@ -834,12 +893,22 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalMarkdownMessageContext provides msgCtx,
                                         ) {
-                                            MarkdownText(text = displayBody, selectable = !assistantHasActionMenu && expanded)
+                                            MarkdownText(text = displayBody, selectable = !assistantHasActionMenu && !multiSelectMode && expanded)
                                         }
                                     }
                                 }
                             }
                             if (assistantFiles.isNotEmpty()) { MediaGrid(store = store, media = assistantFiles, hideImages = true, botId = msg.botId.orEmpty().ifEmpty { botId }, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) }
+                            if (!hasImages && interruptedHint.isNotEmpty()) {
+                                Text(
+                                    text = interruptedHint,
+                                    color = p.busyInk,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = PebbleFont.caption * 1.4f,
+                                    modifier = Modifier.testTag("chat.message.interrupted"),
+                                )
+                            }
                             if (!hasImages && modelFallbackHint.isNotEmpty()) {
                                 Text(
                                     text = modelFallbackHint,
@@ -966,7 +1035,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 MarkdownText(text = msg.body, selectable = !hasActionMenu)
                             }
                             if (clock.isNotEmpty()) {
-                                Text(text = clock, color = p.mute, fontSize = PebbleFont.secondary)
+                                Text(text = clock, color = p.mute, fontSize = PebbleFont.caption)
                             }
                         }
                     }
@@ -1010,11 +1079,17 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
         }
         "card" -> { val card = msg.card; if (card != null) { val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId; Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { ActionCardView(store = store, card = card, botId = targetBotId, inSidebar = inSidebar, messageOriginHost = msg.originHost, onOpenDesktop = onOpenDesktop, modifier = Modifier.testTag("chat.message.card")) } } }
         "context_rotation" -> { ContextRotationDivider(store = store, msg = msg, botId = botId, modifier = modifier) } else -> {
-            if (msg.from == "command") { ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = msg.body, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } } } else if (msg.from == "error") {
+            if (msg.from == "command") {
+                val displayCmd = remember(msg.notice, msg.body, store.langRevision) {
+                    ai.pebble.android.data.formatLocalizedNotice(msg.notice, msg.body) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+                }
+                ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = displayCmd, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } }
+            } else if (msg.from == "error") {
                 val errStage = msg.stage; val errTaskId = errStage?.taskId?.takeIf { it.isNotBlank() }
                 ChatErrorCard(
                     store = store,
                     text = msg.body,
+                    notice = msg.notice,
                     modifier = modifier,
                     inSidebar = inSidebar,
                     taskId = errTaskId,
@@ -1030,9 +1105,14 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                         includeRoutineName = true,
                     ) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
                 }
+                val displaySys = remember(sysFallback, msg.notice, msg.body, store.langRevision) {
+                    sysFallback.ifEmpty {
+                        ai.pebble.android.data.formatLocalizedNotice(msg.notice, msg.body) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+                    }
+                }
                 SelectionContainer {
                     Text(
-                        text = sysFallback.ifEmpty { msg.body },
+                        text = displaySys,
                         color = p.mute,
                         fontSize = if (sysFallback.isNotEmpty()) PebbleFont.caption else PebbleFont.secondary,
                         lineHeight = (if (sysFallback.isNotEmpty()) PebbleFont.caption else PebbleFont.secondary) * 1.4f,
@@ -1057,7 +1137,7 @@ private fun AssistantMetaFooter(
             Text(
                 text = metaText,
                 color = p.mute,
-                fontSize = PebbleFont.secondary,
+                fontSize = PebbleFont.caption,
                 modifier = modifier,
             )
         }
@@ -1108,7 +1188,7 @@ private fun AssistantMetaFooter(
         text = annotated,
         inlineContent = inlineContent,
         color = p.mute,
-        fontSize = PebbleFont.secondary,
+        fontSize = PebbleFont.caption,
         modifier = modifier,
     )
 }
@@ -1167,8 +1247,9 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
         }
         AnimatedVisibility(visible = expanded) {
             val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
-            val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
-            val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) {
+            val showCtxStats = ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)
+            val showDevChips = ai.pebble.android.data.ChatDetailVisibility.showRotationDebugTelemetry(store.resolvedUIMode)
+            val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, showDevChips, store.langRevision) {
                 val clock = formatClockTime(msg.createdAt); val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""
                 buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) }
             }

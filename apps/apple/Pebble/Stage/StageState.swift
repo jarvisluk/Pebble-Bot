@@ -2,6 +2,19 @@ import Foundation
 struct BotStageState: Equatable {
     var tabs: [StageTab] = []; var activeTabId: String = ""; var unreadLatestStageId: String? = nil; var activeTab: StageTab? { tabs.first(where: { $0.id == activeTabId }) ?? tabs.first }
 }
+struct ChatTakeoverBannerModel: Equatable {
+    let headerTitle: String
+    let wideTitle: String
+    let deviceInfo: String
+    let reason: String
+    let canExpand: Bool
+    let showExpandedDetails: Bool
+    let showExpandedDeviceInfo: Bool
+    let showReason: Bool
+    let showHeaderActions: Bool
+    let showHeaderCancel: Bool
+    let showExpandedActions: Bool
+}
 struct FullscreenMediaPreviewPresentation: Identifiable, Equatable {
     let id: String
     let botId: String
@@ -110,6 +123,85 @@ enum StageStateOps {
             if newlines >= 3 { return true }
         }
         return false
+    }
+    static func selectChatBannerTakeover(takeovers: [TakeoverRequest], botId: String) -> TakeoverRequest? {
+        guard !takeovers.isEmpty else { return nil }
+        let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bid.isEmpty, let matched = takeovers.first(where: { ($0.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == bid }) {
+            return matched
+        }
+        return takeovers.first
+    }
+    static func isTaskCoveredByTopTakeover(
+        task: BotTask,
+        topTakeover: TakeoverRequest?,
+        allTakeovers: [TakeoverRequest],
+        botId: String
+    ) -> Bool {
+        guard let topTakeover, task.status == "waiting_takeover" else { return false }
+        let topTaskId = (topTakeover.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topTaskId.isEmpty {
+            return topTaskId == task.id
+        }
+        let topBotId = (topTakeover.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTaskBotId = task.botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let taskBotId = rawTaskBotId.isEmpty ? botId.trimmingCharacters(in: .whitespacesAndNewlines) : rawTaskBotId
+        if !topBotId.isEmpty && !taskBotId.isEmpty && topBotId != taskBotId {
+            return false
+        }
+        let ownedByOther = allTakeovers.contains { item in
+            item.id != topTakeover.id && (item.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == task.id
+        }
+        return !ownedByOther
+    }
+    static func visibleBlockedTasksForDock(
+        blockedTasks: [BotTask],
+        takeovers: [TakeoverRequest],
+        botId: String
+    ) -> [BotTask] {
+        guard !blockedTasks.isEmpty else { return blockedTasks }
+        let cleanBotId = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBotId = cleanBotId.isEmpty ? blockedTasks[0].botId.trimmingCharacters(in: .whitespacesAndNewlines) : cleanBotId
+        guard let topTakeover = selectChatBannerTakeover(takeovers: takeovers, botId: effectiveBotId) else {
+            return blockedTasks
+        }
+        return blockedTasks.filter { !isTaskCoveredByTopTakeover(task: $0, topTakeover: topTakeover, allTakeovers: takeovers, botId: effectiveBotId) }
+    }
+    static func buildChatTakeoverBannerModel(
+        titleBase: String,
+        deviceName: String?,
+        botName: String?,
+        takeoverBotId: String?,
+        activeBotId: String?,
+        reason: String?,
+        compact: Bool,
+        expanded: Bool
+    ) -> ChatTakeoverBannerModel {
+        let cleanTitle = titleBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDevice = (deviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBot = (botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let showBotSuffix = !cleanBot.isEmpty && (takeoverBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != (activeBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var deviceParts: [String] = []
+        if !cleanDevice.isEmpty { deviceParts.append(cleanDevice) }
+        if showBotSuffix && cleanBot != cleanDevice { deviceParts.append(cleanBot) }
+        let deviceInfo = deviceParts.joined(separator: " · ")
+        let wideTitle = [cleanTitle.isEmpty ? nil : cleanTitle, deviceInfo.isEmpty ? nil : deviceInfo].compactMap { $0 }.joined(separator: " · ")
+        let cleanReason = (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let canExpand = compact || !cleanReason.isEmpty || !deviceInfo.isEmpty
+        let showExpandedDetails = expanded && canExpand
+        return ChatTakeoverBannerModel(
+            headerTitle: compact ? cleanTitle : wideTitle,
+            wideTitle: wideTitle,
+            deviceInfo: deviceInfo,
+            reason: cleanReason,
+            canExpand: canExpand,
+            showExpandedDetails: showExpandedDetails,
+            showExpandedDeviceInfo: showExpandedDetails && compact && !deviceInfo.isEmpty,
+            showReason: showExpandedDetails && !cleanReason.isEmpty,
+            showHeaderActions: !compact || !showExpandedDetails,
+            showHeaderCancel: !compact,
+            showExpandedActions: compact && showExpandedDetails
+        )
     }
     static func canonicalTakeoverTargetKey(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

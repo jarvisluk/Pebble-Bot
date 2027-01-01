@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	metaKeyEventLogMsgHLC   = "eventlog_replay_msg_hlc"
-	metaKeyEventLogTaskHLC  = "eventlog_replay_task_hlc"
-	metaKeyEventLogMediaHLC = "eventlog_replay_media_hlc"
+	metaKeyEventLogMsgHLC        = "eventlog_replay_msg_hlc"
+	metaKeyEventLogTaskHLC       = "eventlog_replay_task_hlc"
+	metaKeyEventLogMediaHLC      = "eventlog_replay_media_hlc"
+	metaKeyEventLogCompactionHLC = "eventlog_replay_compaction_hlc"
 
 	meshSyncFailCooldown     = 15 * time.Second
 	meshSyncFailCacheMaxSize = 256
@@ -51,22 +52,24 @@ type MeshSyncPeerResult struct {
 	EventsReceived         int    `json:"eventsReceived"`
 	SkippedRanges          int    `json:"skippedRanges"`
 	Rounds                 int    `json:"rounds"`
-	ReplayedMessages       int    `json:"replayedMessages"`
-	ReplayedTaskEvents     int    `json:"replayedTaskEvents"`
-	MediaBlobsMaterialized int    `json:"mediaBlobsMaterialized"`
-	MediaBlobsFetched      int    `json:"mediaBlobsFetched"`
-	Error                  string `json:"error,omitempty"`
+	ReplayedMessages         int    `json:"replayedMessages"`
+	ReplayedTaskEvents       int    `json:"replayedTaskEvents"`
+	ReplayedCompactionBlocks int    `json:"replayedCompactionBlocks,omitempty"`
+	MediaBlobsMaterialized   int    `json:"mediaBlobsMaterialized"`
+	MediaBlobsFetched        int    `json:"mediaBlobsFetched"`
+	Error                    string `json:"error,omitempty"`
 }
 type MeshSyncSnapshot struct {
-	CompletedAt            string `json:"completedAt,omitempty"`
-	PeersSynced            int    `json:"peersSynced"`
-	EventsSent             int    `json:"eventsSent"`
-	EventsReceived         int    `json:"eventsReceived"`
-	ReplayedMessages       int    `json:"replayedMessages"`
-	ReplayedTaskEvents     int    `json:"replayedTaskEvents"`
-	MediaBlobsMaterialized int    `json:"mediaBlobsMaterialized"`
-	MediaBlobsFetched      int    `json:"mediaBlobsFetched"`
-	LastError              string `json:"lastError,omitempty"`
+	CompletedAt              string `json:"completedAt,omitempty"`
+	PeersSynced              int    `json:"peersSynced"`
+	EventsSent               int    `json:"eventsSent"`
+	EventsReceived           int    `json:"eventsReceived"`
+	ReplayedMessages         int    `json:"replayedMessages"`
+	ReplayedTaskEvents       int    `json:"replayedTaskEvents"`
+	ReplayedCompactionBlocks int    `json:"replayedCompactionBlocks,omitempty"`
+	MediaBlobsMaterialized   int    `json:"mediaBlobsMaterialized"`
+	MediaBlobsFetched        int    `json:"mediaBlobsFetched"`
+	LastError                string `json:"lastError,omitempty"`
 }
 
 func formatHLCMeta(h eventlog.HLC) string {
@@ -513,6 +516,7 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 					if rerr == nil {
 						r.ReplayedMessages = replayed.ReplayedMessages
 						r.ReplayedTaskEvents = replayed.ReplayedTaskEvents
+						r.ReplayedCompactionBlocks = replayed.ReplayedCompactionBlocks
 						r.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
 						r.MediaBlobsFetched = replayed.MediaBlobsFetched
 					}
@@ -550,6 +554,7 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		}
 		r.ReplayedMessages = replayed.ReplayedMessages
 		r.ReplayedTaskEvents = replayed.ReplayedTaskEvents
+		r.ReplayedCompactionBlocks = replayed.ReplayedCompactionBlocks
 		r.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
 		r.MediaBlobsFetched = replayed.MediaBlobsFetched
 		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{r}, "")
@@ -686,13 +691,14 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	origMsgCursor, origHasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
 	origTaskCursor, origHasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
 	origMediaCursor, origHasMediaCursor := loadHLCMeta(store, metaKeyEventLogMediaHLC)
+	origCompCursor, origHasCompCursor := loadHLCMeta(store, metaKeyEventLogCompactionHLC)
 	mediaCursorCaughtUp := !wantMedia || (origHasMediaCursor && !s.meshReplayMediaDirty && origMediaCursor.Compare(origMsgCursor) >= 0 && origMediaCursor.Compare(origTaskCursor) >= 0)
 	canUseReceivedFastPath := len(stats.ReceivedEvents) > 0 &&
 		len(stats.ReceivedEvents) == stats.Received &&
 		!stats.Partial &&
 		s.meshReplayInit &&
 		!s.meshReplayDirty &&
-		origHasMsgCursor && origHasTaskCursor && mediaCursorCaughtUp &&
+		origHasMsgCursor && origHasTaskCursor && origHasCompCursor && mediaCursorCaughtUp &&
 		evLog != nil &&
 		stats.IngestBatches > 0 &&
 		remoteGen == s.meshReplayLastRemoteGen+uint64(stats.IngestBatches)
@@ -717,9 +723,13 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	msgCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, effectiveStats)
 	taskCursor := replayCursorForSync(origTaskCursor, origHasTaskCursor, effectiveStats)
 	mediaCursor := replayCursorForSync(origMediaCursor, origHasMediaCursor, effectiveStats)
+	compCursor := replayCursorForSync(origCompCursor, origHasCompCursor, effectiveStats)
 	minCursor := msgCursor
 	if taskCursor.Compare(minCursor) < 0 {
 		minCursor = taskCursor
+	}
+	if compCursor.Compare(minCursor) < 0 {
+		minCursor = compCursor
 	}
 	if wantMedia && mediaCursor.Compare(minCursor) < 0 {
 		minCursor = mediaCursor
@@ -728,11 +738,12 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 		msgRes   state.ReplayMessagesResult
 		taskRes  state.ReplayTaskEventsResult
 		mediaRes state.ReplayMediaBlobsResult
+		compRes  state.ReplayCompactionBlocksResult
 		err      error
 	)
 	if canUseReceivedFastPath {
 		sortedEvs := state.SortEventsByHLC(stats.ReceivedEvents)
-		var msgEvs, taskEvs, mediaEvs []eventlog.Event
+		var msgEvs, taskEvs, mediaEvs, compEvs []eventlog.Event
 		for _, ev := range sortedEvs {
 			switch ev.Kind {
 			case state.EventKindMsgAppended:
@@ -743,6 +754,8 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 				if wantMedia {
 					mediaEvs = append(mediaEvs, ev)
 				}
+			case state.EventKindCompactionBlockUpserted, state.EventKindCompactionBlockSuperseded:
+				compEvs = append(compEvs, ev)
 			}
 		}
 		var maxHLC eventlog.HLC
@@ -763,6 +776,13 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 		if !maxHLC.IsZero() && maxHLC.Compare(taskRes.LastHLC) > 0 {
 			taskRes.LastHLC = maxHLC
 		}
+		if compRes, err = bridge.ReplayCompactionBlockEvents(compEvs); err != nil {
+			markFailed()
+			return res, err
+		}
+		if !maxHLC.IsZero() && maxHLC.Compare(compRes.LastHLC) > 0 {
+			compRes.LastHLC = maxHLC
+		}
 		if wantMedia {
 			if mediaRes, err = bridge.ReplayMediaBlobEvents(ctx, mediaDir, mediaEvs, func(fctx context.Context, hash [32]byte) error {
 				return s.fetchBlobFromMeshPeers(fctx, peerID, hash)
@@ -780,7 +800,7 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			markFailed()
 			return res, qErr
 		}
-		var msgEvs, taskEvs, mediaEvs []eventlog.Event
+		var msgEvs, taskEvs, mediaEvs, compEvs []eventlog.Event
 		for _, ev := range allEvents {
 			switch ev.Kind {
 			case state.EventKindMsgAppended:
@@ -794,6 +814,10 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			case state.EventKindMediaBlob:
 				if wantMedia && ev.HLC.Compare(mediaCursor) > 0 {
 					mediaEvs = append(mediaEvs, ev)
+				}
+			case state.EventKindCompactionBlockUpserted, state.EventKindCompactionBlockSuperseded:
+				if ev.HLC.Compare(compCursor) > 0 {
+					compEvs = append(compEvs, ev)
 				}
 			}
 		}
@@ -815,6 +839,13 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 		if !maxHLC.IsZero() && maxHLC.Compare(taskRes.LastHLC) > 0 {
 			taskRes.LastHLC = maxHLC
 		}
+		if compRes, err = bridge.ReplayCompactionBlockEvents(compEvs); err != nil {
+			markFailed()
+			return res, err
+		}
+		if !maxHLC.IsZero() && maxHLC.Compare(compRes.LastHLC) > 0 {
+			compRes.LastHLC = maxHLC
+		}
 		if wantMedia {
 			if mediaRes, err = bridge.ReplayMediaBlobEvents(ctx, mediaDir, mediaEvs, func(fctx context.Context, hash [32]byte) error {
 				return s.fetchBlobFromMeshPeers(fctx, peerID, hash)
@@ -835,6 +866,10 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			markFailed()
 			return res, err
 		}
+		if compRes, err = bridge.ReplayCompactionBlocks(ctx, "", compCursor, 0); err != nil {
+			markFailed()
+			return res, err
+		}
 		if wantMedia {
 			if mediaRes, err = bridge.ReplayMediaBlobs(ctx, mediaDir, mediaCursor, 0, func(fctx context.Context, hash [32]byte) error {
 				return s.fetchBlobFromMeshPeers(fctx, peerID, hash)
@@ -846,14 +881,18 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	}
 	res.ReplayedMessages = msgRes.Imported
 	res.ReplayedTaskEvents = taskRes.Imported
+	res.ReplayedCompactionBlocks = compRes.Imported + compRes.Superseded
 	res.MediaBlobsMaterialized = mediaRes.Materialized
 	res.MediaBlobsFetched = mediaRes.Fetched
-	metaUpdates := make(map[string]string, 3)
+	metaUpdates := make(map[string]string, 4)
 	if !msgRes.LastHLC.IsZero() && (!origHasMsgCursor || msgRes.LastHLC.Compare(origMsgCursor) > 0) {
 		metaUpdates[metaKeyEventLogMsgHLC] = formatHLCMeta(msgRes.LastHLC)
 	}
 	if !taskRes.LastHLC.IsZero() && (!origHasTaskCursor || taskRes.LastHLC.Compare(origTaskCursor) > 0) {
 		metaUpdates[metaKeyEventLogTaskHLC] = formatHLCMeta(taskRes.LastHLC)
+	}
+	if !compRes.LastHLC.IsZero() && (!origHasCompCursor || compRes.LastHLC.Compare(origCompCursor) > 0) {
+		metaUpdates[metaKeyEventLogCompactionHLC] = formatHLCMeta(compRes.LastHLC)
 	}
 	if wantMedia && !mediaRes.LastHLC.IsZero() && (!origHasMediaCursor || mediaRes.LastHLC.Compare(origMediaCursor) > 0) {
 		metaUpdates[metaKeyEventLogMediaHLC] = formatHLCMeta(mediaRes.LastHLC)
@@ -876,13 +915,16 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	if res.ReplayedTaskEvents > 0 {
 		s.hub.InvalidateTaskPlacementCache("")
 	}
-	if res.ReplayedMessages > 0 || res.ReplayedTaskEvents > 0 || res.MediaBlobsMaterialized > 0 {
+	if res.ReplayedMessages > 0 || res.ReplayedTaskEvents > 0 || res.ReplayedCompactionBlocks > 0 || res.MediaBlobsMaterialized > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
 	if res.ReplayedMessages > 0 {
 		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, res.ReplayedMessages)
 		for _, botID := range msgRes.TouchedBots {
 			s.hub.BroadcastBotReadState(botID)
+		}
+		if mem := s.hub.Memory(); mem != nil {
+			mem.TriggerEmbedBackfill()
 		}
 	}
 	return res, nil
@@ -931,6 +973,7 @@ func (s *HTTPServer) recordMeshSyncSnapshot(results []MeshSyncPeerResult, errMsg
 		snap.EventsReceived += r.EventsReceived
 		snap.ReplayedMessages += r.ReplayedMessages
 		snap.ReplayedTaskEvents += r.ReplayedTaskEvents
+		snap.ReplayedCompactionBlocks += r.ReplayedCompactionBlocks
 		snap.MediaBlobsMaterialized += r.MediaBlobsMaterialized
 		snap.MediaBlobsFetched += r.MediaBlobsFetched
 	}

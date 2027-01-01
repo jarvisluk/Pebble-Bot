@@ -191,7 +191,9 @@ type Syncer struct {
 	onBotReadStatesUpdatedFn       func(botIDs []string)
 	onComposerPredictionsSync      func([]state.ComposerPredictionRecord)
 	onPinnedArtifactsUpdatedFn     func(botIDs []string)
-	lastSync          *SyncSummary
+	onFilesSyncedFn                func(paths []string)
+	onMessagesSyncedFn             func(count int)
+	lastSync                       *SyncSummary
 	lastCheckpoint    string
 	lastCheckpointOK  bool
 	lastError         string
@@ -280,6 +282,38 @@ func (s *Syncer) notifyPinnedArtifactsUpdated(botIDs []string) {
 	s.mu.Unlock()
 	if fn != nil {
 		fn(botIDs)
+	}
+}
+func (s *Syncer) SetOnFilesSyncedFunc(fn func(paths []string)) {
+	s.mu.Lock()
+	s.onFilesSyncedFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) notifyFilesSynced(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onFilesSyncedFn
+	s.mu.Unlock()
+	if fn != nil {
+		fn(paths)
+	}
+}
+func (s *Syncer) SetOnMessagesSyncedFunc(fn func(count int)) {
+	s.mu.Lock()
+	s.onMessagesSyncedFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) notifyMessagesSynced(count int) {
+	if count <= 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onMessagesSyncedFn
+	s.mu.Unlock()
+	if fn != nil {
+		fn(count)
 	}
 }
 func (s *Syncer) syncConfig() *config.SyncConfig {
@@ -1344,6 +1378,14 @@ func (s *Syncer) pullFilesAgainstManifest(ctx context.Context, cli *http.Client,
 	if synced > 0 {
 		s.InvalidateManifestCache()
 	}
+	if synced > 0 || len(conflicts) > 0 {
+		paths := make([]string, 0, len(batchItems)+len(conflicts))
+		for _, item := range batchItems {
+			paths = append(paths, item.Entry.Path)
+		}
+		paths = append(paths, conflicts...)
+		s.notifyFilesSynced(paths)
+	}
 	return synced, conflicts, nil
 }
 func forEachManifestCandidate(src, dst []FileEntry, visit func(srcEntry, dstEntry FileEntry, exists bool)) {
@@ -2082,6 +2124,8 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	readStateKey := "sync_cursor:pull_read_state:" + peerKey
 	predKey := "sync_cursor:pull_pred:" + peerKey
 	pinnedKey := "sync_cursor:pull_pinned_artifact:" + peerKey
+	compBlockKey := "sync_cursor:pull_compaction_block:" + peerKey
+	watchStateKey := "sync_cursor:pull_watch_state:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2097,6 +2141,8 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterReadStateAt := store.GetMeta(readStateKey)
 	afterPredAt := store.GetMeta(predKey)
 	afterPinnedAt := store.GetMeta(pinnedKey)
+	afterCompBlockAt := store.GetMeta(compBlockKey)
+	afterWatchStateAt := store.GetMeta(watchStateKey)
 	totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles := 0, 0, 0, 0, 0
 	changedReadBotsSet := make(map[string]struct{})
 	var changedReadBots []string
@@ -2146,6 +2192,8 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		q.Set("afterReadStateAt", afterReadStateAt)
 		q.Set("afterPredAt", afterPredAt)
 		q.Set("afterPinnedArtifactAt", afterPinnedAt)
+		q.Set("afterCompactionBlockAt", afterCompBlockAt)
+		q.Set("afterWatchStateAt", afterWatchStateAt)
 		if strings.TrimSpace(hostID) != "" {
 			q.Set("excludeOrigin", hostID)
 		}
@@ -2186,7 +2234,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		totalSessions += impRes.SessionsSynced
 		totalMsgs += impRes.Messages.Affected
 		totalRuns += impRes.RoutineRunsInserted
-		totalAcks += impRes.RoutineAcksSynced
+		totalAcks += impRes.RoutineAcksSynced + impRes.RoutineWatchStatesSynced
 		totalCacheProfiles += impRes.CacheWindowProfilesUpdated
 		recordChangedReadBots(impRes.BotReadStatesChangedBots)
 		recordChangedPinnedBots(impRes.PinnedArtifactsChangedBots)
@@ -2226,6 +2274,14 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterPinnedAt = delta.NextPinnedArtifactCursor
 			metaUpdates[pinnedKey] = afterPinnedAt
 		}
+		if delta.NextCompactionBlockCursor != "" && state.CompareCompactionBlockCursor(delta.NextCompactionBlockCursor, afterCompBlockAt) > 0 {
+			afterCompBlockAt = delta.NextCompactionBlockCursor
+			metaUpdates[compBlockKey] = afterCompBlockAt
+		}
+		if delta.NextWatchStateCursor != "" && delta.NextWatchStateCursor > afterWatchStateAt {
+			afterWatchStateAt = delta.NextWatchStateCursor
+			metaUpdates[watchStateKey] = afterWatchStateAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
@@ -2233,15 +2289,18 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if skipMessages {
 			msgCount = 0
 		}
-		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
+		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 && len(delta.CompactionBlocks) == 0 {
 			break
 		}
-		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit {
+		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.RoutineWatchStates) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit && len(delta.CompactionBlocks) < batchLimit {
 			break
 		}
 	}
 	if totalCacheProfiles > 0 {
 		s.notifyCacheWindowProfilesUpdated()
+	}
+	if totalMsgs > 0 {
+		s.notifyMessagesSynced(totalMsgs)
 	}
 	s.notifyBotReadStatesUpdated(changedReadBots)
 	s.notifyPinnedArtifactsUpdated(changedPinnedBots)
@@ -2291,6 +2350,8 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	readStateKey := "sync_cursor:push_read_state:" + peerKey
 	predKey := "sync_cursor:push_pred:" + peerKey
 	pinnedKey := "sync_cursor:push_pinned_artifact:" + peerKey
+	compBlockKey := "sync_cursor:push_compaction_block:" + peerKey
+	watchStateKey := "sync_cursor:push_watch_state:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2306,6 +2367,8 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterReadStateAt := store.GetMeta(readStateKey)
 	afterPredAt := store.GetMeta(predKey)
 	afterPinnedAt := store.GetMeta(pinnedKey)
+	afterCompBlockAt := store.GetMeta(compBlockKey)
+	afterWatchStateAt := store.GetMeta(watchStateKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
 	const pushBatchLimit = 1000
 	for round := 0; round < 50; round++ {
@@ -2348,9 +2411,17 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		compRows, nextComp, err := store.ExportCompactionBlocksSince(afterCompBlockAt, pushBatchLimit)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
+		watchStateRows, nextWatchState, err := store.ExportRoutineWatchStatesSince(afterWatchStateAt, pushBatchLimit)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 {
-			emptyMeta := make(map[string]string, 4)
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(watchStateRows) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 && len(compRows) == 0 {
+			emptyMeta := make(map[string]string, 6)
 			if !skipMessages && nextMsg > afterMsgID {
 				afterMsgID = nextMsg
 				emptyMeta[msgKey] = strconv.FormatInt(afterMsgID, 10)
@@ -2371,28 +2442,36 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 				afterPinnedAt = nextPinned
 				emptyMeta[pinnedKey] = afterPinnedAt
 			}
+			if nextComp != "" && state.CompareCompactionBlockCursor(nextComp, afterCompBlockAt) > 0 {
+				afterCompBlockAt = nextComp
+				emptyMeta[compBlockKey] = afterCompBlockAt
+			}
 			if len(emptyMeta) > 0 {
 				_ = store.SetMetaBatch(emptyMeta)
 			}
 			break
 		}
 		delta := state.SyncDelta{
-			Messages:                 msgs,
-			NextMsgCursor:            nextMsg,
-			RoutineRuns:              runs,
-			NextRunCursor:            nextRun,
-			RoutineErrorAcks:         acks,
-			NextAckCursor:            nextAck,
-			Sessions:                 sessions,
-			NextSessionCursor:        nextSess,
-			TurnTelemetry:            telemetryRows,
-			NextTelemetryCursor:      nextTelemetry,
-			BotReadStates:            readStateRows,
-			NextReadStateCursor:      nextReadState,
-			ComposerPredictions:      predRows,
-			NextComposerPredCursor:   nextPred,
-			PinnedArtifacts:          pinnedRows,
-			NextPinnedArtifactCursor: nextPinned,
+			Messages:                  msgs,
+			NextMsgCursor:             nextMsg,
+			RoutineRuns:               runs,
+			NextRunCursor:             nextRun,
+			RoutineErrorAcks:          acks,
+			NextAckCursor:             nextAck,
+			RoutineWatchStates:        watchStateRows,
+			NextWatchStateCursor:      nextWatchState,
+			Sessions:                  sessions,
+			NextSessionCursor:         nextSess,
+			TurnTelemetry:             telemetryRows,
+			NextTelemetryCursor:       nextTelemetry,
+			BotReadStates:             readStateRows,
+			NextReadStateCursor:       nextReadState,
+			ComposerPredictions:       predRows,
+			NextComposerPredCursor:    nextPred,
+			PinnedArtifacts:           pinnedRows,
+			NextPinnedArtifactCursor:  nextPinned,
+			CompactionBlocks:          compRows,
+			NextCompactionBlockCursor: nextComp,
 		}
 		var resp struct {
 			MessagesInserted    int `json:"messagesInserted"`
@@ -2438,10 +2517,18 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterPinnedAt = nextPinned
 			metaUpdates[pinnedKey] = afterPinnedAt
 		}
+		if nextComp != "" && state.CompareCompactionBlockCursor(nextComp, afterCompBlockAt) > 0 {
+			afterCompBlockAt = nextComp
+			metaUpdates[compBlockKey] = afterCompBlockAt
+		}
+		if nextWatchState != "" && nextWatchState > afterWatchStateAt {
+			afterWatchStateAt = nextWatchState
+			metaUpdates[watchStateKey] = afterWatchStateAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
-		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit && len(pinnedRows) < pushBatchLimit {
+		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(watchStateRows) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit && len(pinnedRows) < pushBatchLimit && len(compRows) < pushBatchLimit {
 			break
 		}
 	}
@@ -2872,6 +2959,7 @@ func (s *Syncer) doPeerJSON(ctx context.Context, cli *http.Client, base, method,
 }
 func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, targetURL, token string, body any, out any, compressBody bool, onResp func(*http.Response)) error {
 	var bodyReader io.Reader
+	var encBuf *bytes.Buffer
 	var gzBuf *bytes.Buffer
 	var gzipped bool
 	if body != nil {
@@ -2879,10 +2967,17 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 		if rm, ok := body.(json.RawMessage); ok {
 			raw = []byte(rm)
 		} else {
-			var err error
-			raw, err = json.Marshal(body)
-			if err != nil {
+			encBuf = syncerBodyBufPool.Get().(*bytes.Buffer)
+			encBuf.Reset()
+			enc := json.NewEncoder(encBuf)
+			enc.SetEscapeHTML(true)
+			if err := enc.Encode(body); err != nil {
+				putSyncerBodyBuf(encBuf)
 				return err
+			}
+			raw = encBuf.Bytes()
+			if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+				raw = raw[:len(raw)-1]
 			}
 		}
 		if compressBody {
@@ -2893,6 +2988,7 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if err != nil {
 		putSyncerBodyBuf(gzBuf)
+		putSyncerBodyBuf(encBuf)
 		return err
 	}
 	if body != nil {
@@ -2906,6 +3002,7 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 	}
 	resp, err := cli.Do(req)
 	putSyncerBodyBuf(gzBuf)
+	putSyncerBodyBuf(encBuf)
 	if err != nil {
 		return err
 	}

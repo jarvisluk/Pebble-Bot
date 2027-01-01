@@ -153,6 +153,69 @@ internal fun TravelTimezoneBanner(
         SectionCard { bannerBody() }
     }
 }
+
+@Composable
+internal fun PrimaryHostOfflineBanner(
+    store: PebbleStore,
+    embeddedInCard: Boolean = false,
+    onOpenDevices: (() -> Unit)? = null,
+) {
+    val alerts = store.effectiveOfflinePrimaryHosts
+    if (alerts.isEmpty()) return
+    val p = LocalPalette.current
+    val names = alerts.map { it.hostName.trim().ifEmpty { it.hostId } }
+    val message = if (alerts.size == 1) {
+        store.t("primaryHostOfflineBannerSingle", mapOf("host" to names[0]))
+    } else {
+        store.t("primaryHostOfflineBannerMulti", mapOf("hosts" to names.take(2).joinToString(", "), "n" to alerts.size))
+    }
+    val content: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (embeddedInCard) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painter = painterResource(PebbleIcons.Warning),
+                contentDescription = null,
+                tint = p.busyInk,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = message,
+                color = p.text,
+                fontSize = PebbleFont.secondary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onOpenDevices != null) {
+                TextButton(
+                    onClick = onOpenDevices,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = store.t("primaryHostOfflineBannerAction"),
+                        color = p.accent,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+    if (embeddedInCard) {
+        content()
+    } else {
+        SectionCard { content() }
+    }
+}
 internal enum class RoutineMode { INTERVAL, DAILY, CRON, ONCE, WEBHOOK }
 internal data class RoutineEditorInput(val name: String, val mode: RoutineMode, val every: String, val daily: String, val cron: String, val runAt: String, val timezone: String, val watchCommand: String, val watchTimeoutSec: String, val webhookTrigger: Boolean, val secret: String, val clearSecret: Boolean, val webhookUrl: String, val delivery: String, val permMode: String, val onError: String = "notify", val targetDevice: String = "", val failoverPolicy: String = "auto", val envRefs: List<String> = emptyList(), val requiresBinsText: String = "", val setupCommand: String = "", val workloadKey: String = "", val harness: String = "", val model: String = "", val prompt: String, val enabled: Boolean)
 internal sealed class RoutineSaveValidation {

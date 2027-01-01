@@ -237,17 +237,10 @@ extension HubStore {
             hydrateBotOutbox(botId)
             messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }
             if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
+            reconcileLiveTurnWithDurableMessages(botId: botId, messages: msgs[botId] ?? [])
         case let .modified(list, etag, isDelta, hasMoreBefore, hasMoreAfter, oldestId, newestId):
             let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let deltaLimit = max(200, cur.count + list.count); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: deltaLimit) : list; let pendingIds = acceptedPendingIds(for: botId); let (rawMerged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds, protectedIds: pendingIds.serverMsgIds, protectedClientMsgIds: pendingIds.clientMsgIds, serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho); let merged = reconcileBotOutbox(botId: botId, messages: rawMerged, queuedItems: nil); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if var live = liveMessageIds[botId], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[botId] = live.isEmpty ? nil : live }; if msgs[botId] != merged { msgs[botId] = merged }; updateMessageWindowFromLatest(botId, hasMoreBefore: hasMoreBefore, hasMoreAfter: hasMoreAfter, oldestId: oldestId ?? ChatPaginationLogic.firstDurableServerMessageId(in: merged), newestId: newestId ?? ChatPaginationLogic.lastDurableServerMessage(in: merged)?.id, preserveHasMoreBeforeIfNil: isDelta); prewarmRecentMarkdown(for: botId, limit: 16)
-            if let curLive = liveTurns[botId],
-               (liveTurnHandoffTasks[botId] != nil || bot(for: botId)?.isBusy != true),
-               hasDurableReplyForLiveTurn(messages: merged, liveTurn: curLive) {
-                liveTurnHandoffTasks.removeValue(forKey: botId)?.cancel()
-                if let finished = removeLiveTurn(botId) {
-                    let assistantId = durableAssistantIdForLiveTurn(messages: merged, liveTurn: finished)
-                    finalizeRemovedLiveTurn(botId: botId, finished: finished, settledAssistantId: assistantId)
-                }
-            }
+            reconcileLiveTurnWithDurableMessages(botId: botId, messages: merged)
             if let m = pickLastPreviewMessage(from: merged) {
                 if last[botId] != m { last[botId] = m }
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }
@@ -360,9 +353,9 @@ extension HubStore {
         let path = "/api/bots/\(enc(botId))/message"
         let d: TextResp = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
-           let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()))) }
-        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d
+        if (["/bots", "/status", "/reset", "/clear", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
+           let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()), notice: d.notice)) }
+        if trimmed == "/reset" || trimmed == "/clear" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d
     }
     @discardableResult func forwardMessage(
         sourceBotId: String,

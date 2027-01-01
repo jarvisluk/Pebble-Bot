@@ -10,11 +10,14 @@ internal suspend fun PebbleStore.refreshVaultImpl(quiet: Boolean = false) {
         coroutineScope {
             val stJob = async { api.fetchVaultStatus() }
             val listJob = async { api.listVaultItemsWithMeta() }
+            val conflictsJob = async { runCatching { api.listVaultConflicts(reveal = false).conflicts }.getOrDefault(emptyList()) }
             val st = stJob.await()
             val listResp = listJob.await()
+            val conflictsList = conflictsJob.await()
             if (startSeq == connSeq) {
                 vaultStatus = st
                 vaultItems = listResp.items
+                vaultSyncConflicts = conflictsList
                 vaultProtectedItemIds = listResp.protectedItemIds
                 vaultBoundRefCounts = listResp.boundRefCounts
             }
@@ -111,6 +114,21 @@ internal suspend fun PebbleStore.importVaultItemsImpl(req: VaultImportRequest): 
     return res
 }
 
+internal suspend fun PebbleStore.fetchVaultImportBrowsersImpl(peerId: String? = null): VaultLocalBrowsersStatus =
+    api.fetchVaultImportBrowsers(peerId)
+
+internal suspend fun PebbleStore.importVaultFromBrowserImpl(
+    req: VaultBrowserImportRequest,
+    peerId: String? = null,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
+): VaultBrowserImportResult {
+    val res = api.importVaultFromBrowser(req, peerId = peerId, ownerAuthHeaders = ownerAuthHeaders)
+    if (req.dryRun != true) {
+        runCatching { refreshVault(quiet = true) }
+    }
+    return res
+}
+
 internal suspend fun PebbleStore.exportVaultItemsImpl(
     req: VaultExportRequest,
     ownerAuthHeaders: Map<String, String> = emptyMap(),
@@ -146,3 +164,22 @@ internal suspend fun PebbleStore.checkVaultDuplicateImpl(
     input: VaultUpsertInput,
     revealDiff: Boolean = false,
 ): VaultPreWriteCheckResult = api.checkVaultDuplicate(input, revealDiff)
+
+internal suspend fun PebbleStore.listVaultConflictsImpl(
+    reveal: Boolean = false,
+): List<VaultSyncConflict> {
+    val resp = api.listVaultConflicts(reveal)
+    if (!reveal) {
+        vaultSyncConflicts = resp.conflicts
+    }
+    return resp.conflicts
+}
+
+internal suspend fun PebbleStore.resolveVaultConflictImpl(
+    id: String,
+    req: VaultResolveConflictRequest,
+): VaultResolveConflictResp {
+    val resp = api.resolveVaultConflict(id, req)
+    runCatching { refreshVault(quiet = true) }
+    return resp
+}

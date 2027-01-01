@@ -157,3 +157,42 @@ func TestNormalizeUIModeConfigDropsInvalidKeys(t *testing.T) {
 		t.Fatalf("unexpected overrides: %+v", norm.NodeOverrides)
 	}
 }
+
+func TestUIModePlanAGlobalUpdatedAtAndChatDetailDecoupling(t *testing.T) {
+	cfg := &HubConfig{
+		UIMode: &UIModeConfig{
+			ChatDetail:       ChatDetailMinimal,
+			ExplicitlyChosen: true,
+			UpdatedAt:        "2027-01-01T02:00:00Z",
+		},
+	}
+	res := ResolveEffectiveUIMode(cfg, "macbook-pro")
+	if res.ChatDetail != ChatDetailMinimal {
+		t.Fatalf("expected minimal chatDetail, got %q", res.ChatDetail)
+	}
+	if res.GlobalUpdatedAt != "2027-01-01T02:00:00Z" {
+		t.Fatalf("expected GlobalUpdatedAt propagated, got %q", res.GlobalUpdatedAt)
+	}
+	if res.LegacyAutoDetected {
+		t.Fatalf("expected LegacyAutoDetected=false when ExplicitlyChosen=true")
+	}
+	if res.Mode != UIModeFocus {
+		t.Fatalf("expected default focus mode preserved when omitted, got %q", res.Mode)
+	}
+
+	// Invalid chatDetail falls back safely to compact preset without crashing.
+	bad := NormalizeUIModeConfig(&UIModeConfig{
+		ChatDetail: "nonexistent",
+		ChatFlags:  map[string]bool{ChatFlagThinking: true, "invalid_flag": true},
+	})
+	if bad.ChatDetail != "" {
+		t.Fatalf("expected invalid chatDetail stripped, got %q", bad.ChatDetail)
+	}
+	if len(bad.ChatFlags) != 1 || !bad.ChatFlags[ChatFlagThinking] {
+		t.Fatalf("expected only valid chatFlags preserved, got %+v", bad.ChatFlags)
+	}
+	fallbackRes := ResolveEffectiveUIMode(&HubConfig{UIMode: bad}, "macbook-pro")
+	if fallbackRes.ChatDetail != ChatDetailCompact || !fallbackRes.ChatCustom || !fallbackRes.ChatFlags[ChatFlagThinking] {
+		t.Fatalf("unexpected fallback resolution: %+v", fallbackRes)
+	}
+}

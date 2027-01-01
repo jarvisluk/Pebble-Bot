@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MessageMedia, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { buildStagedImageGallery, isPreviewableImageMedia } from '../../lib/imageGallery'; import { MAX_TEXT_ATTACHMENT_BYTES, buildPastedTextFileName, canRevertPastedTextToDraft, countTextLines, detectPastedTextFormat, mergeRevertedTextIntoDraft, mimeTypeForPastedTextExt, shouldConvertPastedTextToAttachment } from '../../lib/pastedTextAttachment'; import { formatUploadError } from '../../lib/uploadError'; import { useChatDraft, useDraftAttachments, useDraftPendingForward } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { TextAttachmentRevertResult } from './TextAttachmentPreviewModal'; import { useChatAutocomplete } from './useChatAutocomplete'; const ImageLightbox = lazy(() => import('./ImageLightbox').then((m) => ({ default: m.ImageLightbox }))); const TextAttachmentPreviewModal = lazy(() => import('./TextAttachmentPreviewModal').then((m) => ({ default: m.TextAttachmentPreviewModal }))); const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i; const MAX_COMPOSER_HEIGHT_PX = 200; const MAX_LINE_SCAN_CAP = 12;
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MessageMedia, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { clearActiveComposerAttachmentDrag, copyAttachmentImage, cutAttachmentImage, populateComposerImageDragTransfer, setActiveComposerAttachmentDrag } from '../../lib/composerAttachmentActions'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { buildStagedImageGallery, isPreviewableImageMedia } from '../../lib/imageGallery'; import { MAX_TEXT_ATTACHMENT_BYTES, buildPastedTextFileName, canRevertPastedTextToDraft, countTextLines, detectPastedTextFormat, mergeRevertedTextIntoDraft, mimeTypeForPastedTextExt, shouldConvertPastedTextToAttachment } from '../../lib/pastedTextAttachment'; import { formatUploadError } from '../../lib/uploadError'; import { useChatDraft, useDraftAttachments, useDraftPendingForward } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { TextAttachmentRevertResult } from './TextAttachmentPreviewModal'; import { useChatAutocomplete } from './useChatAutocomplete'; const ImageLightbox = lazy(() => import('./ImageLightbox').then((m) => ({ default: m.ImageLightbox }))); const TextAttachmentPreviewModal = lazy(() => import('./TextAttachmentPreviewModal').then((m) => ({ default: m.TextAttachmentPreviewModal }))); const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i; const MAX_COMPOSER_HEIGHT_PX = 200; const MAX_LINE_SCAN_CAP = 12;
 export interface ChatComposerControllerProps {
   draftKey: string | null;
   scopeId?: string;
@@ -18,7 +18,6 @@ export interface ChatComposerControllerProps {
   modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
   dragging: boolean;
-  showContextStats?: boolean;
   resolvedUiMode?: ResolvedUIMode;
   fallbackCacheTtlSec?: number;
   contextWindowTokens?: number;
@@ -66,9 +65,10 @@ export interface ChatComposerControllerProps {
   hasPendingInteraction?: boolean;
   onDismissComposerPrediction?: (botId: string) => void;
   onOpenModelsSettings?: () => void;
+  onToast?: (msg: string) => void;
   onComposerResize?: () => void;
 }
-const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ draftKey, scopeId, uploadBotId, acBotId, pasteEnabled, pasteMode, optimisticClear = false, composerWrapRef, inputRef, uploadFilesRef, inDesktopSidebar, activeBot, settings, harnesses, models, modelNames, lang, dragging, showContextStats = false, resolvedUiMode, fallbackCacheTtlSec = 300, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, availableModes, currentMode, modeBusy, canChangeMode, pendingInsert, onConsumePendingInsert, onSetDragging, onBeforeSend, onSendMessage, replyTo, onCancelReply, onRestoreReply, onInterrupt, onSwitchMode, onLoadModels, onUpdateBotRuntime, placeholder, openSettingsTrigger, allowWorkspaceSandbox = true, allowFollowGlobalPermMode = true, allowRotate = true, running = false, supportsSteer = false, queueHeld = false, queuedCount = 0, queuedItems = EMPTY_QUEUED_ITEMS, defaultRunningSendMode, onResumeQueue, onSteerQueueItem, onEditQueueItem, onDeleteQueueItem, onOpenWakeup, topDock, latestVisibleMessage, hasPendingInteraction = false, onDismissComposerPrediction, onOpenModelsSettings, onComposerResize }) => {
+const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ draftKey, scopeId, uploadBotId, acBotId, pasteEnabled, pasteMode, optimisticClear = false, composerWrapRef, inputRef, uploadFilesRef, inDesktopSidebar, activeBot, settings, harnesses, models, modelNames, lang, dragging, resolvedUiMode, fallbackCacheTtlSec = 300, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, availableModes, currentMode, modeBusy, canChangeMode, pendingInsert, onConsumePendingInsert, onSetDragging, onBeforeSend, onSendMessage, replyTo, onCancelReply, onRestoreReply, onInterrupt, onSwitchMode, onLoadModels, onUpdateBotRuntime, placeholder, openSettingsTrigger, allowWorkspaceSandbox = true, allowFollowGlobalPermMode = true, allowRotate = true, running = false, supportsSteer = false, queueHeld = false, queuedCount = 0, queuedItems = EMPTY_QUEUED_ITEMS, defaultRunningSendMode, onResumeQueue, onSteerQueueItem, onEditQueueItem, onDeleteQueueItem, onOpenWakeup, topDock, latestVisibleMessage, hasPendingInteraction = false, onDismissComposerPrediction, onOpenModelsSettings, onToast, onComposerResize }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const [draft, setDraft] = useChatDraft(draftKey); const [cursorPos, setCursorPos] = useState(0); const [attachments, setAttachments] = useDraftAttachments(draftKey); const [pendingForward, setPendingForward] = useDraftPendingForward(draftKey); const handleCancelForward = useCallback(() => { setPendingForward(null); }, [setPendingForward]); const [sendingByScope, setSendingByScope] = useState<Record<string, number>>({});
   const [rotatingByScope, setRotatingByScope] = useState<Record<string, boolean>>({});
   const [rotateErrorByScope, setRotateErrorByScope] = useState<Record<string, string>>({});
@@ -200,7 +200,48 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
     uploadPromisesRef.current.set(id, p);
     void p.then((res) => { uploadControllersRef.current.delete(id); uploadPromisesRef.current.delete(id); if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === id ? { ...a, media: res.media, name: res.media.name || a.name, kind: res.media.kind === 'image' ? 'image' : 'file', uploading: false, progress: 100, error: undefined } : a)); }) .catch((err) => { uploadControllersRef.current.delete(id); uploadPromisesRef.current.delete(id); if (ctrl.signal.aborted) return; if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === id ? { ...a, uploading: false, progress: undefined, error: formatUploadError(err, t) } : a)); });
   };
+  const removeAttachmentRef = useRef<(id: string) => void>(() => {});
   const removeAttachment = (id: string) => { const ctrl = uploadControllersRef.current.get(id); if (ctrl) { ctrl.abort(); uploadControllersRef.current.delete(id); } uploadPromisesRef.current.delete(id); const target = attachmentsRef.current.find((a) => a.id === id); if (target?.media?.id && uploadBotId) { void deleteStagedAttachment(uploadBotId, target.media.id); } if (target?.kind === 'image') { const imgList = attachmentsRef.current.filter((a) => a.kind === 'image'); const removedIdx = imgList.findIndex((a) => a.id === id) + 1; if (removedIdx > 0) { setDraft((prev) => removeImageTokenFromDraft(prev, removedIdx)); } } setPreviewStagedId((cur) => (cur === id ? null : cur)); setAttachments((prev) => { const found = prev.find((a) => a.id === id); if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl); return prev.filter((a) => a.id !== id); }); };
+  removeAttachmentRef.current = removeAttachment;
+  const handleCopyImageAttachment = useCallback((att: PendingAttachment) => {
+    void copyAttachmentImage(att)
+      .then(() => {
+        onToast?.(translate(lang, 'composerImageCopied'));
+      })
+      .catch(() => {
+        onToast?.(translate(lang, 'composerImageCopyFailed'));
+      });
+  }, [lang, onToast]);
+  const handleCutImageAttachment = useCallback((att: PendingAttachment) => {
+    void cutAttachmentImage(att, (id) => removeAttachmentRef.current(id))
+      .then(() => {
+        onToast?.(translate(lang, 'composerImageCut'));
+      })
+      .catch(() => {
+        onToast?.(translate(lang, 'composerImageCutFailed'));
+      });
+  }, [lang, onToast]);
+  const handleDragStartImageAttachment = useCallback((e: React.DragEvent<HTMLElement>, att: PendingAttachment) => {
+    if (!draftKey) return;
+    const payload = {
+      attachmentId: att.id,
+      sourceDraftKey: draftKey,
+      sourceBotId: pasteMode === 'chat' ? uploadBotId : undefined,
+      attachment: att,
+      onRemoveSource: (id: string) => removeAttachmentRef.current(id),
+    };
+    setActiveComposerAttachmentDrag(payload);
+    populateComposerImageDragTransfer(e.dataTransfer, payload);
+    const imgEl = e.currentTarget.querySelector('img');
+    if (imgEl && typeof e.dataTransfer?.setDragImage === 'function') {
+      try {
+        e.dataTransfer.setDragImage(imgEl, Math.round(imgEl.width / 2), Math.round(imgEl.height / 2));
+      } catch {}
+    }
+  }, [draftKey, pasteMode, uploadBotId]);
+  const handleDragEndImageAttachment = useCallback((id: string) => {
+    clearActiveComposerAttachmentDrag(id);
+  }, []);
   const handleRevertAttachment = (id: string): TextAttachmentRevertResult => {
     const target = attachmentsRef.current.find((a) => a.id === id);
     if (!target || typeof target.pastedText !== 'string') {
@@ -338,8 +379,8 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
   return (
     <>
       <ChatComposer
-        topDock={topDock} latestVisibleMessage={latestVisibleMessage} hasPendingInteraction={hasPendingInteraction} allowComposerPrediction={pasteMode === 'chat'} onDismissComposerPrediction={onDismissComposerPrediction} onOpenModelsSettings={onOpenModelsSettings} replyTo={pendingForward ? null : replyTo} onCancelReply={onCancelReply} pendingForward={pendingForward} onCancelForward={handleCancelForward} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} onOpenWakeup={onOpenWakeup} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} showContextStats={showContextStats} resolvedUiMode={resolvedUiMode} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
-        placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} allowFollowGlobalPermMode={allowFollowGlobalPermMode} allowRotate={allowRotate} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onPasteClipboard={handleClipboardPaste} onPreviewAttachment={(att) => setPreviewStagedId(att.id)} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onRotateNow={allowRotate ? handleRotateNow : undefined} rotateBusy={rotating} rotateError={rotateError} onClearRotateError={clearRotateError} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
+        topDock={topDock} latestVisibleMessage={latestVisibleMessage} hasPendingInteraction={hasPendingInteraction} allowComposerPrediction={pasteMode === 'chat'} onDismissComposerPrediction={onDismissComposerPrediction} onOpenModelsSettings={onOpenModelsSettings} replyTo={pendingForward ? null : replyTo} onCancelReply={onCancelReply} pendingForward={pendingForward} onCancelForward={handleCancelForward} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} onOpenWakeup={onOpenWakeup} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} resolvedUiMode={resolvedUiMode} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
+        placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} allowFollowGlobalPermMode={allowFollowGlobalPermMode} allowRotate={allowRotate} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onPasteClipboard={handleClipboardPaste} onPreviewAttachment={(att) => setPreviewStagedId(att.id)} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onCopyImageAttachment={handleCopyImageAttachment} onCutImageAttachment={handleCutImageAttachment} onDragStartImageAttachment={draftKey ? handleDragStartImageAttachment : undefined} onDragEndImageAttachment={handleDragEndImageAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onRotateNow={allowRotate ? handleRotateNow : undefined} rotateBusy={rotating} rotateError={rotateError} onClearRotateError={clearRotateError} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
       />
       {previewStagedAtt && previewStagedIsImage && stagedImageIndex >= 0 && (
         <Suspense fallback={null}>
@@ -347,7 +388,14 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
             items={stagedImageGallery}
             initialIndex={stagedImageIndex}
             lang={lang}
-            onClose={() => setPreviewStagedId(null)}
+            onClose={() => {
+              const closedId = previewStagedAtt.id;
+              setPreviewStagedId(null);
+              window.requestAnimationFrame(() => {
+                const btn = composerWrapRef.current?.querySelector<HTMLElement>(`.att-thumb-btn[data-att-id="${CSS.escape ? CSS.escape(closedId) : closedId}"]`);
+                btn?.focus();
+              });
+            }}
           />
         </Suspense>
       )}

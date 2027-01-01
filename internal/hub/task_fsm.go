@@ -29,6 +29,7 @@ func prepareTaskTurnTimeout(ctx context.Context, timeoutSec int, permMode, taskK
 type taskFailureSettleOpts struct {
 	errMsg             string
 	errCode            string
+	statusReason       *state.LocalizedNotice
 	cardSummary        string
 	recoveryState      string
 	recoverySummary    string
@@ -127,6 +128,11 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 	task.Error = opts.errMsg
 	task.StalledAt = ""
 	task.StallAlertCardID = ""
+	resolvedReason := state.CloneLocalizedNotice(opts.statusReason)
+	if !resolvedReason.HasContent() && opts.errCode == "fenced_orphan" {
+		resolvedReason = state.NewLocalizedNotice(state.TaskReasonFencedOrphan, nil)
+	}
+	task.StatusReason = resolvedReason
 	if opts.requireNoActiveRun && opts.errCode == "fenced_orphan" {
 		task.CurrentAction = ""
 	}
@@ -195,6 +201,12 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, errPayload)
 	statusPayload := map[string]any{"status": state.TaskStatusFailed, "error": opts.errMsg}
+	if task.StatusReason.HasContent() {
+		statusPayload["reasonCode"] = task.StatusReason.Code
+		if len(task.StatusReason.Params) > 0 {
+			statusPayload["reasonParams"] = task.StatusReason.Params
+		}
+	}
 	if task.RecoveryState != "" {
 		statusPayload["recoveryState"] = task.RecoveryState
 	}
@@ -205,6 +217,7 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, statusPayload)
 
+	h.recordBotConsecutiveError(task.BotID)
 	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
 	if task.RippleID != "" {

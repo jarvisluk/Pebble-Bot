@@ -202,7 +202,7 @@ struct LiveTurnPlan: Codable, Hashable {
     init(done: Int, total: Int, current: String? = nil) { self.done = done; self.total = total; self.current = current }
 }
 struct LiveTurn: Codable, Hashable {
-    var turnId: String; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var afterMessageId: String?; var steps: [LiveTurnStep]?; var tools: [String]?; var toolCount: Int?; var lastTool: String?; var text: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var segments: [LiveTurnSegment]?; var plan: LiveTurnPlan?
+    var turnId: String; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var afterMessageId: String?; var steps: [LiveTurnStep]?; var tools: [String]?; var toolCount: Int?; var lastTool: String?; var text: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var segments: [LiveTurnSegment]?; var plan: LiveTurnPlan?; var textOffset: Int?; var interimOffset: Int?
     var startedDate: Date? { guard let startedAt, startedAt > 0 else { return nil }; return Date(timeIntervalSince1970: Double(startedAt) / 1000.0) }
     var sortedSteps: [LiveTurnStep] {
         guard let steps, steps.count > 1 else { return steps ?? [] }
@@ -218,12 +218,12 @@ struct LiveTurn: Codable, Hashable {
         }
         return segments
     }
-    init(turnId: String, sessionId: String? = nil, turn: Int? = nil, startedAt: Int64? = nil, afterMessageId: String? = nil, steps: [LiveTurnStep]? = nil, tools: [String]? = nil, toolCount: Int? = nil, lastTool: String? = nil, text: String? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, segments: [LiveTurnSegment]? = nil, plan: LiveTurnPlan? = nil) { self.turnId = turnId; self.sessionId = sessionId; self.turn = turn; self.startedAt = startedAt; self.afterMessageId = afterMessageId; self.steps = steps; self.tools = tools; self.toolCount = toolCount; self.lastTool = lastTool; self.text = text; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.segments = segments; self.plan = plan }
+    init(turnId: String, sessionId: String? = nil, turn: Int? = nil, startedAt: Int64? = nil, afterMessageId: String? = nil, steps: [LiveTurnStep]? = nil, tools: [String]? = nil, toolCount: Int? = nil, lastTool: String? = nil, text: String? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, segments: [LiveTurnSegment]? = nil, plan: LiveTurnPlan? = nil, textOffset: Int? = nil, interimOffset: Int? = nil) { self.turnId = turnId; self.sessionId = sessionId; self.turn = turn; self.startedAt = startedAt; self.afterMessageId = afterMessageId; self.steps = steps; self.tools = tools; self.toolCount = toolCount; self.lastTool = lastTool; self.text = text; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.segments = segments; self.plan = plan; self.textOffset = textOffset; self.interimOffset = interimOffset }
     enum CodingKeys: String, CodingKey {
         case turnId, sessionId, turn, startedAt, afterMessageId, steps, tools, toolCount, lastTool, text
-        case segmentSeq, interimKind, interimText, interimOrder, segments, plan
+        case segmentSeq, interimKind, interimText, interimOrder, segments, plan, textOffset, interimOffset
     }
-    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); turnId = (try? c.decodeIfPresent(String.self, forKey: .turnId)) ?? ""; sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); steps = try? c.decodeIfPresent([LiveTurnStep].self, forKey: .steps); tools = try? c.decodeIfPresent([String].self, forKey: .tools); toolCount = try? c.decodeIfPresent(Int.self, forKey: .toolCount); lastTool = try? c.decodeIfPresent(String.self, forKey: .lastTool); text = try? c.decodeIfPresent(String.self, forKey: .text); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); interimOrder = try? c.decodeIfPresent(Int64.self, forKey: .interimOrder); segments = try? c.decodeIfPresent([LiveTurnSegment].self, forKey: .segments); plan = try? c.decodeIfPresent(LiveTurnPlan.self, forKey: .plan) }
+    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); turnId = (try? c.decodeIfPresent(String.self, forKey: .turnId)) ?? ""; sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); steps = try? c.decodeIfPresent([LiveTurnStep].self, forKey: .steps); tools = try? c.decodeIfPresent([String].self, forKey: .tools); toolCount = try? c.decodeIfPresent(Int.self, forKey: .toolCount); lastTool = try? c.decodeIfPresent(String.self, forKey: .lastTool); text = try? c.decodeIfPresent(String.self, forKey: .text); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); interimOrder = try? c.decodeIfPresent(Int64.self, forKey: .interimOrder); segments = try? c.decodeIfPresent([LiveTurnSegment].self, forKey: .segments); plan = try? c.decodeIfPresent(LiveTurnPlan.self, forKey: .plan); textOffset = try? c.decodeIfPresent(Int.self, forKey: .textOffset); interimOffset = try? c.decodeIfPresent(Int.self, forKey: .interimOffset) }
 }
 struct QueuedItem: Codable, Identifiable, Hashable {
     var id: Int64; var text: String; var preview: String?; var kind: String?; var editable: Bool?; var mode: String; var priority: Int; var source: String?; var fromBotId: String?; var createdAt: String?; var mediaCount: Int?
@@ -465,7 +465,7 @@ enum ActionCardTerminalLogic {
             return ActionCardTerminalState(key: "cardTaskStallStatusResumed", tone: .positive)
         case "completed", "complete":
             return ActionCardTerminalState(key: "cardTaskStallStatusCompleted", tone: .positive)
-        case "failed", "fail", "error", "paused_quota":
+        case "failed", "fail", "error", "paused_quota", "paused_offline":
             return ActionCardTerminalState(key: "cardTaskStallStatusFailed", tone: .danger)
         case "auto_aborted", "auto-aborted", "auto_stopped", "auto-stopped":
             return ActionCardTerminalState(key: "cardTaskStallStatusAutoAborted", tone: .danger)
@@ -990,6 +990,10 @@ struct ModelFallbackInfo: Codable, Hashable, Sendable {
         !(tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
+struct LocalizedNotice: Codable, Hashable, Sendable {
+    var code: String
+    var params: [String: String]? = nil
+}
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var forwardedFrom: MessageForwardedFrom? = nil; var nextSteps: NextStepCard? = nil
@@ -998,7 +1002,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil
     var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil; var appliedMode: String? = nil; var queueItemId: Int64? = nil
-    var taskId: String? = nil; var modelFallback: ModelFallbackInfo? = nil
+    var taskId: String? = nil; var modelFallback: ModelFallbackInfo? = nil; var notice: LocalizedNotice? = nil; var interrupted: Bool? = nil; var interruptedReason: String? = nil
     var body: String { text ?? "" }
     var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
     var isForwardable: Bool {
@@ -1296,6 +1300,35 @@ struct UIModeConfig: Codable, Equatable {
     var updatedAt: String? = nil
     var updatedBy: String? = nil
 }
+struct LocalChatDetailPref: Codable, Equatable {
+    var chatDetail: String
+    var chatFlags: [String: Bool]? = nil
+    var baseGlobalUpdatedAt: String = ""
+}
+
+enum LocalChatDetailStore {
+    static let storageKey = "pebble.chatDetail.local.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> LocalChatDetailPref? {
+        guard let data = defaults.data(forKey: storageKey),
+              let pref = try? JSONDecoder().decode(LocalChatDetailPref.self, from: data),
+              ResolvedUIMode.allChatDetailLevels.contains(pref.chatDetail) else {
+            return nil
+        }
+        return pref
+    }
+
+    static func save(_ pref: LocalChatDetailPref, defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(pref) {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: storageKey)
+    }
+}
+
 struct ResolvedUIMode: Codable, Equatable {
     var mode: String
     var showDeveloperSettings: Bool
@@ -1305,8 +1338,12 @@ struct ResolvedUIMode: Codable, Equatable {
     var categories: [String: Bool]
     var isOverridden: Bool
     var legacyAutoDetected: Bool
+    var globalUpdatedAt: String?
+    var isLocalOverride: Bool
 
     static let allChatDetailLevels: [String] = ["minimal", "compact", "standard", "detailed"]
+
+    static let allChatDetailFlags: [String] = ["tools", "thinking", "subagents", "usageMetrics", "contextCache", "devChips"]
 
     static let allCategories: [String] = [
         "chat",
@@ -1331,6 +1368,68 @@ struct ResolvedUIMode: Codable, Equatable {
         }
     }
 
+    static func isGlobalTimestampNewer(_ serverUpdatedAt: String, than baseGlobalUpdatedAt: String) -> Bool {
+        let srv = serverUpdatedAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = baseGlobalUpdatedAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if srv.isEmpty { return false }
+        if base.isEmpty { return true }
+        if srv == base { return false }
+        func parseTimestamp(_ raw: String) -> (TimeInterval, String)? {
+            let fFrac = ISO8601DateFormatter()
+            fFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fPlain = ISO8601DateFormatter()
+            fPlain.formatOptions = [.withInternetDateTime]
+            let fracPart: String = {
+                if let dot = raw.firstIndex(of: ".") {
+                    let after = raw[raw.index(after: dot)...]
+                    let digits = after.prefix { $0.isNumber }
+                    return String(digits).padding(toLength: 9, withPad: "0", startingAt: 0)
+                }
+                return "000000000"
+            }()
+            if let d = fFrac.date(from: raw) ?? fPlain.date(from: raw) {
+                return (floor(d.timeIntervalSince1970), fracPart)
+            }
+            return nil
+        }
+        if let s = parseTimestamp(srv), let b = parseTimestamp(base) {
+            if s.0 != b.0 { return s.0 > b.0 }
+            return s.1 > b.1
+        }
+        return srv > base
+    }
+
+    func applyingLocalOverride(_ pref: LocalChatDetailPref?) -> ResolvedUIMode {
+        guard let pref, Self.allChatDetailLevels.contains(pref.chatDetail) else { return self }
+        let serverAt = (globalUpdatedAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isGlobalTimestampNewer(serverAt, than: pref.baseGlobalUpdatedAt) {
+            return self
+        }
+        var nextFlags = Self.presetChatFlags(for: pref.chatDetail)
+        if let overrides = pref.chatFlags {
+            for k in Self.allChatDetailFlags {
+                if let v = overrides[k] { nextFlags[k] = v }
+            }
+        }
+        let preset = Self.presetChatFlags(for: pref.chatDetail)
+        let custom = Self.allChatDetailFlags.contains { nextFlags[$0] != preset[$0] }
+        var nextCats = categories
+        nextCats["usageCost"] = (nextFlags["usageMetrics"] == true) || (nextFlags["contextCache"] == true)
+        nextCats["chat"] = nextFlags["devChips"] == true
+        return ResolvedUIMode(
+            mode: mode,
+            showDeveloperSettings: showDeveloperSettings,
+            chatDetail: pref.chatDetail,
+            chatFlags: nextFlags,
+            chatCustom: custom,
+            categories: nextCats,
+            isOverridden: isOverridden,
+            legacyAutoDetected: legacyAutoDetected,
+            globalUpdatedAt: globalUpdatedAt,
+            isLocalOverride: true
+        )
+    }
+
     static let focusDefault = ResolvedUIMode(
         mode: "focus",
         showDeveloperSettings: false,
@@ -1339,7 +1438,9 @@ struct ResolvedUIMode: Codable, Equatable {
         chatCustom: false,
         categories: Dictionary(uniqueKeysWithValues: allCategories.map { ($0, false) }),
         isOverridden: false,
-        legacyAutoDetected: false
+        legacyAutoDetected: false,
+        globalUpdatedAt: nil,
+        isLocalOverride: false
     )
 
     func enabled(_ key: String) -> Bool {
@@ -1359,7 +1460,9 @@ struct ResolvedUIMode: Codable, Equatable {
         chatCustom: Bool = false,
         categories: [String: Bool] = [:],
         isOverridden: Bool = false,
-        legacyAutoDetected: Bool = false
+        legacyAutoDetected: Bool = false,
+        globalUpdatedAt: String? = nil,
+        isLocalOverride: Bool = false
     ) {
         self.mode = mode
         let resolvedDetail = chatDetail ?? (mode == "developer" ? "detailed" : "compact")
@@ -1370,10 +1473,12 @@ struct ResolvedUIMode: Codable, Equatable {
         self.showDeveloperSettings = showDeveloperSettings ?? (mode == "developer" || categories["devDiag"] == true)
         self.isOverridden = isOverridden
         self.legacyAutoDetected = legacyAutoDetected
+        self.globalUpdatedAt = globalUpdatedAt
+        self.isLocalOverride = isLocalOverride
     }
 
     enum CodingKeys: String, CodingKey {
-        case mode, showDeveloperSettings, chatDetail, chatFlags, chatCustom, categories, isOverridden, legacyAutoDetected
+        case mode, showDeveloperSettings, chatDetail, chatFlags, chatCustom, categories, isOverridden, legacyAutoDetected, globalUpdatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -1401,6 +1506,8 @@ struct ResolvedUIMode: Codable, Equatable {
         showDeveloperSettings = (try? c.decodeIfPresent(Bool.self, forKey: .showDeveloperSettings)) ?? (decodedMode == "developer" || decodedCats["devDiag"] == true)
         isOverridden = (try? c.decodeIfPresent(Bool.self, forKey: .isOverridden)) ?? false
         legacyAutoDetected = (try? c.decodeIfPresent(Bool.self, forKey: .legacyAutoDetected)) ?? false
+        globalUpdatedAt = try? c.decodeIfPresent(String.self, forKey: .globalUpdatedAt)
+        isLocalOverride = false
     }
 }
 struct RoutineTimezoneCount: Codable, Hashable {
@@ -2344,15 +2451,19 @@ struct TaskStallAlertView: Codable, Hashable {
     var createdAt: String? = nil
     var resolvedAt: String? = nil
 }
+struct WorktreeSyncStatus: Codable, Hashable {
+    var state: String? = nil; var source: String? = nil; var originHostId: String? = nil; var originHostName: String? = nil; var originOffline: Bool? = nil; var syncedAt: String? = nil; var headSha: String? = nil; var snapshotSha: String? = nil; var hasUncommittedWip: Bool? = nil; var mayHaveUnsyncedTail: Bool? = nil; var warningCode: String? = nil; var warning: String? = nil
+}
 struct BotTask: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var kind: String; var title: String?; var prompt: String; var status: String; var deviceId: String?
     var placement: TaskPlacementView? = nil
-    var harness: String?; var model: String?; var permissionMode: String?; var permissionClamp: PermissionClampInfo? = nil; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
+    var harness: String?; var model: String?; var permissionMode: String?; var permissionClamp: PermissionClampInfo? = nil; var statusReason: LocalizedNotice? = nil; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
     var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var stallAlert: TaskStallAlertView? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
     var replyToBotId: String? = nil; var replyDelivery: String? = nil
     var projectId: String? = nil; var targetBranch: String? = nil; var landToMain: Bool? = nil; var dependsOnAliases: [String]? = nil; var waitingOnDeps: [String]? = nil
+    var worktreeSync: WorktreeSyncStatus? = nil
     private static func stripTaskDisplayWrappers(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
@@ -2402,7 +2513,8 @@ struct BotTask: Codable, Identifiable, Hashable {
     var isCrossBotCollab: Bool { !(replyToBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isStalled: Bool { status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPendingSummary: Bool { status == "completed" && pendingSummary == true }
-    var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
+    var isWaitingOnDeps: Bool { status == "queued" && (currentAction == "waiting_deps" || !(waitingOnDeps ?? []).isEmpty) }
+    var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
     var canAcceptMessages: Bool { let k = kind.trimmingCharacters(in: .whitespacesAndNewlines); if k == "desktop" { return isActive }; if k.isEmpty || k == "worker" { return status != "cancelled" }; return false }
     var effectiveWorktreeBranch: String? { if let wb = worktreeBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !wb.isEmpty { return wb }; if let b = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty { return b }; return nil }
 }
@@ -2416,9 +2528,9 @@ struct TaskDiffFile: Codable, Hashable, Identifiable {
     var path: String; var status: String?; var additions: Int?; var deletions: Int?; var binary: Bool?
     var id: String { path }
 }
-struct TaskDiffResult: Codable, Hashable { var taskId: String; var branch: String?; var worktreePath: String?; var checkpointRef: String?; var files: [TaskDiffFile]; var patch: String; var truncated: Bool? }
+struct TaskDiffResult: Codable, Hashable { var taskId: String; var branch: String?; var worktreePath: String?; var checkpointRef: String?; var files: [TaskDiffFile]; var patch: String; var truncated: Bool?; var worktreeSync: WorktreeSyncStatus? = nil }
 struct TaskRollbackResult: Codable, Hashable { var taskId: String; var rolledBack: Bool; var removedWorktree: Bool?; var branch: String?; var worktreePath: String? }
-struct TaskLandResult: Codable, Hashable { var taskId: String; var landed: Bool; var clean: Bool?; var branch: String?; var targetBranch: String?; var commitSha: String?; var appliedFiles: [String]?; var conflicts: [String]?; var removedWorktree: Bool?; var error: String? }
+struct TaskLandResult: Codable, Hashable { var taskId: String; var landed: Bool; var clean: Bool?; var branch: String?; var targetBranch: String?; var commitSha: String?; var appliedFiles: [String]?; var conflicts: [String]?; var removedWorktree: Bool?; var error: String?; var worktreeSync: WorktreeSyncStatus? = nil }
 struct Ripple: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var title: String?; var goal: String?; var status: String; var workdir: String?; var repoRoot: String?; var targetBranch: String?; var targetWorktreePath: String?; var setupCmd: String?; var coordinatorReadSeq: Int64?; var maxTurns: Int?; var totalTurns: Int?; var totalCostUsd: Double?; var stallTimeoutSec: Int?; var postCount: Int?; var activeCount: Int?; var waitingCount: Int?; var pausedCount: Int?
     var retiredCount: Int?; var latestPost: RipplePost?; var members: [BotTask]?; var createdAt: String?; var updatedAt: String?; var finishedAt: String?
@@ -2434,7 +2546,7 @@ struct RipplesResp: Decodable { var ripples: [Ripple]? }
 struct RipplePostsResp: Decodable { var posts: [RipplePost]? }
 struct RippleMembersResp: Decodable { var members: [BotTask]? }
 struct ModelsResp: Decodable { var models: [String]?; var modelNames: [String: String]? }
-struct TextResp: Decodable { var text: String?; var accepted: Bool? = nil; var messageId: String? = nil; var clientMsgId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
+struct TextResp: Decodable { var text: String?; var notice: LocalizedNotice? = nil; var accepted: Bool? = nil; var messageId: String? = nil; var clientMsgId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
 struct TaskQueueUpdateResp: Decodable { var task: BotTask }
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }
@@ -2499,9 +2611,19 @@ struct PairedMeshDevice: Codable, Identifiable, Hashable {
     }
 }
 struct PairedMeshDevicesResp: Decodable { var devices: [PairedMeshDevice]? }
+struct PrimaryHostOfflineAlert: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var hostId: String
+    var hostName: String
+    var offlineSince: String
+    var alertedAt: String
+    var durationSec: Int64? = nil
+    var priorityTier: String? = nil
+    var id: String { hostId }
+}
 struct ClusterStatus: Decodable, Equatable {
     var selfHostId: String; var activeHostId: String; var roleState: String; var recommendedModelHostId: String? = nil; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil
     var mobileClients: [ClusterMobileView]; var conflicts: [SyncConflictDetail]?; var lastMergeSummary: String?; var lastMergedAt: String?
+    var offlinePrimaryHosts: [PrimaryHostOfflineAlert]? = nil
     var mesh: MeshStatus? = nil
 }
 struct ClusterManifestHost: Codable, Identifiable, Hashable {
@@ -3067,7 +3189,7 @@ struct StageTab: Identifiable, Hashable {
     var isMediaFile: Bool { kind == .file && (url?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/api/media/") ?? false) }
 }
 struct StageOpenEvent: Decodable, Equatable { var id: String?; var kind: String; var title: String?; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?; var closable: Bool?; var autoOpen: Bool?; var createdAt: String? }
-struct TerminalSession: Codable, Hashable, Identifiable { var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String }
+struct TerminalSession: Codable, Hashable, Identifiable { var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var disconnectReason: String? = nil; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String }
 struct TerminalTarget: Codable, Hashable, Identifiable { var id: String; var name: String; var local: Bool?; var hostId: String?; var os: String?; var arch: String?; var online: Bool; var kind: String? }
 struct TerminalTargetsResponse: Decodable { var targets: [TerminalTarget]? }
 struct TerminalSessionEnvelope: Decodable { var terminal: TerminalSession }
@@ -3394,7 +3516,58 @@ struct VaultOTPCountdownAnchor: Equatable, Hashable, Sendable {
     }
 }
 struct VaultAuditEntry: Codable, Identifiable, Hashable { var id: Int64; var itemId: String; var itemTitle: String; var actorKind: String; var actorId: String; var callerCwd: String?; var action: String; var createdAt: String }
-struct VaultStatus: Codable, Hashable { var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var passkeyCount: Int? = nil; var personalInfoCount: Int? = nil; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var recentAudit: [VaultAuditEntry]? }
+struct VaultStatus: Codable, Hashable { var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var passkeyCount: Int? = nil; var personalInfoCount: Int? = nil; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var pendingConflictCount: Int? = nil; var recentAudit: [VaultAuditEntry]? }
+struct VaultConflictVersionView: Codable, Hashable, Sendable {
+    var revision: String
+    var originHost: String? = nil
+    var originPeerId: String? = nil
+    var updatedAt: String
+    var deletedAt: String? = nil
+    var isDeleted: Bool? = nil
+    var isLocalOrigin: Bool? = nil
+    var summary: VaultItemSummary
+}
+struct VaultSyncConflict: Codable, Hashable, Identifiable, Sendable {
+    var id: String { conflictId }
+    var conflictId: String
+    var itemId: String
+    var kind: String
+    var subkind: String? = nil
+    var title: String
+    var baseRevision: String? = nil
+    var detectedAt: String
+    var localVersion: VaultConflictVersionView
+    var remoteVersion: VaultConflictVersionView
+    var conflictFields: [String]? = nil
+    var fieldDiffs: [VaultFieldDiff]? = nil
+}
+struct VaultConflictsListResponse: Decodable {
+    var conflicts: [VaultSyncConflict]?
+    var pendingConflictCount: Int?
+}
+struct VaultGetConflictResponse: Decodable {
+    var conflict: VaultSyncConflict
+}
+struct VaultResolveConflictRequest: Encodable {
+    var strategy: String
+    var keepRevision: String? = nil
+    var fieldSelections: [String: String]? = nil
+    var copyTitle: String? = nil
+}
+struct VaultResolveConflictResult: Decodable {
+    var conflictId: String
+    var itemId: String
+    var strategy: String
+    var resolvedItem: VaultItemSummary?
+    var deleted: Bool?
+    var copyItem: VaultItemSummary?
+    var mergedFields: [String]?
+}
+struct VaultResolveConflictResponse: Decodable {
+    var ok: Bool?
+    var result: VaultResolveConflictResult
+    var pendingConflictCount: Int?
+}
 struct VaultConfigPatch: Encodable { var externalAgentEnabled: Bool?; var sshAgentSockEnabled: Bool? }
 struct VaultInstallAgentResult: Codable, Hashable { var skillPath: String; var tokenPath: String; var mcpCommand: String; var mcpConfigJson: String }
 struct VaultUpsertInput: Encodable {
@@ -3406,6 +3579,17 @@ struct VaultUpsertInput: Encodable {
 struct VaultImportRequest: Encodable { var format: String? = nil; var source: String? = nil; var content: String; var filename: String? = nil; var passphrase: String? = nil; var keyPassphrase: String? = nil; var title: String? = nil; var targetNodeId: String? = nil; var dotEnvMode: String? = nil; var selectedKeys: [String]? = nil; var onConflict: String? = nil; var autoApprove: Bool? = nil; var dryRun: Bool? = nil }
 struct VaultImportPreviewItem: Codable, Hashable { var title: String; var kind: String; var subkind: String? = nil; var subtitle: String? = nil; var envKeys: [String]? = nil; var conflict: Bool; var existingId: String? = nil; var matchStatus: String? = nil; var conflictReason: String? = nil; var mergedFields: [String]? = nil }
 struct VaultImportResult: Codable, Hashable { var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var identical: Int? = nil; var enriched: Int? = nil; var availableKeys: [String]? = nil; var preview: [VaultImportPreviewItem]? = nil }
+struct VaultBrowserProfile: Codable, Hashable, Identifiable { var browser: String; var profileId: String; var displayName: String; var hasLoginData: Bool; var id: String { "\(browser):\(profileId)" } }
+struct VaultBrowserAvailability: Codable, Hashable, Identifiable { var browser: String; var displayName: String; var installed: Bool; var profiles: [VaultBrowserProfile]; var keychainHint: String? = nil; var id: String { browser } }
+struct VaultLocalBrowsersStatus: Codable, Hashable { var supported: Bool; var os: String; var browsers: [VaultBrowserAvailability] }
+struct VaultBrowserImportRequest: Encodable { var browser: String; var profileId: String? = nil; var onConflict: String? = nil; var autoApprove: Bool? = nil; var dryRun: Bool? = nil }
+struct VaultBrowserImportResult: Codable, Hashable {
+    var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var identical: Int? = nil; var enriched: Int? = nil; var availableKeys: [String]? = nil; var preview: [VaultImportPreviewItem]? = nil
+    var browser: String; var profileId: String; var profileName: String; var scannedRows: Int; var decryptedRows: Int; var skippedEmpty: Int; var decryptFailed: Int; var appBoundSkipped: Int
+    var asImportResult: VaultImportResult {
+        VaultImportResult(detectedFormat: detectedFormat, dryRun: dryRun, total: total, added: added, updated: updated, skipped: skipped, conflicts: conflicts, identical: identical, enriched: enriched, availableKeys: availableKeys, preview: preview)
+    }
+}
 struct VaultExportRequest: Encodable { var format: String; var mode: String? = nil; var passphrase: String? = nil; var itemIds: [String]? = nil }
 struct VaultExportResult: Codable, Hashable { var filename: String; var mimeType: String; var format: String; var mode: String?; var count: Int; var content: String }
 struct VaultItemsListResponse: Decodable {

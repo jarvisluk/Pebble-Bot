@@ -58,6 +58,7 @@ type DeferredWakeup struct {
 	NextRetryAt     string             `json:"nextRetryAt,omitempty"`
 	CreatedAt       string             `json:"createdAt"`
 	UpdatedAt       string             `json:"updatedAt"`
+	OriginHost      string             `json:"originHost,omitempty"`
 }
 
 type WakeupListFilter struct {
@@ -93,7 +94,7 @@ type wakeupPendingIndex struct {
 const deferredWakeupSelectCols = `
 	id, target_kind, target_id, wait_targets_json, wait_mode,
 	fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
-	hop, created_by_bot_id, created_by_task_id, next_retry_at, created_at, updated_at
+	hop, created_by_bot_id, created_by_task_id, next_retry_at, created_at, updated_at, origin_host
 `
 
 func encodeWakeupWaitTargetsJSON(targets []WakeupWaitTarget) string {
@@ -423,7 +424,7 @@ func scanDeferredWakeupRow(r rowScanner) (DeferredWakeup, error) {
 	err := r.Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
-		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt,
+		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt, &w.OriginHost,
 	)
 	if err != nil {
 		return DeferredWakeup{}, err
@@ -466,6 +467,7 @@ func (s *Store) CreateDeferredWakeup(w DeferredWakeup) (DeferredWakeup, error) {
 	} else {
 		w.UpdatedAt = NormalizeTimestampUTC(w.UpdatedAt)
 	}
+	w.OriginHost = strings.TrimSpace(w.OriginHost)
 	passInt := 0
 	if w.PassSummary {
 		passInt = 1
@@ -476,19 +478,19 @@ func (s *Store) CreateDeferredWakeup(w DeferredWakeup) (DeferredWakeup, error) {
 		_, err = st.Exec(
 			w.ID, w.TargetKind, w.TargetID, waitJSON, w.WaitMode,
 			w.FireAt, w.TimeoutAt, w.Prompt, passInt, w.Status, w.TriggerReason,
-			w.Hop, w.CreatedByBotID, w.CreatedByTaskID, w.CreatedAt, w.UpdatedAt,
+			w.Hop, w.CreatedByBotID, w.CreatedByTaskID, w.CreatedAt, w.UpdatedAt, w.OriginHost,
 		)
 	} else {
 		_, err = s.db.Exec(`
 			INSERT INTO deferred_wakeups (
 				id, target_kind, target_id, wait_targets_json, wait_mode,
 				fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
-				hop, created_by_bot_id, created_by_task_id, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				hop, created_by_bot_id, created_by_task_id, created_at, updated_at, origin_host
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			w.ID, w.TargetKind, w.TargetID, waitJSON, w.WaitMode,
 			w.FireAt, w.TimeoutAt, w.Prompt, passInt, w.Status, w.TriggerReason,
-			w.Hop, w.CreatedByBotID, w.CreatedByTaskID, w.CreatedAt, w.UpdatedAt,
+			w.Hop, w.CreatedByBotID, w.CreatedByTaskID, w.CreatedAt, w.UpdatedAt, w.OriginHost,
 		)
 	}
 	if err != nil {

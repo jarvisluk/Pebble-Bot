@@ -124,6 +124,16 @@ const (
 	lazyStmtUpdateMessageCardReturning
 	lazyStmtUpdateMessageNextStepsReturning
 	lazyStmtUpdateMessageStageReturning
+	lazyStmtUpdateMessageTurnMetaReturning
+	lazyStmtUpdateMessageMetaWithCacheReturning
+	lazyStmtUpdateMessageMetaReturning
+	lazyStmtGetBotReadState
+	lazyStmtGetBotReadStateWrite
+	lazyStmtUpsertBotReadState
+	lazyStmtGetVisibleMessageCreatedAt
+	lazyStmtLatestVisibleMessageUIDAndCreatedAt
+	lazyStmtClaimWakeupDelivery
+	lazyStmtMarkWakeupDeliverySucceeded
 	lazyStmtCount
 )
 
@@ -134,8 +144,8 @@ type lazyStmtSpec struct {
 
 var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtInsertMessage: {query: `
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, model_fallback_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, task_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, model_fallback_json, notice_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, task_id, interrupted_reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtTouchSession: {query: `
 		UPDATE sessions
@@ -340,7 +350,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	`, isRead: true},
 	lazyStmtCreateBotTask: {query: `
 		INSERT INTO bot_tasks(` + botTaskSelectCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtGetBotTask: {query: `SELECT ` + botTaskSelectCols + ` FROM bot_tasks WHERE id = ?`, isRead: true},
 	lazyStmtUpdateBotTask: {query: `
@@ -367,8 +377,8 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		INSERT INTO deferred_wakeups (
 			id, target_kind, target_id, wait_targets_json, wait_mode,
 			fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
-			hop, created_by_bot_id, created_by_task_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			hop, created_by_bot_id, created_by_task_id, created_at, updated_at, origin_host
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtGetWakeup: {query: `SELECT ` + deferredWakeupSelectCols + ` FROM deferred_wakeups WHERE id = ?`, isRead: true},
 	lazyStmtUpdateWakeup: {query: `
@@ -414,13 +424,13 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtInsertRipplePost: {query: `
 		INSERT INTO ripple_posts(
 			ripple_id, bot_id, author_kind, author_id, author_alias,
-			mentions_json, kind, body, attachments_json, hop, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtTouchRippleUpdatedAt: {query: `UPDATE ripples SET updated_at = ? WHERE id = ?`, isRead: false},
 	lazyStmtListRipplePostsAsc: {query: `
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
+		       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 		FROM ripple_posts
 		WHERE ripple_id = ? AND seq > ?
 		ORDER BY seq ASC
@@ -428,7 +438,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	`, isRead: true},
 	lazyStmtListRipplePostsDesc: {query: `
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
+		       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 		FROM ripple_posts
 		WHERE ripple_id = ? AND seq > ?
 		ORDER BY seq DESC
@@ -437,7 +447,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtCountRipplePosts: {query: `SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ?`, isRead: true},
 	lazyStmtLatestRipplePost: {query: `
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
+		       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 		FROM ripple_posts
 		WHERE ripple_id = ?
 		ORDER BY seq DESC
@@ -599,7 +609,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		RETURNING recovery_count
 	`, isRead: false},
 	lazyStmtGetInFlightRunRecoveryCount: {query: `SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, isRead: false},
-	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
+	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
 	lazyStmtListRipplesAll:              {query: `SELECT ` + rippleSelectCols + ` FROM ripples ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtListRipplesByBot:            {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtListRipplesByStatus:         {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
@@ -751,6 +761,54 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtUpdateMessageCardReturning:      {query: `UPDATE messages SET card_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
 	lazyStmtUpdateMessageNextStepsReturning: {query: `UPDATE messages SET next_steps_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
 	lazyStmtUpdateMessageStageReturning:     {query: `UPDATE messages SET stage_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
+	lazyStmtUpdateMessageTurnMetaReturning:  {query: updateMessageTurnMetaReturningSQL, isRead: false},
+	lazyStmtUpdateMessageMetaWithCacheReturning: {query: `
+		UPDATE messages
+		SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
+		    cache_read_tokens = ?, cache_write_tokens = ?
+		WHERE msg_uid = ?
+		RETURNING ` + messageSelectCols, isRead: false},
+	lazyStmtUpdateMessageMetaReturning: {query: `
+		UPDATE messages
+		SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?
+		WHERE msg_uid = ?
+		RETURNING ` + messageSelectCols, isRead: false},
+	lazyStmtGetBotReadState:      {query: getBotReadStateSQL, isRead: true},
+	lazyStmtGetBotReadStateWrite: {query: getBotReadStateSQL, isRead: false},
+	lazyStmtUpsertBotReadState:   {query: upsertBotReadStateSQL, isRead: false},
+	lazyStmtGetVisibleMessageCreatedAt: {query: `
+		SELECT created_at FROM messages
+		WHERE bot_id = ? AND msg_uid = ? AND role != 'internal'
+		LIMIT 1
+	`, isRead: false},
+	lazyStmtLatestVisibleMessageUIDAndCreatedAt: {query: `
+		SELECT msg_uid, created_at
+		FROM messages
+		WHERE bot_id = ? AND role != 'internal'
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1
+	`, isRead: false},
+	lazyStmtClaimWakeupDelivery: {query: `
+		UPDATE deferred_wakeups
+		SET status = ?,
+		    attempt_count = attempt_count + 1,
+		    lease_until = ?,
+		    trigger_reason = CASE WHEN ? != '' THEN ? ELSE trigger_reason END,
+		    updated_at = ?
+		WHERE id = ?
+		  AND status = ?
+		  AND (next_retry_at = '' OR next_retry_at <= ?)
+		RETURNING ` + deferredWakeupSelectCols + `, attempt_count`, isRead: false},
+	lazyStmtMarkWakeupDeliverySucceeded: {query: `
+		UPDATE deferred_wakeups
+		SET status = ?,
+		    lease_until = '',
+		    next_retry_at = '',
+		    last_error = '',
+		    trigger_reason = CASE WHEN ? != '' THEN ? ELSE trigger_reason END,
+		    updated_at = ?
+		WHERE id = ? AND status = ?
+	`, isRead: false},
 }
 
 // getCachedLazyStmt returns an already-prepared statement without acquiring

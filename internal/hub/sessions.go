@@ -53,7 +53,14 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 		_ = h.store.DismissPendingReceipts(botID)
 	}
 	if err == nil && existed {
-		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Role: "system", From: "system", Text: fmt.Sprintf("Session reset (previous: %s). Workspace and memory/ preserved.", prev.SessionID)})
+		h.appendMessage(state.ChatMessage{
+			BotID:     botID,
+			SessionID: prev.ID,
+			Role:      "system",
+			From:      "system",
+			Text:      fmt.Sprintf("Session reset (previous: %s). Workspace and memory/ preserved.", prev.SessionID),
+			Notice:    state.NewLocalizedNotice(state.NoticeSessionReset, map[string]string{"sessionId": prev.SessionID}),
+		})
 		h.emitStatus(lane)
 	}
 	return prev, existed, err
@@ -96,7 +103,14 @@ func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
 		_ = h.store.DismissPendingReceipts(botID)
 	}
 	if err == nil && existed {
-		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Role: "system", From: "system", Text: fmt.Sprintf("Session cleared (previous: %s). No handoff carried forward.", prev.SessionID)})
+		h.appendMessage(state.ChatMessage{
+			BotID:     botID,
+			SessionID: prev.ID,
+			Role:      "system",
+			From:      "system",
+			Text:      fmt.Sprintf("Session cleared (previous: %s). No handoff carried forward.", prev.SessionID),
+			Notice:    state.NewLocalizedNotice(state.NoticeSessionCleared, map[string]string{"sessionId": prev.SessionID}),
+		})
 		h.emitStatus(lane)
 	}
 	return prev, existed, err

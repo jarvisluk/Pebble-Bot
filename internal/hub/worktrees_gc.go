@@ -74,9 +74,15 @@ func (h *Hub) startWorktreeGC() {
 		return
 	}
 	started := h.GoBackground(func() {
-		startupCtx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
-		_, _ = h.runWorktreeGCPassAt(startupCtx, h.now().UTC(), true)
-		cancel()
+		// Wait for initial cluster sync convergence before running startup GC
+		// so synced/remote or paused_offline worktrees are never misclassified
+		// as orphans right after reboot.
+		h.WaitClusterSyncReady(h.bgCtx)
+		if h.bgCtx.Err() == nil && !h.isClosed() {
+			startupCtx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
+			_, _ = h.runWorktreeGCPassAt(startupCtx, h.now().UTC(), true)
+			cancel()
+		}
 		if h.startupGCDone != nil {
 			close(h.startupGCDone)
 		}
@@ -115,6 +121,9 @@ func (h *Hub) runWorktreeGCPassAt(ctx context.Context, now time.Time, startup bo
 	}
 	if now.IsZero() {
 		now = h.now().UTC()
+	}
+	if startup && !h.IsClusterSyncReady() {
+		return &WorktreePruneResult{Removed: []WorktreeEntry{}, Skipped: []WorktreeEntry{}}, nil
 	}
 	return h.pruneWorktreesInternal(ctx, WorktreePruneRequest{IncludeDirty: false}, worktreePruneOpts{now: now.UTC(), backgroundGC: true, startup: startup, cleanGrace: defaultWorktreeGCGracePeriod, orphanGrace: defaultWorktreeGCOrphanGrace, tempDirTTL: defaultWorktreeGCTempDirTTL, currentRefTTL: defaultWorktreeGCCurrentRefTTL})
 }
@@ -202,6 +211,11 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 		}
 		for _, t := range allTasks {
 			isRemoteTask := isRemoteAgentTask(t.Kind, t.DeviceID)
+			if t.Status == state.TaskStatusPausedOffline || !state.IsTaskTerminalStatus(t.Status) {
+				if seg := sanitizeTaskPathSegment(t.ID); seg != "" {
+					activeTaskSegs[seg] = true
+				}
+			}
 			if t.WorktreePath != "" && !isRemoteTask {
 				knownTaskPaths[evalCleanPath(t.WorktreePath)] = true
 			}
@@ -342,6 +356,17 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 			if derr != nil && dirty == 0 {
 				dirty = 1
 			}
+			if dirty == 0 && orphanRepo != "" {
+				if branch != "" && hasUnmergedOrReferencedBranch(ctx, orphanRepo, branch, name) {
+					dirty = 1
+				} else if wtHead, werr := runGit(ctx, fullPath, nil, "rev-parse", "--verify", "HEAD"); werr == nil && strings.TrimSpace(wtHead) != "" {
+					if cntOut, cerr := runGit(ctx, orphanRepo, nil, "rev-list", "--count", "HEAD.."+strings.TrimSpace(wtHead)); cerr == nil {
+						if n, nerr := strconv.Atoi(strings.TrimSpace(cntOut)); nerr == nil && n > 0 {
+							dirty = n
+						}
+					}
+				}
+			}
 			createdAt := dirModTimeUTC(de)
 			entry := WorktreeEntry{ID: "orphan:worktree:" + name, RepoRoot: orphanRepo, WorktreePath: fullPath, Branch: branch, Isolation: state.TaskIsolationWorktree, State: WorktreeStateOrphan, DirtyFiles: dirty, CreatedAt: createdAt}
 			if matchesWorktreeFilters(entry, botFilter, repoFilter, stFilter) {
@@ -407,6 +432,9 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 					dirty = n
 				}
 			} else {
+				dirty = 1
+			}
+			if dirty == 0 && hasRemoteOrClusterRefForBranch(ctx, rr, branch) {
 				dirty = 1
 			}
 			entry := WorktreeEntry{ID: "orphan:branch:" + repoTag + ":" + branch, RepoRoot: rr, Branch: branch, Isolation: state.TaskIsolationWorktree, State: WorktreeStateOrphan, DirtyFiles: dirty, CreatedAt: created}
@@ -477,7 +505,7 @@ func (h *Hub) pruneWorktreesInternal(ctx context.Context, req WorktreePruneReque
 		if len(idFilter) > 0 && !idFilter[entry.ID] && !idFilter[entry.TaskID] {
 			continue
 		}
-		if entry.State == WorktreeStateActive || entry.State == WorktreeStateWaiting {
+		if entry.State == WorktreeStateActive || entry.State == WorktreeStateWaiting || entry.TaskStatus == state.TaskStatusPausedOffline {
 			res.Skipped = append(res.Skipped, entry)
 			continue
 		}
@@ -722,6 +750,18 @@ func (h *Hub) pruneCurrentAndOrphanTaskRefs(ctx context.Context, req WorktreePru
 					protectedSegs[sanitizeTaskPathSegment(t.ID)] = true
 				}
 			}
+			if pausedTasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: state.TaskStatusPausedOffline, Limit: 500}); err == nil {
+				for _, t := range pausedTasks {
+					protectedSegs[sanitizeTaskPathSegment(t.ID)] = true
+				}
+			}
+		}
+		if wtEntries, rerr := os.ReadDir(filepath.Join(h.stateDir(), "worktrees")); rerr == nil {
+			for _, de := range wtEntries {
+				if de.IsDir() {
+					protectedSegs[sanitizeTaskPathSegment(de.Name())] = true
+				}
+			}
 		}
 		repoList := make([]string, 0, len(knownRepos))
 		for rr := range knownRepos {
@@ -848,6 +888,9 @@ func (h *Hub) RemoveWorktree(ctx context.Context, id string, force bool) (*Workt
 	}
 	if target.State == WorktreeStateActive {
 		return nil, errors.New("cannot remove worktree of an active task; cancel it first")
+	}
+	if target.TaskStatus == state.TaskStatusPausedOffline && !force {
+		return nil, errors.New("cannot remove worktree of an offline-paused task waiting for failover without force=true")
 	}
 	if target.State == WorktreeStateWaiting && !force {
 		return nil, errors.New("cannot remove worktree of a waiting task without force=true")
@@ -1098,7 +1141,7 @@ func (h *Hub) classifyTaskWorktreeState(t state.BotTask, dirtyFiles int) string 
 		return WorktreeStateActive
 	}
 	switch t.Status {
-	case state.TaskStatusWaiting, state.TaskStatusPausedQuota:
+	case state.TaskStatusWaiting, state.TaskStatusPausedQuota, state.TaskStatusPausedOffline:
 		return WorktreeStateWaiting
 	case state.TaskStatusCompleted:
 		if strings.TrimSpace(t.RippleID) != "" && h.store != nil {
@@ -1331,4 +1374,62 @@ func parseWorktreeTimestamp(raw string) (time.Time, bool) {
 func shortRepoTag(repoRoot string) string {
 	sum := sha256.Sum256([]byte(evalCleanPath(repoRoot)))
 	return hex.EncodeToString(sum[:4])
+}
+
+// hasUnmergedOrReferencedBranch returns true if branch has commits not merged
+// into mainRepo HEAD, or is referenced by local/remote cluster tracking refs.
+func hasUnmergedOrReferencedBranch(ctx context.Context, mainRepo, branch, dirName string) bool {
+	if strings.TrimSpace(mainRepo) == "" {
+		return false
+	}
+	if b := strings.TrimSpace(branch); b != "" {
+		if cntOut, err := runGit(ctx, mainRepo, nil, "rev-list", "--count", "HEAD.."+b); err == nil {
+			if n, nerr := strconv.Atoi(strings.TrimSpace(cntOut)); nerr == nil && n > 0 {
+				return true
+			}
+		}
+		if hasRemoteOrClusterRefForBranch(ctx, mainRepo, b) {
+			return true
+		}
+	}
+	if seg := sanitizeTaskPathSegment(strings.TrimSpace(dirName)); seg != "" {
+		for _, ref := range []string{"refs/pebble/checkpoints/" + seg, "refs/pebble/base/" + seg} {
+			if sha, err := runGit(ctx, mainRepo, nil, "rev-parse", "--verify", "--quiet", ref); err == nil && strings.TrimSpace(sha) != "" {
+				if cntOut, cerr := runGit(ctx, mainRepo, nil, "rev-list", "--count", "HEAD.."+strings.TrimSpace(sha)); cerr == nil {
+					if n, nerr := strconv.Atoi(strings.TrimSpace(cntOut)); nerr == nil && n > 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasRemoteOrClusterRefForBranch reports whether any remote tracking ref
+// (origin or cluster peer pebble remotes) still references branch.
+func hasRemoteOrClusterRefForBranch(ctx context.Context, mainRepo, branch string) bool {
+	b := strings.TrimSpace(branch)
+	if strings.TrimSpace(mainRepo) == "" || b == "" {
+		return false
+	}
+	if _, err := runGit(ctx, mainRepo, nil, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+b); err == nil {
+		return true
+	}
+	out, err := runGit(ctx, mainRepo, nil, "for-each-ref", "--format=%(refname)", "refs/remotes/pebble/")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return false
+	}
+	headSuffix := "/heads/" + b
+	wipSuffix := "/wip/" + b
+	for _, line := range strings.Split(out, "\n") {
+		ref := strings.TrimSpace(line)
+		if ref == "" {
+			continue
+		}
+		if strings.HasSuffix(ref, headSuffix) || strings.HasSuffix(ref, wipSuffix) {
+			return true
+		}
+	}
+	return false
 }

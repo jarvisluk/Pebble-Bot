@@ -46,6 +46,7 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>INSendMessageIntent</string>
+		<string>ASCredentialExchangeActivity</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -72,5 +73,18 @@
 	<string>Pebble accesses your recent photos so you can quickly attach images in chat.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save chat images to your Photo Library.</string>
+	<key>UTExportedTypeIdentifiers</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>ai.pebble.composer-image-attachment</string>
+			<key>UTTypeDescription</key>
+			<string>Pebble Composer Image Attachment</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

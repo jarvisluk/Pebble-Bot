@@ -17,7 +17,7 @@ internal fun taskStatusColors(status: String, p: PebblePalette, stalled: Boolean
     if (stalled) return p.busyInk to p.busy.copy(alpha = 0.18f)
     if (pendingSummary && status == "completed") return p.busyInk to p.s1
     return when (status) {
-        "running" -> p.sageInk to p.sage; "queued", "waiting" -> p.text2 to p.s1; "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "waiting_confirm", "paused_quota" -> p.busyInk to p.busy.copy(alpha = 0.16f); "completed" -> p.sageInk to p.sage; "failed" -> p.pinkInk to p.pink
+        "running" -> p.sageInk to p.sage; "queued", "waiting" -> p.text2 to p.s1; "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "waiting_confirm", "paused_quota", "paused_offline" -> p.busyInk to p.busy.copy(alpha = 0.16f); "completed" -> p.sageInk to p.sage; "failed" -> p.pinkInk to p.pink
         "cancelled" -> p.mute to p.s1
         else -> p.text2 to p.s1
     }
@@ -27,21 +27,59 @@ internal fun rippleStatusColors(status: String, p: PebblePalette): Pair<Color, C
     "cancelled", "closed" -> p.mute to p.s1
     else -> p.text2 to p.s1
 }
-internal fun rippleStatusText(status: String, store: PebbleStore): String { val key = "rippleStatus_$status"; val value = store.t(key); return if (value == key) status else value }; internal fun taskStatusText(status: String, store: PebbleStore, stalled: Boolean = false, pendingSummary: Boolean = false): String { if (stalled) return store.t("taskStatus_stalled"); if (pendingSummary && status == "completed") return store.t("taskStatus_pending_summary"); val key = "taskStatus_$status"; val value = store.t(key); return if (value == key) status else value }; internal fun taskKindText(kind: String, store: PebbleStore): String { val key = "taskKind_$kind"; val value = store.t(key); return if (value == key) kind else value }; internal fun formatTaskProgressAgo(iso: String?, store: PebbleStore, nowMs: Long = System.currentTimeMillis()): String { val inst = parseIsoInstant(iso) ?: return ""; val deltaSec = ((nowMs - inst.toEpochMilli()) / 1000L).coerceAtLeast(0L); if (deltaSec < 45L) return store.t("taskProgressJustNow"); if (deltaSec < 3600L) { val mins = (deltaSec / 60L).coerceAtLeast(1L); return store.t("taskProgressAgo", mapOf("time" to "${mins}m")) }; val hrs = deltaSec / 3600L; val remMin = (deltaSec % 3600L) / 60L; val span = if (remMin > 0L) "${hrs}h ${remMin}m" else "${hrs}h"; return store.t("taskProgressAgo", mapOf("time" to span)) }; internal fun formatTaskCurrentAction(action: String?, store: PebbleStore): String { val raw = action.orEmpty().trim(); if (raw.isEmpty() || raw == "working") return ""; if (raw == "waiting_deps") return store.t("taskActionWaitingDeps"); if (raw == "resuming") return store.t("taskActionResuming"); return raw }; internal fun subBotAvatarSeed(task: BotTask): String { val key = task.alias?.trim().orEmpty().ifEmpty { task.id.trim() }; return if (task.botId.isEmpty()) key else "${task.botId}:$key" }
-internal fun parentBotColorHex(botId: String, bots: List<ai.pebble.android.data.BotStatus>): String { val idx = bots.indexOfFirst { it.id == botId }; val custom = if (idx >= 0) bots[idx].color else null; return ai.pebble.android.ui.theme.botColorHex(botId, idx, custom) }; internal fun subBotLabel(task: BotTask): String { val alias = task.alias?.trim().orEmpty(); return if (alias.isNotEmpty()) "@$alias" else task.displayTitle }; internal fun subBotComposerTargetName(task: BotTask?, fallback: String): String { val alias = task?.alias?.trim().orEmpty(); return if (alias.isNotEmpty()) "@$alias" else fallback }; internal fun subBotComposerPlaceholder(task: BotTask?, t: (String, Map<String, String>) -> String): String { val alias = task?.alias?.trim().orEmpty(); return if (alias.isNotEmpty()) { t("subBotComposerPh", mapOf("name" to "@$alias")) } else { t("subBotComposerPhDefault", emptyMap()) } }; internal fun isSubBotRunning(status: String): Boolean = status == "running" || status == "queued"; internal fun isSubBotBlocked(status: String, stalledAt: String? = null): Boolean = (status == "running" && !stalledAt.isNullOrBlank()) || status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota"; internal fun isSubBotLive(status: String, stalledAt: String? = null): Boolean = isSubBotRunning(status) || isSubBotBlocked(status, stalledAt)
+internal fun rippleStatusText(status: String, store: PebbleStore): String { val key = "rippleStatus_$status"; val value = store.t(key); return if (value == key) status else value }; internal fun taskStatusText(status: String, store: PebbleStore, stalled: Boolean = false, pendingSummary: Boolean = false, waitingDeps: Boolean = false): String { if (stalled) return store.t("taskStatus_stalled"); if (pendingSummary && status == "completed") return store.t("taskStatus_pending_summary"); if (waitingDeps && status == "queued") return store.t("taskStatus_waiting_deps"); val key = "taskStatus_$status"; val value = store.t(key); return if (value == key) status else value }; internal fun taskKindText(kind: String, store: PebbleStore): String { val key = "taskKind_$kind"; val value = store.t(key); return if (value == key) kind else value }; internal fun formatTaskProgressAgo(iso: String?, store: PebbleStore, nowMs: Long = System.currentTimeMillis()): String { val inst = parseIsoInstant(iso) ?: return ""; val deltaSec = ((nowMs - inst.toEpochMilli()) / 1000L).coerceAtLeast(0L); if (deltaSec < 45L) return store.t("taskProgressJustNow"); if (deltaSec < 3600L) { val mins = (deltaSec / 60L).coerceAtLeast(1L); return store.t("taskProgressAgo", mapOf("time" to "${mins}m")) }; val hrs = deltaSec / 3600L; val remMin = (deltaSec % 3600L) / 60L; val span = if (remMin > 0L) "${hrs}h ${remMin}m" else "${hrs}h"; return store.t("taskProgressAgo", mapOf("time" to span)) }; internal fun formatTaskCurrentAction(action: String?, store: PebbleStore): String { val raw = action.orEmpty().trim(); if (raw.isEmpty() || raw == "working") return ""; if (raw == "waiting_deps") return store.t("taskActionWaitingDeps"); if (raw == "waiting_dep_offline") return store.t("taskActionWaitingDepOffline"); if (raw == "host_offline") return store.t("taskActionHostOffline"); if (raw == "resuming") return store.t("taskActionResuming"); return raw }; internal fun subBotAvatarSeed(task: BotTask): String { val key = task.alias?.trim().orEmpty().ifEmpty { task.id.trim() }; return if (task.botId.isEmpty()) key else "${task.botId}:$key" }
+internal fun parentBotColorHex(botId: String, bots: List<ai.pebble.android.data.BotStatus>): String { val idx = bots.indexOfFirst { it.id == botId }; val custom = if (idx >= 0) bots[idx].color else null; return ai.pebble.android.ui.theme.botColorHex(botId, idx, custom) }; internal fun subBotLabel(task: BotTask): String { val alias = task.alias?.trim().orEmpty(); return if (alias.isNotEmpty()) "@$alias" else task.displayTitle }; internal fun subBotComposerTargetName(task: BotTask?, fallback: String): String { val alias = task?.alias?.trim().orEmpty(); return if (alias.isNotEmpty()) "@$alias" else fallback }; internal fun subBotComposerPlaceholder(task: BotTask?, t: (String, Map<String, String>) -> String): String { val alias = task?.alias?.trim().orEmpty(); return if (alias.isNotEmpty()) { t("subBotComposerPh", mapOf("name" to "@$alias")) } else { t("subBotComposerPhDefault", emptyMap()) } }; internal fun isSubBotRunning(status: String): Boolean = status == "running"; internal fun isSubBotBlocked(status: String, stalledAt: String? = null): Boolean = (status == "running" && !stalledAt.isNullOrBlank()) || status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline"; internal fun isSubBotLive(status: String, stalledAt: String? = null): Boolean = isSubBotRunning(status) || isSubBotBlocked(status, stalledAt)
 private fun blockedSubBotPriority(task: BotTask): Int {
     if (task.isStalled) return 5
     return when (task.status) {
         "waiting_takeover" -> 0; "waiting_secret" -> 1; "waiting_approval" -> 2; "waiting_confirm" -> 3; "waiting_question" -> 4
-        "paused_quota" -> 6
+        "paused_quota", "paused_offline" -> 6
         else -> 7
     }
 }
 internal fun blockedTasksForDock(tasks: List<BotTask>): List<BotTask> = tasks
         .filter { !it.isCrossBotCollab && isSubBotBlocked(it.status, it.stalledAt) }
         .sortedWith(compareBy<BotTask> { blockedSubBotPriority(it) } .thenByDescending { it.stalledAt ?: it.startedAt ?: it.createdAt.orEmpty() })
+internal fun selectChatBannerTakeover(takeovers: List<TakeoverRequest>, botId: String): TakeoverRequest? {
+    if (takeovers.isEmpty()) return null
+    val bid = botId.trim()
+    if (bid.isNotEmpty()) {
+        takeovers.firstOrNull { it.botId.orEmpty().trim() == bid }?.let { return it }
+    }
+    return takeovers.firstOrNull()
+}
+internal fun isTaskCoveredByTopTakeover(
+    task: BotTask,
+    topTakeover: TakeoverRequest?,
+    allTakeovers: List<TakeoverRequest>,
+    botId: String,
+): Boolean {
+    if (topTakeover == null || task.status != "waiting_takeover") return false
+    val topTaskId = topTakeover.taskId.orEmpty().trim()
+    if (topTaskId.isNotEmpty()) {
+        return topTaskId == task.id
+    }
+    val topBotId = topTakeover.botId.orEmpty().trim()
+    val taskBotId = task.botId.trim().ifEmpty { botId.trim() }
+    if (topBotId.isNotEmpty() && taskBotId.isNotEmpty() && topBotId != taskBotId) {
+        return false
+    }
+    val ownedByOther = allTakeovers.any { it.id != topTakeover.id && it.taskId.orEmpty().trim() == task.id }
+    return !ownedByOther
+}
+internal fun visibleBlockedTasksForDock(
+    tasks: List<BotTask>,
+    takeovers: List<TakeoverRequest>,
+    botId: String,
+): List<BotTask> {
+    val blocked = blockedTasksForDock(tasks)
+    if (blocked.isEmpty()) return blocked
+    val effectiveBotId = botId.trim().ifEmpty { blocked.first().botId.trim() }
+    val topTakeover = selectChatBannerTakeover(takeovers, effectiveBotId) ?: return blocked
+    return blocked.filterNot { isTaskCoveredByTopTakeover(it, topTakeover, takeovers, effectiveBotId) }
+}
 @Immutable internal data class SubBotHeaderSummary(val runningCount: Int, val blockedCount: Int) { val totalLiveCount: Int get() = runningCount + blockedCount }
-internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { var running = 0; var blocked = 0; for (tk in tasks) { if (tk.isCrossBotCollab) continue; if (isSubBotBlocked(tk.status, tk.stalledAt)) { blocked += 1 } else if (isSubBotRunning(tk.status)) { running += 1 } }; return SubBotHeaderSummary(runningCount = running, blockedCount = blocked) }; internal fun isRippleIdle(ripple: Ripple, tasks: List<BotTask>): Boolean { if (!ripple.isActive) return false; val linked = tasks.filter { it.rippleId == ripple.id }; val members = linked.ifEmpty { ripple.members.orEmpty() }; if (members.any { isSubBotLive(it.status, it.stalledAt) }) return false; if (linked.isEmpty() && (ripple.activeCount ?: 0) > 0) return false; return true }
+internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { var running = 0; var blocked = 0; for (tk in tasks) { if (tk.isCrossBotCollab) continue; if (isSubBotBlocked(tk.status, tk.stalledAt)) { blocked += 1 } else if (isSubBotRunning(tk.status)) { running += 1 } }; return SubBotHeaderSummary(runningCount = running, blockedCount = blocked) }; internal fun isRippleIdle(ripple: Ripple, tasks: List<BotTask>): Boolean { if (!ripple.isActive) return false; val linked = tasks.filter { it.rippleId == ripple.id }; val members = linked.ifEmpty { ripple.members.orEmpty() }; if (members.any { isSubBotLive(it.status, it.stalledAt) || it.status == "queued" }) return false; if (linked.isEmpty() && ((ripple.activeCount ?: 0) > 0 || (ripple.waitingDepsCount ?: 0) > 0)) return false; return true }
 private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: String): TakeoverRequest? {
     if (task != null) {
         store.takeovers.firstOrNull { it.taskId == task.id }?.let { return it }
@@ -53,7 +91,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
     return null
 }
 @Composable fun BotChatTaskStrip(store: PebbleStore, botId: String, pal: BotAccent, onSelectTask: (BotTask) -> Unit, onSelectRipple: (Ripple) -> Unit = {}, onOpenDesktop: ((String, String?) -> Unit)? = null) {
-    val p = LocalPalette.current; val blocked = blockedTasksForDock(store.tasks[botId].orEmpty()); val top = blocked.firstOrNull() ?: return; val topLabel = subBotLabel(top); val statusLabel = taskStatusText(top.status, store, stalled = top.isStalled, pendingSummary = top.isPendingSummary)
+    val p = LocalPalette.current; val blocked = visibleBlockedTasksForDock(store.tasks[botId].orEmpty(), store.takeovers, botId); val top = blocked.firstOrNull() ?: return; val topLabel = subBotLabel(top); val statusLabel = taskStatusText(top.status, store, stalled = top.isStalled, pendingSummary = top.isPendingSummary)
     val isTakeover = top.status == "waiting_takeover"
     val matchedTakeover = if (isTakeover) findTakeoverForTask(store, top, botId) else null
     val deviceName = if (isTakeover) {
@@ -100,7 +138,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
 @Composable internal fun SubBotTimelineCard(store: PebbleStore, botId: String, stageRef: StageRef? = null, task: BotTask? = null, inSidebar: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null) {
     val p = LocalPalette.current; val reduceMotion = LocalReduceMotion.current; val scope = rememberCoroutineScope(); val botTasks = store.tasks[botId].orEmpty(); val botRipples = store.ripples[botId].orEmpty(); val isRippleKind = stageRef?.resolvedKind == StageKind.RIPPLE
     if (isRippleKind) {
-        val rippleId = stageRef?.rippleId.orEmpty(); val liveRipple = botRipples.firstOrNull { it.id == rippleId }; val linked = if (rippleId.isNotEmpty()) botTasks.filter { it.rippleId == rippleId } else emptyList(); val members = linked.ifEmpty { liveRipple?.members.orEmpty() }; val title = liveRipple?.displayTitle?.takeIf { it.isNotBlank() } ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: rippleId.ifEmpty { store.t("stageRippleTab") }; val status = liveRipple?.status ?: "active"; val active = liveRipple?.isActive ?: true; val idle = liveRipple?.let { isRippleIdle(it, botTasks) } ?: false; val runningMembers = members.filter { isSubBotRunning(it.status) }; val blockedMembers = members.filter { isSubBotBlocked(it.status) }; var closing by remember(rippleId) { mutableStateOf(false) }; val isWarn = active && blockedMembers.isNotEmpty()
+        val rippleId = stageRef?.rippleId.orEmpty(); val liveRipple = botRipples.firstOrNull { it.id == rippleId }; val linked = if (rippleId.isNotEmpty()) botTasks.filter { it.rippleId == rippleId } else emptyList(); val members = linked.ifEmpty { liveRipple?.members.orEmpty() }; val title = liveRipple?.displayTitle?.takeIf { it.isNotBlank() } ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: rippleId.ifEmpty { store.t("stageRippleTab") }; val status = liveRipple?.status ?: "active"; val active = liveRipple?.isActive ?: true; val idle = liveRipple?.let { isRippleIdle(it, botTasks) } ?: false; val blockedMembers = members.filter { isSubBotBlocked(it.status, it.stalledAt) }; val runningMembers = members.filter { !isSubBotBlocked(it.status, it.stalledAt) && isSubBotRunning(it.status) }; var closing by remember(rippleId) { mutableStateOf(false) }; val isWarn = active && blockedMembers.isNotEmpty()
         val tier = resolveRippleTier(active = active)
         val firstBlocked = blockedMembers.firstOrNull()
         val firstBlockedTakeover = if (firstBlocked?.status == "waiting_takeover") findTakeoverForTask(store, firstBlocked, botId) else null
@@ -213,9 +251,10 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
                             if (avatarMembers.isNotEmpty()) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     avatarMembers.forEach { m ->
-                                        val mRun = isSubBotRunning(m.status)
+                                        val mBlocked = isSubBotBlocked(m.status, m.stalledAt)
+                                        val mRun = !mBlocked && isSubBotRunning(m.status)
                                         val mMood = when {
-                                            isSubBotBlocked(m.status) -> "wait"
+                                            mBlocked -> "wait"
                                             mRun -> pebbleMoodFor(store.taskTools[m.id].orEmpty(), "", false)
                                             else -> ""
                                         }
@@ -321,7 +360,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
         status == "failed" -> p.danger
         else -> p.mute
     }
-    val statusLabel = taskStatusText(status, store, stalled = stalled, pendingSummary = pendingSummary)
+    val statusLabel = taskStatusText(status, store, stalled = stalled, pendingSummary = pendingSummary, waitingDeps = liveTask?.isWaitingOnDeps == true)
     val title = liveTask?.let(::subBotLabel) ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: taskId.ifEmpty { store.t("stageTaskTab") }; val liveTool = if (running && taskId.isNotEmpty()) store.taskTools[taskId].orEmpty() else ""; val dur = formatDurationMs(liveTask?.durationMs)
     val curAction = formatTaskCurrentAction(liveTool.ifEmpty { liveTask?.currentAction }, store)
     val progressAgo = if (status == "running") formatTaskProgressAgo(liveTask?.lastProgressAt ?: liveTask?.startedAt ?: liveTask?.createdAt, store) else ""
@@ -339,17 +378,22 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
         )
     } else ""
     LaunchedEffect(taskId, liveTask == null, status) {
-        if (liveTask == null && taskId.isNotEmpty() && isSubBotLive(status)) {
+        if (liveTask == null && taskId.isNotEmpty() && (isSubBotLive(status) || status == "queued")) {
             runCatching { store.fetchBotTasks(botId) }
         }
     }
+    val tVars: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
     val metaLine = when {
         status == "queued" -> listOfNotNull(if (!liveTask?.dependsOn.isNullOrEmpty()) store.t("taskActionWaitingDeps") else null, liveTask?.harness?.takeIf { it.isNotBlank() }, clampLabel).joinToString(" · ")
         status == "running" -> listOfNotNull(curAction.ifEmpty { null }, liveTask?.harness?.takeIf { it.isNotBlank() }, progressAgo.ifEmpty { null }, resumedHint, clampLabel).joinToString(" · ")
         status == "waiting_takeover" -> listOfNotNull(matchedTakeover?.reason?.trim()?.takeIf { it.isNotEmpty() }, takeoverDevName.takeIf { it.isNotEmpty() }, liveTask?.harness?.takeIf { it.isNotBlank() }).joinToString(" · ")
-        status == "waiting_confirm" -> liveTask?.recoverySummary?.takeIf { it.isNotBlank() } ?: store.t("taskRecoveryConfirmBanner")
-        status == "failed" && liveTask?.recoveryState == "device_offline" && !liveTask.recoverySummary.isNullOrBlank() -> liveTask.recoverySummary
-        status == "failed" && !liveTask?.error.isNullOrBlank() -> liveTask?.error.orEmpty().trim()
+        status == "waiting_confirm" -> ai.pebble.android.data.formatTaskStatusReason(liveTask?.statusReason, liveTask?.recoverySummary, tVars).ifEmpty { store.t("taskRecoveryConfirmBanner") }
+        status == "paused_offline" -> ai.pebble.android.data.formatTaskStatusReason(liveTask?.statusReason, liveTask?.recoverySummary, tVars).ifEmpty { store.t("taskRecoveryOfflineBanner") }
+        status == "waiting" && curAction.isNotEmpty() -> listOfNotNull(curAction, liveTask?.harness?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        (status == "failed" || status == "cancelled") && (liveTask?.statusReason != null || !liveTask?.error.isNullOrBlank() || !liveTask?.recoverySummary.isNullOrBlank()) -> {
+            val fb = if (liveTask?.recoveryState == "device_offline" && !liveTask.recoverySummary.isNullOrBlank()) liveTask.recoverySummary else liveTask?.error
+            ai.pebble.android.data.formatTaskStatusReason(liveTask?.statusReason, fb, tVars)
+        }
         else -> listOfNotNull(resumedHint, liveTask?.harness?.takeIf { it.isNotBlank() }, dur.ifEmpty { null }).joinToString(" · ")
     }
     val actionLabel = when {
@@ -565,7 +609,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
                             .clickable { onSelectTask(task) }
                             .padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = task.displayTitle, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (clampInfo != null) { TagPill(formatPermissionClampBadgeText(clampInfo, store::t), p.busy.copy(alpha = 0.16f), p.busyInk) }; StatusIndicator(text = taskStatusText(task.status, store, stalled = task.isStalled, pendingSummary = task.isPendingSummary), color = fg) }; if (meta.isNotEmpty()) { Text(meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; when { activeTool.isNotEmpty() -> { Text(text = store.t("callingTool", mapOf("tool" to activeTool)), color = p.busyInk, fontFamily = MonoFont, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; !task.error.isNullOrEmpty() -> { Text(task.error, color = p.danger, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis) } } }
+                    ) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = task.displayTitle, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (clampInfo != null) { TagPill(formatPermissionClampBadgeText(clampInfo, store::t), p.busy.copy(alpha = 0.16f), p.busyInk) }; StatusIndicator(text = taskStatusText(task.status, store, stalled = task.isStalled, pendingSummary = task.isPendingSummary, waitingDeps = task.isWaitingOnDeps), color = fg) }; if (meta.isNotEmpty()) { Text(meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; when { activeTool.isNotEmpty() -> { Text(text = store.t("callingTool", mapOf("tool" to activeTool)), color = p.busyInk, fontFamily = MonoFont, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; task.statusReason != null || !task.error.isNullOrEmpty() -> { val localizedErr = ai.pebble.android.data.formatTaskStatusReason(task.statusReason, task.error) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; if (localizedErr.isNotEmpty()) { Text(localizedErr, color = p.danger, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis) } } } }
                 }
                 if (matching.size > 6) { CardDivider(); Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TextButton(onClick = { showAll = !showAll }) { Text(text = if (showAll) store.t("tasksShowLess") else store.t("tasksShowAll", mapOf("count" to matching.size)), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } }
             }

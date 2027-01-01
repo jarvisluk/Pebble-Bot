@@ -1285,7 +1285,8 @@ func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, erro
 		}
 		return []Event{ev}, nil
 	}
-	byID := make(map[[32]byte]Event, len(ids))
+	loaded := make([]Event, 0, len(ids))
+	idxByID := make(map[[32]byte]int, len(ids))
 	argsCap := len(ids)
 	if argsCap > eventBatchChunkSize {
 		argsCap = eventBatchChunkSize
@@ -1321,7 +1322,8 @@ func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, erro
 				_ = rows.Close()
 				return nil, serr
 			}
-			byID[ev.ID] = ev
+			idxByID[ev.ID] = len(loaded)
+			loaded = append(loaded, ev)
 		}
 		if rerr := rows.Err(); rerr != nil {
 			_ = rows.Close()
@@ -1329,10 +1331,22 @@ func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, erro
 		}
 		_ = rows.Close()
 	}
-	out := make([]Event, 0, len(byID))
+	if len(loaded) == len(ids) {
+		inOrder := true
+		for i := range ids {
+			if loaded[i].ID != ids[i] {
+				inOrder = false
+				break
+			}
+		}
+		if inOrder {
+			return loaded, nil
+		}
+	}
+	out := make([]Event, 0, len(ids))
 	for _, id := range ids {
-		if ev, ok := byID[id]; ok {
-			out = append(out, ev)
+		if idx, ok := idxByID[id]; ok {
+			out = append(out, loaded[idx])
 		}
 	}
 	return out, nil
@@ -1343,7 +1357,11 @@ func (l *Log) loadAllEventIDsFromDB(ctx context.Context) ([][32]byte, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var ids [][32]byte
+	initCap := 0
+	if n := l.eventCount.Load(); n > 0 {
+		initCap = int(n)
+	}
+	ids := make([][32]byte, 0, initCap)
 	var b sql.RawBytes
 	for rows.Next() {
 		if err := rows.Scan(&b); err != nil {

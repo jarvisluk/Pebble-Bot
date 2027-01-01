@@ -512,7 +512,7 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
   fi
 fi
 
-if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.mjs$)'; then
+if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.mjs$|scripts/headless-browser\.mjs$)'; then
   if [[ "$FULL_PREPUSH" != "1" ]]; then
     if has_match '^web/' && [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
       start_job "web-unit-tests" run_heavy "pre-push-web-test" npm --prefix web test
@@ -520,7 +520,7 @@ if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.m
     echo "[pre-push] -> skipping full Web build, browser layout/FPS audit & PEBBLE_REQUIRE_WEB_DIST -race tests (covered by CI verify-web; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   else
     need_web_build=0
-  if has_match '^(web/|scripts/web-layout-audit\.mjs$)'; then
+  if has_match '^(web/|scripts/web-layout-audit\.mjs$|scripts/headless-browser\.mjs$)'; then
     need_web_build=1
   fi
   run_web_dist_web=1

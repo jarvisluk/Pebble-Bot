@@ -814,7 +814,7 @@ extension HubStore {
         }
     }
     @discardableResult
-    private func applyBootstrapSecondary(_ boot: BootstrapResp, bots list: [BotStatus], validIds: Set<String>, seq: Int, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil) -> Bool {
+    func applyBootstrapSecondary(_ boot: BootstrapResp, bots list: [BotStatus], validIds: Set<String>, seq: Int, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil) -> Bool {
         guard seq == connSeq else { return false }
         let botNameById = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.displayName) })
         if let tasksByBot = boot.tasksByBot {
@@ -846,6 +846,9 @@ extension HubStore {
         if let q = boot.questions { questions = q } else { Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } } }
         if let s = boot.secrets { secrets = s } else { Task { guard seq == self.connSeq else { return }; if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] } } }
         if let items = boot.approvals { approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: list) } else { Task { guard seq == self.connSeq else { return }; if let a: ApprovalsResp = try? await self.callAPI("/api/approvals"), seq == self.connSeq { let items = a.items ?? []; self.approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: self.bots) } } }
+        if boot.tasksByBot != nil && boot.takeovers != nil && boot.approvals != nil {
+            LiveActivityManager.shared.reconcileIdleEndIfNeeded()
+        }
         if let u = boot.update { updateStatus = u } else { Task { guard seq == self.connSeq else { return }; if let u: UpdateStatus = try? await self.callAPI("/api/update"), seq == self.connSeq { self.updateStatus = u } } }
         if let jr = boot.lanJoinRequests { lanJoinRequests = jr } else { Task { guard seq == self.connSeq else { return }; await self.refreshLANJoinRequests() } }
         if let activeBot = boot.activeBotId, !activeBot.isEmpty, activeBot == activeChat, validIds.contains(activeBot) {
@@ -871,6 +874,7 @@ extension HubStore {
                     messageEtags[activeBot] = etag
                 }
                 if messageSyncSeq[activeBot] == nil { messageSyncSeq[activeBot] = 1 }
+                reconcileLiveTurnWithDurableMessages(botId: activeBot, messages: msgs[activeBot] ?? [])
                 if effectiveVisibleActiveChatId == activeBot {
                     scheduleComposerPredictionTrigger(for: activeBot, debounceMs: 0, resetHold: false)
                 }
@@ -909,6 +913,7 @@ extension HubStore {
                     preserveHasMoreBeforeIfNil: boot.activeMessagesDelta == true
                 )
                 prewarmRecentMarkdown(for: activeBot, limit: 16)
+                reconcileLiveTurnWithDurableMessages(botId: activeBot, messages: merged)
                 if let m = pickLastPreviewMessage(from: merged) {
                     if last[activeBot] != m { last[activeBot] = m }
                 } else if let curLast = last[activeBot], preFetchIds.contains(curLast.id) {
@@ -1011,7 +1016,7 @@ extension HubStore {
         applyBotPreviews(from: list)
         ClientDiagnosticsLogger.shared.attach(hub: self)
         ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); if let connectStartedAt { let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); let transport = norm.isTailcat ? "tailcat" : (norm.isTailscale ? "tailscale" : (norm.isMesh ? "mesh" : "direct")); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": transport, "standby": isStandby ? "true" : "false"]) }; ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "hub_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge(); refreshPresence(force: true)
-        if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
+        if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: boot == nil) }
         persistBotSnapshotImmediate()
         scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
         if !ephemeralPrefs && !managedMode && profile.id != "__ephemeral__" && boot?.canUpgradeDeviceToken == true && !tok.hasPrefix("pbd_") {
@@ -1176,7 +1181,11 @@ extension HubStore {
                     }
                     saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
                 }
-                serverInfo = d.server; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); let validIds = Set(list.map(\.id)); bots = list; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems) }; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); if !online || stream.isStale(threshold: 10) { sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken) }; refreshPresence(force: true)
+                serverInfo = d.server; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); let validIds = Set(list.map(\.id)); bots = list; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems) }; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true)
+                if let boot {
+                    stream.seedBootstrapCursor(base: baseURL, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
+                }
+                if !online || stream.isStale(threshold: 10) { sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken) }; refreshPresence(force: true)
                 if let boot {
                     let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                     if !activeHandled, let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
@@ -1215,6 +1224,7 @@ extension HubStore {
             }
             serverInfo = d.server; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); let validIds = Set(list.map(\.id)); bots = list; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems) }; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); refreshPresence(force: true)
             if let boot {
+                stream.seedBootstrapCursor(base: baseURL, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                 if !activeHandled, let bid = activeChat { await loadMessagesWithRetry(bid, force: true); guard seq == connSeq else { break } }
             } else {

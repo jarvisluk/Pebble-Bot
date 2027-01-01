@@ -430,6 +430,26 @@ export function resolveSystemCardCopy(
         isVaultSave: false,
         isVaultOverwrite: false,
       };
+    case 'stale_schedule_confirm':
+      return {
+        badge: t('cardStaleScheduleBadge'),
+        title: t('cardStaleScheduleTitle'),
+        description: t('cardStaleScheduleDesc'),
+        isWarn: true,
+        isTakeover: false,
+        isVaultSave: false,
+        isVaultOverwrite: false,
+      };
+    case 'stale_wakeup_confirm':
+      return {
+        badge: t('cardStaleWakeupBadge'),
+        title: t('cardStaleWakeupTitle'),
+        description: t('cardStaleWakeupDesc'),
+        isWarn: true,
+        isTakeover: false,
+        isVaultSave: false,
+        isVaultOverwrite: false,
+      };
     case 'dream_global_rule':
       return {
         badge: t('cardDreamGlobalRuleBadge'),
@@ -539,6 +559,8 @@ export function resolveCardActionLabel(act: ChatCardAction, t: (k: string) => st
   if (act.kind === 'task_resume') return t('taskActionResume');
   if (act.kind === 'memory_revert_global') return t('cardActionRevertGlobalRule');
   if (act.kind === 'memory_demote_to_project') return t('cardActionDemoteToProject');
+  if (act.kind === 'stale_wakeup_run' || act.kind === 'stale_routine_run') return t('cardActionRunNow');
+  if (act.kind === 'stale_wakeup_cancel' || act.kind === 'stale_routine_cancel') return t('cancel');
   return lbl;
 }
 

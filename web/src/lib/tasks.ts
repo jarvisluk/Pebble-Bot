@@ -7,8 +7,9 @@ function isoMsOrZero(iso?: string): number {
 }
 
 export function isCrossBotTask(task?: Pick<BotTask, 'replyToBotId'> | null): boolean { const raw = task?.replyToBotId; return Boolean(raw && raw.trim() !== ''); }
-export function isTaskTerminal(status?: string): boolean { return status === 'completed' || status === 'failed' || status === 'cancelled'; } export function isTaskWaiting(status?: string): boolean { return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'waiting_confirm'); } export function isTaskActive(status?: string): boolean { return !isTaskTerminal(status); } export function isTaskStalled(task?: Pick<BotTask, 'status' | 'stalledAt'> | null): boolean { return Boolean(task && task.status === 'running' && task.stalledAt && task.stalledAt.trim() !== ''); } export function isTaskPendingSummary(task?: Pick<BotTask, 'status' | 'pendingSummary'> | null): boolean { return Boolean(task && task.status === 'completed' && task.pendingSummary); } export function canSendToTask(task?: Pick<BotTask, 'kind' | 'status'> | null): boolean { if (!task) return false; const kind = (task.kind || '').trim(); if (kind === 'desktop') return isTaskActive(task.status); if (!kind || kind === 'worker') return task.status !== 'cancelled'; return false; } export type TaskStatusTone = 'ok' | 'busy' | 'warn' | 'bad' | 'neu'; export function taskStatusTone(status?: string): TaskStatusTone { switch (status) { case 'running': case 'completed': return 'ok'; case 'failed': case 'cancelled': case 'paused_quota': return 'bad'; default: return 'busy'; } } export function effectiveTaskStatusKey(task?: Pick<BotTask, 'status' | 'stalledAt' | 'pendingSummary'> | null): string { if (!task) return ''; if (isTaskStalled(task)) return 'taskStatus_stalled'; if (isTaskPendingSummary(task)) return 'taskStatus_pending_summary'; return `taskStatus_${task.status}`; } export function effectiveTaskStatusTone(task?: Pick<BotTask, 'status' | 'stalledAt' | 'pendingSummary'> | null): TaskStatusTone { if (!task) return 'neu'; if (isTaskStalled(task)) return 'warn'; if (isTaskPendingSummary(task)) return 'busy'; if (task.status === 'queued' || task.status === 'waiting') return 'neu'; return taskStatusTone(task.status); } export function formatTaskProgressAgo(lastProgressAt: string | undefined, nowMs: number, t: (k: string, vars?: Record<string, string | number>) => string): string { const ms = parseIsoMs(lastProgressAt); if (Number.isNaN(ms)) return ''; const deltaSec = Math.max(0, Math.floor((nowMs - ms) / 1000)); if (deltaSec < 45) return t('taskProgressJustNow'); if (deltaSec < 3600) { const mins = Math.max(1, Math.floor(deltaSec / 60)); return t('taskProgressAgo', { time: `${mins}m` }); } const hrs = Math.floor(deltaSec / 3600); const remMin = Math.floor((deltaSec % 3600) / 60); const span = remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`; return t('taskProgressAgo', { time: span }); } export function formatTaskCurrentAction(action: string | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const raw = (action || '').trim(); if (!raw || raw === 'working') return ''; if (raw === 'waiting_deps') return t('taskActionWaitingDeps'); if (raw === 'resuming') return t('taskActionResuming'); return raw; }
-export function taskElapsedMs(task: BotTask, nowMs = Date.now()): number { if (isTaskTerminal(task.status) && task.durationMs && task.durationMs > 0) { return task.durationMs; } const startRaw = task.startedAt || task.createdAt; const start = parseIsoMs(startRaw); if (Number.isNaN(start)) { return task.durationMs || 0; } if (isTaskTerminal(task.status) && task.finishedAt) { const end = parseIsoMs(task.finishedAt); if (!Number.isNaN(end) && end >= start) { return end - start; } } return Math.max(0, nowMs - start); } export function isSubBotBlocked(status?: string, stalledAt?: string): boolean { if (status === 'running' && stalledAt && stalledAt.trim() !== '') return true; return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'waiting_confirm' || status === 'paused_quota'); } export function isSubBotRunning(status?: string): boolean { return status === 'running' || status === 'queued'; } export function isSubBotLive(status?: string, stalledAt?: string): boolean { return isSubBotRunning(status) || isSubBotBlocked(status, stalledAt); }
+export function isTaskTerminal(status?: string): boolean { return status === 'completed' || status === 'failed' || status === 'cancelled'; } export function isTaskWaiting(status?: string): boolean { return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'waiting_confirm'); } export function isTaskActive(status?: string): boolean { return !isTaskTerminal(status); } export function isTaskStalled(task?: Pick<BotTask, 'status' | 'stalledAt'> | null): boolean { return Boolean(task && task.status === 'running' && task.stalledAt && task.stalledAt.trim() !== ''); } export function isTaskPendingSummary(task?: Pick<BotTask, 'status' | 'pendingSummary'> | null): boolean { return Boolean(task && task.status === 'completed' && task.pendingSummary); } export function canSendToTask(task?: Pick<BotTask, 'kind' | 'status'> | null): boolean { if (!task) return false; const kind = (task.kind || '').trim(); if (kind === 'desktop') return isTaskActive(task.status); if (!kind || kind === 'worker') return task.status !== 'cancelled'; return false; } export type TaskStatusTone = 'ok' | 'busy' | 'warn' | 'bad' | 'neu'; export function taskStatusTone(status?: string): TaskStatusTone { switch (status) { case 'running': case 'completed': return 'ok'; case 'failed': case 'cancelled': case 'paused_quota': return 'bad'; case 'paused_offline': return 'warn'; default: return 'busy'; } } export function isTaskWaitingOnDeps(task?: Pick<BotTask, 'status' | 'currentAction' | 'waitingOnDeps'> | null): boolean { return Boolean(task && task.status === 'queued' && (task.currentAction === 'waiting_deps' || (task.waitingOnDeps && task.waitingOnDeps.length > 0))); }
+export function effectiveTaskStatusKey(task?: Pick<BotTask, 'status' | 'stalledAt' | 'pendingSummary' | 'currentAction' | 'waitingOnDeps'> | null): string { if (!task) return ''; if (isTaskStalled(task)) return 'taskStatus_stalled'; if (isTaskPendingSummary(task)) return 'taskStatus_pending_summary'; if (isTaskWaitingOnDeps(task)) return 'taskStatus_waiting_deps'; return `taskStatus_${task.status}`; } export function effectiveTaskStatusTone(task?: Pick<BotTask, 'status' | 'stalledAt' | 'pendingSummary'> | null): TaskStatusTone { if (!task) return 'neu'; if (isTaskStalled(task)) return 'warn'; if (isTaskPendingSummary(task)) return 'busy'; if (task.status === 'queued' || task.status === 'waiting') return 'neu'; return taskStatusTone(task.status); } export function formatTaskProgressAgo(lastProgressAt: string | undefined, nowMs: number, t: (k: string, vars?: Record<string, string | number>) => string): string { const ms = parseIsoMs(lastProgressAt); if (Number.isNaN(ms)) return ''; const deltaSec = Math.max(0, Math.floor((nowMs - ms) / 1000)); if (deltaSec < 45) return t('taskProgressJustNow'); if (deltaSec < 3600) { const mins = Math.max(1, Math.floor(deltaSec / 60)); return t('taskProgressAgo', { time: `${mins}m` }); } const hrs = Math.floor(deltaSec / 3600); const remMin = Math.floor((deltaSec % 3600) / 60); const span = remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`; return t('taskProgressAgo', { time: span }); } export function formatTaskCurrentAction(action: string | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const raw = (action || '').trim(); if (!raw || raw === 'working') return ''; if (raw === 'waiting_deps') return t('taskActionWaitingDeps'); if (raw === 'waiting_dep_offline') return t('taskActionWaitingDepOffline'); if (raw === 'host_offline') return t('taskActionHostOffline'); if (raw === 'resuming') return t('taskActionResuming'); return raw; }
+export function taskElapsedMs(task: BotTask, nowMs = Date.now()): number { if (isTaskTerminal(task.status) && task.durationMs && task.durationMs > 0) { return task.durationMs; } const startRaw = task.startedAt || task.createdAt; const start = parseIsoMs(startRaw); if (Number.isNaN(start)) { return task.durationMs || 0; } if (isTaskTerminal(task.status) && task.finishedAt) { const end = parseIsoMs(task.finishedAt); if (!Number.isNaN(end) && end >= start) { return end - start; } } return Math.max(0, nowMs - start); } export function isSubBotBlocked(status?: string, stalledAt?: string): boolean { if (status === 'running' && stalledAt && stalledAt.trim() !== '') return true; return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'waiting_confirm' || status === 'paused_quota' || status === 'paused_offline'); } export function isSubBotRunning(status?: string): boolean { return status === 'running'; } export function isSubBotLive(status?: string, stalledAt?: string): boolean { return isSubBotRunning(status) || isSubBotBlocked(status, stalledAt); }
 interface TaskListCacheEntry<T> {
   len: number;
   firstRef: BotTask;
@@ -68,7 +69,7 @@ function storeTaskListCache<T>(cache: WeakMap<readonly BotTask[], TaskListCacheE
   return value;
 }
 
-function blockedPriority(task: Pick<BotTask, 'status' | 'stalledAt'>): number { if (isTaskStalled(task)) return 5; switch (task.status) { case 'waiting_takeover': return 0; case 'waiting_secret': return 1; case 'waiting_approval': return 2; case 'waiting_confirm': return 3; case 'waiting_question': return 4; case 'paused_quota': return 6; default: return 7; } }
+function blockedPriority(task: Pick<BotTask, 'status' | 'stalledAt'>): number { if (isTaskStalled(task)) return 5; switch (task.status) { case 'waiting_takeover': return 0; case 'waiting_secret': return 1; case 'waiting_approval': return 2; case 'waiting_confirm': return 3; case 'waiting_question': return 4; case 'paused_quota': case 'paused_offline': return 6; default: return 7; } }
 export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
   if (tasks.length === 0) return [];
   const cached = blockedDockCache.get(tasks);
@@ -118,16 +119,16 @@ export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary {
     const tk = tasks[i];
     if (tk.rippleId !== ripple.id) continue;
     hasLinked = true;
-    if (isSubBotLive(tk.status)) return false;
+    if (isSubBotLive(tk.status, tk.stalledAt) || tk.status === 'queued') return false;
   }
   if (!hasLinked) {
     const members = ripple.members;
     if (members) {
       for (let i = 0; i < members.length; i += 1) {
-        if (isSubBotLive(members[i].status)) return false;
+        if (isSubBotLive(members[i].status, members[i].stalledAt) || members[i].status === 'queued') return false;
       }
     }
-    if ((ripple.activeCount || 0) > 0) return false;
+    if ((ripple.activeCount || 0) > 0 || (ripple.waitingDepsCount || 0) > 0) return false;
   }
   return true;
 } export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] {
@@ -545,6 +546,108 @@ export function findTaskTakeover(
     );
   }
   return null;
+}
+
+export function selectChatBannerTakeover(
+  takeovers?: readonly TakeoverRequest[] | null,
+  activeBotId?: string | null,
+): TakeoverRequest | null {
+  if (!takeovers || takeovers.length === 0) return null;
+  const bid = (activeBotId || '').trim();
+  if (bid) {
+    const matched = takeovers.find((item) => (item.botId || '').trim() === bid);
+    if (matched) return matched;
+  }
+  return takeovers[0] || null;
+}
+
+export function isTaskCoveredByTopTakeover(
+  task?: Pick<BotTask, 'id' | 'botId' | 'status'> | null,
+  topTakeover?: Pick<TakeoverRequest, 'id' | 'botId' | 'taskId'> | null,
+  allTakeovers?: readonly Pick<TakeoverRequest, 'id' | 'botId' | 'taskId'>[] | null,
+  activeBotId?: string | null,
+): boolean {
+  if (!task || !topTakeover || task.status !== 'waiting_takeover') return false;
+  const topTaskId = (topTakeover.taskId || '').trim();
+  if (topTaskId) {
+    return topTaskId === task.id;
+  }
+  const topBotId = (topTakeover.botId || '').trim();
+  const taskBotId = (task.botId || '').trim() || (activeBotId || '').trim();
+  if (topBotId && taskBotId && topBotId !== taskBotId) {
+    return false;
+  }
+  if (allTakeovers && allTakeovers.length > 0) {
+    const ownedByOther = allTakeovers.some(
+      (item) => item.id !== topTakeover.id && (item.taskId || '').trim() === task.id,
+    );
+    if (ownedByOther) return false;
+  }
+  return true;
+}
+
+export function visibleBlockedTasksForDock(
+  tasks: BotTask[],
+  takeovers?: readonly TakeoverRequest[] | null,
+  activeBotId?: string | null,
+): BotTask[] {
+  const blocked = blockedTasksForDock(tasks);
+  if (blocked.length === 0) return blocked;
+  const bid = (activeBotId || '').trim() || (blocked[0]?.botId || '').trim();
+  const topTakeover = selectChatBannerTakeover(takeovers, bid);
+  if (!topTakeover) return blocked;
+  return blocked.filter((tk) => !isTaskCoveredByTopTakeover(tk, topTakeover, takeovers, bid));
+}
+
+export interface ChatTakeoverBannerModel {
+  headerTitle: string;
+  wideTitle: string;
+  deviceInfo: string;
+  reason: string;
+  canExpand: boolean;
+  showExpandedDetails: boolean;
+  showExpandedDeviceInfo: boolean;
+  showReason: boolean;
+  showHeaderActions: boolean;
+  showHeaderCancel: boolean;
+  showExpandedActions: boolean;
+}
+
+export function buildChatTakeoverBannerModel(input: {
+  titleBase: string;
+  deviceName?: string | null;
+  botName?: string | null;
+  takeoverBotId?: string | null;
+  activeBotId?: string | null;
+  reason?: string | null;
+  compact: boolean;
+  expanded: boolean;
+}): ChatTakeoverBannerModel {
+  const titleBase = (input.titleBase || '').trim();
+  const deviceName = (input.deviceName || '').trim();
+  const botName = (input.botName || '').trim();
+  const showBotSuffix = Boolean(botName && (input.takeoverBotId || '').trim() !== (input.activeBotId || '').trim());
+  const deviceParts = [deviceName, showBotSuffix ? botName : ''].filter(
+    (part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx,
+  );
+  const deviceInfo = deviceParts.join(' · ');
+  const wideTitle = [titleBase, deviceInfo].filter(Boolean).join(' · ');
+  const reason = (input.reason || '').trim();
+  const canExpand = input.compact || Boolean(reason) || Boolean(deviceInfo);
+  const showExpandedDetails = input.expanded && canExpand;
+  return {
+    headerTitle: input.compact ? titleBase : wideTitle,
+    wideTitle,
+    deviceInfo,
+    reason,
+    canExpand,
+    showExpandedDetails,
+    showExpandedDeviceInfo: showExpandedDetails && input.compact && Boolean(deviceInfo),
+    showReason: showExpandedDetails && Boolean(reason),
+    showHeaderActions: !input.compact || !showExpandedDetails,
+    showHeaderCancel: !input.compact,
+    showExpandedActions: input.compact && showExpandedDetails,
+  };
 }
 
 function collectTargetEquivalenceKeys(raw: string, desktopTargets?: readonly DesktopTarget[]): Set<string> {

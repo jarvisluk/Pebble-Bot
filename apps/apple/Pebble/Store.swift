@@ -77,6 +77,7 @@ final class HubStore {
     @ObservationIgnored var composerPredRequestTasks: [String: (UUID, Task<Void, Never>)] = [:]
     @ObservationIgnored var composerLiveEmptyByBot: [String: Bool] = [:]
     var settings: SettingsData?
+    var localChatDetailPref: LocalChatDetailPref? = LocalChatDetailStore.load()
     var botListLayout: BotListLayoutState = BotListLayoutState.load()
     var botSortMode: BotSortMode = BotSortMode(rawValue: UserDefaults.standard.string(forKey: "bothub_bot_sort_mode") ?? "") ?? .recent {
         didSet {
@@ -94,13 +95,14 @@ final class HubStore {
             }
         }
     }
-    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var liveOfflinePrimaryHosts: [PrimaryHostOfflineAlert]? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var effectiveOfflinePrimaryHosts: [PrimaryHostOfflineAlert] { liveOfflinePrimaryHosts ?? clusterStatus?.offlinePrimaryHosts ?? [] }
     var contextStats: ContextStatsSummary?
     var models: [String: [String]] = [:] { didSet { groupedModelsCache.removeAll(keepingCapacity: true); compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelNames: [String: [String: String]] = [:] { didSet { compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelsGeneration = 0; var nodes: [NodeInfo] = [] { didSet { nodesRevision &+= 1 } }; var terminalsById: [String: TerminalSession] = [:]; var terminalTargets: [TerminalTarget] = []; var activeIntranetForwards: [IntranetForwardView] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; var projects: [ProjectItem] = []; var projectStatuses: [String: ProjectStatus] = [:]; var projectsLoading = false; var projectsSyncingIds: Set<String> = []; var projectsSyncingAll = false
     var vaultStatus: VaultStatus?
-    var vaultItems: [VaultItemSummary] = []; var vaultProtectedItemIds: [String: String] = [:]; var vaultBoundRefCounts: [String: Int] = [:]; var vaultLoading = false; var vaultRefreshSeq: Int = 0
+    var vaultItems: [VaultItemSummary] = []; var vaultSyncConflicts: [VaultSyncConflict] = []; var vaultProtectedItemIds: [String: String] = [:]; var vaultBoundRefCounts: [String: Int] = [:]; var vaultLoading = false; var vaultRefreshSeq: Int = 0
     var tailcat: TailcatStatus?; var mobileTailscale: MobileTailscaleStatus?; var hostTailscale: HostTailscaleStatus?
     var tsBinding = false
     @ObservationIgnored var tsAuthBrowser = TailscaleAuthBrowserCoordinator()
@@ -126,7 +128,9 @@ final class HubStore {
     var taskUnsequencedToolTick: [String: Int] = [:]; var taskFetchedMaxSeq: [String: Int64] = [:]
     @ObservationIgnored var liveTurns: [String: LiveTurn] = [:]
     var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var expandedBubbleIds: Set<String> = []; var ripples: [String: [Ripple]] = [:] { didSet { ripplesRevision &+= 1 } }; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
-    var pendingStageOpen: StageOpenEvent?; var pendingChatInsert: PendingChatInsert?
+    var pendingStageOpen: StageOpenEvent?; var pendingClosedTerminalId: String? = nil; var pendingChatInsert: PendingChatInsert?
+    @ObservationIgnored var clusterStatusRefreshTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastClusterStatusRefreshAt: TimeInterval = 0
     var toastMessage: String = ""
     var toastActionLabel: String = ""
     @ObservationIgnored var toastAction: (() -> Void)? = nil
@@ -484,8 +488,8 @@ final class HubStore {
         }
         if autoConnect { if let data = SecureStore.read("servers"), let list = try? SharedJSONCodec.decode([ServerProfile].self, from: data) { servers = list }; let savedActive = UserDefaults.standard.string(forKey: "bothub.active"); let target = servers.first { $0.id == savedActive } ?? servers.first; activeServerId = target?.id; if platformSupportsEmbeddedTailscale && tsBound { Task { _ = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); await refreshMobileTailscale(includePeers: false) } }; if let target { if !ephemeralPrefs { prehydrateCachedScope("profile:\(target.id)") }; connState = .connecting; Task { await connectProfile(target) } } }
     }
-    var lang: String { L.isSupportedLang(langPref) ? langPref : L.systemLang }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.t(key, vars) }; var activeServer: ServerProfile? { ephemeralServer ?? servers.first { $0.id == activeServerId } }; var api: APIClient { APIClient(base: baseURL, token: authToken) }; var isConnected: Bool { connState == .connected }; var showContextStatsInChat: Bool { settings?.sessionContext?.showContextStats == true }
-    func showContextStatsInChat(for botId: String?, override: SessionContextConfig? = nil) -> Bool { if let v = override?.showContextStats { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.showContextStats { return v }; return showContextStatsInChat }
+    var lang: String { L.isSupportedLang(langPref) ? langPref : L.systemLang }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.t(key, vars) }; var activeServer: ServerProfile? { ephemeralServer ?? servers.first { $0.id == activeServerId } }; var api: APIClient { APIClient(base: baseURL, token: authToken) }; var isConnected: Bool { connState == .connected }; var showContextStatsInChat: Bool { resolvedUIMode.chatFlag("contextCache") }
+    func showContextStatsInChat(for botId: String?, override: SessionContextConfig? = nil) -> Bool { resolvedUIMode.chatFlag("contextCache") }
     func effectiveFallbackTtlSec(for botId: String?, override: SessionContextConfig? = nil) -> Int { if let v = override?.fallbackTtlSec, v > 0 { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.fallbackTtlSec, v > 0 { return v }; if let v = settings?.sessionContext?.fallbackTtlSec, v > 0 { return v }; return 300 }
     func effectiveContextWindowTokens(for botId: String?, override: SessionContextConfig? = nil) -> Int { if let v = override?.contextWindowTokens, v > 0 { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.contextWindowTokens, v > 0 { return v }; if let v = settings?.sessionContext?.contextWindowTokens, v > 0 { return v }; return defaultContextWindowTokens }
     func normalizeEndpointURL(_ raw: String) -> String {

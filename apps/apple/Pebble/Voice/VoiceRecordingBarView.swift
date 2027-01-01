@@ -25,6 +25,18 @@ struct VoiceRecordingBarView: View {
                         .lineLimit(2)
                 }
             }
+            if let peer = controller.backupHostNoticePeer, !peer.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
+                    Text(hub.t("voiceAsrBackupHostFallback", ["peer": peer]))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(2)
+                }
+            }
             if controller.polishFallbackNoticeVisible {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle.fill")

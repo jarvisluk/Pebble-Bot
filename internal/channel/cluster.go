@@ -64,6 +64,7 @@ type clusterHostView struct {
 	AllowPeerIntranet   bool                    `json:"allowPeerIntranet"`
 	PriorityTier        string                  `json:"priorityTier,omitempty"`
 	PriorityWeight      int                     `json:"priorityWeight,omitempty"`
+	AlwaysOn            bool                    `json:"alwaysOn,omitempty"`
 	OnBattery           bool                    `json:"onBattery,omitempty"`
 	ActiveTaskCount     int                     `json:"activeTaskCount,omitempty"`
 	Harnesses           []string                `json:"harnesses,omitempty"`
@@ -83,6 +84,7 @@ type clusterHostView struct {
 	GPUName             string                  `json:"gpuName,omitempty"`
 	GPUMemoryGB         int                     `json:"gpuMemoryGb,omitempty"`
 	ComputeScore        int                     `json:"computeScore,omitempty"`
+	WebURL              string                  `json:"webUrl,omitempty"`
 	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
 type clusterBotBadge struct {
@@ -199,6 +201,88 @@ func (s *HTTPServer) findConfiguredPeerByMeshID(pid mesh.PeerID) (config.SyncPee
 	}
 	return config.SyncPeerConfig{}, false
 }
+const defaultPeerOfflineConfirmGrace = 10 * time.Second
+
+// SetPeerOfflineConfirmGrace overrides how long HTTPServer waits after a Mesh
+// PeerEventDisconnected before confirming the peer offline and triggering Hub
+// failover (intended for tests).
+func (s *HTTPServer) SetPeerOfflineConfirmGrace(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.peerOfflineConfirmMu.Lock()
+	s.peerOfflineConfirmGraceOverride = d
+	s.peerOfflineConfirmMu.Unlock()
+}
+
+func (s *HTTPServer) effectivePeerOfflineConfirmGrace() time.Duration {
+	if s == nil {
+		return defaultPeerOfflineConfirmGrace
+	}
+	s.peerOfflineConfirmMu.Lock()
+	d := s.peerOfflineConfirmGraceOverride
+	s.peerOfflineConfirmMu.Unlock()
+	if d <= 0 {
+		return defaultPeerOfflineConfirmGrace
+	}
+	return d
+}
+
+func (s *HTTPServer) cancelPeerOfflineConfirmTimer(pid mesh.PeerID) {
+	if s == nil || pid.IsZero() {
+		return
+	}
+	s.peerOfflineConfirmMu.Lock()
+	if t, ok := s.peerOfflineTimers[pid]; ok {
+		if t != nil {
+			t.Stop()
+		}
+		delete(s.peerOfflineTimers, pid)
+	}
+	s.peerOfflineConfirmMu.Unlock()
+}
+
+func (s *HTTPServer) schedulePeerOfflineConfirm(pid mesh.PeerID) {
+	if s == nil || s.hub == nil || pid.IsZero() {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	hostID := pid.String()
+	if peerCfg, ok := s.findConfiguredPeerByMeshID(pid); ok && strings.TrimSpace(peerCfg.ID) != "" {
+		hostID = strings.TrimSpace(peerCfg.ID)
+	}
+	grace := s.effectivePeerOfflineConfirmGrace()
+	s.peerOfflineConfirmMu.Lock()
+	if s.peerOfflineTimers == nil {
+		s.peerOfflineTimers = make(map[mesh.PeerID]*time.Timer)
+	}
+	if old := s.peerOfflineTimers[pid]; old != nil {
+		old.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(grace, func() {
+		s.peerOfflineConfirmMu.Lock()
+		if cur, ok := s.peerOfflineTimers[pid]; !ok || cur != timer {
+			s.peerOfflineConfirmMu.Unlock()
+			return
+		}
+		delete(s.peerOfflineTimers, pid)
+		s.peerOfflineConfirmMu.Unlock()
+		if ctx.Err() != nil || s.hub == nil {
+			return
+		}
+		if mn := s.hub.MeshNode(); mn != nil && s.isMeshPeerConnected(mn, pid) {
+			return
+		}
+		s.hub.HandlePeerHostOffline(hostID)
+	})
+	s.peerOfflineTimers[pid] = timer
+	s.peerOfflineConfirmMu.Unlock()
+}
+
 func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
 	if s == nil || mn == nil {
 		return
@@ -219,10 +303,12 @@ func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
 				}
 				switch ev.Kind {
 				case mesh.PeerEventConnected, mesh.PeerEventPathChanged:
+					s.cancelPeerOfflineConfirmTimer(ev.Peer)
 					s.onMeshPeerConnected(ev.Peer, ev.RemoteAddr)
 				case mesh.PeerEventDisconnected:
 					s.peerPool().evictMeshPeer(ev.Peer)
 					s.onLiveSyncMeshPeerDisconnected(ev.Peer)
+					s.schedulePeerOfflineConfirm(ev.Peer)
 					s.wakeFleetHeartbeat()
 				}
 			}
@@ -233,12 +319,14 @@ func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 	if s == nil || s.hub == nil || pid.IsZero() {
 		return
 	}
+	s.hub.NotePeerHostOnline(pid.String())
 	s.hub.ResetProjectHandoffPeer(pid.String())
 	peerCfg, ok := s.findConfiguredPeerByMeshID(pid)
 	if !ok {
 		s.onLiveSyncMeshPeerConnected(pid, peerCfg, false)
 		return
 	}
+	s.hub.NotePeerHostOnline(peerCfg.ID)
 	s.hub.ResetProjectHandoffPeer(peerCfg.ID)
 	endpointChanged := false
 	if ua, isUDP := remote.(*net.UDPAddr); isUDP && ua != nil && ua.IP != nil && ua.Port > 0 && !ua.IP.IsUnspecified() {
@@ -327,6 +415,55 @@ func remoteAddrIPInList(remote net.Addr, addrs []string) bool {
 	}
 	return false
 }
+func buildLANPeerWebURL(addrs []string, httpPort int) string {
+	if httpPort <= 0 || httpPort > 65535 {
+		return ""
+	}
+	var fallbackIPv6 string
+	for _, raw := range addrs {
+		host := strings.TrimSpace(raw)
+		if host == "" {
+			continue
+		}
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = strings.TrimSpace(h)
+		}
+		host = strings.Trim(host, "[]")
+		ip := net.ParseIP(host)
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			return fmt.Sprintf("http://%s", net.JoinHostPort(v4.String(), fmt.Sprintf("%d", httpPort)))
+		}
+		if fallbackIPv6 == "" {
+			fallbackIPv6 = fmt.Sprintf("http://%s", net.JoinHostPort(ip.String(), fmt.Sprintf("%d", httpPort)))
+		}
+	}
+	return fallbackIPv6
+}
+
+func (s *HTTPServer) resolvePeerWebURL(hostID, rawURL string) string {
+	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(rawURL))
+	cleanURL = strings.TrimSpace(cleanURL)
+	if cleanURL != "" && !tunnel.IsMeshURL(cleanURL) {
+		if u, err := url.Parse(cleanURL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.TrimSpace(u.Host) != "" {
+			return u.Scheme + "://" + u.Host
+		}
+	}
+	if s == nil {
+		return ""
+	}
+	s.fleetObsMu.Lock()
+	defer s.fleetObsMu.Unlock()
+	if s.peerLANWebURLs != nil {
+		if u := strings.TrimSpace(s.peerLANWebURLs[hostID]); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
 func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	if s == nil || s.hub == nil || len(discovered.Addrs) == 0 {
 		return
@@ -357,6 +494,14 @@ func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	}
 	s.fleetObsMu.Lock()
 	obs := s.fleetPeerObs[peerCfg.ID]
+	if discovered.HTTPPort > 0 {
+		if webURL := buildLANPeerWebURL(discovered.Addrs, discovered.HTTPPort); webURL != "" {
+			if s.peerLANWebURLs == nil {
+				s.peerLANWebURLs = make(map[string]string)
+			}
+			s.peerLANWebURLs[peerCfg.ID] = webURL
+		}
+	}
 	s.fleetObsMu.Unlock()
 	needsDirectWarmOrUpgrade := !aliveDirectLAN && len(discovered.Addrs) > 0
 	if !obs.Online || (addrChanged && !aliveDirectLANStillValid) {
@@ -753,7 +898,10 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
+		if obs.PriorityTier == "" && strings.TrimSpace(p.PriorityTier) != "" {
+			obs.PriorityTier = strings.TrimSpace(p.PriorityTier)
+		}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
@@ -778,6 +926,9 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.AllowPeerIntranet = prev.AllowPeerIntranet
 			obs.PriorityTier = prev.PriorityTier
 			obs.PriorityWeight = prev.PriorityWeight
+			if obs.AlwaysOn == nil {
+				obs.AlwaysOn = prev.AlwaysOn
+			}
 			obs.Harnesses = append([]string(nil), prev.Harnesses...)
 			obs.InstalledBins = append([]string(nil), prev.InstalledBins...)
 			obs.Workspaces = append([]cluster.PeerWorkspace(nil), prev.Workspaces...)
@@ -798,6 +949,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			if peerName == "" {
 				peerName = p.ID
 			}
+			s.hub.ObservePrimaryHostPeer(p.ID, peerName, obs.PriorityTier, obs.AlwaysOn, obs.Online)
 			s.hub.SetPeerProjectWorkspaces(p.ID, peerName, obs.Online, obs.Workspaces)
 			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 			if tunnel.IsMeshURL(cleanURL) {
@@ -1094,9 +1246,10 @@ type clusterStatusResponse struct {
 	MobileClients        []clusterMobileView  `json:"mobileClients"`
 	Conflicts            []state.SyncConflict `json:"conflicts"`
 	LastSync             *syncer.SyncSummary  `json:"lastSync"`
-	LastMergeSummary     string               `json:"lastMergeSummary"`
-	LastMergedAt         string               `json:"lastMergedAt"`
-	Mesh                 hub.MeshStatus       `json:"mesh"`
+	LastMergeSummary       string                       `json:"lastMergeSummary"`
+	LastMergedAt           string                       `json:"lastMergedAt"`
+	OfflinePrimaryHosts    []hub.PrimaryHostOfflineAlert `json:"offlinePrimaryHosts,omitempty"`
+	Mesh                   hub.MeshStatus               `json:"mesh"`
 }
 
 func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clusterStatusFastState {
@@ -1265,6 +1418,15 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 	sh.writeInt(len(f.schedSnap.OnDemandDevices))
 	for _, id := range f.schedSnap.OnDemandDevices {
 		sh.writeString(id)
+	}
+	if s.hub != nil {
+		offlineAlerts := s.hub.ActivePrimaryHostOfflineAlerts()
+		sh.writeInt(len(offlineAlerts))
+		for _, a := range offlineAlerts {
+			sh.writeString(a.HostID)
+			sh.writeString(a.OfflineSince)
+			sh.writeString(a.AlertedAt)
+		}
 	}
 	f.stateHash = uint64(sh)
 	return f
@@ -1551,6 +1713,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		AllowPeerIntranet:   f.allowPeerIntranet,
 		PriorityTier:        f.selfPriorityTier,
 		PriorityWeight:      f.selfPriorityWeight,
+		AlwaysOn:            s.hub != nil && s.hub.IsLocalAlwaysOnPrimary(),
 		OnBattery:           slow.localCap.OnBattery,
 		ActiveTaskCount:     slow.localCap.ActiveTasks,
 		Harnesses:           slow.localCap.ReadyHarnesses(),
@@ -1629,6 +1792,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			AllowPeerIntranet:   peerAllowIntranet,
 			PriorityTier:        obs.PriorityTier,
 			PriorityWeight:      obs.PriorityWeight,
+			AlwaysOn:            protocol.IsAlwaysOnPrimaryHost(obs.PriorityTier, obs.AlwaysOn),
 			OnBattery:           obs.OnBattery,
 			ActiveTaskCount:     obs.ActiveTaskCount,
 			Harnesses:           append([]string(nil), obs.Harnesses...),
@@ -1648,6 +1812,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			GPUName:             obs.GPUName,
 			GPUMemoryGB:         obs.GPUMemoryGB,
 			ComputeScore:        obs.ComputeScore,
+			WebURL:              s.resolvePeerWebURL(p.ID, p.URL),
 			ActiveBots:          slow.botsByDevice["host:"+p.ID],
 		})
 	}
@@ -1727,29 +1892,34 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			}
 		}
 	}
+	var offlinePrimaryHosts []hub.PrimaryHostOfflineAlert
+	if s.hub != nil {
+		offlinePrimaryHosts = s.hub.ActivePrimaryHostOfflineAlerts()
+	}
 	return &clusterStatusResponse{
 		SelfHostID:             f.selfHostID,
 		MeshID:                 s.meshFingerprint(),
 		ActiveHostID:           f.activeHostID,
 		RecommendedModelHostID: recModelHostID,
-		RoleState:            f.roleState,
-		Version:              f.selfVersion,
-		MinPeerVersion:       protocol.MinPeerVersion,
-		MinNodeVersion:       protocol.MinNodeVersion,
-		MinClientVersion:     protocol.MinClientVersion,
-		Offline:              f.roleState == cluster.RoleOfflineLocal,
-		Hosts:                hosts,
-		Nodes:                nodesOut,
-		Peers:                meshPeers,
-		DeviceOrder:          deviceOrder,
-		OnDemandDevices:      onDemandDevices,
-		DeviceOrderUpdatedAt: schedSnap.UpdatedAt,
-		MobileClients:        mobiles,
-		Conflicts:            conflicts,
-		LastSync:             slow.lastSync,
-		LastMergeSummary:     f.lastMergeSummary,
-		LastMergedAt:         f.lastMergedAt,
-		Mesh:                 slow.mesh,
+		RoleState:              f.roleState,
+		Version:                f.selfVersion,
+		MinPeerVersion:         protocol.MinPeerVersion,
+		MinNodeVersion:         protocol.MinNodeVersion,
+		MinClientVersion:       protocol.MinClientVersion,
+		Offline:                f.roleState == cluster.RoleOfflineLocal,
+		Hosts:                  hosts,
+		Nodes:                  nodesOut,
+		Peers:                  meshPeers,
+		DeviceOrder:            deviceOrder,
+		OnDemandDevices:        onDemandDevices,
+		DeviceOrderUpdatedAt:   schedSnap.UpdatedAt,
+		MobileClients:          mobiles,
+		Conflicts:              conflicts,
+		LastSync:               slow.lastSync,
+		LastMergeSummary:       f.lastMergeSummary,
+		LastMergedAt:           f.lastMergedAt,
+		OfflinePrimaryHosts:    offlinePrimaryHosts,
+		Mesh:                   slow.mesh,
 	}
 }
 
@@ -3029,6 +3199,9 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		}()
 	}
 	wg.Wait()
+	if syncedPeers > 0 && s.hub != nil {
+		s.hub.SignalClusterReconciled()
+	}
 	if routineDelta > 0 || sessionDelta > 0 {
 		s.hub.InvalidateBotStatusCache("")
 		if routineDelta > 0 {

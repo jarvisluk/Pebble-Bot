@@ -230,6 +230,21 @@ func openExternalURL(_ url: URL) {
     NSWorkspace.shared.open(url)
     #endif
 }
+@MainActor
+func openApplePasswordsApp() {
+    #if os(iOS)
+    if let url = URL(string: "passwords://") {
+        UIApplication.shared.open(url)
+    }
+    #elseif os(macOS)
+    let appURL = URL(fileURLWithPath: "/System/Applications/Passwords.app")
+    if FileManager.default.fileExists(atPath: appURL.path) {
+        NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+    } else if let url = URL(string: "passwords://") {
+        NSWorkspace.shared.open(url)
+    }
+    #endif
+}
 #if os(iOS)
 @MainActor
 private final class InAppSafariAuthPresenter: NSObject, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
@@ -1432,6 +1447,13 @@ extension ToolbarItemPlacement {
         return .automatic
         #endif
     }
+    static var hubChatTitle: ToolbarItemPlacement {
+        #if os(iOS)
+        return .topBarLeading
+        #else
+        return .principal
+        #endif
+    }
     static var hubStageTabs: ToolbarItemPlacement {
         #if os(iOS)
         return .topBarLeading
@@ -1536,6 +1558,27 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
         #endif
     }
 }
+private struct HubMaxWidthHuggingLayout: Layout {
+    var maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let limit = max(0, maxWidth)
+        let proposedW: CGFloat = proposal.width.map { min($0, limit) } ?? limit
+        let size = child.sizeThatFits(ProposedViewSize(width: proposedW, height: proposal.height))
+        return CGSize(width: min(size.width, limit), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let limit = min(bounds.width, max(0, maxWidth))
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: limit, height: bounds.height)
+        )
+    }
+}
 extension View {
     @ViewBuilder func inlineNavTitle() -> some View {
         #if os(iOS)
@@ -1599,6 +1642,19 @@ extension View {
         #else
         self
             .padding(.horizontal, 6).fixedSize(horizontal: true, vertical: false)
+        #endif
+    }
+    @ViewBuilder func hubNavLeadingTitleCap(maxWidth: CGFloat?) -> some View {
+        #if os(iOS)
+        if let maxWidth, maxWidth.isFinite, maxWidth > 0 {
+            HubMaxWidthHuggingLayout(maxWidth: maxWidth) {
+                self
+            }
+        } else {
+            self
+        }
+        #else
+        self
         #endif
     }
     @ViewBuilder func noAutocap() -> some View {
@@ -1723,10 +1779,33 @@ extension View {
         #endif
     }
     @ViewBuilder func hubDropAttachments(isTargeted: Binding<Bool>? = nil, onDrop: @escaping ([URL]) -> Void) -> some View {
-        self.onDrop(of: [.fileURL, .image, .item], isTargeted: isTargeted) { providers in
-            hubResolveDropProviders(providers, completion: onDrop)
-            return !providers.isEmpty
-        }
+        self.onDrop(
+            of: [.fileURL, .image, .item],
+            delegate: HubExternalAttachmentDropDelegate(isTargeted: isTargeted, onDrop: onDrop)
+        )
+    }
+    @ViewBuilder func hubComposerImageShortcuts(
+        selectedAttachmentId: String?,
+        validImageAttachmentIds: [String],
+        hasModalOverlay: @escaping () -> Bool,
+        onCopy: @escaping (String) -> Void,
+        onCut: @escaping (String) -> Void,
+        onClearSelection: @escaping () -> Void
+    ) -> some View {
+        #if os(macOS)
+        self.background(
+            MacComposerImageShortcutBridge(
+                selectedAttachmentId: selectedAttachmentId,
+                validImageAttachmentIds: validImageAttachmentIds,
+                hasModalOverlay: hasModalOverlay,
+                onCopy: onCopy,
+                onCut: onCut,
+                onClearSelection: onClearSelection
+            ).allowsHitTesting(false)
+        )
+        #else
+        self
+        #endif
     }
     @ViewBuilder func hubTrackCommandModifier(_ isHeld: Binding<Bool>) -> some View {
         #if os(macOS)
@@ -2753,6 +2832,15 @@ extension View {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     #endif
 }
+@MainActor func platformResignTextInputFocus() {
+    #if os(macOS)
+    if let win = NSApp.keyWindow, win.firstResponder is NSText || win.firstResponder is NSTextView {
+        win.makeFirstResponder(nil)
+    }
+    #else
+    hubDismissKeyboard()
+    #endif
+}
 @MainActor func platformOpenMainWindow() {
     #if os(macOS)
     NotificationCenter.default.post(name: .hubOpenMainWindow, object: nil)
@@ -2762,6 +2850,7 @@ extension Notification.Name {
     static let hubFocusSearch = Notification.Name("pebble.focusSearch")
     static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch")
     static let hubOpenSettings = Notification.Name("pebble.openSettings")
+    static let hubOpenVaultImport = Notification.Name("pebble.openVaultImport")
     static let hubNewBot = Notification.Name("pebble.newBot")
     static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
@@ -2989,17 +3078,32 @@ let hubComposerMaxInputHeight: CGFloat = {
     return 156
     #endif
 }()
-struct HubComposerTextView: View {
-    private static let textTopInset: CGFloat = 12
-    private static let textLeadingInset: CGFloat = 16
-    private static let textTrailingInset: CGFloat = 16
-    private static let ghostBottomInset: CGFloat = 6
+enum HubComposerTextMetrics {
+    static let textTopInset: CGFloat = 12
+    static let textLeadingInset: CGFloat = 16
+    static let textTrailingInset: CGFloat = 16
+    static let textBottomInset: CGFloat = {
+        #if canImport(AppKit)
+        return 12
+        #else
+        return 8
+        #endif
+    }()
+    static let ghostMaxLines: Int = 4
+    static let ghostActionSpacing: CGFloat = 6
+    static let ghostTouchTrailingInset: CGFloat = 4
+    static let ghostPointerTrailingInset: CGFloat = 12
 
+    static func ghostButtonsTopInset(lineHeight: CGFloat, minHitTarget: CGFloat = platformMinHitTarget) -> CGFloat {
+        let firstLineCenterY = textTopInset + lineHeight / 2
+        return max(0, (firstLineCenterY - minHitTarget / 2).rounded())
+    }
+}
+struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var ghostDismissLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var onDismissGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onPasteText: ((String) -> Bool)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
-    @State private var ghostHeight: CGFloat = 0
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     private var showsGhostPrediction: Bool { text.isEmpty && !hasMarkedText && !ghostPrediction.isEmpty }
     private var bodyLineHeight: CGFloat {
@@ -3011,103 +3115,104 @@ struct HubComposerTextView: View {
         #endif
     }
     private var ghostButtonsTopInset: CGFloat {
-        let firstLineCenterY = Self.textTopInset + bodyLineHeight / 2
-        return max(0, (firstLineCenterY - platformMinHitTarget / 2).rounded())
+        HubComposerTextMetrics.ghostButtonsTopInset(lineHeight: bodyLineHeight)
     }
-    private var resolvedHeight: CGFloat {
-        let base = max(textHeight ?? resolvedMinHeight, resolvedMinHeight)
-        let withGhost = showsGhostPrediction ? max(base, ghostHeight) : base
-        return min(withGhost, maxHeight)
+    private var resolvedTextHeight: CGFloat {
+        min(max(textHeight ?? resolvedMinHeight, resolvedMinHeight), maxHeight)
     }
     var body: some View {
         let hasGhostActions = onAcceptGhostPrediction != nil || onDismissGhostPrediction != nil
-        representable
-            .frame(height: resolvedHeight)
-            .onChange(of: showsGhostPrediction) { _, shown in
-                if !shown, ghostHeight != 0 { ghostHeight = 0 }
-            }
-            .overlay(alignment: .topLeading) {
-                if showsGhostPrediction {
-                    HStack(alignment: .top, spacing: 6) {
-                        Text(ghostPrediction)
-                            .font(AppFont.font(.body))
-                            .foregroundStyle(p.mute)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, Self.textTopInset)
-                            .padding(.bottom, Self.ghostBottomInset)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                        if hasGhostActions {
-                            HStack(spacing: platformIsTouch ? 0 : 4) {
-                                if let accept = onAcceptGhostPrediction {
-                                    Button {
-                                        accept()
-                                    } label: {
-                                        if platformIsTouch {
-                                            Image(systemName: "arrow.right.to.line")
-                                                .font(AppFont.font(.secondary, weight: .semibold))
-                                                .foregroundStyle(p.text2)
-                                                .hubTouchTarget()
-                                        } else {
-                                            Text("Tab")
-                                                .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(p.text2)
-                                                .lineLimit(1)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(p.s1, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.s2, lineWidth: 1))
-                                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                                                .contentShape(Rectangle())
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(ghostAcceptLabel)
-                                    .help(ghostAcceptLabel)
-                                    .accessibilityIdentifier("chat.composer.ghostAccept")
-                                }
-                                if let dismiss = onDismissGhostPrediction {
-                                    Button {
-                                        dismiss()
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(AppFont.font(.caption, weight: .semibold))
-                                            .foregroundStyle(p.mute)
-                                            .hubTouchTarget()
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(ghostDismissLabel)
-                                    .help(ghostDismissLabel)
-                                    .accessibilityIdentifier("chat.composer.ghostDismiss")
-                                }
-                            }
-                            .padding(.top, ghostButtonsTopInset)
-                        }
-                    }
-                    .padding(.leading, Self.textLeadingInset)
-                    .padding(.trailing, hasGhostActions ? (platformIsTouch ? 4 : 12) : Self.textTrailingInset)
-                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { next in
-                        let clamped = min(next, maxHeight)
-                        if abs(ghostHeight - clamped) > 0.5 { ghostHeight = clamped }
-                    }
-                    .accessibilityIdentifier("chat.composer.ghost")
-                } else if text.isEmpty && !hasMarkedText {
-                    Text(placeholder)
+        Group {
+            if showsGhostPrediction {
+                HStack(alignment: .top, spacing: HubComposerTextMetrics.ghostActionSpacing) {
+                    Text(ghostPrediction)
                         .font(AppFont.font(.body))
                         .foregroundStyle(p.mute)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(HubComposerTextMetrics.ghostMaxLines)
                         .truncationMode(.tail)
-                        .padding(.leading, Self.textLeadingInset)
-                        .padding(.trailing, Self.textTrailingInset)
-                        .padding(.top, Self.textTopInset)
+                        .padding(.top, HubComposerTextMetrics.textTopInset)
+                        .padding(.bottom, HubComposerTextMetrics.textBottomInset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                    if hasGhostActions {
+                        HStack(spacing: platformIsTouch ? 0 : 4) {
+                            if let accept = onAcceptGhostPrediction {
+                                Button {
+                                    accept()
+                                } label: {
+                                    if platformIsTouch {
+                                        Image(systemName: "arrow.right.to.line")
+                                            .font(AppFont.font(.secondary, weight: .semibold))
+                                            .foregroundStyle(p.text2)
+                                            .hubTouchTarget()
+                                    } else {
+                                        Text("Tab")
+                                            .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(p.text2)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.s1, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.s2, lineWidth: 1))
+                                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                            .contentShape(Rectangle())
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(ghostAcceptLabel)
+                                .help(ghostAcceptLabel)
+                                .accessibilityIdentifier("chat.composer.ghostAccept")
+                            }
+                            if let dismiss = onDismissGhostPrediction {
+                                Button {
+                                    dismiss()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.mute)
+                                        .hubTouchTarget()
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(ghostDismissLabel)
+                                .help(ghostDismissLabel)
+                                .accessibilityIdentifier("chat.composer.ghostDismiss")
+                            }
+                        }
+                        .padding(.top, ghostButtonsTopInset)
+                    }
                 }
-            }.accessibilityIdentifier("chat.composer.input")
+                .padding(.leading, HubComposerTextMetrics.textLeadingInset)
+                .padding(.trailing, hasGhostActions ? (platformIsTouch ? HubComposerTextMetrics.ghostTouchTrailingInset : HubComposerTextMetrics.ghostPointerTrailingInset) : HubComposerTextMetrics.textTrailingInset)
+                .frame(maxWidth: .infinity, minHeight: resolvedMinHeight, maxHeight: maxHeight, alignment: .topLeading)
+                .clipped()
+                .accessibilityIdentifier("chat.composer.ghost")
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: resolvedTextHeight, maxHeight: resolvedTextHeight)
+                    .allowsHitTesting(false)
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty && !hasMarkedText {
+                            Text(placeholder)
+                                .font(AppFont.font(.body))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.leading, HubComposerTextMetrics.textLeadingInset)
+                                .padding(.trailing, HubComposerTextMetrics.textTrailingInset)
+                                .padding(.top, HubComposerTextMetrics.textTopInset)
+                                .padding(.bottom, HubComposerTextMetrics.textBottomInset)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
+        }
+        .background {
+            representable
+        }
+        .accessibilityIdentifier("chat.composer.input")
     }
     @ViewBuilder private var representable: some View {
         #if canImport(AppKit)
@@ -3195,7 +3300,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         NSLayoutConstraint.activate([scrollView.leadingAnchor.constraint(equalTo: leadingAnchor), scrollView.trailingAnchor.constraint(equalTo: trailingAnchor), scrollView.topAnchor.constraint(equalTo: topAnchor), scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)])
         textView.delegate = self; textView.onCompositionChange = { [weak self] in self?.handleCompositionChange() }; textView.isRichText = false; textView.allowsUndo = true; textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false; textView.isAutomaticTextReplacementEnabled = false; textView.drawsBackground = false; textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 16, height: 12)
+        textView.textContainerInset = NSSize(width: HubComposerTextMetrics.textLeadingInset, height: HubComposerTextMetrics.textTopInset)
         textView.textContainer?.lineFragmentPadding = 0
         textView.autoresizingMask = [.width]
         textView.unregisterDraggedTypes()
@@ -3388,7 +3493,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         textView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textView)
         NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)])
-        textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: HubComposerTextMetrics.textTopInset, left: HubComposerTextMetrics.textLeadingInset, bottom: HubComposerTextMetrics.textBottomInset, right: HubComposerTextMetrics.textTrailingInset)
         let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleUnfocusedLongPress(_:)))
         lp.minimumPressDuration = 0.16
         lp.allowableMovement = 14
@@ -5242,14 +5347,11 @@ func platformSaveImageToPhotosOrDisk(data: Data, filename: String, mimeType: Str
 }
 
 @MainActor
-func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: String?) -> Bool {
+func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: String?, filename: String? = nil) -> Bool {
     #if os(iOS)
-    if let data, !data.isEmpty {
-        let baseMime = (mimeType ?? "").split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
-        if let ut = UTType(mimeType: baseMime), ut.conforms(to: .image) {
-            UIPasteboard.general.setData(data, forPasteboardType: ut.identifier)
-            return true
-        }
+    if let payload = HubImageClipboardPayload.build(data: data, mimeType: mimeType, filename: filename) {
+        UIPasteboard.general.setItems([[payload.utTypeIdentifier: payload.data]], options: [:])
+        return true
     }
     if let image {
         UIPasteboard.general.image = image
@@ -5258,19 +5360,24 @@ func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: 
     return false
     #elseif os(macOS)
     let pb = NSPasteboard.general
-    pb.clearContents()
-    var wrote = false
-    if let img = image ?? data.flatMap({ NSImage(data: $0) }) {
-        wrote = pb.writeObjects([img])
-    }
-    if let data, !data.isEmpty {
-        let baseMime = (mimeType ?? "").split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
-        if baseMime == "image/png" {
-            pb.setData(data, forType: .png)
-            wrote = true
+    if let payload = HubImageClipboardPayload.build(data: data, mimeType: mimeType, filename: filename) {
+        let item = NSPasteboardItem()
+        let primaryType = NSPasteboard.PasteboardType(payload.utTypeIdentifier)
+        item.setData(payload.data, forType: primaryType)
+        if payload.needsTiffFallbackOnMac,
+           let fullImage = NSImage(data: payload.data) ?? image,
+           let tiff = fullImage.tiffRepresentation,
+           !tiff.isEmpty {
+            item.setData(tiff, forType: .tiff)
         }
+        pb.clearContents()
+        return pb.writeObjects([item])
     }
-    return wrote
+    if let image {
+        pb.clearContents()
+        return pb.writeObjects([image])
+    }
+    return false
     #endif
 }
 
@@ -5804,6 +5911,155 @@ func platformIsShiftModifierPressed() -> Bool {
     return false
     #endif
 }
+
+private struct HubExternalAttachmentDropDelegate: DropDelegate {
+    var isTargeted: Binding<Bool>?
+    var onDrop: ([URL]) -> Void
+
+    private static let acceptedTypes: [UTType] = [.fileURL, .image, .item]
+
+    private func isInternalComposerImageDrag(_ info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [HubComposerImageDragPayload.utType])
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard !isInternalComposerImageDrag(info) else { return false }
+        return info.hasItemsConforming(to: Self.acceptedTypes)
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard !isInternalComposerImageDrag(info) else {
+            isTargeted?.wrappedValue = false
+            return
+        }
+        isTargeted?.wrappedValue = true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard !isInternalComposerImageDrag(info) else {
+            isTargeted?.wrappedValue = false
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted?.wrappedValue = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted?.wrappedValue = false
+        guard !isInternalComposerImageDrag(info) else { return false }
+        let providers = info.itemProviders(for: Self.acceptedTypes)
+        guard !providers.isEmpty else { return false }
+        hubResolveDropProviders(providers, completion: onDrop)
+        return true
+    }
+}
+
+#if os(macOS)
+private final class MacComposerImageShortcutMonitorView: NSView {
+    var selectedAttachmentId: String? { didSet { updateMonitor() } }
+    var validImageAttachmentIds: [String] = []
+    var hasModalOverlay: (() -> Bool)?
+    var onCopy: ((String) -> Void)?
+    var onCut: ((String) -> Void)?
+    var onClearSelection: (() -> Void)?
+    private var monitor: Any?
+
+    deinit { removeMonitor() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMonitor()
+    }
+
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    private func updateMonitor() {
+        let shouldInstall = (selectedAttachmentId != nil) && (window != nil)
+        guard shouldInstall else {
+            removeMonitor()
+            return
+        }
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let win = self.window,
+                      win.isKeyWindow,
+                      NSApp.modalWindow == nil,
+                      win.attachedSheet == nil,
+                      !win.isSheet,
+                      !(win is NSPanel) else { return event }
+                if let children = win.childWindows, children.contains(where: { $0.isVisible }) {
+                    return event
+                }
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let hasCommand = mods.contains(.command)
+                let hasOtherModifiers = !mods.subtracting([.command]).isEmpty
+                let key = event.keyCode == 53 ? "escape" : (event.charactersIgnoringModifiers ?? "")
+                let fr = win.firstResponder
+                let textView = fr as? NSTextView
+                let textEditor = fr as? NSText
+                let textInputFocused = (textView != nil) || (textEditor != nil)
+                let hasTextSelection = (textView?.selectedRange().length ?? textEditor?.selectedRange.length ?? 0) > 0
+                let modalOpen = self.hasModalOverlay?() ?? false
+                guard let action = HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                    key: key,
+                    hasCommand: hasCommand,
+                    hasOtherModifiers: hasOtherModifiers,
+                    selectedAttachmentId: self.selectedAttachmentId,
+                    validImageAttachmentIds: self.validImageAttachmentIds,
+                    textInputFocused: textInputFocused,
+                    hasTextSelection: hasTextSelection,
+                    hasModalOverlay: modalOpen
+                ) else {
+                    return event
+                }
+                switch action {
+                case let .copy(id):
+                    DispatchQueue.main.async { [weak self] in self?.onCopy?(id) }
+                case let .cut(id):
+                    DispatchQueue.main.async { [weak self] in self?.onCut?(id) }
+                case .clearSelection:
+                    DispatchQueue.main.async { [weak self] in self?.onClearSelection?() }
+                }
+                return nil
+            }
+        }
+    }
+}
+
+private struct MacComposerImageShortcutBridge: NSViewRepresentable {
+    var selectedAttachmentId: String?
+    var validImageAttachmentIds: [String]
+    var hasModalOverlay: () -> Bool
+    var onCopy: (String) -> Void
+    var onCut: (String) -> Void
+    var onClearSelection: () -> Void
+
+    func makeNSView(context: Context) -> MacComposerImageShortcutMonitorView {
+        let v = MacComposerImageShortcutMonitorView()
+        updateNSView(v, context: context)
+        return v
+    }
+
+    func updateNSView(_ nsView: MacComposerImageShortcutMonitorView, context: Context) {
+        nsView.validImageAttachmentIds = validImageAttachmentIds
+        nsView.hasModalOverlay = hasModalOverlay
+        nsView.onCopy = onCopy
+        nsView.onCut = onCut
+        nsView.onClearSelection = onClearSelection
+        nsView.selectedAttachmentId = selectedAttachmentId
+    }
+}
+#endif
 
 
 

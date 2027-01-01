@@ -41,8 +41,39 @@ internal sealed interface LiveTimelineItem {
 internal fun JsonObject.numField(key: String, fallback: Long = 0L): Long =
     (this[key] as? JsonPrimitive)?.longOrNull ?: fallback
 
+internal fun JsonObject.optNonNegIntField(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L && it <= Int.MAX_VALUE }?.toInt()
+
 internal fun JsonObject.positiveNumField(key: String, fallback: Long): Long =
     (this[key] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: fallback
+
+internal fun mergeChunkWithUtf16Offset(
+    existing: String,
+    existingOffset: Int?,
+    chunk: String,
+    chunkOffset: Int?,
+    limit: Int = MAX_LIVE_TEXT_CHARS,
+): Pair<String, Int?> {
+    if (chunk.isEmpty()) return existing to existingOffset
+    if (chunkOffset == null || chunkOffset < 0) {
+        val nextText = appendCappedTail(existing, chunk, limit)
+        val nextOffset = existingOffset?.let { it + chunk.length }
+        return nextText to nextOffset
+    }
+    val curEnd = maxOf(existingOffset ?: 0, existing.length)
+    val chunkEnd = chunkOffset + chunk.length
+    if (chunkEnd <= curEnd) {
+        return existing to curEnd
+    }
+    val delta = if (chunkOffset < curEnd) {
+        val overlap = curEnd - chunkOffset
+        if (overlap >= chunk.length) return existing to curEnd
+        chunk.substring(overlap)
+    } else {
+        chunk
+    }
+    return appendCappedTail(existing, delta, limit) to chunkEnd
+}
 
 internal fun JsonObject.strField(key: String): String =
     (this[key] as? JsonPrimitive)?.content.orEmpty()
@@ -119,6 +150,7 @@ private fun mergeInterimFields(
     inSegments: List<LiveTurnSegment>?,
     inPlan: LiveTurnPlan?,
     inInterimOrder: Long = 0L,
+    inInterimOffset: Int? = null,
     deltaChunk: String = "",
     turnIdOverride: String? = null,
     sessionIdOverride: String? = null,
@@ -130,6 +162,7 @@ private fun mergeInterimFields(
     toolCountOverride: Int? = null,
     lastToolOverride: String? = null,
     textOverride: String? = null,
+    textOffsetOverride: Int? = existing.textOffset,
 ): LiveTurn {
     val normKind = inKind?.trim().orEmpty()
     val normText = inText.orEmpty()
@@ -137,24 +170,55 @@ private fun mergeInterimFields(
     var nextKind = existing.interimKind
     var nextText = existing.interimText
     var nextOrder = existing.interimOrder
+    var nextInterimOffset = existing.interimOffset
     if (inSegSeq > existing.segmentSeq) {
         nextSeq = inSegSeq
         if (normKind.isNotEmpty()) nextKind = normKind
-        nextText = when {
-            normText.isNotEmpty() -> normText
-            nextKind == "prose" && deltaChunk.isNotEmpty() -> deltaChunk.trimStart().takeLast(MAX_LIVE_TEXT_CHARS)
-            else -> ""
+        when {
+            normText.isNotEmpty() -> {
+                nextText = normText
+                nextInterimOffset = inInterimOffset?.takeIf { it >= 0 }?.let { maxOf(it, normText.length) }
+            }
+            nextKind == "prose" && deltaChunk.isNotEmpty() -> {
+                val trimmed = deltaChunk.trimStart().takeLast(MAX_LIVE_TEXT_CHARS)
+                nextText = trimmed
+                nextInterimOffset = inInterimOffset?.takeIf { it >= 0 }?.let { maxOf(it + trimmed.length, trimmed.length) }
+            }
+            else -> {
+                nextText = ""
+                nextInterimOffset = inInterimOffset?.takeIf { it >= 0 }
+            }
         }
         nextOrder = if (inInterimOrder > 0L) inInterimOrder else 0L
     } else if (inSegSeq == existing.segmentSeq && inSegSeq > 0L) {
         if (normKind.isNotEmpty() && nextKind.isNullOrEmpty()) nextKind = normKind
         val curText = existing.interimText.orEmpty()
-        if ((normText.length >= curText.length || normText.length >= MAX_LIVE_TEXT_CHARS) && normText != curText) {
+        val curEnd = maxOf(existing.interimOffset ?: 0, curText.length)
+        val inEnd = maxOf(inInterimOffset ?: 0, normText.length)
+        val isOlderOffsetSnapshot = deltaChunk.isEmpty() &&
+            inInterimOffset != null &&
+            existing.interimOffset != null &&
+            inEnd < curEnd
+        if (normKind == "thought" && normText.isNotEmpty() && normText != curText) {
             nextText = normText
-        } else if (normKind == "thought" && normText.isNotEmpty() && normText != curText) {
+            nextInterimOffset = if (inInterimOffset != null && inInterimOffset >= 0) maxOf(inInterimOffset, normText.length) else existing.interimOffset
+        } else if (!isOlderOffsetSnapshot && normText.isNotEmpty() && (inEnd > curEnd || normText.length >= curText.length || normText.length >= MAX_LIVE_TEXT_CHARS) && normText != curText) {
             nextText = normText
+            nextInterimOffset = if (inInterimOffset != null && inInterimOffset >= 0) {
+                maxOf(curEnd, inInterimOffset, normText.length)
+            } else {
+                existing.interimOffset?.let { maxOf(it, normText.length) }
+            }
         } else if (nextKind == "prose" && normText.isEmpty() && deltaChunk.isNotEmpty()) {
-            nextText = appendCappedTail(curText, deltaChunk, MAX_LIVE_TEXT_CHARS)
+            val (mergedInterim, mergedOff) = mergeChunkWithUtf16Offset(
+                existing = curText,
+                existingOffset = existing.interimOffset,
+                chunk = deltaChunk,
+                chunkOffset = inInterimOffset,
+                limit = MAX_LIVE_TEXT_CHARS,
+            )
+            nextText = mergedInterim
+            nextInterimOffset = mergedOff
         }
         if (inInterimOrder > 0L) {
             nextOrder = maxOf(nextOrder, inInterimOrder)
@@ -162,7 +226,14 @@ private fun mergeInterimFields(
     } else if (existing.segmentSeq == 0L && (normText.isNotEmpty() || deltaChunk.isNotEmpty())) {
         nextSeq = if (inSegSeq > 0L) inSegSeq else 1L
         nextKind = normKind.ifEmpty { "prose" }
-        nextText = normText.ifEmpty { deltaChunk.trimStart().takeLast(MAX_LIVE_TEXT_CHARS) }
+        if (normText.isNotEmpty()) {
+            nextText = normText
+            nextInterimOffset = inInterimOffset?.takeIf { it >= 0 }?.let { maxOf(it, normText.length) }
+        } else {
+            val trimmed = deltaChunk.trimStart().takeLast(MAX_LIVE_TEXT_CHARS)
+            nextText = trimmed
+            nextInterimOffset = inInterimOffset?.takeIf { it >= 0 }?.let { maxOf(it + trimmed.length, trimmed.length) }
+        }
         if (inInterimOrder > 0L) {
             nextOrder = inInterimOrder
         }
@@ -188,6 +259,8 @@ private fun mergeInterimFields(
         interimOrder = nextOrder,
         segments = mergedSegments,
         plan = mergedPlan,
+        textOffset = textOffsetOverride,
+        interimOffset = nextInterimOffset,
     )
 }
 
@@ -271,6 +344,8 @@ internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn {
         interimOrder = live.interimOrder,
         segments = normalizeLiveSegmentsFromStatus(live.segments),
         plan = live.plan?.takeIf { it.total > 0 },
+        textOffset = live.textOffset?.takeIf { it >= 0 },
+        interimOffset = live.interimOffset?.takeIf { it >= 0 },
     )
 }
 
@@ -339,7 +414,22 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
     val mergedSteps = mergeLiveSteps(existingSteps, incomingSteps)
     val existingText = existing.text.orEmpty()
     val incomingText = normalized.text.orEmpty()
-    val mergedText = if (incomingText.length > existingText.length || (incomingText.length >= MAX_LIVE_TEXT_CHARS && incomingText != existingText)) incomingText else existingText
+    val existingTextEnd = maxOf(existing.textOffset ?: 0, existingText.length)
+    val incomingTextEnd = maxOf(normalized.textOffset ?: 0, incomingText.length)
+    val takeIncomingText = if (existing.textOffset != null && normalized.textOffset != null) {
+        incomingTextEnd > existingTextEnd ||
+            (incomingTextEnd == existingTextEnd && incomingText.length > existingText.length)
+    } else {
+        incomingTextEnd > existingTextEnd ||
+            incomingText.length > existingText.length ||
+            (incomingText.length >= MAX_LIVE_TEXT_CHARS && incomingText != existingText)
+    }
+    val mergedText = if (takeIncomingText) incomingText else existingText
+    val mergedTextOffset = if (existing.textOffset != null || normalized.textOffset != null) {
+        maxOf(existingTextEnd, incomingTextEnd)
+    } else {
+        null
+    }
     val mergedToolCount = maxOf(existing.toolCount, normalized.toolCount, mergedSteps.size)
     val incomingIsNewer = incomingSteps.size > existingSteps.size || normalized.toolCount > existing.toolCount
     val mergedLastTool = if (incomingIsNewer) {
@@ -359,6 +449,7 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
         inSegments = normalized.segments,
         inPlan = normalized.plan,
         inInterimOrder = normalized.interimOrder,
+        inInterimOffset = normalized.interimOffset,
         turnIdOverride = existing.turnId,
         sessionIdOverride = normalized.sessionId ?: existing.sessionId,
         turnOverride = normalized.turn ?: existing.turn,
@@ -369,6 +460,7 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
         toolCountOverride = mergedToolCount,
         lastToolOverride = mergedLastTool,
         textOverride = mergedText,
+        textOffsetOverride = mergedTextOffset,
     )
 }
 
@@ -447,6 +539,7 @@ internal fun reduceToolUseEvent(
     val inKind = p.strField("interimKind").ifEmpty { null }
     val inText = p.strField("interimText").ifEmpty { null }
     val inInterimOrder = p.numField("interimOrder", 0L)
+    val inInterimOffset = p.optNonNegIntField("interimOffset")
     val inSegments = p.segmentsField("segments")
     val inPlan = p.planField("plan")
     val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
@@ -495,6 +588,7 @@ internal fun reduceToolUseEvent(
             inSegments = inSegments,
             inPlan = inPlan,
             inInterimOrder = inInterimOrder,
+            inInterimOffset = inInterimOffset,
             turnIdOverride = turnId.ifEmpty { existing.turnId },
             sessionIdOverride = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
             turnOverride = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
@@ -537,6 +631,8 @@ internal fun reduceTurnChunkEvent(
     val inKind = p.strField("interimKind").ifEmpty { null }
     val inText = p.strField("interimText").ifEmpty { null }
     val inInterimOrder = p.numField("interimOrder", 0L)
+    val inTextOffset = p.optNonNegIntField("textOffset")
+    val inInterimOffset = p.optNonNegIntField("interimOffset")
     val inSegments = p.segmentsField("segments")
     val hasInterim = inText != null || inSegSeq > 0L
     if (turnId.isEmpty() || (chunk.isEmpty() && !hasInterim)) return existing
@@ -548,10 +644,16 @@ internal fun reduceTurnChunkEvent(
         return existing
     }
     return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
-        val merged = if (chunk.isNotEmpty()) {
-            appendCappedTail(existing.text.orEmpty(), chunk, MAX_LIVE_TEXT_CHARS)
+        val (merged, mergedTextOffset) = if (chunk.isNotEmpty()) {
+            mergeChunkWithUtf16Offset(
+                existing = existing.text.orEmpty(),
+                existingOffset = existing.textOffset,
+                chunk = chunk,
+                chunkOffset = inTextOffset,
+                limit = MAX_LIVE_TEXT_CHARS,
+            )
         } else {
-            existing.text.orEmpty()
+            existing.text.orEmpty() to existing.textOffset
         }
         val effText = if (!hasInterim && chunk.isNotEmpty()) merged.trim().ifEmpty { null } else inText
         val effKind = if (!hasInterim && chunk.isNotEmpty()) "prose" else inKind
@@ -563,6 +665,7 @@ internal fun reduceTurnChunkEvent(
             inSegments = inSegments,
             inPlan = null,
             inInterimOrder = inInterimOrder,
+            inInterimOffset = inInterimOffset,
             deltaChunk = chunk,
             turnIdOverride = turnId,
             sessionIdOverride = inSessionId ?: existing.sessionId,
@@ -570,11 +673,19 @@ internal fun reduceTurnChunkEvent(
             startedAtOverride = if (existing.startedAt > 0L) existing.startedAt else startedAt,
             afterMessageIdOverride = inAfterMessageId ?: existing.afterMessageId,
             textOverride = merged,
+            textOffsetOverride = mergedTextOffset,
         )
     } else {
         val trimmedChunk = chunk.takeLast(MAX_LIVE_TEXT_CHARS)
+        val initialTextOffset = inTextOffset?.let { it + chunk.length }
         val effText = inText ?: trimmedChunk.trim().ifEmpty { null }
         val effKind = inKind ?: if (effText != null) "prose" else null
+        val initialInterimOffset = when {
+            inInterimOffset == null -> null
+            inText != null -> maxOf(inInterimOffset, inText.length)
+            effText != null -> maxOf(inInterimOffset + effText.length, effText.length)
+            else -> inInterimOffset
+        }
         LiveTurn(
             turnId = turnId,
             sessionId = inSessionId,
@@ -587,6 +698,8 @@ internal fun reduceTurnChunkEvent(
             interimText = effText,
             interimOrder = inInterimOrder,
             segments = inSegments,
+            textOffset = initialTextOffset,
+            interimOffset = initialInterimOffset,
         )
     }
 }
@@ -1062,16 +1175,41 @@ internal fun resolveLiveTurnTimeline(
     return out
 }
 
+internal fun filterLiveTimelineItems(
+    items: List<LiveTimelineItem>,
+    showThinking: Boolean,
+): List<LiveTimelineItem> {
+    if (showThinking) return items
+    var hasThought = false
+    for (i in items.indices) {
+        val item = items[i]
+        if (item is LiveTimelineItem.Segment && item.kind == "thought") {
+            hasThought = true
+            break
+        }
+    }
+    if (!hasThought) return items
+    val out = ArrayList<LiveTimelineItem>(items.size)
+    for (i in items.indices) {
+        val item = items[i]
+        if (item is LiveTimelineItem.Segment && item.kind == "thought") continue
+        out.add(item)
+    }
+    return out
+}
+
 internal fun visibleLiveTimelineItems(
     items: List<LiveTimelineItem>,
     expanded: Boolean,
+    showThinking: Boolean = true,
 ): List<LiveTimelineItem> {
-    if (expanded || items.size <= 1) return items
-    val lastIdx = items.lastIndex
+    val scoped = filterLiveTimelineItems(items, showThinking = showThinking)
+    if (expanded || scoped.size <= 1) return scoped
+    val lastIdx = scoped.lastIndex
     var pairedThoughtIdx = -1
-    if (items[lastIdx] is LiveTimelineItem.ToolBurst) {
+    if (scoped[lastIdx] is LiveTimelineItem.ToolBurst) {
         for (i in lastIdx - 1 downTo 0) {
-            val item = items[i]
+            val item = scoped[i]
             if (item is LiveTimelineItem.Segment) {
                 if (item.kind == "thought") {
                     pairedThoughtIdx = i
@@ -1082,17 +1220,17 @@ internal fun visibleLiveTimelineItems(
     }
     var allVisible = true
     for (idx in 0 until lastIdx) {
-        val item = items[idx]
+        val item = scoped[idx]
         val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
         if (!isProse && idx != pairedThoughtIdx) {
             allVisible = false
             break
         }
     }
-    if (allVisible) return items
-    val out = ArrayList<LiveTimelineItem>(items.size)
+    if (allVisible) return scoped
+    val out = ArrayList<LiveTimelineItem>(scoped.size)
     for (idx in 0..lastIdx) {
-        val item = items[idx]
+        val item = scoped[idx]
         val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
         if (isProse || idx == lastIdx || idx == pairedThoughtIdx) {
             out.add(item)
@@ -1354,6 +1492,11 @@ internal fun reduceTurnChunkBatch(
             i += 1
             continue
         }
+        val firstTextOff = first.optNonNegIntField("textOffset")
+        val firstInterimOff = first.optNonNegIntField("interimOffset")
+        val firstChunkLen = first.strField("chunk").length
+        var expectedTextOff = firstTextOff?.let { it + firstChunkLen }
+        var expectedInterimOff = firstInterimOff?.let { it + firstChunkLen }
         var j = i + 1
         while (j < events.size) {
             val nxt = events[j]
@@ -1364,6 +1507,14 @@ internal fun reduceTurnChunkBatch(
             ) break
             val nk = nxt.strField("interimKind")
             if (nk.isNotEmpty() && nk != "prose") break
+            val nxtTextOff = nxt.optNonNegIntField("textOffset")
+            val nxtInterimOff = nxt.optNonNegIntField("interimOffset")
+            if ((firstTextOff == null) != (nxtTextOff == null) || (firstInterimOff == null) != (nxtInterimOff == null)) break
+            if (expectedTextOff != null && nxtTextOff != expectedTextOff) break
+            if (expectedInterimOff != null && nxtInterimOff != expectedInterimOff) break
+            val nxtLen = nxt.strField("chunk").length
+            if (expectedTextOff != null) expectedTextOff += nxtLen
+            if (expectedInterimOff != null) expectedInterimOff += nxtLen
             j += 1
         }
         if (j - i == 1) {
@@ -1371,13 +1522,9 @@ internal fun reduceTurnChunkBatch(
         } else {
             val inSessionId = first.strField("sessionId").ifEmpty { null }
             val inTurn = (first["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
-            if (cur != null && cur.turnId.isNotEmpty() && cur.turnId != turnId) {
-                val sameSession = !inSessionId.isNullOrEmpty() && !cur.sessionId.isNullOrEmpty() && inSessionId == cur.sessionId
-                val existingTurn = cur.turn ?: 0
-                if (sameSession && inTurn != null && inTurn > 0 && existingTurn > 0 && inTurn < existingTurn) {
-                    i = j
-                    continue
-                }
+            if (isStaleLiveTurnEvent(cur, turnId, inSessionId, inTurn)) {
+                i = j
+                continue
             }
             var totalLen = 0
             for (k in i until j) {
@@ -1401,7 +1548,13 @@ internal fun reduceTurnChunkBatch(
                 }
                 val effKind = inKind.ifEmpty { "prose" }
                 cur = if (cur != null && (cur.turnId == turnId || cur.turnId.isEmpty())) {
-                    val merged = appendCappedTail(cur.text.orEmpty(), foldedChunk, MAX_LIVE_TEXT_CHARS)
+                    val (merged, mergedTextOff) = mergeChunkWithUtf16Offset(
+                        existing = cur.text.orEmpty(),
+                        existingOffset = cur.textOffset,
+                        chunk = foldedChunk,
+                        chunkOffset = firstTextOff,
+                        limit = MAX_LIVE_TEXT_CHARS,
+                    )
                     mergeInterimFields(
                         existing = cur,
                         inSegSeq = segSeq,
@@ -1410,6 +1563,7 @@ internal fun reduceTurnChunkBatch(
                         inSegments = null,
                         inPlan = null,
                         inInterimOrder = inOrder,
+                        inInterimOffset = firstInterimOff,
                         deltaChunk = foldedChunk,
                         turnIdOverride = turnId,
                         sessionIdOverride = inSessionId ?: cur.sessionId,
@@ -1417,9 +1571,11 @@ internal fun reduceTurnChunkBatch(
                         startedAtOverride = if (cur.startedAt > 0L) cur.startedAt else startedAt,
                         afterMessageIdOverride = batchAfterMsgId ?: cur.afterMessageId,
                         textOverride = merged,
+                        textOffsetOverride = mergedTextOff,
                     )
                 } else {
                     val trimmed = foldedChunk.takeLast(MAX_LIVE_TEXT_CHARS)
+                    val trimmedInterim = trimmed.trimStart().ifEmpty { null }
                     LiveTurn(
                         turnId = turnId,
                         sessionId = inSessionId,
@@ -1429,8 +1585,12 @@ internal fun reduceTurnChunkBatch(
                         text = trimmed,
                         segmentSeq = if (segSeq > 0L) segSeq else 1L,
                         interimKind = effKind,
-                        interimText = trimmed.trimStart().ifEmpty { null },
+                        interimText = trimmedInterim,
                         interimOrder = inOrder,
+                        textOffset = firstTextOff?.let { it + foldedChunk.length },
+                        interimOffset = firstInterimOff?.let {
+                            if (trimmedInterim != null) maxOf(it + trimmedInterim.length, trimmedInterim.length) else it
+                        },
                     )
                 }
             }

@@ -29,6 +29,7 @@ enum LiveTimelineTests {
         runLegacyFallbackTests()
         runDeduplicationAndStableIdTests()
         runCollapsedVisibilityTests()
+        runThinkingVisibilityTests()
         runStreamDripPacerTests()
         runNoReplySuppressionTests()
         runOverlayAnchorAndUserQueueFilterTests()
@@ -78,13 +79,22 @@ enum LiveTimelineTests {
         }
 
         let chunkJSON = Data(#"""
-        {"seq": 11, "payload": {"botId": "b1", "turnId": "t-100", "chunk": "hi", "segmentSeq": 3, "interimKind": "prose", "interimText": "hi", "interimOrder": 9}}
+        {"seq": 11, "payload": {"botId": "b1", "turnId": "t-100", "chunk": "hi", "segmentSeq": 3, "interimKind": "prose", "interimText": "hi", "interimOrder": 9, "textOffset": 42, "interimOffset": 7}}
         """#.utf8)
         if case let .turnChunk(payload, _) = SSEEventDecoder.decode(event: "turn_chunk", rawData: chunkJSON, decoder: dec)?.event {
             expectEqual(payload.interimOrder, 9, "decodes SSETurnChunkPayload.interimOrder")
+            expectEqual(payload.textOffset, 42, "decodes SSETurnChunkPayload.textOffset via fastDecodeTurnChunk")
+            expectEqual(payload.interimOffset, 7, "decodes SSETurnChunkPayload.interimOffset via fastDecodeTurnChunk")
         } else {
             expect(false, "expected turnChunk event")
         }
+
+        let liveWithOffsetsJSON = Data(#"""
+        {"turnId": "t-off", "text": "hello", "textOffset": 5, "interimText": "hello", "interimOffset": 5}
+        """#.utf8)
+        let liveWithOffsets = try? dec.decode(LiveTurn.self, from: liveWithOffsetsJSON)
+        expectEqual(liveWithOffsets?.textOffset, 5, "decodes LiveTurn.textOffset")
+        expectEqual(liveWithOffsets?.interimOffset, 5, "decodes LiveTurn.interimOffset")
 
         let legacyJSON = Data(#"""
         {"turnId": "t-legacy", "steps": [{"seq": 1, "tool": "bash"}], "segments": [{"seq": 1, "kind": "thought", "text": "old"}]}
@@ -92,6 +102,8 @@ enum LiveTimelineTests {
         let legacy = try? dec.decode(LiveTurn.self, from: legacyJSON)
         expect(legacy != nil, "decodes legacy LiveTurn without order/interimOrder")
         expectEqual(legacy?.interimOrder, nil, "legacy interimOrder is nil")
+        expectEqual(legacy?.textOffset, nil, "legacy textOffset is nil")
+        expectEqual(legacy?.interimOffset, nil, "legacy interimOffset is nil")
         expectEqual(legacy?.steps?.first?.order, nil, "legacy step order is nil")
         expectEqual(legacy?.segments?.first?.order, nil, "legacy segment order is nil")
     }
@@ -267,6 +279,34 @@ enum LiveTimelineTests {
             .toolBurst(id: "b2", chips: ["grep -rn magpie /tmp/a | head -n 35"], stepCount: 1, latestTool: "grep", isActive: true)
         ]
         expectEqual(visibleLiveTimelineItems(from: thoughtAndTool, expanded: false).map(\.id), ["t2", "b2"], "collapsed mode pairs trailing tool burst with latest thought")
+    }
+
+    private static func runThinkingVisibilityTests() {
+        let mixed: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "Initial plan", isStreaming: false, createdAt: 1000),
+            .toolBurst(id: "b1", chips: ["read_file"], stepCount: 1, latestTool: "read_file", isActive: false),
+            .thought(id: "t2", seq: 2, text: "Refining approach", isStreaming: false, createdAt: 1010),
+            .prose(id: "p1", seq: 3, text: "Patching now.", isStreaming: false, createdAt: 1020),
+            .toolBurst(id: "b2", chips: ["edit_file"], stepCount: 1, latestTool: "edit_file", isActive: true)
+        ]
+        expectEqual(filterLiveTimelineItems(mixed, showThinking: true).map(\.id), ["t1", "b1", "t2", "p1", "b2"], "showThinking=true keeps all timeline items")
+        expectEqual(filterLiveTimelineItems(mixed, showThinking: false).map(\.id), ["b1", "p1", "b2"], "showThinking=false strips all thought items while keeping prose and tools")
+        expectEqual(visibleLiveTimelineItems(from: mixed, expanded: true, showThinking: false).map(\.id), ["b1", "p1", "b2"], "expanded view with showThinking=false hides thoughts but keeps prose and tools")
+        expectEqual(visibleLiveTimelineItems(from: mixed, expanded: false, showThinking: false).map(\.id), ["p1", "b2"], "collapsed view with showThinking=false keeps prose and active tool burst")
+
+        let thoughtAndTool: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "Analyzing", isStreaming: false, createdAt: 1000),
+            .toolBurst(id: "b1", chips: ["grep"], stepCount: 1, latestTool: "grep", isActive: true)
+        ]
+        expectEqual(visibleLiveTimelineItems(from: thoughtAndTool, expanded: false, showThinking: false).map(\.id), ["b1"], "showThinking=false does not pair thought before trailing tool burst")
+
+        let thoughtOnly: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "Streaming thought", isStreaming: true, createdAt: 1000)
+        ]
+        expectEqual(filterLiveTimelineItems(thoughtOnly, showThinking: false).isEmpty, true, "thought-only live turn becomes empty when showThinking=false")
+        expectEqual(visibleLiveTimelineItems(from: thoughtOnly, expanded: false, showThinking: false).isEmpty, true, "collapsed thought-only live turn hides thought when showThinking=false")
+        expectEqual(visibleLiveTimelineItems(from: thoughtOnly, expanded: true, showThinking: false).isEmpty, true, "expanded thought-only live turn hides thought when showThinking=false")
+        expectEqual(visibleLiveTimelineItems(from: thoughtOnly, expanded: false, showThinking: true).map(\.id), ["t1"], "thought-only live turn renders thought when showThinking=true")
     }
 
     private static func runStreamDripPacerTests() {

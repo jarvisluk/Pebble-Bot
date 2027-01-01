@@ -2414,4 +2414,425 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertFalse(hub.expandedBubbleIds.contains(keyD2), "temporary live-prose key must be removed on handoff clear")
         XCTAssertTrue(hub.expandedBubbleIds.contains("a_d"), "delayed handoff refresh must carry over expanded state to durable assistant id")
     }
+
+    func testHubComposerGhostPredictionLayoutExpandsAndAlignsWithTypedText() {
+        let container = HubComposerTextContainer()
+        XCTAssertEqual(container.textView.textContainerInset.width, HubComposerTextMetrics.textLeadingInset)
+        XCTAssertEqual(container.textView.textContainerInset.height, HubComposerTextMetrics.textTopInset)
+        XCTAssertEqual(HubComposerTextMetrics.textTopInset, 12)
+        XCTAssertEqual(HubComposerTextMetrics.textBottomInset, 12)
+        XCTAssertEqual(HubComposerTextMetrics.ghostMaxLines, 4)
+
+        // Button vertical centering math aligns cleanly with first-line center for both pointer (28pt) and touch (44pt).
+        let macTop = HubComposerTextMetrics.ghostButtonsTopInset(lineHeight: 16, minHitTarget: 28)
+        XCTAssertEqual(macTop, 6, "macOS 28pt ghost buttons must center on first line (12 + 8 - 14 = 6)")
+        let iosTop = HubComposerTextMetrics.ghostButtonsTopInset(lineHeight: 20.3, minHitTarget: 44)
+        XCTAssertEqual(iosTop, 0, "iOS 44pt ghost buttons must sit at top=0 (12 + 10.15 - 22 ≈ 0)")
+
+        func measureComposerHeight(ghost: String, width: CGFloat = 320) -> CGFloat {
+            let view = HubComposerTextView(
+                text: .constant(""),
+                placeholder: "Message Bot...",
+                pendingCursorOffset: .constant(nil),
+                ghostPrediction: ghost,
+                ghostAcceptLabel: "Accept",
+                ghostDismissLabel: "Dismiss",
+                onAcceptGhostPrediction: ghost.isEmpty ? nil : {},
+                onDismissGhostPrediction: ghost.isEmpty ? nil : {}
+            )
+            .frame(width: width, alignment: .leading)
+            .environment(\.palette, Palette.dark)
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 600)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let emptyH = measureComposerHeight(ghost: "")
+        let oneLineH = measureComposerHeight(ghost: "先部署 staging")
+        let twoLineH = measureComposerHeight(ghost: "第一行预测文案测试\n第二行预测文案测试")
+        let fourLineH = measureComposerHeight(ghost: "第一行预测文案测试\n第二行预测文案测试\n第三行预测文案测试\n第四行预测文案测试")
+        let eightLineH = measureComposerHeight(ghost: (1...8).map { "第\($0)行很长的预测建议文案" }.joined(separator: "\n"))
+
+        XCTAssertGreaterThanOrEqual(emptyH, composerControlHeight)
+        XCTAssertLessThanOrEqual(oneLineH, 48, "1-line ghost must hug single-line height instead of stretching (\(oneLineH))")
+        XCTAssertGreaterThan(twoLineH, oneLineH + 10, "2-line ghost must grow above 1-line height (\(oneLineH) -> \(twoLineH))")
+        XCTAssertGreaterThan(fourLineH, twoLineH + 20, "4-line ghost must expand smoothly beyond 2-line hard cap (\(twoLineH) -> \(fourLineH))")
+        XCTAssertLessThanOrEqual(eightLineH, hubComposerMaxInputHeight + 0.5, "very long ghost must clamp cleanly within maxHeight (\(eightLineH))")
+        XCTAssertLessThanOrEqual(abs(eightLineH - fourLineH), 2.0, "8-line ghost must clamp at 4 lines matching 4-line height (\(fourLineH) vs \(eightLineH))")
+    }
+
+    func testMultiSelectUserAndAssistantRowFullWidthHitAndClientMsgIdMatching() {
+        let userMsg = ChatMessage(
+            id: "msg_user_srv_1",
+            botId: "alpha",
+            sessionId: "ses_ms",
+            turn: 1,
+            role: "user",
+            from: "web",
+            to: nil,
+            text: "My own message in multi-select",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-31T08:00:00Z",
+            clientMsgId: "cmsg_client_uuid_1"
+        )
+        let botMsg = ChatMessage(
+            id: "msg_bot_srv_1",
+            botId: "alpha",
+            sessionId: "ses_ms",
+            turn: 1,
+            role: "assistant",
+            from: "bot",
+            to: nil,
+            text: "Assistant reply in multi-select",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-31T08:00:05Z"
+        )
+
+        // Regression guard for C-10: CachedTimelineEntry.id uses clientMsgId for user messages
+        // to preserve SwiftUI list identity, while multi-select stores durable m.id.
+        let userEntry = CachedTimelineEntry.message(userMsg)
+        let botEntry = CachedTimelineEntry.message(botMsg)
+        XCTAssertEqual(userEntry.id, "cmsg_client_uuid_1")
+        XCTAssertEqual(userEntry.multiSelectMessageId, "msg_user_srv_1")
+        XCTAssertTrue(userEntry.isMultiSelected(in: ["msg_user_srv_1"], multiSelectMode: true))
+        XCTAssertFalse(userEntry.isMultiSelected(in: ["cmsg_client_uuid_1"], multiSelectMode: true))
+        XCTAssertFalse(userEntry.isMultiSelected(in: ["msg_user_srv_1"], multiSelectMode: false))
+        XCTAssertTrue(botEntry.isMultiSelected(in: ["msg_bot_srv_1"], multiSelectMode: true))
+
+        final class SelectionTracker {
+            var selectedIds: Set<String> = []
+            var toggledHistory: [String] = []
+        }
+        let tracker = SelectionTracker()
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let router = Router(persistSelectedBot: false)
+
+        struct MultiSelectHarness: View {
+            @State var selectedIds: Set<String> = []
+            let tracker: SelectionTracker
+            let userMsg: ChatMessage
+            let botMsg: ChatMessage
+
+            private func toggle(_ msg: ChatMessage) {
+                if selectedIds.contains(msg.id) {
+                    selectedIds.remove(msg.id)
+                } else {
+                    selectedIds.insert(msg.id)
+                }
+                tracker.selectedIds = selectedIds
+                tracker.toggledHistory.append(msg.id)
+            }
+
+            var body: some View {
+                VStack(alignment: .leading, spacing: 12) {
+                    MessageBubble(
+                        msg: userMsg,
+                        soft: Palette.dark.s1,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        accentColor: Palette.dark.accent,
+                        checkAccentColor: Palette.dark.accent,
+                        checkOnAccentColor: Palette.dark.onAccent,
+                        multiSelectMode: true,
+                        isSelected: selectedIds.contains(userMsg.id),
+                        onToggleSelect: { toggle($0) }
+                    )
+                    MessageBubble(
+                        msg: botMsg,
+                        soft: Palette.dark.s1,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        accentColor: Palette.dark.accent,
+                        checkAccentColor: Palette.dark.accent,
+                        checkOnAccentColor: Palette.dark.onAccent,
+                        multiSelectMode: true,
+                        isSelected: selectedIds.contains(botMsg.id),
+                        onToggleSelect: { toggle($0) }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 560, height: 420, alignment: .topLeading)
+            }
+        }
+
+        let (window, host) = makeHostedWindow(width: 560, height: 420) {
+            MultiSelectHarness(tracker: tracker, userMsg: userMsg, botMsg: botMsg)
+                .environment(hub)
+                .environment(router)
+                .environment(\.palette, Palette.dark)
+                .environment(\.hubCompact, false)
+        }
+        defer { window.orderOut(nil) }
+
+        // All NSTextView subviews inside multi-select rows must disable hit-testing so clicks pass to the full-row overlay.
+        let textViews = findSubviews(ofType: HubSelectableNSTextView.self, in: host)
+        XCTAssertGreaterThanOrEqual(textViews.count, 2, "Expected both user and assistant text views in harness")
+        for tv in textViews {
+            XCTAssertTrue(tv.ignoresHitTesting, "HubSelectableNSTextView must ignore hit-testing in multi-select mode")
+            let tvPt = tv.convert(NSPoint(x: tv.bounds.midX, y: tv.bounds.midY), to: tv.superview)
+            XCTAssertNil(tv.hitTest(tvPt), "HubSelectableNSTextView.hitTest must return nil in multi-select mode")
+        }
+
+        // Full-row click overlays must span nearly the entire content width for both user (top) and bot (bottom) rows.
+        let overlays = findSubviews(ofType: HubMacPlainClickNSView.self, in: host)
+            .sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+        XCTAssertEqual(overlays.count, 2, "Expected one full-row click overlay per selectable message row")
+        let userOverlay = overlays[0]
+        let botOverlay = overlays[1]
+        XCTAssertGreaterThan(userOverlay.bounds.width, 480, "User multi-select row hit target must span full width")
+        XCTAssertGreaterThan(botOverlay.bounds.width, 480, "Bot multi-select row hit target must span full width")
+        XCTAssertTrue(userOverlay.allowShiftClick, "Multi-select row overlay must allow Shift+Click range selection")
+
+        // 1. Click blank left whitespace of the right-aligned user row -> selects user message.
+        let userRowRect = userOverlay.convert(userOverlay.bounds, to: nil)
+        let userBlankLeftPt = NSPoint(x: userRowRect.minX + 90, y: userRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: userBlankLeftPt)
+        XCTAssertTrue(tracker.selectedIds.contains(userMsg.id), "Clicking blank whitespace on user row must select user message")
+
+        // 2. Click directly over the user bubble's text area (right side) -> deselects user message.
+        let userBubbleRightPt = NSPoint(x: userRowRect.maxX - 60, y: userRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: userBubbleRightPt)
+        XCTAssertFalse(tracker.selectedIds.contains(userMsg.id), "Clicking directly on user bubble text must deselect user message")
+
+        // 3. Shift+Click on user row -> re-selects user message cleanly.
+        dispatchLeftClick(in: window, atWindowPoint: userBlankLeftPt, modifiers: [.shift])
+        XCTAssertTrue(tracker.selectedIds.contains(userMsg.id), "Shift+Click on user row must still trigger selection")
+
+        // 4. Click blank right whitespace of the left-aligned bot row -> selects bot message.
+        let botRowRect = botOverlay.convert(botOverlay.bounds, to: nil)
+        let botBlankRightPt = NSPoint(x: botRowRect.maxX - 80, y: botRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: botBlankRightPt)
+        XCTAssertEqual(tracker.selectedIds, Set([userMsg.id, botMsg.id]), "Both user and bot messages must be selected")
+
+        // 5. Click directly over the bot bubble's text area (left side) -> deselects bot message.
+        let botBubbleLeftPt = NSPoint(x: botRowRect.minX + 90, y: botRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: botBubbleLeftPt)
+        XCTAssertEqual(tracker.selectedIds, Set([userMsg.id]), "Clicking bot bubble text must deselect bot message while preserving user selection")
+    }
+
+    func testLiveTurnReconcileClearsStaleBusyOnDurableReply() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let staleTurn = LiveTurn(
+            turnId: "turn_reconcile_1",
+            sessionId: "ses_r1",
+            turn: 2,
+            afterMessageId: "u_r2",
+            text: "Streaming answer...",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Streaming answer..."
+        )
+        let staleBusyBot = BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: staleTurn)
+        hub.bots = [staleBusyBot]
+        hub.activeChat = "alpha"
+        hub.msgs["alpha"] = [ChatMessage(id: "u_r2", botId: "alpha", sessionId: "ses_r1", turn: 2, role: "user", text: "hi")]
+        hub.setLiveTurn("alpha", staleTurn)
+        hub.setBotTool("alpha", "read_file")
+
+        // Path 1: applyBootstrapSecondary receives durable assistant reply while bot.isBusy is still true.
+        let durableReply = ChatMessage(
+            id: "a_r2",
+            botId: "alpha",
+            sessionId: "ses_r1",
+            turn: 2,
+            role: "assistant",
+            text: "Final persisted answer",
+            durationMs: 1100
+        )
+        let boot = BootstrapResp(
+            bots: [staleBusyBot],
+            activeBotId: "alpha",
+            activeMessages: [
+                ChatMessage(id: "u_r2", botId: "alpha", sessionId: "ses_r1", turn: 2, role: "user", text: "hi"),
+                durableReply
+            ]
+        )
+        let handled = hub.applyBootstrapSecondary(boot, bots: [staleBusyBot], validIds: Set(["alpha"]), seq: hub.connSeq)
+        XCTAssertTrue(handled, "applyBootstrapSecondary should handle active bot messages")
+        XCTAssertNil(hub.liveTurns["alpha"], "applyBootstrapSecondary must clear liveTurn when durable reply exists even if bot.isBusy was true")
+        XCTAssertFalse(hub.bots[0].isBusy, "applyBootstrapSecondary must converge stale busy=true to false")
+        XCTAssertNil(hub.bots[0].liveTurn, "applyBootstrapSecondary must clear stale BotStatus.liveTurn")
+        XCTAssertNil(hub.tools["alpha"], "applyBootstrapSecondary must clear stale tool indicator")
+
+        // Path 2: direct loadMessages reconciliation helper must not be blocked by stale bot.isBusy == true.
+        let staleTurn2 = LiveTurn(
+            turnId: "turn_reconcile_2",
+            sessionId: "ses_r1",
+            turn: 3,
+            afterMessageId: "u_r3",
+            text: "Partial",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Partial"
+        )
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: staleTurn2)]
+        hub.setLiveTurn("alpha", staleTurn2)
+        let mergedMsgs = [
+            ChatMessage(id: "u_r3", botId: "alpha", sessionId: "ses_r1", turn: 3, role: "user", text: "next"),
+            ChatMessage(id: "a_r3", botId: "alpha", sessionId: "ses_r1", turn: 3, role: "assistant", text: "Persisted next")
+        ]
+        hub.reconcileLiveTurnWithDurableMessages(botId: "alpha", messages: mergedMsgs)
+        XCTAssertNil(hub.liveTurns["alpha"], "reconcileLiveTurnWithDurableMessages must clear liveTurn regardless of stale bot.isBusy")
+        XCTAssertFalse(hub.bots[0].isBusy, "reconcileLiveTurnWithDurableMessages must converge stale busy=true to false")
+    }
+
+    func testAntiReviveGateIgnoresStaleTurnEventsAndTerminalMessageConvergesBusy() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let turn2 = LiveTurn(
+            turnId: "turn_gate_2",
+            sessionId: "ses_g",
+            turn: 2,
+            afterMessageId: "u_g2",
+            text: "Working",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Working"
+        )
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn2)]
+        hub.msgs["alpha"] = [ChatMessage(id: "u_g2", botId: "alpha", sessionId: "ses_g", turn: 2, role: "user", text: "run")]
+        hub.setLiveTurn("alpha", turn2)
+
+        // Terminal assistant SSE arrives before bot_status(busy=false) -> must clear liveTurn AND converge busy=false.
+        let finalReply = ChatMessage(
+            id: "a_g2",
+            botId: "alpha",
+            sessionId: "ses_g",
+            turn: 2,
+            role: "assistant",
+            text: "Done",
+            durationMs: 950
+        )
+        hub.handleEvent(.message(botId: "alpha", message: finalReply))
+        XCTAssertNil(hub.liveTurns["alpha"], "terminal assistant message must clear liveTurn")
+        XCTAssertFalse(hub.bots[0].isBusy, "terminal assistant message must converge stale busy=true to false")
+
+        // Stale replay events for turn 2 must NOT resurrect liveTurn or busy=true.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "late replay", segmentSeq: 1, interimKind: "prose", turnId: "turn_gate_2", afterMessageId: "u_g2", sessionId: "ses_g", turn: 2),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+        XCTAssertNil(hub.liveTurns["alpha"], "stale turn_chunk for finished turn must be ignored")
+
+        hub.handleEvent(.toolUse(
+            SSEToolUsePayload(botId: "alpha", tool: "bash", seq: 1, turnId: "turn_gate_2", sessionId: "ses_g", turn: 2, afterMessageId: "u_g2")
+        ))
+        XCTAssertNil(hub.liveTurns["alpha"], "stale tool_use for finished turn must be ignored")
+        XCTAssertNil(hub.tools["alpha"], "stale tool_use must not set active tool")
+
+        hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn2)))
+        XCTAssertNil(hub.liveTurns["alpha"], "stale bot_status(busy=true) for finished turn must not resurrect liveTurn")
+        XCTAssertFalse(hub.bots[0].isBusy, "stale bot_status(busy=true) for finished turn must not resurrect busy=true")
+
+        // syncLiveTurns on bootstrap/refresh must also refuse to resurrect a finished turn.
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn2)]
+        hub.syncLiveTurns(from: hub.bots)
+        XCTAssertNil(hub.liveTurns["alpha"], "syncLiveTurns must not resurrect turn with terminal assistant reply")
+        XCTAssertFalse(hub.bots[0].isBusy, "syncLiveTurns must converge stale busy=true when terminal reply is present")
+
+        // A genuinely new turn (turn 3) must NOT be blocked by turn 2's terminal reply.
+        hub.msgs["alpha"]?.append(ChatMessage(id: "u_g3", botId: "alpha", sessionId: "ses_g", turn: 3, role: "user", text: "turn 3"))
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "Turn 3 live", segmentSeq: 1, interimKind: "prose", turnId: "turn_gate_3", afterMessageId: "u_g3", sessionId: "ses_g", turn: 3),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+        XCTAssertEqual(hub.liveTurns["alpha"]?.turnId, "turn_gate_3", "new turn 3 must not be blocked by turn 2 terminal reply")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, "Turn 3 live")
+
+        // Mid-turn non-terminal assistant message (no duration/cost/context/tools) must NOT block subsequent chunks in turn 3.
+        let midTurnMsg = ChatMessage(id: "a_g3_mid", botId: "alpha", sessionId: "ses_g", turn: 3, role: "assistant", text: "Progress update")
+        hub.handleEvent(.message(botId: "alpha", message: midTurnMsg))
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: " continues", segmentSeq: 1, interimKind: "prose", turnId: "turn_gate_3", afterMessageId: "u_g3", sessionId: "ses_g", turn: 3),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, "Turn 3 live continues", "mid-turn non-terminal assistant message must not block turn chunks")
+    }
+
+    func testUTF16OffsetIdempotentChunkMergeWithCJKAndEmoji() {
+        // Direct UTF-16 offset helper checks with CJK + 4-byte emoji surrogate pairs.
+        // "\u{4F60}\u{597D}\u{1F600}\u{4E16}\u{754C}" has UTF-16 length: 1 + 1 + 2 + 1 + 1 = 6.
+        let baseCJK = "\u{4F60}\u{597D}\u{1F600}\u{4E16}\u{754C}"
+        XCTAssertEqual(baseCJK.utf16.count, 6)
+
+        // Exact duplicate chunk -> no-op.
+        let dup = mergeStreamChunkByUTF16Offset(existing: baseCJK, currentOffset: 6, chunk: "\u{1F600}\u{4E16}\u{754C}", chunkOffset: 2, maxChars: 64 * 1024)
+        XCTAssertEqual(dup.text, baseCJK)
+        XCTAssertEqual(dup.nextOffset, 6)
+        XCTAssertEqual(dup.appended, "")
+
+        // Partial overlap across emoji boundary -> appends ONLY uncovered suffix "\u{548C}\u{5E73}".
+        let partial = mergeStreamChunkByUTF16Offset(existing: baseCJK, currentOffset: 6, chunk: "\u{1F600}\u{4E16}\u{754C}\u{548C}\u{5E73}", chunkOffset: 2, maxChars: 64 * 1024)
+        XCTAssertEqual(partial.text, baseCJK + "\u{548C}\u{5E73}")
+        XCTAssertEqual(partial.nextOffset, 8)
+        XCTAssertEqual(partial.appended, "\u{548C}\u{5E73}")
+
+        // Surrogate-pair mid-cut safety: must never crash if malformed offset lands on trailing surrogate.
+        let safeCut = utf16Suffix(of: "A\u{1F600}B", droppingUTF16Prefix: 2)
+        XCTAssertEqual(safeCut, "B")
+
+        // Legacy server (chunkOffset == nil) appends unconditionally for backward compatibility.
+        let legacy = mergeStreamChunkByUTF16Offset(existing: "Hi", currentOffset: nil, chunk: " there", chunkOffset: nil, maxChars: 64 * 1024)
+        XCTAssertEqual(legacy.text, "Hi there")
+        XCTAssertNil(legacy.nextOffset)
+
+        // Full HubStore snapshot + replayed/overlapping turn_chunk end-to-end idempotency.
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let snapshot = LiveTurn(
+            turnId: "turn_utf16_1",
+            sessionId: "ses_u16",
+            turn: 1,
+            text: baseCJK,
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: baseCJK,
+            textOffset: 6,
+            interimOffset: 6
+        )
+        hub.mergeLiveTurn("alpha", incoming: snapshot)
+
+        // Replayed duplicate chunk (offset 0, len 4) -> must NOT duplicate prefix.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "\u{4F60}\u{597D}\u{1F600}", segmentSeq: 1, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 0, interimOffset: 0),
+            rawSegmentsData: nil
+        ))
+        // Partially overlapping chunk (offset 2, covers "\u{1F600}\u{4E16}\u{754C}" + new "\u{548C}\u{5E73}") -> must append only "\u{548C}\u{5E73}".
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "\u{1F600}\u{4E16}\u{754C}\u{548C}\u{5E73}", segmentSeq: 1, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 2, interimOffset: 2),
+            rawSegmentsData: nil
+        ))
+        // Contiguous next chunk (offset 8) -> appends cleanly.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "!", segmentSeq: 1, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 8, interimOffset: 8),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, baseCJK + "\u{548C}\u{5E73}!", "UTF-16 offset merge must eliminate duplicate/partial replay concatenation in text")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimText, baseCJK + "\u{548C}\u{5E73}!", "UTF-16 offset merge must eliminate duplicate/partial replay in interimText")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.textOffset, 9)
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimOffset, 9)
+
+        // Segment 2 starts fresh interimOffset while textOffset continues monotonically.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "\nSeg2", segmentSeq: 2, interimKind: "prose", interimText: "Seg2", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 9, interimOffset: 0),
+            rawSegmentsData: nil
+        ))
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: " ok", segmentSeq: 2, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 14, interimOffset: 4),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, baseCJK + "\u{548C}\u{5E73}!\nSeg2 ok")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimText, "Seg2 ok")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.textOffset, 17)
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimOffset, 7)
+    }
 }

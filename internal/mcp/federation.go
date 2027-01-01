@@ -46,11 +46,13 @@ type RemoteMCPToolEntry struct {
 	ToolName            string         `json:"toolName"`
 	Description         string         `json:"description,omitempty"`
 	InputSchema         map[string]any `json:"inputSchema,omitempty"`
+	ReadOnly            bool           `json:"readOnly,omitempty"`
 	Online              bool           `json:"online"`
 }
 
 // RemoteMCPCallRequest carries a cross-node mcp.call invocation.
-// Idempotent defaults to false: timeouts never auto-retry and report UNKNOWN_OUTCOME.
+// Idempotent and ReadOnly default to false: write tools never auto-retry on
+// offline/timeout and report UNKNOWN_OUTCOME.
 type RemoteMCPCallRequest struct {
 	NodeID     string          `json:"nodeId"`
 	ServerID   string          `json:"serverId"`
@@ -58,8 +60,106 @@ type RemoteMCPCallRequest struct {
 	ToolName   string          `json:"toolName"`
 	Arguments  json.RawMessage `json:"arguments,omitempty"`
 	Idempotent bool            `json:"idempotent,omitempty"`
+	ReadOnly   bool            `json:"readOnly,omitempty"`
 	CallNonce  string          `json:"callNonce,omitempty"`
 	HopCount   int             `json:"hopCount,omitempty"`
+}
+
+var mcpMutatingTokens = []string{
+	"create", "write", "update", "delete", "remove", "set", "put", "post", "patch",
+	"send", "exec", "run", "apply", "commit", "push", "deploy", "transfer", "pay",
+	"order", "book", "cancel", "revoke", "drop", "reset", "purge", "modify", "mutate",
+	"edit", "insert", "upsert", "append", "save", "submit", "approve", "reject",
+	"start", "stop", "restart", "kill", "close", "merge", "publish", "add",
+}
+
+var mcpReadOnlyPrefixes = []string{
+	"get_", "list_", "read_", "search_", "query_", "find_", "fetch_", "describe_",
+	"inspect_", "lookup_", "show_", "view_", "stat_", "check_", "count_", "resolve_",
+	"get-", "list-", "read-", "search-", "query-", "find-", "fetch-", "describe-",
+}
+
+// InferMCPToolReadOnly reports whether an external MCP tool is strictly read-only.
+// Explicit MCP ToolAnnotations (readOnlyHint / destructiveHint) always take
+// precedence; unannotated tools default conservatively to false (write) unless
+// their name matches a strict read-only prefix with no mutating verbs.
+func InferMCPToolReadOnly(def map[string]any, toolName string) bool {
+	if def != nil {
+		if ann, ok := def["annotations"].(map[string]any); ok {
+			if dest, ok := ann["destructiveHint"].(bool); ok && dest {
+				return false
+			}
+			if ro, ok := ann["readOnlyHint"].(bool); ok {
+				return ro
+			}
+		}
+		if dest, ok := def["destructiveHint"].(bool); ok && dest {
+			return false
+		}
+		if ro, ok := def["readOnlyHint"].(bool); ok {
+			return ro
+		}
+		if ro, ok := def["readOnly"].(bool); ok {
+			return ro
+		}
+	}
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if idx := strings.LastIndex(name, "__"); idx >= 0 {
+		name = name[idx+2:]
+	}
+	if name == "" {
+		return false
+	}
+	if name == "ping" || name == "health" || name == "status" || name == "version" {
+		return true
+	}
+	matchedPrefix := false
+	for _, p := range mcpReadOnlyPrefixes {
+		if strings.HasPrefix(name, p) {
+			matchedPrefix = true
+			break
+		}
+	}
+	if !matchedPrefix {
+		return false
+	}
+	for _, tok := range strings.FieldsFunc(name, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.' || r == '/' || r == ':'
+	}) {
+		if slices.Contains(mcpMutatingTokens, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func isOfflineOrTransportMCPError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "offline") ||
+		strings.Contains(low, "unreachable") ||
+		strings.Contains(low, "not connected") ||
+		strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "eof") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "timed out") ||
+		strings.Contains(low, "unknown_outcome")
+}
+
+func formatWriteUnknownOutcomeError(nodeID, toolName string, err error) string {
+	detail := ""
+	if err != nil {
+		detail = ": " + err.Error()
+	}
+	return fmt.Sprintf("%s: write MCP tool %q on offline/unreachable node %q was NOT retried to avoid duplicate side effects (outcome unknown)%s",
+		errCodeUnknownOutcome, toolName, nodeID, detail)
 }
 
 // RemoteMCPProvider abstracts cross-node mcp.catalog discovery and mcp.call execution
@@ -200,6 +300,7 @@ type federatedToolRoute struct {
 	targetFingerprint   string
 	schemaHash          string
 	remoteName          string
+	readOnly            bool
 	online              bool
 	availableNodes      []string
 	onlineNodes         []string
@@ -221,6 +322,7 @@ type federatedCandidate struct {
 	targetFingerprint   string
 	schemaHash          string
 	remoteName          string
+	readOnly            bool
 	description         string
 	inputSchema         map[string]any
 	online              bool
@@ -292,6 +394,7 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 			targetFingerprint:   e.targetFingerprint,
 			schemaHash:          sh,
 			remoteName:          e.remoteName,
+			readOnly:            InferMCPToolReadOnly(e.def, e.remoteName),
 			description:         formatExternalDescription(nid, e.serverName, desc),
 			inputSchema:         schema,
 			online:              true,
@@ -328,6 +431,7 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 			targetFingerprint:   strings.TrimSpace(r.TargetFingerprint),
 			schemaHash:          sh,
 			remoteName:          strings.TrimSpace(r.ToolName),
+			readOnly:            r.ReadOnly || InferMCPToolReadOnly(nil, r.ToolName),
 			description:         formatExternalDescription(srcNode, srvName, r.Description),
 			inputSchema:         r.InputSchema,
 			online:              r.Online,
@@ -422,6 +526,7 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 			targetFingerprint:   primary.targetFingerprint,
 			schemaHash:          primary.schemaHash,
 			remoteName:          primary.remoteName,
+			readOnly:            primary.readOnly,
 			online:              primary.online,
 			availableNodes:      availNodes,
 			onlineNodes:         onlineNodes,
@@ -469,6 +574,7 @@ func (s *Server) ExportLocalCatalog(ctx context.Context) []RemoteMCPToolEntry {
 			ToolName:            e.remoteName,
 			Description:         desc,
 			InputSchema:         schema,
+			ReadOnly:            InferMCPToolReadOnly(e.def, e.remoteName),
 			Online:              true,
 		})
 	}
@@ -638,17 +744,16 @@ func (s *Server) callFederatedTool(ctx context.Context, target, targetNodeID, ta
 				sameUpstream := (matched.fingerprint != "" && re.Fingerprint == matched.fingerprint) ||
 					(matched.targetFingerprint != "" && re.TargetFingerprint == matched.targetFingerprint)
 				if sameUpstream && re.ToolName == matched.remoteName && strings.EqualFold(re.NodeID, targetNodeID) {
+					effectiveReadOnly := matched.readOnly || re.ReadOnly
 					if !re.Online {
-						var fallbacks []string
-						for _, on := range matched.onlineNodes {
-							if !strings.EqualFold(on, targetNodeID) {
-								fallbacks = append(fallbacks, on)
+						if effectiveReadOnly {
+							// Read-only MCP tool: automatically fail over to an online standby node.
+							if out, isErr, handled := s.tryReadOnlyStandbyFallback(ctx, matched, targetNodeID, rawArgs, idempotent, nextNonce, nextHop, remoteEntries); handled {
+								return out, isErr
 							}
+							return fmt.Sprintf("node %q is offline for read-only external tool %q; no online standby nodes available", targetNodeID, target), true
 						}
-						if len(fallbacks) > 0 {
-							return fmt.Sprintf("node %q is offline for external tool %q; available online fallback nodes: %s", targetNodeID, target, strings.Join(fallbacks, ", ")), true
-						}
-						return fmt.Sprintf("node %q is offline for external tool %q; no online fallback nodes available", targetNodeID, target), true
+						return formatWriteUnknownOutcomeError(targetNodeID, target, errors.New("target node is offline")), true
 					}
 					if isRemoteBlockedMCPServer(re.ServerName) || isRemoteBlockedMCPServer(re.ServerID) {
 						return fmt.Sprintf("remote MCP server %q is blocked from cross-node execution", re.ServerName), true
@@ -660,10 +765,19 @@ func (s *Server) callFederatedTool(ctx context.Context, target, targetNodeID, ta
 						ToolName:   re.ToolName,
 						Arguments:  rawArgs,
 						Idempotent: idempotent,
+						ReadOnly:   effectiveReadOnly,
 						CallNonce:  nextNonce,
 						HopCount:   nextHop,
 					})
 					if err != nil {
+						if effectiveReadOnly && isOfflineOrTransportMCPError(err) {
+							if fbOut, fbErr, handled := s.tryReadOnlyStandbyFallback(ctx, matched, re.NodeID, rawArgs, idempotent, nextNonce, nextHop, remoteEntries); handled {
+								return fbOut, fbErr
+							}
+						}
+						if !effectiveReadOnly && isOfflineOrTransportMCPError(err) {
+							return formatWriteUnknownOutcomeError(re.NodeID, target, err), true
+						}
 						return formatRemoteCallError(re.NodeID, target, err), true
 					}
 					return out, isErr
@@ -674,10 +788,21 @@ func (s *Server) callFederatedTool(ctx context.Context, target, targetNodeID, ta
 	}
 
 	if !matched.online {
-		if len(matched.onlineNodes) > 0 {
-			return fmt.Sprintf("node %q is offline for external tool %q; available online fallback nodes: %s", matched.nodeID, target, strings.Join(matched.onlineNodes, ", ")), true
+		if matched.readOnly {
+			var remoteEntries []RemoteMCPToolEntry
+			if s.remoteMCP != nil {
+				if cached, ok := s.catalogCache.getReadOnly(); ok {
+					remoteEntries = cached
+				} else {
+					remoteEntries, _ = s.remoteMCP.ListRemoteTools(ctx)
+				}
+			}
+			if out, isErr, handled := s.tryReadOnlyStandbyFallback(ctx, matched, matched.nodeID, rawArgs, idempotent, nextNonce, nextHop, remoteEntries); handled {
+				return out, isErr
+			}
+			return fmt.Sprintf("node %q is offline for read-only external tool %q; no online standby nodes available", matched.nodeID, target), true
 		}
-		return fmt.Sprintf("node %q is offline for external tool %q; no online fallback nodes available", matched.nodeID, target), true
+		return formatWriteUnknownOutcomeError(matched.nodeID, target, errors.New("target node is offline")), true
 	}
 
 	if matched.isLocal {
@@ -700,11 +825,88 @@ func (s *Server) callFederatedTool(ctx context.Context, target, targetNodeID, ta
 		ToolName:   matched.remoteName,
 		Arguments:  rawArgs,
 		Idempotent: idempotent,
+		ReadOnly:   matched.readOnly,
 		CallNonce:  nextNonce,
 		HopCount:   nextHop,
 	})
 	if err != nil {
+		if matched.readOnly && isOfflineOrTransportMCPError(err) {
+			var remoteEntries []RemoteMCPToolEntry
+			if cached, ok := s.catalogCache.getReadOnly(); ok {
+				remoteEntries = cached
+			} else {
+				remoteEntries, _ = s.remoteMCP.ListRemoteTools(ctx)
+			}
+			if fbOut, fbErr, handled := s.tryReadOnlyStandbyFallback(ctx, matched, matched.nodeID, rawArgs, idempotent, nextNonce, nextHop, remoteEntries); handled {
+				return fbOut, fbErr
+			}
+		}
+		if !matched.readOnly && isOfflineOrTransportMCPError(err) {
+			return formatWriteUnknownOutcomeError(matched.nodeID, target, err), true
+		}
 		return formatRemoteCallError(matched.nodeID, target, err), true
 	}
 	return out, isErr
+}
+
+// tryReadOnlyStandbyFallback automatically routes a read-only external MCP tool
+// to an online standby peer (or local aggregator) hosting the same upstream
+// server/tool when the preferred/target node is offline.
+func (s *Server) tryReadOnlyStandbyFallback(
+	ctx context.Context,
+	matched *federatedToolRoute,
+	failedNodeID string,
+	rawArgs json.RawMessage,
+	idempotent bool,
+	callNonce string,
+	hopCount int,
+	remoteEntries []RemoteMCPToolEntry,
+) (string, bool, bool) {
+	if matched == nil {
+		return "", false, false
+	}
+	// Prefer local execution first if the local host also serves this upstream tool.
+	if s.aggregator != nil && !strings.EqualFold(s.localNodeID, failedNodeID) {
+		for _, le := range s.aggregator.ensureListed(ctx) {
+			sameUpstream := (matched.fingerprint != "" && le.fingerprint == matched.fingerprint) ||
+				(matched.targetFingerprint != "" && le.targetFingerprint == matched.targetFingerprint) ||
+				(strings.EqualFold(le.serverName, matched.serverName) && strings.EqualFold(le.identityID, matched.identityID))
+			if sameUpstream && le.remoteName == matched.remoteName {
+				localName := formatExternalToolName(cmp.Or(strings.TrimSpace(le.serverID), le.serverName), le.remoteName)
+				out, isErr := s.aggregator.CallToolWithChain(ctx, localName, rawArgs, callNonce, hopCount)
+				return out, isErr, true
+			}
+		}
+	}
+	if s.remoteMCP == nil {
+		return "", false, false
+	}
+	for _, re := range remoteEntries {
+		if !re.Online || strings.EqualFold(re.NodeID, failedNodeID) {
+			continue
+		}
+		sameUpstream := (matched.fingerprint != "" && re.Fingerprint == matched.fingerprint) ||
+			(matched.targetFingerprint != "" && re.TargetFingerprint == matched.targetFingerprint)
+		if !sameUpstream || re.ToolName != matched.remoteName {
+			continue
+		}
+		if isRemoteBlockedMCPServer(re.ServerName) || isRemoteBlockedMCPServer(re.ServerID) {
+			continue
+		}
+		out, isErr, err := s.remoteMCP.CallRemoteTool(ctx, RemoteMCPCallRequest{
+			NodeID:     re.NodeID,
+			ServerID:   re.ServerID,
+			IdentityID: re.IdentityID,
+			ToolName:   re.ToolName,
+			Arguments:  rawArgs,
+			Idempotent: idempotent,
+			ReadOnly:   true,
+			CallNonce:  callNonce,
+			HopCount:   hopCount,
+		})
+		if err == nil {
+			return out, isErr, true
+		}
+	}
+	return "", false, false
 }

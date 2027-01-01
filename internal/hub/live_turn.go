@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -44,10 +45,12 @@ type LiveTurnStatus struct {
 	ToolCount                                                                        int               `json:"toolCount"`
 	LastTool                                                                         string            `json:"lastTool,omitempty"`
 	Text                                                                             string            `json:"text,omitempty"`
+	TextOffset                                                                       *int              `json:"textOffset,omitempty"`
 	SegmentSeq                                                                       int64             `json:"segmentSeq,omitempty"`
 	InterimOrder                                                                     int64             `json:"interimOrder,omitempty"`
 	InterimKind                                                                      string            `json:"interimKind,omitempty"`
 	InterimText                                                                      string            `json:"interimText,omitempty"`
+	InterimOffset                                                                    *int              `json:"interimOffset,omitempty"`
 	Segments                                                                         []LiveTurnSegment `json:"segments,omitempty"`
 	Plan                                                                             *LiveTurnPlan     `json:"plan,omitempty"`
 	ContextTokens                                                                    int               `json:"contextTokens,omitempty"`
@@ -61,6 +64,8 @@ type LiveTurnStatus struct {
 	toolIndex                                                                        map[string]int
 	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty, proseDirty bool
 	textBuf, activeProseBuf, activeProseFullBuf, activeThoughtBuf                    strings.Builder
+	textUTF16Len, interimUTF16Len                                                    int
+	interimStarted                                                                   bool
 	proseStartOffset                                                                 int
 	lastThoughtSyncLen                                                               int
 	activeProseDiverged, activeProseFullDiverged                                     bool
@@ -329,13 +334,158 @@ func (l *LiveTurnStatus) materializeActiveProseFullLocked() {
 	}
 	l.activeProseFullDiverged = true
 }
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func intPtrEqual(a, b *int) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+// utf16Len returns the UTF-16 code unit length of s, matching Swift
+// String.utf16.count, Kotlin String.length, and JavaScript string.length.
+func utf16Len(s string) int {
+	n := 0
+	for i := 0; i < len(s); {
+		if s[i] < utf8.RuneSelf {
+			n++
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if rl := utf16.RuneLen(r); rl > 0 {
+			n += rl
+		} else {
+			n++
+		}
+		i += sz
+	}
+	return n
+}
+
+func utf16LenBytes(b []byte) int {
+	n := 0
+	for i := 0; i < len(b); {
+		if b[i] < utf8.RuneSelf {
+			n++
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRune(b[i:])
+		if rl := utf16.RuneLen(r); rl > 0 {
+			n += rl
+		} else {
+			n++
+		}
+		i += sz
+	}
+	return n
+}
+
+// utf16SliceFrom returns the suffix of s after skipping skipUnits UTF-16 code
+// units. If skipUnits lands inside a surrogate pair, it advances past the full
+// rune so the returned string is always valid UTF-8 and never duplicates a rune.
+func utf16SliceFrom(s string, skipUnits int) string {
+	if skipUnits <= 0 {
+		return s
+	}
+	units := 0
+	for i := 0; i < len(s); {
+		if units >= skipUnits {
+			return s[i:]
+		}
+		if s[i] < utf8.RuneSelf {
+			units++
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if rl := utf16.RuneLen(r); rl > 0 {
+			units += rl
+		} else {
+			units++
+		}
+		i += sz
+	}
+	return ""
+}
+
+func uncoveredSuffixByUTF16Offset(chunk string, offset, currentLen int) (suffix string, nextLen int, duplicate bool) {
+	chunkLen := utf16Len(chunk)
+	if chunkLen == 0 {
+		return "", currentLen, true
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	end := offset + chunkLen
+	if end <= currentLen {
+		return "", currentLen, true
+	}
+	if offset <= currentLen {
+		overlap := currentLen - offset
+		return utf16SliceFrom(chunk, overlap), end, false
+	}
+	return chunk, end, false
+}
+
+func (l *LiveTurnStatus) setTextOffset(v int) {
+	if v < 0 {
+		v = 0
+	}
+	l.TextOffset = intPtr(v)
+}
+
+func (l *LiveTurnStatus) setInterimOffset(v int) {
+	if v < 0 {
+		v = 0
+	}
+	l.InterimOffset = intPtr(v)
+}
+
+func (l *LiveTurnStatus) effectiveTextUTF16Len() int {
+	if l == nil {
+		return 0
+	}
+	if l.TextOffset != nil {
+		return *l.TextOffset
+	}
+	if l.textUTF16Len > 0 {
+		return l.textUTF16Len
+	}
+	return utf16Len(l.Text)
+}
+
+func (l *LiveTurnStatus) effectiveInterimUTF16Len() int {
+	if l == nil {
+		return 0
+	}
+	if l.InterimOffset != nil {
+		return *l.InterimOffset
+	}
+	if l.interimUTF16Len > 0 {
+		return l.interimUTF16Len
+	}
+	return utf16Len(l.InterimText)
+}
+
 func (l *LiveTurnStatus) syncProseLocked() {
 	if l == nil || !l.proseDirty {
 		return
 	}
 	l.proseDirty = false
 	if l.InterimKind == "prose" {
-		l.InterimText = strings.TrimSpace(l.activeProseStringLocked())
+		l.InterimText = strings.TrimLeft(l.activeProseStringLocked(), " \t\r\n")
 	}
 }
 func (l *LiveTurnStatus) syncTextLocked() {
@@ -359,7 +509,17 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	}
 	l.syncThoughtLocked(true)
 	l.syncTextLocked()
-	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, AfterMessageID: l.AfterMessageID, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, ContextTokens: l.ContextTokens, ContextWindowTokens: l.ContextWindowTokens, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
+	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, AfterMessageID: l.AfterMessageID, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, ContextTokens: l.ContextTokens, ContextWindowTokens: l.ContextWindowTokens, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, textUTF16Len: l.textUTF16Len, interimUTF16Len: l.interimUTF16Len, interimStarted: l.interimStarted, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
+	if l.textUTF16Len > 0 {
+		cp.TextOffset = intPtr(l.textUTF16Len)
+	} else if l.TextOffset != nil {
+		cp.TextOffset = cloneIntPtr(l.TextOffset)
+	}
+	if l.InterimKind == "prose" && l.interimUTF16Len > 0 {
+		cp.InterimOffset = intPtr(l.interimUTF16Len)
+	} else if l.InterimOffset != nil {
+		cp.InterimOffset = cloneIntPtr(l.InterimOffset)
+	}
 	if len(l.Steps) > 0 {
 		cp.Steps = make([]LiveTurnStep, len(l.Steps))
 		copy(cp.Steps, l.Steps)
@@ -516,6 +676,7 @@ func (h *Hub) checkpointLiveTurnForBoundary(lane *botLane, botID, sessionID stri
 	}
 	boundaryMsgID = strings.TrimSpace(boundaryMsgID)
 	lane.liveChunk, lane.liveChunkDirty = nil, false
+	lane.liveChunkTextOffset, lane.liveChunkInterimOffset, lane.liveChunkHasInterimOffset = 0, 0, false
 	lane.stopLiveTimerLocked()
 	snap := lane.live.clone()
 	tools := append([]string(nil), snap.Tools...)
@@ -731,6 +892,7 @@ func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, starte
 	afterMsgID := h.latestBotMessageID(lane.bot.ID)
 	lane.liveMu.Lock()
 	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs, AfterMessageID: afterMsgID}
+	lane.liveChunkTextOffset, lane.liveChunkInterimOffset, lane.liveChunkHasInterimOffset = 0, 0, false
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {
@@ -758,6 +920,7 @@ func (h *Hub) ensureLiveTurn(lane *botLane, sessionID string, turnNum int, start
 	startedMs := startedAt.UnixMilli()
 	turnID := formatLiveTurnID(sessionID, turnNum, startedMs)
 	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs, AfterMessageID: afterMsgID}
+	lane.liveChunkTextOffset, lane.liveChunkInterimOffset, lane.liveChunkHasInterimOffset = 0, 0, false
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {
@@ -775,6 +938,7 @@ func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {
 	evt, ok := h.takeLiveChunkEventLocked(lane)
 	snap := lane.live.clone()
 	lane.live, lane.liveChunkDirty = nil, false
+	lane.liveChunkTextOffset, lane.liveChunkInterimOffset, lane.liveChunkHasInterimOffset = 0, 0, false
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {
@@ -1036,7 +1200,8 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.SegmentSeq++
 		lt.nextOrder++
 		lt.InterimOrder = lt.nextOrder
-		lt.InterimKind, lt.InterimText = "prose", ""
+		lt.InterimKind, lt.InterimText, lt.InterimOffset = "prose", "", nil
+		lt.interimUTF16Len, lt.interimStarted = 0, false
 	} else if lt.SegmentSeq == 0 {
 		lt.SegmentSeq = 1
 		lt.nextOrder++
@@ -1069,6 +1234,19 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.activeProseFullBuf.WriteString(unheldChunk)
 	}
 	if visibleChunk != "" {
+		prevTextUTF16 := lt.textUTF16Len
+		prevInterimUTF16 := lt.interimUTF16Len
+		prevInterimStarted := lt.interimStarted
+		chunkUTF16 := utf16Len(visibleChunk)
+		lt.textUTF16Len += chunkUTF16
+		if !lt.interimStarted {
+			if trimmed := strings.TrimLeft(visibleChunk, " \t\r\n"); trimmed != "" {
+				lt.interimStarted = true
+				lt.interimUTF16Len += utf16Len(trimmed)
+			}
+		} else {
+			lt.interimUTF16Len += chunkUTF16
+		}
 		if !lt.activeProseDiverged {
 			remText := liveTextMaxBytes - lt.textBuf.Len()
 			remProse := liveProseMaxBytes - (lt.textBuf.Len() - lt.proseStartOffset)
@@ -1096,6 +1274,22 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 			appendTailUTF8Builder(&lt.textBuf, visibleChunk, liveTextMaxBytes, liveTextInitialCap)
 			appendTailUTF8Builder(&lt.activeProseBuf, visibleChunk, liveProseMaxBytes, 512)
 			lt.proseDirty = true
+		}
+		if len(lane.liveChunk) == 0 {
+			lane.liveChunkTextOffset = prevTextUTF16
+			if prevInterimStarted {
+				lane.liveChunkInterimOffset = prevInterimUTF16
+				lane.liveChunkHasInterimOffset = true
+			} else if lt.interimStarted {
+				lane.liveChunkInterimOffset = 0
+				lane.liveChunkHasInterimOffset = true
+			} else {
+				lane.liveChunkInterimOffset = 0
+				lane.liveChunkHasInterimOffset = false
+			}
+		} else if !lane.liveChunkHasInterimOffset && lt.interimStarted {
+			lane.liveChunkInterimOffset = 0
+			lane.liveChunkHasInterimOffset = true
 		}
 		if cap(lane.liveChunk) == 0 {
 			lane.liveChunk = make([]byte, 0, max(liveChunkFlushBytes, len(visibleChunk)))
@@ -1153,7 +1347,8 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.SegmentSeq++
 		lt.nextOrder++
 		lt.InterimOrder = lt.nextOrder
-		lt.InterimKind, lt.InterimText = "thought", ""
+		lt.InterimKind, lt.InterimText, lt.InterimOffset = "thought", "", nil
+		lt.interimUTF16Len, lt.interimStarted = 0, false
 	} else if lt.thoughtSealed {
 		preEvt, hasPreEvt = h.takeLiveChunkEventLocked(lane)
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
@@ -1163,7 +1358,8 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.SegmentSeq++
 		lt.nextOrder++
 		lt.InterimOrder = lt.nextOrder
-		lt.InterimKind, lt.InterimText = "thought", ""
+		lt.InterimKind, lt.InterimText, lt.InterimOffset = "thought", "", nil
+		lt.interimUTF16Len, lt.interimStarted = 0, false
 	} else if lt.SegmentSeq == 0 {
 		lt.SegmentSeq = 1
 		lt.nextOrder++
@@ -1205,12 +1401,14 @@ type liveTurnChunkPayload struct {
 	SessionID      string            `json:"sessionId"`
 	Turn           int               `json:"turn"`
 	Chunk          string            `json:"chunk"`
+	TextOffset     *int              `json:"textOffset,omitempty"`
 	StartedAt      int64             `json:"startedAt"`
 	AfterMessageID string            `json:"afterMessageId,omitempty"`
 	SegmentSeq     int64             `json:"segmentSeq,omitempty"`
 	InterimOrder   int64             `json:"interimOrder,omitempty"`
 	InterimKind    string            `json:"interimKind,omitempty"`
 	InterimText    string            `json:"interimText,omitempty"`
+	InterimOffset  *int              `json:"interimOffset,omitempty"`
 	Segments       []LiveTurnSegment `json:"segments,omitempty"`
 }
 
@@ -1346,6 +1544,9 @@ func (h *Hub) flushLiveChunk(lane *botLane) {
 }
 func (h *Hub) takeLiveChunkEventLocked(lane *botLane) (Event, bool) {
 	chunkLen, dirty := len(lane.liveChunk), lane.liveChunkDirty
+	textOffset := lane.liveChunkTextOffset
+	interimOffset := lane.liveChunkInterimOffset
+	hasInterimOffset := lane.liveChunkHasInterimOffset
 	var chunkStr string
 	if chunkLen > 0 {
 		chunkStr = string(lane.liveChunk)
@@ -1356,6 +1557,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) (Event, bool) {
 		}
 	}
 	lane.liveChunkDirty = false
+	lane.liveChunkTextOffset, lane.liveChunkInterimOffset, lane.liveChunkHasInterimOffset = 0, 0, false
 	lane.stopLiveTimerLocked()
 	lt := lane.live
 	if lt == nil || (chunkLen == 0 && !dirty) {
@@ -1363,7 +1565,8 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) (Event, bool) {
 	}
 	lt.syncThoughtLocked(false)
 	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
-	if lt.InterimKind != "prose" || segOrKindChanged || chunkLen == 0 {
+	firstProseEmit := lt.InterimKind == "prose" && lt.interimStarted && lt.lastSentInterimText == ""
+	if lt.InterimKind != "prose" || segOrKindChanged || chunkLen == 0 || firstProseEmit {
 		lt.syncProseLocked()
 	}
 	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
@@ -1372,7 +1575,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) (Event, bool) {
 	lane.liveLastFlush = time.Now()
 	interimChanged, includeInterimText := segOrKindChanged || lt.InterimText != lt.lastSentInterimText, false
 	if lt.InterimText != "" && interimChanged {
-		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0, &includeInterimText, true)
+		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0 || firstProseEmit, &includeInterimText, true)
 	}
 	if interimChanged {
 		lt.lastSentInterimSeq = lt.SegmentSeq
@@ -1394,8 +1597,16 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) (Event, bool) {
 		InterimOrder:   lt.InterimOrder,
 		InterimKind:    lt.InterimKind,
 	}
+	if chunkStr != "" {
+		payload.TextOffset = intPtr(textOffset)
+	}
 	if includeInterimText {
 		payload.InterimText = lt.InterimText
+		if lt.InterimKind == "prose" && lt.interimUTF16Len > 0 {
+			payload.InterimOffset = intPtr(lt.interimUTF16Len)
+		}
+	} else if lt.InterimKind == "prose" && chunkStr != "" && hasInterimOffset {
+		payload.InterimOffset = intPtr(interimOffset)
 	}
 	if len(lt.pendingSegments) > 0 {
 		payload.Segments, lt.pendingSegments = lt.pendingSegments, nil
@@ -1587,12 +1798,14 @@ type LiveTurnChunkDelta struct {
 	SessionID      string            `json:"sessionId"`
 	Turn           int               `json:"turn"`
 	Chunk          string            `json:"chunk"`
+	TextOffset     *int              `json:"textOffset,omitempty"`
 	StartedAt      int64             `json:"startedAt"`
 	AfterMessageID string            `json:"afterMessageId"`
 	SegmentSeq     int64             `json:"segmentSeq"`
 	InterimOrder   int64             `json:"interimOrder"`
 	InterimKind    string            `json:"interimKind"`
 	InterimText    string            `json:"interimText"`
+	InterimOffset  *int              `json:"interimOffset,omitempty"`
 	Segments       []LiveTurnSegment `json:"segments"`
 }
 
@@ -1717,6 +1930,7 @@ func (l *LiveTurnStatus) ApplyToolUseDelta(p LiveToolUseDelta, nowMs int64) (res
 	}
 	if p.SegmentSeq > l.SegmentSeq {
 		l.SegmentSeq = p.SegmentSeq
+		l.InterimOffset = nil
 		if p.InterimOrder > 0 {
 			l.InterimOrder = p.InterimOrder
 		}
@@ -1725,6 +1939,9 @@ func (l *LiveTurnStatus) ApplyToolUseDelta(p LiveToolUseDelta, nowMs int64) (res
 		}
 		if p.InterimText != "" {
 			l.InterimText = p.InterimText
+			if l.InterimKind == "prose" {
+				l.setInterimOffset(utf16Len(p.InterimText))
+			}
 			resetInterimBuf = true
 		}
 	} else if p.SegmentSeq == l.SegmentSeq {
@@ -1735,8 +1952,15 @@ func (l *LiveTurnStatus) ApplyToolUseDelta(p LiveToolUseDelta, nowMs int64) (res
 			if p.InterimKind != "" {
 				l.InterimKind = p.InterimKind
 			}
-			l.InterimText = p.InterimText
-			resetInterimBuf = true
+			if l.InterimKind == "thought" {
+				l.InterimText = p.InterimText
+				l.InterimOffset = nil
+				resetInterimBuf = true
+			} else if incomingLen := utf16Len(p.InterimText); incomingLen >= l.effectiveInterimUTF16Len() {
+				l.InterimText = p.InterimText
+				l.setInterimOffset(incomingLen)
+				resetInterimBuf = true
+			}
 		}
 	}
 	if len(p.Segments) > 0 {
@@ -1758,6 +1982,8 @@ func (l *LiveTurnStatus) ApplyTurnChunkDelta(p LiveTurnChunkDelta) {
 		func(chunk string) { l.Text = appendTailUTF8String(l.Text, chunk, liveTextMaxBytes) },
 		func(chunk string) { l.InterimText = appendTailUTF8String(l.InterimText, chunk, liveProseMaxBytes) },
 		nil,
+		func() int { return utf16Len(l.Text) },
+		func() int { return utf16Len(l.InterimText) },
 	)
 }
 
@@ -1766,15 +1992,39 @@ func (l *LiveTurnStatus) applyTurnChunkDeltaWithHooks(
 	appendText func(chunk string),
 	appendInterim func(chunk string),
 	clearInterimBuf func(),
+	currentTextUTF16Len func() int,
+	currentInterimUTF16Len func() int,
 ) {
 	if l == nil {
 		return
 	}
 	if p.Chunk != "" && appendText != nil {
-		appendText(p.Chunk)
+		if p.TextOffset != nil {
+			curLen := 0
+			if l.TextOffset != nil {
+				curLen = *l.TextOffset
+			} else if currentTextUTF16Len != nil {
+				curLen = currentTextUTF16Len()
+			} else {
+				curLen = utf16Len(l.Text)
+			}
+			suffix, nextLen, dup := uncoveredSuffixByUTF16Offset(p.Chunk, *p.TextOffset, curLen)
+			if !dup {
+				if suffix != "" {
+					appendText(suffix)
+				}
+				l.setTextOffset(nextLen)
+			}
+		} else {
+			appendText(p.Chunk)
+			if l.TextOffset != nil {
+				l.setTextOffset(*l.TextOffset + utf16Len(p.Chunk))
+			}
+		}
 	}
 	if p.SegmentSeq > l.SegmentSeq {
 		l.SegmentSeq = p.SegmentSeq
+		l.InterimOffset = nil
 		if p.InterimOrder > 0 {
 			l.InterimOrder = p.InterimOrder
 		}
@@ -1786,8 +2036,26 @@ func (l *LiveTurnStatus) applyTurnChunkDeltaWithHooks(
 			if clearInterimBuf != nil {
 				clearInterimBuf()
 			}
+			if l.InterimKind == "prose" {
+				endOff := utf16Len(p.InterimText)
+				if p.InterimOffset != nil && *p.InterimOffset > endOff {
+					endOff = *p.InterimOffset
+				}
+				l.setInterimOffset(endOff)
+			}
 		} else if l.InterimKind == "prose" && p.Chunk != "" {
-			l.InterimText = truncateTailUTF8(strings.TrimLeft(p.Chunk, " \t\r\n"), liveProseMaxBytes)
+			trimmed := strings.TrimLeft(p.Chunk, " \t\r\n")
+			l.InterimText = truncateTailUTF8(trimmed, liveProseMaxBytes)
+			if clearInterimBuf != nil {
+				clearInterimBuf()
+			}
+			if p.InterimOffset != nil {
+				l.setInterimOffset(max(0, *p.InterimOffset) + utf16Len(p.Chunk))
+			} else if trimmed != "" {
+				l.setInterimOffset(utf16Len(trimmed))
+			}
+		} else {
+			l.InterimText = ""
 			if clearInterimBuf != nil {
 				clearInterimBuf()
 			}
@@ -1799,13 +2067,61 @@ func (l *LiveTurnStatus) applyTurnChunkDeltaWithHooks(
 		if p.InterimKind != "" && l.InterimKind == "" {
 			l.InterimKind = p.InterimKind
 		}
+		curInterimLen := 0
+		if l.InterimOffset != nil {
+			curInterimLen = *l.InterimOffset
+		} else if currentInterimUTF16Len != nil {
+			curInterimLen = currentInterimUTF16Len()
+		} else {
+			curInterimLen = utf16Len(l.InterimText)
+		}
 		if p.InterimText != "" {
-			l.InterimText = p.InterimText
-			if clearInterimBuf != nil {
-				clearInterimBuf()
+			if l.InterimKind == "thought" || p.InterimKind == "thought" {
+				l.InterimText = p.InterimText
+				l.InterimOffset = nil
+				if clearInterimBuf != nil {
+					clearInterimBuf()
+				}
+			} else {
+				inTextLen := utf16Len(p.InterimText)
+				inEnd := inTextLen
+				if p.InterimOffset != nil && *p.InterimOffset > inEnd {
+					inEnd = *p.InterimOffset
+				}
+				if inEnd > curInterimLen || (inEnd == curInterimLen && inTextLen >= utf16Len(l.InterimText) && p.InterimText != l.InterimText) {
+					l.InterimText = p.InterimText
+					if clearInterimBuf != nil {
+						clearInterimBuf()
+					}
+					if p.InterimOffset != nil || l.InterimOffset != nil {
+						l.setInterimOffset(inEnd)
+					}
+				}
 			}
 		} else if l.InterimKind == "prose" && p.Chunk != "" && appendInterim != nil {
-			appendInterim(p.Chunk)
+			if p.InterimOffset != nil {
+				suffix, nextLen, dup := uncoveredSuffixByUTF16Offset(p.Chunk, *p.InterimOffset, curInterimLen)
+				if !dup {
+					if curInterimLen == 0 {
+						suffix = strings.TrimLeft(suffix, " \t\r\n")
+					}
+					if suffix != "" {
+						appendInterim(suffix)
+					}
+					l.setInterimOffset(nextLen)
+				}
+			} else {
+				chunkToAppend := p.Chunk
+				if curInterimLen == 0 {
+					chunkToAppend = strings.TrimLeft(chunkToAppend, " \t\r\n")
+				}
+				if chunkToAppend != "" {
+					appendInterim(chunkToAppend)
+					if l.InterimOffset != nil {
+						l.setInterimOffset(curInterimLen + utf16Len(chunkToAppend))
+					}
+				}
+			}
 		}
 	} else if l.SegmentSeq == 0 && (p.InterimText != "" || p.Chunk != "") {
 		l.SegmentSeq = 1
@@ -1822,10 +2138,23 @@ func (l *LiveTurnStatus) applyTurnChunkDeltaWithHooks(
 			if clearInterimBuf != nil {
 				clearInterimBuf()
 			}
+			if l.InterimKind == "prose" {
+				endOff := utf16Len(p.InterimText)
+				if p.InterimOffset != nil && *p.InterimOffset > endOff {
+					endOff = *p.InterimOffset
+				}
+				l.setInterimOffset(endOff)
+			}
 		} else {
-			l.InterimText = truncateTailUTF8(strings.TrimLeft(p.Chunk, " \t\r\n"), liveProseMaxBytes)
+			trimmed := strings.TrimLeft(p.Chunk, " \t\r\n")
+			l.InterimText = truncateTailUTF8(trimmed, liveProseMaxBytes)
 			if clearInterimBuf != nil {
 				clearInterimBuf()
+			}
+			if p.InterimOffset != nil {
+				l.setInterimOffset(max(0, *p.InterimOffset) + utf16Len(p.Chunk))
+			} else if trimmed != "" {
+				l.setInterimOffset(utf16Len(trimmed))
 			}
 		}
 	}
@@ -1863,8 +2192,14 @@ func (l *LiveTurnStatus) MergeMonotonicFrom(prev *LiveTurnStatus) {
 			l.LastTool = prev.LastTool
 		}
 	}
-	if len(l.Text) < len(prev.Text) {
+	curTextOff, prevTextOff := l.effectiveTextUTF16Len(), prev.effectiveTextUTF16Len()
+	if curTextOff < prevTextOff || (curTextOff == prevTextOff && len(l.Text) < len(prev.Text)) {
 		l.Text = prev.Text
+		if prev.TextOffset != nil {
+			l.TextOffset = cloneIntPtr(prev.TextOffset)
+		}
+	} else if l.TextOffset == nil && prev.TextOffset != nil && curTextOff == prevTextOff {
+		l.TextOffset = cloneIntPtr(prev.TextOffset)
 	}
 	if len(prev.Segments) > 0 {
 		l.Segments = MergeLiveSegments(prev.Segments, l.Segments)
@@ -1874,6 +2209,7 @@ func (l *LiveTurnStatus) MergeMonotonicFrom(prev *LiveTurnStatus) {
 		l.InterimOrder = prev.InterimOrder
 		l.InterimKind = prev.InterimKind
 		l.InterimText = prev.InterimText
+		l.InterimOffset = cloneIntPtr(prev.InterimOffset)
 	} else if l.SegmentSeq == prev.SegmentSeq {
 		if l.InterimOrder < prev.InterimOrder {
 			l.InterimOrder = prev.InterimOrder
@@ -1881,8 +2217,14 @@ func (l *LiveTurnStatus) MergeMonotonicFrom(prev *LiveTurnStatus) {
 		if l.InterimKind == "" {
 			l.InterimKind = prev.InterimKind
 		}
-		if len(l.InterimText) < len(prev.InterimText) {
+		curIntOff, prevIntOff := l.effectiveInterimUTF16Len(), prev.effectiveInterimUTF16Len()
+		if curIntOff < prevIntOff || (curIntOff == prevIntOff && len(l.InterimText) < len(prev.InterimText)) {
 			l.InterimText = prev.InterimText
+			if prev.InterimOffset != nil {
+				l.InterimOffset = cloneIntPtr(prev.InterimOffset)
+			}
+		} else if l.InterimOffset == nil && prev.InterimOffset != nil && curIntOff == prevIntOff {
+			l.InterimOffset = cloneIntPtr(prev.InterimOffset)
 		}
 	}
 	if l.Plan == nil && prev.Plan != nil {

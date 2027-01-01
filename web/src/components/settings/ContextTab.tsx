@@ -26,7 +26,6 @@ interface ContextTabProps {
   embedded?: boolean;
   subTab: ContextSubTab;
   onSubTabChange: (sub: ContextSubTab) => void;
-  showDeveloperSettings: boolean;
   settings: SettingsData | null;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
@@ -53,7 +52,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   embedded = false,
   subTab,
   onSubTabChange,
-  showDeveloperSettings,
   settings,
   models,
   modelNames = {},
@@ -71,7 +69,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [scAutoRotate, setScAutoRotate] = useState(false);
-  const [scShowContextStats, setScShowContextStats] = useState(false);
   const [scRecentMessages, setScRecentMessages] = useState(String(DEFAULT_RECENT_MESSAGES));
   const [scMinRotateTokens, setScMinRotateTokens] = useState(String(DEFAULT_MIN_ROTATE_TOKENS));
   const [scSeedMaxChars, setScSeedMaxChars] = useState(String(DEFAULT_SEED_MAX_CHARS));
@@ -80,7 +77,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   const [scAutoCompactThresholdPct, setScAutoCompactThresholdPct] = useState(String(DEFAULT_AUTO_COMPACT_THRESHOLD_PCT));
   const [touchedFields, setTouchedFields] = useState({
     scAutoRotate: false,
-    scShowContextStats: false,
     scRecentMessages: false,
     scMinRotateTokens: false,
     scSeedMaxChars: false,
@@ -106,19 +102,11 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       .map(([id, enabled]) => ({ id, label: labels.get(id) || id, enabled }));
   }, [settings?.sessionContext?.harnessAutoRotate, settings?.harnesses]);
 
-  const handleToggleSwitch = useCallback(
-    (field: 'autoRotate' | 'showContextStats', nextVal: boolean) => {
-      setErr('');
-      if (field === 'autoRotate') {
-        setScAutoRotate(nextVal);
-        setTouchedFields((prev) => ({ ...prev, scAutoRotate: true }));
-      } else {
-        setScShowContextStats(nextVal);
-        setTouchedFields((prev) => ({ ...prev, scShowContextStats: true }));
-      }
-    },
-    [],
-  );
+  const handleToggleAutoRotate = useCallback((nextVal: boolean) => {
+    setErr('');
+    setScAutoRotate(nextVal);
+    setTouchedFields((prev) => ({ ...prev, scAutoRotate: true }));
+  }, []);
 
   const handleClearHarnessAutoRotateOverride = useCallback(
     async (harnessId?: string) => {
@@ -173,7 +161,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   const isDirty = useMemo(() => {
     if (!settings) return false;
     if (touchedFields.scAutoRotate && scAutoRotate !== baseline.scAutoRotate) return true;
-    if (touchedFields.scShowContextStats && scShowContextStats !== baseline.scShowContextStats) return true;
     if (touchedFields.scRecentMessages && scRecentMessages.trim() !== baseline.scRecentMessages) return true;
     if (touchedFields.scMinRotateTokens && scMinRotateTokens.trim() !== baseline.scMinRotateTokens) return true;
     if (touchedFields.scSeedMaxChars && scSeedMaxChars.trim() !== baseline.scSeedMaxChars) return true;
@@ -185,7 +172,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     settings,
     touchedFields,
     scAutoRotate,
-    scShowContextStats,
     scRecentMessages,
     scMinRotateTokens,
     scSeedMaxChars,
@@ -209,7 +195,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   const resetDrafts = useCallback(() => {
     setTouchedFields({
       scAutoRotate: false,
-      scShowContextStats: false,
       scRecentMessages: false,
       scMinRotateTokens: false,
       scSeedMaxChars: false,
@@ -218,7 +203,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       scAutoCompactThresholdPct: false,
     });
     setScAutoRotate(baseline.scAutoRotate);
-    setScShowContextStats(baseline.scShowContextStats);
     setScRecentMessages(baseline.scRecentMessages);
     setScMinRotateTokens(baseline.scMinRotateTokens);
     setScSeedMaxChars(baseline.scSeedMaxChars);
@@ -231,7 +215,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   useEffect(() => {
     if (!settings) return;
     if (!touchedFields.scAutoRotate) setScAutoRotate(baseline.scAutoRotate);
-    if (!touchedFields.scShowContextStats) setScShowContextStats(baseline.scShowContextStats);
     if (!touchedFields.scRecentMessages) setScRecentMessages(baseline.scRecentMessages);
     if (!touchedFields.scMinRotateTokens) setScMinRotateTokens(baseline.scMinRotateTokens);
     if (!touchedFields.scSeedMaxChars) setScSeedMaxChars(baseline.scSeedMaxChars);
@@ -251,7 +234,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     try {
       const built = buildSessionContextSettingsPatch(baseline, {
         scAutoRotate,
-        scShowContextStats,
         scRecentMessages,
         scMinRotateTokens,
         scSeedMaxChars,
@@ -274,7 +256,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       }
       setTouchedFields({
         scAutoRotate: false,
-        scShowContextStats: false,
         scRecentMessages: false,
         scMinRotateTokens: false,
         scSeedMaxChars: false,
@@ -296,7 +277,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   }, [
     onSavingChange,
     scAutoRotate,
-    scShowContextStats,
     scRecentMessages,
     scMinRotateTokens,
     scSeedMaxChars,
@@ -318,7 +298,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     };
   }, [saveRef, resetRef, saveAll, resetDrafts]);
 
-  const canShowDiagnosticsSubTab = !embedded && (showDeveloperSettings || subTab === 'diagnostics');
+  const canShowDiagnosticsSubTab = !embedded;
   const showDiagnostics = !embedded && subTab === 'diagnostics' && canShowDiagnosticsSubTab;
 
   return (
@@ -424,7 +404,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 role="switch"
                 aria-checked={scAutoRotate}
                 className={`sw${scAutoRotate ? ' on' : ''}`}
-                onClick={() => handleToggleSwitch('autoRotate', !scAutoRotate)}
+                onClick={() => handleToggleAutoRotate(!scAutoRotate)}
               />
             </div>
             {harnessAutoRotateOverrides.length > 0 && (
@@ -467,19 +447,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 </div>
               </div>
             )}
-            <div className="mem-toggle-row">
-              <label htmlFor="sCtxShowStats">{t('sessionContextShowStats')}</label>
-              <button
-                type="button"
-                id="sCtxShowStats"
-                role="switch"
-                aria-checked={scShowContextStats}
-                className={`sw${scShowContextStats ? ' on' : ''}`}
-                onClick={() => handleToggleSwitch('showContextStats', !scShowContextStats)}
-              />
-            </div>
-            <div className="hint">{t('sessionContextShowStatsHint')}</div>
-            {showDeveloperSettings && (
             <details className="ctx-advanced">
               <summary>{t('ctxAdvancedSettings')}</summary>
               <div className="ctx-advanced-body">
@@ -553,7 +520,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 <div className="hint">{t('sessionContextHint')}</div>
               </div>
             </details>
-            )}
           </section>
         </>
       )}

@@ -375,6 +375,7 @@ type Hub struct {
 	activeDesktopTimer                                           *time.Timer
 	schedMu                                                      sync.RWMutex
 	onSchedulesChanged                                           func()
+	routineRunNowFn                                              func(ctx context.Context, botID, routineID string) error
 	syncHookMu                                                   sync.RWMutex
 	onLocalSyncChange                                            func(kind, msgID string)
 	onMeshEventSync                                              func(peer mesh.PeerID, stats eventlog.ReconcileStats)
@@ -387,6 +388,7 @@ type Hub struct {
 	workloadLeases                                               map[string]WorkloadLease
 	remoteLiveMu                                                 sync.RWMutex
 	remoteLiveBots                                               map[string]*remoteLiveBotEntry
+	remoteLiveSettled                                            map[string]remoteLiveSettledMark
 	remoteLiveBotCount                                           atomic.Int32
 	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry
 	remoteLiveSecrets                                            remotePendingStore[PendingSecretRequest]
@@ -426,7 +428,22 @@ type Hub struct {
 	repoLocks                                                    map[string]*sync.Mutex
 	rippleMu                                                     sync.Mutex
 	rippleStallNotified                                          map[string]int64
+	rippleStallNoticeCount                                       map[string]int
+	rippleStallState                                             map[string]*rippleStallTracker
+	rippleWakeFailures                                           map[string]map[string]*rippleWakeFailureState
+	modelFailuresMu                                              sync.Mutex
+	modelFailures                                                []modelFailureEvent
+	interactionWaitMu                                            sync.Mutex
+	pendingWaitCards                                             map[string]*pendingWaitCardEntry
+	interactionWaitState                                         map[string]*interactionWaitEscalation
+	interactionWaitThresholds                                    []time.Duration
+	interactionWaitTick                                          time.Duration
 	push                                                         *push.Manager
+	primaryHostMonitorMu                                         sync.Mutex
+	primaryHostMonitor                                           map[string]*primaryHostMonitorEntry
+	primaryHostOfflineDelay                                      time.Duration
+	apnsVaultMu                                                  sync.Mutex
+	apnsVaultActiveFP                                            string
 	diagLogs                                                     *diaglog.Store
 	closeMu                                                      sync.Mutex
 	closed                                                       bool
@@ -456,6 +473,7 @@ type Hub struct {
 	secretStore                                                  *secretstore.Store
 	vaultMu                                                      sync.Mutex
 	vaultSvc                                                     *vault.Service
+	browserDetector                                              func() vault.LocalBrowsersStatus
 	vaultAutoCache                                               map[string]time.Time
 	vaultSSHSocks                                                map[string]*vault.SSHAgentServer
 	vaultRedirectsLoaded                                         bool
@@ -578,6 +596,17 @@ type Hub struct {
 	meshPinnedArtifactsSyncCursor                                eventlog.HLC
 	meshPinnedArtifactsSyncLog                                   *eventlog.Log
 	meshPinnedArtifactsSyncInit                                  bool
+	meshLedgerSyncMu                                             sync.Mutex
+	meshLedgerSyncCursor                                         eventlog.HLC
+	meshLedgerSyncLog                                            *eventlog.Log
+	meshLedgerSyncInit                                           bool
+	meshWakeupClaimMu                                            sync.Mutex
+	clusterReconcileOnce                                         sync.Once
+	clusterReconcileCh                                           chan struct{}
+	clusterReconcileTimeout                                      atomic.Int64
+	peerOfflineMu                                                sync.Mutex
+	peerOfflineNotified                                          map[string]time.Time
+	wakeupRemoteGrace                                            time.Duration
 	presenceMu                                                   sync.Mutex
 	localPresences                                               map[string]presenceEntry
 	remotePresences                                              map[string]map[string]presenceEntry
@@ -701,10 +730,13 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h := &Hub{
 		cfg: cfg, store: store, messages: messages, memory: memStore, localWhisper: localWhisperMgr, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
 		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, skipStartupSettlement: skipStartupSettlement, ownsStateDir: ownsStateDir, instanceLock: instLock, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), tasks: make(map[string]*taskRuntimeState), fencedTasks: make(map[string]fencedTaskRecord),
-		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
+		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), rippleStallNoticeCount: make(map[string]int), rippleStallState: make(map[string]*rippleStallTracker), rippleWakeFailures: make(map[string]map[string]*rippleWakeFailureState), hops: make(map[string]int), taskHops: make(map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), vaultSaveProposals: make(map[string]*pendingVaultSaveEntry), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
-		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16),
+		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16), clusterReconcileCh: make(chan struct{}),
+	}
+	if opts.ClusterReconcileTimeout > 0 {
+		h.clusterReconcileTimeout.Store(int64(opts.ClusterReconcileTimeout))
 	}
 	h.portableEntitiesDirty.Store(true)
 	h.rebuildMeshTrustSnapshot()
@@ -826,22 +858,25 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if ownsStateDir {
 		h.initDurableRuntime()
 		h.recomputeAllCacheWindowProfiles()
-		if !h.skipStartupSettlement {
-			h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
-		}
 		if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 			if err := h.StartMesh(); err != nil {
 				log.Printf("[mesh] startup failed: %v", err)
 			}
 		}
+		if !h.skipStartupSettlement {
+			h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
+		}
 		if store != nil && !isTempVaultPath(h.stateDir()) {
 			if _, err := h.EnsureVault(); err != nil {
 				log.Printf("[vault] startup init failed: %v", err)
+			} else if err := h.SyncAPNsCredentialsWithVault(); err != nil {
+				log.Printf("[push] startup APNs vault sync warning: %v", err)
 			}
 		}
 		if !h.skipStartupSettlement {
 			h.startRippleWatchdog()
 			h.startTaskStallWatchdog()
+			h.startInteractionWaitWatchdog()
 			h.startPendingDeliveryRecovery()
 			h.startWakeupRecovery()
 			h.startWorktreeGC()
@@ -977,6 +1012,7 @@ func (h *Hub) Close() {
 	h.cancelAllCacheProbes()
 	h.cancelAllComposerPredictionsSilent()
 	h.stopAllWakeupTimers()
+	h.stopPrimaryHostMonitorTimers()
 	h.cleanupTaskWakeCoalescer()
 	h.closeMCPCatalogCache()
 	h.lanesMu.RLock()
@@ -1504,6 +1540,9 @@ func (h *Hub) notifyLocalSyncChange(kind, msgID string) {
 	if h == nil || kind == "" {
 		return
 	}
+	if kind == "portable" && msgID == "settings" {
+		h.reconcileCurrentSettingsFieldMeta(time.Now())
+	}
 	if kind == "portable" && msgID != "settings" {
 		h.markPortableEntitiesDirty()
 	}
@@ -1525,6 +1564,170 @@ func (h *Hub) SetOnMeshEventSync(fn func(peer mesh.PeerID, stats eventlog.Reconc
 	h.onMeshEventSync = fn
 	h.syncHookMu.Unlock()
 }
+const defaultClusterSyncReadyTimeout = 8 * time.Second
+
+func (h *Hub) signalClusterReconciled() {
+	if h == nil || h.clusterReconcileCh == nil {
+		return
+	}
+	h.clusterReconcileOnce.Do(func() {
+		close(h.clusterReconcileCh)
+	})
+}
+
+// SignalClusterReconciled notifies startup cluster recovery that at least one
+// peer EventLog/Mesh or HTTP sync reconciliation round has completed.
+func (h *Hub) SignalClusterReconciled() {
+	h.signalClusterReconciled()
+}
+
+// SetRoutineRunNowHook registers the scheduler callback used to execute a
+// routine on demand (e.g., stale one-shot confirmation cards or offline failover takeover).
+func (h *Hub) SetRoutineRunNowHook(fn func(ctx context.Context, botID, routineID string) error) {
+	if h == nil {
+		return
+	}
+	h.schedMu.Lock()
+	h.routineRunNowFn = fn
+	h.schedMu.Unlock()
+}
+
+// TriggerRoutineNow runs the specified routine immediately via the registered scheduler hook.
+func (h *Hub) TriggerRoutineNow(ctx context.Context, botID, routineID string) error {
+	if h == nil {
+		return errors.New("hub unavailable")
+	}
+	h.schedMu.RLock()
+	fn := h.routineRunNowFn
+	h.schedMu.RUnlock()
+	if fn == nil {
+		return errors.New("routine scheduler unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return fn(ctx, strings.TrimSpace(botID), strings.TrimSpace(routineID))
+}
+
+// SetClusterReconcileTimeout overrides the bounded fallback timeout used by
+// WaitClusterSyncReady and startup reconciliation (intended for tests).
+func (h *Hub) SetClusterReconcileTimeout(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.clusterReconcileTimeout.Store(int64(d))
+}
+
+func (h *Hub) clusterReconcileTimeoutDuration() time.Duration {
+	if h == nil {
+		return 0
+	}
+	return time.Duration(h.clusterReconcileTimeout.Load())
+}
+
+// IsClusterSyncReady reports whether this node has completed initial cluster
+// reconciliation (or runs standalone without configured cluster peers).
+func (h *Hub) IsClusterSyncReady() bool {
+	if h == nil || !h.hasConfiguredClusterPeers() || h.clusterReconcileCh == nil {
+		return true
+	}
+	select {
+	case <-h.clusterReconcileCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// WaitClusterSyncReady blocks until initial cluster reconciliation completes
+// or the bounded fallback timeout elapses so a rebooting/rejoining cluster node
+// never races stale local timers, wakeups, or project pushes before converging
+// with surviving peers. Returns false only if ctx or Hub shuts down first.
+func (h *Hub) WaitClusterSyncReady(ctx context.Context) bool {
+	if h == nil || h.isClosed() {
+		return false
+	}
+	if !h.hasConfiguredClusterPeers() || h.clusterReconcileCh == nil {
+		return true
+	}
+	select {
+	case <-h.clusterReconcileCh:
+		return true
+	default:
+	}
+	waitDur := defaultClusterSyncReadyTimeout
+	if d := h.clusterReconcileTimeoutDuration(); d > 0 {
+		waitDur = d
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	var bgDone <-chan struct{}
+	if h.bgCtx != nil {
+		bgDone = h.bgCtx.Done()
+	}
+	select {
+	case <-h.clusterReconcileCh:
+		return !h.isClosed()
+	case <-timer.C:
+		// Bounded fallback: unblock so a lone surviving node never deadlocks.
+		h.signalClusterReconciled()
+		return !h.isClosed()
+	case <-ctxDone:
+		return false
+	case <-bgDone:
+		return false
+	}
+}
+
+// SetPushManager replaces the hub's push.Manager (used by tests and chaos
+// harnesses to capture real push alerts without external APNs calls).
+func (h *Hub) SetPushManager(m *push.Manager) {
+	if h == nil {
+		return
+	}
+	old := h.push
+	h.push = m
+	if m != nil {
+		m.SetBotLookup(func(botID string) (push.BotProfile, bool) {
+			h.lanesMu.RLock()
+			defer h.lanesMu.RUnlock()
+			lane, ok := h.lanes[botID]
+			if !ok || lane == nil {
+				return push.BotProfile{}, false
+			}
+			idx := -1
+			for i, id := range h.order {
+				if id == botID {
+					idx = i
+					break
+				}
+			}
+			return push.BotProfile{ID: lane.bot.ID, Name: lane.bot.Name, Avatar: lane.bot.Avatar, Color: lane.bot.Color, Index: idx}, true
+		})
+		m.SetTaskLookup(func(taskID string) (push.TaskProfile, bool) {
+			tid := strings.TrimSpace(taskID)
+			if tid == "" {
+				return push.TaskProfile{}, false
+			}
+			alias, title, _ := h.lookupTaskAttribution(tid)
+			if alias == "" && title == "" {
+				return push.TaskProfile{}, false
+			}
+			return push.TaskProfile{ID: tid, Alias: alias, Title: title}, true
+		})
+		if hostID := strings.TrimSpace(h.selfCanonicalScheduleID()); hostID != "" {
+			m.SetSelfHostID(hostID)
+		}
+	}
+	if old != nil && old != m {
+		old.Close()
+	}
+}
+
 func (h *Hub) notifyMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 	if h == nil {
 		return
@@ -1536,6 +1739,7 @@ func (h *Hub) notifyMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStat
 		fn(peer, stats)
 	}
 }
+
 type broadcastPushMode uint8
 
 const (
@@ -1609,6 +1813,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 		sseSuffixBufPool.Put(pooledSuffix)
 	}
 	if pushMode != pushModeSkip {
+		h.publishLedgerFromLocalEvent(evt)
 		h.notifyLocalLiveEvent(evt)
 		if h.push != nil {
 			if pushMode == pushModeForceAlert && evt.Type == "message" {

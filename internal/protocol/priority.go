@@ -26,6 +26,17 @@ func EffectivePriorityTier(v string) string {
 	norm, err := NormalizePriorityTier(v)
 	return zzPick(err != nil || norm == "", PeerPriorityStandard, norm)
 }
+
+// IsAlwaysOnPrimaryHost reports whether a host should be treated as an
+// always-on primary host (e.g. desktop server / Mac mini) eligible for offline
+// primary alerting and APNs HA credential synchronization. Portable laptops
+// (standard / on_demand / client_only) return false unless explicitly marked.
+func IsAlwaysOnPrimaryHost(priorityTier string, alwaysOn *bool) bool {
+	if alwaysOn != nil {
+		return *alwaysOn
+	}
+	return EffectivePriorityTier(priorityTier) == PeerPriorityPrimary
+}
 func DefaultPriorityWeight(tier string) int {
 	switch EffectivePriorityTier(tier) {
 	case PeerPriorityPrimary:

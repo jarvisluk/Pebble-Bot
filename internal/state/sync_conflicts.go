@@ -33,7 +33,7 @@ func ensureMessagesSyncColumns(db *sql.DB) error {
 	for _, col := range []struct {
 		name, ddl string
 	}{
-		{"client_msg_id", "ALTER TABLE messages ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''"}, {"origin_host", "ALTER TABLE messages ADD COLUMN origin_host TEXT NOT NULL DEFAULT ''"}, {"steered", "ALTER TABLE messages ADD COLUMN steered INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "ALTER TABLE messages ADD COLUMN bot_read_at TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "ALTER TABLE messages ADD COLUMN reply_to_json TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "ALTER TABLE messages ADD COLUMN forwarded_from_json TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "ALTER TABLE messages ADD COLUMN model_fallback_json TEXT NOT NULL DEFAULT ''"}, {"task_id", "ALTER TABLE messages ADD COLUMN task_id TEXT NOT NULL DEFAULT ''"},
+		{"client_msg_id", "ALTER TABLE messages ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''"}, {"origin_host", "ALTER TABLE messages ADD COLUMN origin_host TEXT NOT NULL DEFAULT ''"}, {"steered", "ALTER TABLE messages ADD COLUMN steered INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "ALTER TABLE messages ADD COLUMN bot_read_at TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "ALTER TABLE messages ADD COLUMN reply_to_json TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "ALTER TABLE messages ADD COLUMN forwarded_from_json TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "ALTER TABLE messages ADD COLUMN model_fallback_json TEXT NOT NULL DEFAULT ''"}, {"notice_json", "ALTER TABLE messages ADD COLUMN notice_json TEXT NOT NULL DEFAULT ''"}, {"task_id", "ALTER TABLE messages ADD COLUMN task_id TEXT NOT NULL DEFAULT ''"}, {"interrupted_reason", "ALTER TABLE messages ADD COLUMN interrupted_reason TEXT NOT NULL DEFAULT ''"},
 	} {
 		var exists int
 		err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, col.name).Scan(&exists)
@@ -243,12 +243,14 @@ type PortableScheduleMeta struct {
 	Digest    string `json:"digest,omitempty"`
 }
 type PortableBotMeta struct {
-	UpdatedAt string                          `json:"updatedAt,omitempty"`
-	UpdatedBy string                          `json:"updatedBy,omitempty"`
-	Deleted   bool                            `json:"deleted,omitempty"`
-	DeletedAt string                          `json:"deletedAt,omitempty"`
-	Digest    string                          `json:"digest,omitempty"`
-	Schedules map[string]PortableScheduleMeta `json:"schedules,omitempty"`
+	UpdatedAt      string                          `json:"updatedAt,omitempty"`
+	UpdatedBy      string                          `json:"updatedBy,omitempty"`
+	Deleted        bool                            `json:"deleted,omitempty"`
+	DeletedAt      string                          `json:"deletedAt,omitempty"`
+	Digest         string                          `json:"digest,omitempty"`
+	Schedules      map[string]PortableScheduleMeta `json:"schedules,omitempty"`
+	FieldUpdatedAt map[string]string               `json:"fieldUpdatedAt,omitempty"`
+	FieldDigests   map[string]string               `json:"fieldDigests,omitempty"`
 }
 type PortableProjectMeta struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
@@ -258,10 +260,12 @@ type PortableProjectMeta struct {
 	Digest    string `json:"digest,omitempty"`
 }
 type PortableMetaState struct {
-	Bots                map[string]PortableBotMeta     `json:"bots,omitempty"`
-	Projects            map[string]PortableProjectMeta `json:"projects,omitempty"`
-	PrimaryBotID        string                         `json:"primaryBotId,omitempty"`
-	PrimaryBotUpdatedAt string                         `json:"primaryBotUpdatedAt,omitempty"`
+	Bots                   map[string]PortableBotMeta     `json:"bots,omitempty"`
+	Projects               map[string]PortableProjectMeta `json:"projects,omitempty"`
+	PrimaryBotID           string                         `json:"primaryBotId,omitempty"`
+	PrimaryBotUpdatedAt    string                         `json:"primaryBotUpdatedAt,omitempty"`
+	SettingsFieldUpdatedAt map[string]string              `json:"settingsFieldUpdatedAt,omitempty"`
+	SettingsFieldDigests   map[string]string              `json:"settingsFieldDigests,omitempty"`
 }
 
 func (st *PortableMetaState) ensureMaps() {

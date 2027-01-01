@@ -1479,7 +1479,10 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 		stage:        TaskStageRef(task),
 		hop:          nextHop,
 	}
-	if h.store != nil {
+	persistPendingTaskWake := func() {
+		if h.store == nil {
+			return
+		}
 		stageJSON := ""
 		if entry.stage != nil {
 			if raw, err := json.Marshal(entry.stage); err == nil {
@@ -1500,9 +1503,11 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 		}
 	}
 	if h.IsDraining() {
+		persistPendingTaskWake()
 		return
 	}
 	if h.bgCtx == nil {
+		persistPendingTaskWake()
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
 		return
 	}
@@ -1514,17 +1519,22 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 	}
 	if delay < 0 {
 		reg.mu.Unlock()
+		persistPendingTaskWake()
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
 		return
 	}
 	if existing, ok := reg.pending[task.BotID]; ok {
 		existing.entries = append(existing.entries, entry)
 		reg.mu.Unlock()
+		persistPendingTaskWake()
 		return
 	}
 	batch := &pendingTaskWakeBatch{botID: task.BotID, entries: []pendingTaskWakeEntry{entry}, cancelCh: make(chan struct{})}
 	reg.pending[task.BotID] = batch
 	reg.mu.Unlock()
+	// Persist after registering batch in reg.pending so startup recoverPendingTaskWakes
+	// sees the active coalesced batch and never double-delivers the first entry.
+	persistPendingTaskWake()
 	if !h.GoBackground(func() {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
@@ -1603,12 +1613,15 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 		return e.taskID
 	}
 	var (
-		text  string
-		stage *state.StageRef
+		text   string
+		stage  *state.StageRef
+		notice *state.LocalizedNotice
 	)
 	if len(completed) == 1 {
-		text = fmt.Sprintf("Background task %q completed. Open the task card to view full details.", entryLabel(completed[0]))
+		lbl := entryLabel(completed[0])
+		text = fmt.Sprintf("Background task %q completed. Open the task card to view full details.", lbl)
 		stage = completed[0].stage
+		notice = state.NewLocalizedNotice(state.NoticeBackgroundTasksCompleted, map[string]string{"count": "1", "labels": lbl})
 	} else {
 		const maxLabels = 3
 		limit := len(completed)
@@ -1623,7 +1636,9 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 		if len(completed) > maxLabels {
 			suffix = ", ..."
 		}
-		text = fmt.Sprintf("%d background tasks completed (%s%s). Open task details to view full output.", len(completed), strings.Join(labels, ", "), suffix)
+		joinedLabels := strings.Join(labels, ", ") + suffix
+		text = fmt.Sprintf("%d background tasks completed (%s). Open task details to view full output.", len(completed), joinedLabels)
+		notice = state.NewLocalizedNotice(state.NoticeBackgroundTasksCompleted, map[string]string{"count": fmt.Sprintf("%d", len(completed)), "labels": joinedLabels})
 	}
 	var sessID string
 	if h.store != nil {
@@ -1638,6 +1653,7 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 		Role:      "system",
 		From:      "system",
 		Text:      text,
+		Notice:    notice,
 		Stage:     stage,
 	})
 	return true

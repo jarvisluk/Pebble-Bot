@@ -1,6 +1,7 @@
 import Foundation
 extension HubStore {
     var vaultSupported: Bool { supports("vault") }
+    var vaultBrowserImportSupported: Bool { supports("vault.browser_import") }
     func fetchVaultStatus(peerId: String? = nil) async throws -> VaultStatus {
         let st = try await performAPI { try await $0.fetchVaultStatus(peerId: peerId) }
         if (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vaultStatus = st }
@@ -15,10 +16,14 @@ extension HubStore {
         do {
             async let stTask = performAPI { try await $0.fetchVaultStatus() }
             async let listTask = performAPI { try await $0.listVaultItemsWithMeta() }
-            let (st, listResp) = try await (stTask, listTask)
+            async let conflictsTask: [VaultSyncConflict] = {
+                (try? await self.performAPI { try await $0.listVaultConflicts(reveal: false) }.conflicts) ?? []
+            }()
+            let (st, listResp, conflictsList) = try await (stTask, listTask, conflictsTask)
             guard seq == connSeq else { return nil }
             vaultStatus = st
             vaultItems = listResp.items ?? []
+            vaultSyncConflicts = conflictsList
             vaultProtectedItemIds = listResp.protectedItemIds ?? [:]
             vaultBoundRefCounts = listResp.boundRefCounts ?? [:]
             return nil
@@ -48,6 +53,16 @@ extension HubStore {
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await performAPI { try await $0.revealVaultItem(id: id) } }
     func fetchVaultOTP(itemId: String, advanceCounter: Bool = false) async throws -> VaultOTPResult { let req = VaultOTPRequest(itemId: itemId, advanceCounter: advanceCounter ? true : nil); return try await performAPI { try await $0.fetchVaultOTP(req) } }
     func importVaultItems(_ request: VaultImportRequest) async throws -> VaultImportResult { let res = try await performAPI { try await $0.importVaultItems(request) }; if request.dryRun != true { await refreshVault(quiet: true) }; return res }
+    func fetchVaultImportBrowsers(peerId: String? = nil) async throws -> VaultLocalBrowsersStatus { try await performAPI { try await $0.fetchVaultImportBrowsers(peerId: peerId) } }
+    func importVaultFromBrowser(_ request: VaultBrowserImportRequest, peerId: String? = nil, pinScope: OwnerPINPromptScope = .vaultImport) async throws -> VaultBrowserImportResult {
+        let res = try await performOwnerAuthorized(action: .vaultBrowserImport, reason: t("ownerAuthReasonVaultBrowserImport"), pinScope: pinScope, peerId: peerId) { headers in
+            try await self.performAPI(idempotent: false) { client in
+                try await client.importVaultFromBrowser(request, peerId: peerId, headers: headers, timeout: 75)
+            }
+        }
+        if request.dryRun != true { await refreshVault(quiet: true) }
+        return res
+    }
     func exportVaultItems(_ request: VaultExportRequest, pinScope: OwnerPINPromptScope = .vaultExport) async throws -> VaultExportResult {
         try await performOwnerAuthorized(action: .vaultExport, reason: t("ownerAuthReasonVaultExport"), pinScope: pinScope) { headers in
             try await self.performAPI(idempotent: false) { client in
@@ -60,6 +75,17 @@ extension HubStore {
     @discardableResult func mergeVaultItems(_ request: VaultDedupMergeRequest) async throws -> VaultDedupMergeResponse { let res = try await performAPI { try await $0.mergeVaultItems(request) }; await refreshVault(quiet: true); return res }
     @discardableResult func ignoreVaultDuplicateGroup(itemIds: [String], matchKeyDigest: String? = nil) async throws -> VaultDedupIgnoreResponse { try await performAPI { try await $0.ignoreVaultDuplicateGroup(VaultDedupIgnoreRequest(itemIds: itemIds, matchKeyDigest: matchKeyDigest)) } }
     @discardableResult func unignoreVaultDuplicatePair(itemIdA: String, itemIdB: String) async throws -> VaultDedupUnignoreResponse { try await performAPI { try await $0.unignoreVaultDuplicatePair(VaultDedupUnignoreRequest(itemIdA: itemIdA, itemIdB: itemIdB)) } }
+    func listVaultConflicts(reveal: Bool = false) async throws -> [VaultSyncConflict] {
+        let resp = try await performAPI { try await $0.listVaultConflicts(reveal: reveal) }
+        let list = resp.conflicts ?? []
+        if !reveal { vaultSyncConflicts = list }
+        return list
+    }
+    @discardableResult func resolveVaultConflict(id: String, _ req: VaultResolveConflictRequest) async throws -> VaultResolveConflictResponse {
+        let resp = try await performAPI { try await $0.resolveVaultConflict(id: id, req) }
+        await refreshVault(quiet: true)
+        return resp
+    }
 }
 
 extension VaultDedupHelpers {

@@ -85,9 +85,9 @@ class CrossBotCollabUiTest {
         )
 
         val summary = subBotHeaderSummary(tasks)
-        assertEquals(3, summary.runningCount)
+        assertEquals(2, summary.runningCount)
         assertEquals(1, summary.blockedCount)
-        assertEquals(4, summary.totalLiveCount)
+        assertEquals(3, summary.totalLiveCount)
 
         val blocked = blockedTasksForDock(tasks)
         assertEquals(listOf("reg_desktop"), blocked.map { it.id })
@@ -162,5 +162,81 @@ class CrossBotCollabUiTest {
                 translate = ::fakeTranslate,
             ),
         )
+    }
+
+    @Test
+    fun runningCountAndCloneTrackerExcludeQueuedWaitingDepsTasks() {
+        val queuedDeps = (1..8).map { i ->
+            BotTask(
+                id = "q_$i",
+                botId = "forge",
+                kind = "worker",
+                status = "queued",
+                currentAction = "waiting_deps",
+                dependsOn = listOf("r_1"),
+            )
+        }
+        val running = listOf(
+            BotTask(id = "r_1", botId = "forge", kind = "worker", status = "running"),
+            BotTask(id = "r_2", botId = "forge", kind = "worker", status = "running"),
+        )
+        val mixed = running + queuedDeps
+
+        // 2 running + 8 queued (waiting_deps) MUST report runningCount = 2 (never 10).
+        val summary = subBotHeaderSummary(mixed)
+        assertEquals(2, summary.runningCount)
+        assertEquals(0, summary.blockedCount)
+        assertEquals(2, summary.totalLiveCount)
+
+        val queuedOnlySummary = subBotHeaderSummary(queuedDeps)
+        assertEquals(0, queuedOnlySummary.runningCount)
+        assertEquals(0, queuedOnlySummary.totalLiveCount)
+
+        val tracker = CloneActivityTracker()
+        tracker.syncTasksForBot("forge", queuedDeps)
+        assertEquals(0, tracker.activeCloneCount("forge"))
+        assertFalse(tracker.isBotActive("forge"))
+
+        tracker.syncTasksForBot("forge", mixed)
+        assertEquals(2, tracker.activeCloneCount("forge"))
+        assertTrue(tracker.isBotActive("forge"))
+        assertEquals(
+            BotActivityNotificationPlan.Update("2 sub-bots working", 0, showInterruptAction = false),
+            tracker.resolveNotificationPlan(
+                botId = "forge",
+                inForeground = false,
+                compacting = false,
+                mainTool = null,
+                mainSteps = 0,
+                translate = ::fakeTranslate,
+            ),
+        )
+
+        val queuedRipple = ai.pebble.android.data.Ripple(
+            id = "rpl_dep",
+            botId = "forge",
+            title = "Dep Ripple",
+            status = "active",
+            activeCount = 0,
+            waitingDepsCount = 8,
+        )
+        assertFalse(
+            ai.pebble.android.ui.chat.isRippleIdle(
+                queuedRipple,
+                listOf(queuedDeps.first().copy(rippleId = "rpl_dep")),
+            ),
+        )
+        assertFalse(ai.pebble.android.ui.chat.isRippleIdle(queuedRipple, emptyList()))
+
+        val rippleMembers = listOf(
+            BotTask(id = "rw1", botId = "forge", kind = "worker", role = "worker", status = "running"),
+            BotTask(id = "rw2", botId = "forge", kind = "worker", role = "worker", status = "running", stalledAt = "2027-01-01T01:40:00Z"),
+            BotTask(id = "rw3", botId = "forge", kind = "worker", role = "worker", status = "queued", currentAction = "waiting_deps", dependsOn = listOf("rw1")),
+            BotTask(id = "rr1", botId = "forge", kind = "worker", role = "reviewer", status = "queued", currentAction = "waiting_deps", dependsOn = listOf("rw1")),
+        )
+        val rippleSummary = ai.pebble.android.ui.desktop.summarizeRippleMembers(rippleMembers)
+        assertEquals(1, rippleSummary.runningAnyCount)
+        assertEquals(0, rippleSummary.runningReviewsCount)
+        assertEquals(listOf("rw2"), rippleSummary.blockedMembers.map { it.id })
     }
 }

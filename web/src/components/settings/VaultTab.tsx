@@ -9,22 +9,20 @@ import type {
   VaultDedupMergeResponse,
   VaultDuplicateDetectedPayload,
   VaultExportFormat,
-  VaultImportConflictPolicy,
-  VaultImportFormat,
-  VaultImportPreviewItem,
-  VaultImportResult,
-  VaultImportSource,
   VaultItemSummary,
   VaultOTPType,
   VaultRevealedItem,
+  VaultSyncConflict,
   VaultUpsertInput,
 } from '../../types';
-import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, importVaultItems, revealVaultItem, updateVaultItem } from '../../lib/apiVault';
+import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, listVaultConflicts, revealVaultItem, updateVaultItem } from '../../lib/apiVault';
 import { executeWithOwnerAuth, formatOwnerAuthError, isRemoteWebContext } from '../../lib/ownerAuth';
 import { translate } from '../../lib/i18n';
 import { canSelectForManualMerge, formatVaultFieldLabel, formatVaultMatchReason, parseVaultDuplicateError } from '../../lib/vaultDedup';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
+import { VaultConflictModal } from './VaultConflictModal';
 import { VaultDedupWizardModal } from './VaultDedupWizardModal';
+import { VaultImportModal } from './VaultImportModal';
 import { VaultMergeCompareDialog } from './VaultMergeCompareDialog';
 
 export interface VaultTabProps {
@@ -151,6 +149,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [protectedItemIds, setProtectedItemIds] = useState<Record<string, string>>({});
   const [boundRefCounts, setBoundRefCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState<VaultSyncConflict[]>([]);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [dedupWizardOpen, setDedupWizardOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -194,19 +194,6 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [formErr, setFormErr] = useState('');
 
   const [importOpen, setImportOpen] = useState(false);
-  const [importFormat, setImportFormat] = useState<VaultImportFormat>('auto');
-  const [importSource, setImportSource] = useState<VaultImportSource>('auto');
-  const [importContent, setImportContent] = useState('');
-  const [importFilename, setImportFilename] = useState('');
-  const [importPassphrase, setImportPassphrase] = useState('');
-  const [importDotEnvMode, setImportDotEnvMode] = useState<'group' | 'split'>('split');
-  const [importTitle, setImportTitle] = useState('');
-  const [importConflict, setImportConflict] = useState<VaultImportConflictPolicy>('merge');
-  const [importRequireConfirm, setImportRequireConfirm] = useState(true);
-  const [importPreview, setImportPreview] = useState<VaultImportResult | null>(null);
-  const [importBusy, setImportBusy] = useState(false);
-  const [importErr, setImportErr] = useState('');
-  const importFileRef = useRef<HTMLInputElement | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<VaultExportFormat>('pebble_vault');
@@ -219,10 +206,14 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const listRes = await fetchVaultItemsWithMeta();
+        const [listRes, conflictsRes] = await Promise.all([
+          fetchVaultItemsWithMeta(),
+          listVaultConflicts(false).catch(() => ({ conflicts: [] as VaultSyncConflict[], pendingConflictCount: 0 })),
+        ]);
         setItems(listRes.items);
         setProtectedItemIds(listRes.protectedItemIds);
         setBoundRefCounts(listRes.boundRefCounts);
+        setSyncConflicts(conflictsRes.conflicts);
         setSelectedIds((prev) => {
           if (prev.length === 0) return prev;
           const valid = new Set(listRes.items.map((it) => it.id));
@@ -668,51 +659,6 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     [t, isRemoteWeb]
   );
 
-  const handleImportFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const text = await file.text();
-      setImportFilename(file.name);
-      setImportContent(text);
-      setImportPreview(null);
-      setImportErr('');
-    } catch {}
-  };
-
-  const runImport = async (dryRun: boolean) => {
-    if (importBusy || !importContent.trim()) return;
-    setImportBusy(true);
-    setImportErr('');
-    try {
-      const res = await importVaultItems({
-        format: importFormat === 'auto' ? undefined : importFormat,
-        source: importSource === 'auto' ? undefined : importSource,
-        content: importContent,
-        filename: importFilename,
-        passphrase: importPassphrase,
-        keyPassphrase: importPassphrase,
-        title: importTitle,
-        dotEnvMode: importDotEnvMode,
-        onConflict: importConflict,
-        autoApprove: !importRequireConfirm,
-        dryRun,
-      });
-      if (dryRun) {
-        setImportPreview(res);
-      } else {
-        onToast(t('vaultImportSuccess', { added: res.added, updated: res.updated, skipped: res.skipped }));
-        setImportOpen(false);
-        await reloadVault(true);
-      }
-    } catch (e) {
-      setImportErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setImportBusy(false);
-    }
-  };
-
   const handleCancelExport = () => {
     if (exportAbortRef.current) {
       exportAbortRef.current.abort();
@@ -777,14 +723,6 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     return t('vaultBadgeTotp');
   };
 
-  const renderPreviewBadge = (p: VaultImportPreviewItem): { label: string; cls: string } => {
-    const st = (p.matchStatus || (p.conflict ? 'conflict' : 'new')).toLowerCase();
-    if (st === 'identical') return { label: t('vaultImportStatusIdentical'), cls: '' };
-    if (st === 'enriched') return { label: t('vaultImportStatusEnriched'), cls: 'ok' };
-    if (st === 'conflict') return { label: t('vaultImportStatusConflict'), cls: 'warn' };
-    return { label: t('vaultImportStatusNew'), cls: 'ok' };
-  };
-
   return (
     <div id="sTabVault" className="tab-pane tab-anim">
       <p className="set-scope-hint">{t('scopeHintGlobal')}</p>
@@ -824,19 +762,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 <button
                   type="button"
                   className="mp"
-                  onClick={() => {
-                    setImportFormat('auto');
-                    setImportSource('auto');
-                    setImportContent('');
-                    setImportFilename('');
-                    setImportPassphrase('');
-                    setImportTitle('');
-                    setImportConflict('merge');
-                    setImportRequireConfirm(true);
-                    setImportPreview(null);
-                    setImportErr('');
-                    setImportOpen(true);
-                  }}
+                  onClick={() => setImportOpen(true)}
                 >
                   {t('vaultImport')}
                 </button>
@@ -857,6 +783,24 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 </button>
               </div>
             </div>
+
+            {syncConflicts.length > 0 ? (
+              <div className="vlt-conflict-banner" role="status" data-testid="vault-sync-conflicts-banner">
+                <div className="vlt-conflict-banner-copy">
+                  <div className="vlt-conflict-banner-title">
+                    {t('vaultSyncConflictsBannerTitle', { n: syncConflicts.length })}
+                  </div>
+                  <div className="vlt-conflict-banner-desc">{t('vaultSyncConflictsBannerDesc')}</div>
+                </div>
+                <button
+                  type="button"
+                  className="mp go"
+                  onClick={() => setConflictModalOpen(true)}
+                >
+                  {t('vaultSyncConflictsReviewBtn')}
+                </button>
+              </div>
+            ) : null}
 
             {selectMode ? (
               <div className="vlt-select-bar">
@@ -1803,226 +1747,18 @@ export const VaultTab: React.FC<VaultTabProps> = ({
           )
         : null}
 
-      {importOpen && typeof document !== 'undefined'
-        ? createPortal(
-            <div
-              className="dlg-wrap open"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="vaultImportModalTitle"
-              onMouseDown={(e) => {
-                if (e.target === e.currentTarget && !importBusy) setImportOpen(false);
-              }}
-            >
-              <div className="dlg">
-                <div className="dlg-h">
-                  <h3 id="vaultImportModalTitle">{t('vaultImportTitle')}</h3>
-                </div>
-                <div className="dlg-b vlt-dlg-b">
-                  <div>
-                    <button type="button" className="mp" onClick={() => importFileRef.current?.click()}>
-                      {importFilename || t('vaultImportFileBtn')}
-                    </button>
-                    <input
-                      ref={importFileRef}
-                      type="file"
-                      className="sc-file-hidden"
-                      aria-label={t('vaultImportFileBtn')}
-                      onChange={(e) => void handleImportFilePick(e)}
-                    />
-                  </div>
-
-                  <div className="fld">
-                    <textarea
-                      id="vltImportArea"
-                      aria-label={t('vaultImportTitle')}
-                      rows={5}
-                      value={importContent}
-                      placeholder={t('vaultImportContentPh')}
-                      onChange={(e) => {
-                        setImportContent(e.target.value);
-                        setImportPreview(null);
-                      }}
-                    />
-                  </div>
-
-                  <div className="vlt-grid-2">
-                    <div className="fld">
-                      <label htmlFor="vltImpFormat">{t('vaultImportFormatLabel')}</label>
-                      <select
-                        id="vltImpFormat"
-                        value={importFormat}
-                        onChange={(e) => {
-                          setImportFormat(e.target.value as VaultImportFormat);
-                          setImportPreview(null);
-                        }}
-                      >
-                        <option value="auto">{t('vaultImportFormatAuto')}</option>
-                        <option value="cxf">{t('vaultImportFormatCxf')}</option>
-                        <option value="csv">{t('vaultImportFormatCsv')}</option>
-                        <option value="pebble_vault">{t('vaultImportFormatVault')}</option>
-                        <option value="dotenv">{t('vaultImportFormatDotEnv')}</option>
-                        <option value="ssh_key">{t('vaultImportFormatSsh')}</option>
-                      </select>
-                    </div>
-                    <div className="fld">
-                      <label htmlFor="vltImpSource">{t('vaultImportSourceLabel')}</label>
-                      <select
-                        id="vltImpSource"
-                        value={importSource}
-                        onChange={(e) => {
-                          setImportSource(e.target.value as VaultImportSource);
-                          setImportPreview(null);
-                        }}
-                      >
-                        <option value="auto">{t('vaultImportSourceAuto')}</option>
-                        <option value="icloud">{t('vaultImportSourceICloud')}</option>
-                        <option value="chrome">{t('vaultImportSourceChrome')}</option>
-                        <option value="edge">{t('vaultImportSourceEdge')}</option>
-                        <option value="1password">{t('vaultImportSource1Password')}</option>
-                        <option value="bitwarden">{t('vaultImportSourceBitwarden')}</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="fld">
-                    <label htmlFor="vltImpPass">{t('vaultImportPassphrase')}</label>
-                    <input
-                      id="vltImpPass"
-                      type="password"
-                      value={importPassphrase}
-                      onChange={(e) => {
-                        setImportPassphrase(e.target.value);
-                        setImportPreview(null);
-                      }}
-                    />
-                  </div>
-
-                  <div className="vlt-grid-2">
-                    <div className="fld">
-                      <label htmlFor="vltImpConflict">{t('vaultConflictLabel')}</label>
-                      <select
-                        id="vltImpConflict"
-                        value={importConflict}
-                        onChange={(e) => {
-                          setImportConflict(e.target.value as VaultImportConflictPolicy);
-                          setImportPreview(null);
-                        }}
-                      >
-                        <option value="merge">{t('vaultConflictMerge')}</option>
-                        <option value="skip">{t('vaultConflictSkip')}</option>
-                        <option value="overwrite">{t('vaultConflictOverwrite')}</option>
-                        <option value="duplicate">{t('vaultConflictDuplicate')}</option>
-                      </select>
-                    </div>
-                    <div className="fld">
-                      <label htmlFor="vltImpEnvMode">{t('vaultDotEnvModeLabel')}</label>
-                      <select
-                        id="vltImpEnvMode"
-                        value={importDotEnvMode}
-                        onChange={(e) => {
-                          setImportDotEnvMode(e.target.value as 'group' | 'split');
-                          setImportPreview(null);
-                        }}
-                      >
-                        <option value="split">{t('vaultDotEnvSplit')}</option>
-                        <option value="group">{t('vaultDotEnvGroup')}</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {importDotEnvMode === 'group' ? (
-                    <div className="fld">
-                      <label htmlFor="vltImpTitle">{t('vaultFieldTitle')}</label>
-                      <input
-                        id="vltImpTitle"
-                        type="text"
-                        value={importTitle}
-                        placeholder="Project .env"
-                        onChange={(e) => setImportTitle(e.target.value)}
-                      />
-                    </div>
-                  ) : null}
-
-                  <div className="vlt-sw-box">
-                    <div className="set-row-main">
-                      <div className="set-row-lbl">{t('vaultImportRequireConfirm')}</div>
-                      <div className="set-row-sub">{t('vaultImportRequireConfirmDesc')}</div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={importRequireConfirm}
-                      aria-label={t('vaultImportRequireConfirm')}
-                      className={`sw${importRequireConfirm ? ' on' : ''}`}
-                      onClick={() => {
-                        setImportRequireConfirm((v) => !v);
-                        setImportPreview(null);
-                      }}
-                    />
-                  </div>
-
-                  {importPreview ? (
-                    <div className="vlt-reveal-box">
-                      <div className="vlt-meta">
-                        {t('vaultImportSummaryDetail', {
-                          format: importPreview.detectedFormat,
-                          total: importPreview.total,
-                          added: importPreview.added,
-                          enriched: importPreview.enriched ?? 0,
-                          identical: importPreview.identical ?? 0,
-                          conflicts: importPreview.conflicts,
-                        })}
-                      </div>
-                      {importPreview.preview && importPreview.preview.length > 0 ? (
-                        <div className="vlt-preview-list">
-                          {importPreview.preview.map((p, idx) => {
-                            const badge = renderPreviewBadge(p);
-                            return (
-                              <div key={`${p.title}-${idx}`} className="vlt-preview-row">
-                                <div className="vlt-preview-top">
-                                  <span className="vlt-preview-title">{p.title}</span>
-                                  <span className={`vlt-badge${badge.cls ? ` ${badge.cls}` : ''}`}>{badge.label}</span>
-                                </div>
-                                {p.subtitle ? <div className="vlt-preview-sub">{p.subtitle}</div> : null}
-                                {p.mergedFields && p.mergedFields.length > 0 ? (
-                                  <div className="vlt-preview-sub">+ {p.mergedFields.join(', ')}</div>
-                                ) : null}
-                                {p.conflictReason ? <div className="vlt-preview-sub">{p.conflictReason}</div> : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {importErr ? <div className="msg-err">{importErr}</div> : null}
-                </div>
-                <div className="dlg-f">
-                  <button type="button" className="btn" disabled={importBusy} onClick={() => setImportOpen(false)}>
-                    {t('cancel')}
-                  </button>
-                  {!importPreview ? (
-                    <button
-                      type="button"
-                      className="btn go"
-                      disabled={importBusy || !importContent.trim()}
-                      onClick={() => void runImport(true)}
-                    >
-                      {t('vaultPreviewBtn')}
-                    </button>
-                  ) : (
-                    <button type="button" className="btn go" disabled={importBusy} onClick={() => void runImport(false)}>
-                      {t('vaultApplyImportBtn', { count: importPreview.total })}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>,
-            document.body
-          )
-        : null}
+      {importOpen ? (
+        <VaultImportModal
+          lang={lang}
+          isRemoteWeb={isRemoteWeb}
+          onClose={() => setImportOpen(false)}
+          onImported={(res) => {
+            onToast(t('vaultImportSuccess', { added: res.added, updated: res.updated, skipped: res.skipped }));
+            setImportOpen(false);
+            void reloadVault(true);
+          }}
+        />
+      ) : null}
 
       {exportOpen && typeof document !== 'undefined'
         ? createPortal(
@@ -2109,6 +1845,15 @@ export const VaultTab: React.FC<VaultTabProps> = ({
             document.body
           )
         : null}
+      {conflictModalOpen ? (
+        <VaultConflictModal
+          lang={lang}
+          initialConflicts={syncConflicts}
+          onClose={() => setConflictModalOpen(false)}
+          onToast={onToast}
+          onResolved={() => reloadVault(true)}
+        />
+      ) : null}
       {dedupWizardOpen ? (
         <VaultDedupWizardModal
           items={items}

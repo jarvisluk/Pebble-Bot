@@ -130,10 +130,10 @@ export function initPebbleDemo(container, hooks) {
       const navGroups = [
         { label: isZh ? '本机应用' : 'This Device', items: [
           { id: 'local', icon: ICONS.sliders, label: isZh ? '本机偏好' : 'Local Preferences' },
-          { id: 'voice', icon: ICONS.mic, label: isZh ? '语音输入' : 'Voice Input' },
         ] },
         { label: isZh ? '全局与智能体' : 'Global & Agents', items: [
           { id: 'chat', icon: ICONS.shield, label: isZh ? '对话与通知' : 'Chat & Notifications' },
+          { id: 'voice', icon: ICONS.mic, label: isZh ? '语音输入' : 'Voice Input' },
           { id: 'models', icon: ICONS.layers, label: isZh ? '模型与能力' : 'Models & Capabilities' },
           { id: 'memory', icon: ICONS.book, label: isZh ? '记忆与上下文' : 'Memory & Context' },
         ] },
@@ -145,6 +145,7 @@ export function initPebbleDemo(container, hooks) {
         ] },
         { label: isZh ? '设备与节点' : 'Devices & Nodes', items: [
           { id: 'devices', icon: ICONS.desktop, label: isZh ? '设备管理' : 'Device Management' },
+          { id: 'diagnostics', icon: ICONS.code, label: isZh ? '开发者与诊断' : 'Developer & Diagnostics' },
         ] },
       ];
       return `

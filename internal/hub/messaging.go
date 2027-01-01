@@ -1202,20 +1202,24 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 			return nil, true, err
 		}
 		text := "No active session to reset."
+		notice := &harness.TurnNotice{Code: state.NoticeSessionResetNone}
 		if existed {
 			text = fmt.Sprintf("Session reset (previous: %s). Workspace & memory/ are preserved.", prev.SessionID)
+			notice = &harness.TurnNotice{Code: state.NoticeSessionReset, Params: map[string]string{"sessionId": prev.SessionID}}
 		}
-		return &harness.TurnResult{BotID: botID, Text: text}, true, nil
+		return &harness.TurnResult{BotID: botID, Text: text, Notice: notice}, true, nil
 	case "/clear":
 		prev, existed, err := h.ClearSession(botID)
 		if err != nil {
 			return nil, true, err
 		}
 		text := "No active session to clear."
+		notice := &harness.TurnNotice{Code: state.NoticeSessionClearedNone}
 		if existed {
 			text = fmt.Sprintf("Session cleared (previous: %s). No handoff carried forward.", prev.SessionID)
+			notice = &harness.TurnNotice{Code: state.NoticeSessionCleared, Params: map[string]string{"sessionId": prev.SessionID}}
 		}
-		return &harness.TurnResult{BotID: botID, Text: text}, true, nil
+		return &harness.TurnResult{BotID: botID, Text: text, Notice: notice}, true, nil
 	case "/bots":
 		sts, _ := h.Status("")
 		var lines []string
@@ -1255,7 +1259,12 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		if err != nil {
 			return nil, true, err
 		}
-		return &harness.TurnResult{BotID: botID, SessionID: rec.SessionID, Text: fmt.Sprintf("Switched %s permission mode to %s.", st.Name, st.PermissionMode)}, true, nil
+		return &harness.TurnResult{
+			BotID:     botID,
+			SessionID: rec.SessionID,
+			Text:      fmt.Sprintf("Switched %s permission mode to %s.", st.Name, st.PermissionMode),
+			Notice:    &harness.TurnNotice{Code: state.NoticeModeSwitched, Params: map[string]string{"name": st.Name, "mode": st.PermissionMode}},
+		}, true, nil
 	}
 	if input == "/project" || strings.HasPrefix(input, "/project ") || strings.HasPrefix(input, "/project\t") {
 		arg := strings.TrimSpace(strings.TrimPrefix(input, "/project"))
@@ -1891,6 +1900,7 @@ func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, re
 		srcRef = fromBotID
 	}
 	tid := strings.TrimSpace(taskID)
+	wakeFailReason := ""
 	if mode == state.TaskReplyDeliveryWake {
 		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
 			header := fmt.Sprintf("[Async reply from bot:%s]", fromBotID)
@@ -1904,10 +1914,15 @@ func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, re
 				}
 				return
 			} else {
+				wakeFailReason = firstLineSummary(err.Error(), 200)
 				log.Printf("[hub] wake reply bot=%s from=%s ref=%s failed (falling back to timeline record): %v", toBotID, fromBotID, srcRef, err)
 			}
 		} else if hop >= MaxBotHopDepth {
+			wakeFailReason = fmt.Sprintf("hop limit reached (%d)", MaxBotHopDepth)
 			log.Printf("[hub] hop limit reached (%d) waking reply bot=%s from=%s ref=%s; recording bot_in instead", MaxBotHopDepth, toBotID, fromBotID, srcRef)
+		} else if h.IsDraining() {
+			wakeFailReason = "hub is draining"
+			log.Printf("[hub] hub draining while waking reply bot=%s from=%s ref=%s; recording bot_in instead", toBotID, fromBotID, srcRef)
 		}
 	}
 	var replySessID string
@@ -1918,6 +1933,47 @@ func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, re
 		}
 	}
 	h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: replySessID, Turn: replyTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: replyText, DurationMs: durationMs, CostUSD: costUSD, TaskID: tid})
+	if wakeFailReason != "" {
+		refLabel := cmp.Or(tid, srcRef)
+		alertText := fmt.Sprintf("Cross-bot reply wake failed (from bot:%s, ref=%s): %s. Reply was saved to timeline; inspect and follow up.", fromBotID, refLabel, wakeFailReason)
+		var stage *state.StageRef
+		if tid != "" {
+			stage = &state.StageRef{Kind: "task", TaskID: tid, Title: fmt.Sprintf("Reply from %s", fromBotID)}
+		}
+		h.appendMessage(state.ChatMessage{
+			BotID:     toBotID,
+			SessionID: replySessID,
+			Turn:      replyTurn,
+			Role:      "system",
+			From:      "error",
+			Text:      alertText,
+			TaskID:    tid,
+			Stage:     stage,
+		})
+		if tid != "" && h.store != nil {
+			_, _ = h.store.AppendBotTaskEvent(tid, fromBotID, state.TaskEventError, map[string]any{
+				"code":      "cross_bot_wake_failed",
+				"fromBotId": fromBotID,
+				"toBotId":   toBotID,
+				"refId":     srcRef,
+				"error":     wakeFailReason,
+			})
+		}
+		h.broadcast(Event{Type: "cross_bot_wake_failed", BotID: toBotID, Payload: map[string]any{
+			"fromBotId": fromBotID,
+			"toBotId":   toBotID,
+			"taskId":    tid,
+			"refId":     srcRef,
+			"error":     wakeFailReason,
+		}})
+		h.LogDiag("error", "cross_bot", fmt.Sprintf("Cross-bot reply wake failed for bot=%s from=%s ref=%s: %s", toBotID, fromBotID, srcRef, wakeFailReason), map[string]string{
+			"fromBotId": fromBotID,
+			"toBotId":   toBotID,
+			"taskId":    tid,
+			"refId":     srcRef,
+			"err":       wakeFailReason,
+		})
+	}
 }
 
 func (h *Hub) appendResponderBotOut(responderBotID, callerBotID, taskID, text string, durationMs int64, costUSD float64) {

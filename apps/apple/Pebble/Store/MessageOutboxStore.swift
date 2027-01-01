@@ -427,12 +427,20 @@ enum MessageOutboxLogic {
         sameListServerOrder: Bool = false
     ) -> Set<Int> {
         guard !candidates.isEmpty, !serverMessages.isEmpty else { return [] }
+        var hasSending = false
+        var hasFailed = false
+        for local in candidates {
+            guard local.isLocalOutboxPlaceholder, local.role == "user" else { continue }
+            if local.sendStatus == .failed { hasFailed = true } else { hasSending = true }
+            if hasSending && hasFailed { break }
+        }
+        guard hasSending || hasFailed else { return [] }
         var usedServerIndices = Set<Int>()
         var matchedCandidateIndices = Set<Int>()
 
         // Pass 1: match .sending placeholders first so in-flight sends claim legacy server echoes first.
         // Pass 2: match .failed placeholders with stricter guards against pre-existing server messages.
-        for matchFailed in [false, true] {
+        func runPass(matchFailed: Bool) {
             for (cIdx, local) in candidates.enumerated() {
                 guard !matchedCandidateIndices.contains(cIdx),
                       local.isLocalOutboxPlaceholder,
@@ -470,6 +478,8 @@ enum MessageOutboxLogic {
                 }
             }
         }
+        if hasSending { runPass(matchFailed: false) }
+        if hasFailed { runPass(matchFailed: true) }
         return matchedCandidateIndices
     }
 

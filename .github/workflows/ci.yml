@@ -56,6 +56,7 @@ jobs:
               - 'internal/web/**'
               - 'internal/channel/**'
               - 'scripts/web-layout-audit.mjs'
+              - 'scripts/headless-browser.mjs'
               - 'VERSION'
               - 'scripts/version.py'
               - 'apps/apple/**/project.yml'
@@ -66,6 +67,7 @@ jobs:
             web_ui:
               - 'web/**'
               - 'scripts/web-layout-audit.mjs'
+              - 'scripts/headless-browser.mjs'
               - '.github/workflows/ci.yml'
             scripts:
               - 'scripts/**'

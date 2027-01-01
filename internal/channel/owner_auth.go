@@ -29,11 +29,12 @@ var (
 )
 
 const (
-	ownerAuthActionMeshJoinApprove   = "mesh_join_approve"
-	ownerAuthActionMeshDeviceRevoke  = "mesh_device_revoke"
-	ownerAuthActionClusterHostRemove = "cluster_host_remove"
-	ownerAuthActionVaultConfig       = "vault_config"
-	ownerAuthActionVaultExport       = "vault_export"
+	ownerAuthActionMeshJoinApprove    = "mesh_join_approve"
+	ownerAuthActionMeshDeviceRevoke   = "mesh_device_revoke"
+	ownerAuthActionClusterHostRemove  = "cluster_host_remove"
+	ownerAuthActionVaultConfig        = "vault_config"
+	ownerAuthActionVaultExport        = "vault_export"
+	ownerAuthActionVaultBrowserImport = "vault_browser_import"
 
 	defaultOwnerPINLockoutDuration = 15 * time.Minute
 )
