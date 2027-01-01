@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -427,6 +428,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "receive.denyNonFastForwards=false", "-c", "receive.denyDeletes=false", "receive-pack", "--stateless-rpc", mirrorPath}
 	cmd := exec.CommandContext(runCtx, "git", args...)
 	cmd.Env = mergeGitEnv(extraEnv)
+	configureReceivePackCmd(cmd)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -460,10 +462,14 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		h.infoRefsCache.Invalidate(mirrorPath)
 	}
 	if payloadExceeded || copyErr != nil || waitErr != nil {
-		// Still holding the per-project mirror lock after git-receive-pack exited,
-		// so any newly created tmp_pack_* files are guaranteed orphans from this run.
-		_, _ = cleanStaleTmpPacksAt(mirrorPath, 0, time.Now(), preTmpPacks)
-		_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
+		// Kill any remaining process-group children (e.g. git index-pack) before
+		// removing tmp_pack_* files created during this aborted receive-pack run.
+		cancel()
+		removed, reclaimed := cleanStaleTmpPacksAt(mirrorPath, 0, time.Now(), preTmpPacks)
+		staleRemoved, staleReclaimed := CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
+		if totalRemoved := removed + staleRemoved; totalRemoved > 0 {
+			log.Printf("[projects] receive-pack aborted for %q (413=%v); cleaned %d orphan tmp_pack_* file(s) (%d bytes)", projectID, payloadExceeded, totalRemoved, reclaimed+staleReclaimed)
+		}
 	}
 	releaseLock()
 	if payloadExceeded {

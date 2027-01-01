@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -574,20 +575,66 @@ func SnapshotWorkingTreeTree(ctx context.Context, repoRoot, readTreeRef string) 
 	defer os.RemoveAll(tmpDir)
 	idxPath := filepath.Join(tmpDir, "index")
 	gitEnv := []string{"GIT_INDEX_FILE=" + idxPath}
-	if strings.TrimSpace(readTreeRef) != "" {
-		if _, err := RunGit(ctx, repoRoot, gitEnv, "read-tree", strings.TrimSpace(readTreeRef)); err != nil {
+	baseRef := strings.TrimSpace(readTreeRef)
+	if baseRef != "" {
+		if _, err := RunGit(ctx, repoRoot, gitEnv, "read-tree", baseRef); err != nil {
 			return "", err
 		}
 	} else if headSHA, headErr := RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); headErr == nil && headSHA != "" {
-		if _, err := RunGit(ctx, repoRoot, gitEnv, "read-tree", headSHA); err != nil {
+		baseRef = strings.TrimSpace(headSHA)
+		if _, err := RunGit(ctx, repoRoot, gitEnv, "read-tree", baseRef); err != nil {
 			return "", err
 		}
 	}
-	addArgs := append([]string{"add", "-A", "--", "."}, PebbleExcludePathspecs()...)
+	addArgs := append(append([]string{"add", "-A", "--", "."}, PebbleExcludePathspecs()...), project.BuildArtifactExcludePathspecs()...)
 	if _, err := RunGit(ctx, repoRoot, gitEnv, addArgs...); err != nil {
 		return "", err
 	}
+	unstageExcludedSnapshotPaths(ctx, repoRoot, gitEnv, baseRef, project.DefaultMaxCheckpointBinaryBytes)
 	return RunGit(ctx, repoRoot, gitEnv, "write-tree")
+}
+
+func unstageExcludedSnapshotPaths(ctx context.Context, repoRoot string, gitEnv []string, baseRef string, maxBinaryBytes int64) {
+	var listArgs []string
+	if strings.TrimSpace(baseRef) != "" {
+		listArgs = []string{"diff", "--cached", "--name-only", "-z", strings.TrimSpace(baseRef)}
+	} else {
+		listArgs = []string{"ls-files", "-z"}
+	}
+	rawOut, _, err := RunGitRaw(ctx, repoRoot, gitEnv, 4<<20, listArgs...)
+	if err != nil || len(rawOut) == 0 {
+		return
+	}
+	var blocked []string
+	for _, raw := range bytes.Split(rawOut, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		rel := string(raw)
+		fullPath := filepath.Join(repoRoot, filepath.FromSlash(rel))
+		if skip, _ := project.ShouldSkipCheckpointFile(rel, fullPath, maxBinaryBytes); skip {
+			blocked = append(blocked, rel)
+		}
+	}
+	if len(blocked) == 0 {
+		return
+	}
+	const batchSize = 100
+	for i := 0; i < len(blocked); i += batchSize {
+		end := min(i+batchSize, len(blocked))
+		if strings.TrimSpace(baseRef) != "" {
+			args := append([]string{"reset", "-q", strings.TrimSpace(baseRef), "--"}, blocked[i:end]...)
+			_, _ = RunGit(ctx, repoRoot, gitEnv, args...)
+		} else {
+			args := append([]string{"rm", "--cached", "--ignore-unmatch", "-q", "--"}, blocked[i:end]...)
+			_, _ = RunGit(ctx, repoRoot, gitEnv, args...)
+		}
+	}
+	sample := blocked
+	if len(sample) > 5 {
+		sample = sample[:5]
+	}
+	log.Printf("[checkpoint] skipped %d build artifact/oversized binary file(s) in %s: %s", len(blocked), repoRoot, strings.Join(sample, ", "))
 }
 func SnapshotWorkingTreeRef(ctx context.Context, repoRoot, refName, parentSHA, commitMsg string) (string, error) {
 	treeSHA, err := SnapshotWorkingTreeTree(ctx, repoRoot, "")

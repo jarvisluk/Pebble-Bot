@@ -388,27 +388,7 @@ func gitMainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	return gitRepoTopLevel(ctx, dir)
 }
 func snapshotWorkingTreeTree(ctx context.Context, repoRoot, readTreeRef string) (string, error) {
-	tmpDir, err := os.MkdirTemp("", "pebble-tree-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmpDir)
-	idxPath := filepath.Join(tmpDir, "index")
-	gitEnv := []string{"GIT_INDEX_FILE=" + idxPath}
-	if strings.TrimSpace(readTreeRef) != "" {
-		if _, err := runGit(ctx, repoRoot, gitEnv, "read-tree", strings.TrimSpace(readTreeRef)); err != nil {
-			return "", err
-		}
-	} else if headSHA, headErr := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); headErr == nil && headSHA != "" {
-		if _, err := runGit(ctx, repoRoot, gitEnv, "read-tree", headSHA); err != nil {
-			return "", err
-		}
-	}
-	addArgs := append([]string{"add", "-A", "--", "."}, pebbleGitExcludePathspecs()...)
-	if _, err := runGit(ctx, repoRoot, gitEnv, addArgs...); err != nil {
-		return "", err
-	}
-	return runGit(ctx, repoRoot, gitEnv, "write-tree")
+	return worktree.SnapshotWorkingTreeTree(ctx, repoRoot, readTreeRef)
 }
 func snapshotWorkingTreeRef(ctx context.Context, repoRoot, refName, parentSHA, commitMsg string) (string, error) {
 	treeSHA, err := snapshotWorkingTreeTree(ctx, repoRoot, "")

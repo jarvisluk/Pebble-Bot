@@ -171,5 +171,6 @@ func TestChaosPush413BackoffAndNoTmpPackLeak(t *testing.T) {
 	h.recordPush413Failure("chaos-413", "chaos-413", digestV1, t0.Add(5*time.Minute), err413)
 	h.recordPush413Failure("chaos-413", "chaos-413", digestV1, t0.Add(35*time.Minute), err413)
 	tbFailIf(t, !h.shouldSuppressPush413("chaos-413", digestV1, t0.Add(24*time.Hour)), "expected indefinite suppression for same digest after 3rd 413")
-	tbFailIf(t, h.shouldSuppressPush413("chaos-413", digestV2, t0.Add(36*time.Minute)), "expected suppression cleared when digest changes")
+	tbFailIf(t, !h.shouldSuppressPush413("chaos-413", digestV2, t0.Add(36*time.Minute)), "expected suppression maintained for unrelated digest change within reset window")
+	tbFailIf(t, h.shouldSuppressPush413("chaos-413", digestV2, t0.Add(35*time.Minute+push413ResetAfter)), "expected probe retry allowed after reset window when digest changes")
 }

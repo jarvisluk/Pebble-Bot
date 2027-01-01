@@ -130,6 +130,50 @@ func TestHandleReceivePack413CleansStaleTmpPacks(t *testing.T) {
 	}
 }
 
+func TestHandleReceivePackMidStream413CleansNewTmpPacks(t *testing.T) {
+	ctx := context.Background()
+	mirrors := NewMirrorManager(t.TempDir())
+	mirrorPath, err := mirrors.EnsureMirror(ctx, "proj-413-stream")
+	if err != nil {
+		t.Fatalf("EnsureMirror: %v", err)
+	}
+	packDir := filepath.Join(mirrorPath, "objects", "pack")
+	if err := os.MkdirAll(packDir, 0o755); err != nil {
+		t.Fatalf("mkdir packDir: %v", err)
+	}
+
+	// Build a valid receive-pack pkt-line header followed by a PACK body that exceeds MaxBodyBytes
+	// AFTER command header parsing, so git-receive-pack is actually spawned and aborted mid-stream.
+	zeroSHA := "0000000000000000000000000000000000000000"
+	newSHA := "1111111111111111111111111111111111111111"
+	header := pktLine(zeroSHA+" "+newSHA+" refs/heads/main\x00report-status\n") + "0000"
+	packStub := append([]byte("PACK\x00\x00\x00\x02\x00\x00\x00\x01"), bytes.Repeat([]byte{0xAB}, 4096)...)
+	payload := append([]byte(header), packStub...)
+
+	handler := NewSmartHTTPHandler(SmartHTTPOptions{
+		Mirrors:      mirrors,
+		PathPrefix:   "/api/git/",
+		MaxBodyBytes: int64(len(header) + 64),
+		AutoEnsure:   false,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/git/proj-413-stream.git/git-receive-pack", bytes.NewReader(payload))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d (body=%q)", rec.Code, http.StatusRequestEntityTooLarge, rec.Body.String())
+	}
+	entries, err := os.ReadDir(packDir)
+	if err != nil {
+		t.Fatalf("readdir packDir: %v", err)
+	}
+	for _, de := range entries {
+		if len(de.Name()) >= 9 && de.Name()[:9] == "tmp_pack_" {
+			t.Fatalf("expected no orphan tmp_pack_* left after mid-stream 413, found %s", de.Name())
+		}
+	}
+}
+
 func TestFetchNodeRefsConcurrentSerializationAndStaleLockCleanup(t *testing.T) {
 	ctx := context.Background()
 	mirrors := NewMirrorManager(t.TempDir())

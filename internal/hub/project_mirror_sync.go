@@ -30,15 +30,21 @@ import (
 const (
 	push413FirstBackoff  = 5 * time.Minute
 	push413SecondBackoff = 30 * time.Minute
+	push413ResetAfter    = 6 * time.Hour
 )
 
 type push413BackoffState struct {
-	digest      string
-	attempts    int
-	nextRetryAt time.Time
-	suppressed  bool
-	lastErr     string
-	lastLogAt   time.Time
+	digest        string
+	attempts      int
+	nextRetryAt   time.Time
+	suppressed    bool
+	lastErr       string
+	lastLogAt     time.Time
+	lastFailureAt time.Time
+}
+
+func push413PeerKey(peerBaseURL, projectID string) string {
+	return "peer:" + strings.TrimRight(strings.TrimSpace(peerBaseURL), "/") + ":" + projectID
 }
 
 type push413BackoffTracker struct {
@@ -142,12 +148,13 @@ func (h *Hub) shouldSuppressPush413(key, digest string, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	if st.digest != digest {
-		delete(t.byKey, key)
-		return false
-	}
 	if st.suppressed {
-		return true
+		if st.digest == digest {
+			return true
+		}
+		// Keep suppressing unrelated ref churn during the reset window so
+		// mirror-wide digest changes cannot reset the 413 backoff counter.
+		return st.lastFailureAt.IsZero() || now.Sub(st.lastFailureAt) < push413ResetAfter
 	}
 	return !st.nextRetryAt.IsZero() && now.Before(st.nextRetryAt)
 }
@@ -159,10 +166,12 @@ func (h *Hub) recordPush413Failure(key, projectID, digest string, now time.Time,
 	}
 	t.mu.Lock()
 	st, ok := t.byKey[key]
-	if !ok || st.digest != digest {
+	if !ok {
 		st = &push413BackoffState{digest: digest}
 		t.byKey[key] = st
 	}
+	st.digest = digest
+	st.lastFailureAt = now
 	st.attempts++
 	st.lastErr = err.Error()
 	var msg string
@@ -178,7 +187,7 @@ func (h *Hub) recordPush413Failure(key, projectID, digest string, now time.Time,
 	default:
 		st.suppressed = true
 		st.nextRetryAt = time.Time{}
-		msg = fmt.Sprintf("[projects] git push hit HTTP 413 repeatedly for %q (digest=%s, attempt=%d); suppressing retries until refs digest changes: %s", projectID, shortDigestForLog(digest), st.attempts, st.lastErr)
+		msg = fmt.Sprintf("[projects] git push hit HTTP 413 repeatedly for %q (digest=%s, attempt=%d); suppressing retries until push succeeds or reset window (%s) elapses: %s", projectID, shortDigestForLog(digest), st.attempts, push413ResetAfter, st.lastErr)
 	}
 	st.lastLogAt = now
 	attempts := st.attempts
@@ -1586,7 +1595,7 @@ func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToke
 	if err != nil {
 		return err
 	}
-	peerKey := "peer:" + projectID
+	peerKey := push413PeerKey(base, projectID)
 	mirrorDigest, _ := h.mirrorRefsDigestCached(projectID, ns)
 	now := time.Now()
 	if h.shouldSuppressPush413(peerKey, mirrorDigest, now) {

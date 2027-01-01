@@ -1,9 +1,19 @@
 package project
 
 import (
+	"bytes"
+	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
+)
+
+const (
+	// DefaultMaxCheckpointBinaryBytes is the fallback size cap for non-source
+	// binary files in task checkpoints when callers do not supply a stricter limit.
+	DefaultMaxCheckpointBinaryBytes int64 = 2 << 20
+	binarySniffBytes                      = 8 << 10
 )
 
 var excludedBuildArtifactIgnorePatterns = []string{
@@ -43,6 +53,53 @@ var excludedBuildArtifactFileSuffixes = []string{
 // excluded from pebble baseline/checkpoint and worktree WIP snapshots.
 func BuildArtifactIgnorePatterns() []string {
 	return slices.Clone(excludedBuildArtifactIgnorePatterns)
+}
+
+// BuildArtifactExcludePathspecs returns git exclude pathspecs corresponding to
+// BuildArtifactIgnorePatterns for use with git add/diff in checkpoint snapshots.
+func BuildArtifactExcludePathspecs() []string {
+	return []string{
+		":(exclude)build", ":(exclude,glob)**/build", ":(exclude,glob)**/build/**",
+		":(exclude)CompilationCache.noindex", ":(exclude,glob)**/CompilationCache.noindex", ":(exclude,glob)**/CompilationCache.noindex/**",
+		":(exclude,glob)*.dSYM", ":(exclude,glob)**/*.dSYM", ":(exclude,glob)**/*.dSYM/**",
+		":(exclude,glob)*.xcresult", ":(exclude,glob)**/*.xcresult", ":(exclude,glob)**/*.xcresult/**",
+		":(exclude,glob)*.debug.dylib", ":(exclude,glob)**/*.debug.dylib",
+		":(exclude,glob)*.dylib", ":(exclude,glob)**/*.dylib",
+		":(exclude,glob)*.a", ":(exclude,glob)**/*.a",
+		":(exclude,glob)*.o", ":(exclude,glob)**/*.o",
+		":(exclude)bot-hub-desktop", ":(exclude,glob)**/bot-hub-desktop",
+	}
+}
+
+func isBinaryFile(fullPath string) bool {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [binarySniffBytes]byte
+	n, err := f.Read(buf[:])
+	if n == 0 || (err != nil && err != io.EOF) {
+		return false
+	}
+	return bytes.IndexByte(buf[:n], 0) >= 0
+}
+
+// ShouldSkipCheckpointFile reports whether a candidate file should be excluded
+// from a task checkpoint or WIP snapshot because it is a build artifact or an
+// oversized binary file exceeding maxBytes.
+func ShouldSkipCheckpointFile(rel, fullPath string, maxBytes int64) (bool, string) {
+	if IsExcludedBuildArtifactPath(rel) {
+		return true, "build_artifact"
+	}
+	if maxBytes > 0 && strings.TrimSpace(fullPath) != "" {
+		if info, err := os.Lstat(fullPath); err == nil && info.Mode().IsRegular() && info.Size() > maxBytes {
+			if isBinaryFile(fullPath) {
+				return true, "oversized_binary"
+			}
+		}
+	}
+	return false, ""
 }
 
 // IsExcludedBuildArtifactPath reports whether rel refers to a build artifact
