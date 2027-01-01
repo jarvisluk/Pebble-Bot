@@ -35,6 +35,12 @@ test('formatRotationDisplay renders placeholder for pending rotations and never 
   const doneManual = formatRotationDisplay({ ...base, reason: 'manual', prevContextTokens: 120_000, actualFirstTurnContextTokens: 18_000 });
   assert.equal(doneManual.transition, '120K → 18K');
   assert.equal(doneManual.savedTokens, 102_000);
+  const crossHostDone = formatRotationDisplay({ ...base, reason: 'cross_host_superseded', prevContextTokens: 140_000, actualFirstTurnContextTokens: 32_000, savedTokens: 108_000 });
+  assert.equal(crossHostDone.isCrossHostHandoff, true);
+  assert.equal(crossHostDone.isCompactHandoff, false);
+  assert.equal(crossHostDone.transition, '140K → 32K');
+  assert.equal(crossHostDone.savedTokens, 108_000);
+  assert.equal(estCacheExpired.isCrossHostHandoff, false);
 });
 test('coldReasonKey maps all backend coldReason codes and falls back safely', () => { assert.equal(coldReasonKey('new_session'), 'msgCacheColdNewSession'); assert.equal(coldReasonKey('implicit_cache_miss'), 'msgCacheColdImplicitMiss'); assert.equal(coldReasonKey('provider_ttl_expired'), 'msgCacheColdTtlExpired'); assert.equal(coldReasonKey('cross_host_superseded'), 'msgCacheColdCrossHost'); assert.equal(coldReasonKey('harness_switched'), 'msgCacheColdHarnessSwitched'); assert.equal(coldReasonKey('model_switched'), 'msgCacheColdModelSwitched'); assert.equal(coldReasonKey('auto_rotated'), 'msgCacheColdAutoRotated'); assert.equal(coldReasonKey('auto_compacted'), 'msgCacheColdAutoCompacted'); assert.equal(coldReasonKey('resume_failed_fallback'), 'msgCacheColdResumeFailed'); assert.equal(coldReasonKey('pool_env_digest_changed'), 'msgCacheColdEnvChanged'); assert.equal(coldReasonKey('proc_idle_reaped'), 'msgCacheColdProcReaped'); assert.equal(coldReasonKey('missing_runtime_session'), 'msgCacheColdMissingSession'); assert.equal(coldReasonKey('context_overflow_reset'), 'msgCacheColdOverflowReset'); assert.equal(coldReasonKey(''), null); assert.equal(coldReasonKey('unknown_reason'), null); assert.equal(coldReasonKey(undefined), null); });
 import { en } from './i18n/en.ts';

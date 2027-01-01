@@ -139,6 +139,7 @@ type SendOptions struct {
 	ForwardedFrom            *state.MessageForwardedFrom
 	OnText                   func(chunk string)
 	OnToolUse                func(toolName string)
+	SkipWarmRoute            bool
 	onTurnStart              func()
 	autoCompact              bool
 	pebbleCompact            bool
@@ -148,6 +149,20 @@ type SendOptions struct {
 	rotateBeforeTurn         bool
 	asyncReply               bool
 	replyDelivery            string
+}
+
+func IsInternalSystemWakeupSource(opts SendOptions) bool {
+	return isInternalSystemWakeupSource(opts)
+}
+
+func isWarmRoutableInternalWakeup(opts SendOptions) bool {
+	if opts.SkipWarmRoute || opts.FromBotID != "" || opts.autoCompact || opts.pebbleCompact {
+		return false
+	}
+	if opts.OnText != nil || opts.OnToolUse != nil {
+		return false
+	}
+	return isInternalSystemWakeupSource(opts)
 }
 
 func isInternalSystemWakeupSource(opts SendOptions) bool {
@@ -2027,6 +2042,14 @@ func (h *Hub) deliverTurnCrossBotErrorReplies(responderBotID, defaultRefID strin
 	}
 }
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
+	if isWarmRoutableInternalWakeup(opts) {
+		if res, _, handled, err := h.tryForwardInternalWarmWake(ctx, botID, prompt, opts, false); handled {
+			if err == nil && opts.onTurnStart != nil {
+				opts.onTurnStart()
+			}
+			return res, err
+		}
+	}
 	lane, qJob, _, err := h.enqueueOrSteerBot(ctx, botID, prompt, opts, true, true)
 	if err != nil {
 		return nil, err
@@ -2060,6 +2083,11 @@ func (h *Hub) SendAsync(botID, prompt string, opts SendOptions) (string, error) 
 	return receipt.MessageID, nil
 }
 func (h *Hub) SendAsyncWithReceipt(botID, prompt string, opts SendOptions) (SendReceipt, error) {
+	if isWarmRoutableInternalWakeup(opts) {
+		if _, receipt, handled, err := h.tryForwardInternalWarmWake(h.TurnContext(), botID, prompt, opts, true); handled {
+			return receipt, err
+		}
+	}
 	_, _, receipt, err := h.enqueueOrSteerBot(h.TurnContext(), botID, prompt, opts, false, false)
 	if err != nil {
 		return SendReceipt{}, err

@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
@@ -34,6 +35,47 @@ type WarmCacheRoute struct {
 type ExecutionRouteOptions struct {
 	TargetHostOverride string
 	IsHostOffline      func(hostID string) bool
+}
+
+// InternalWarmWakeForwarder attempts to forward an internal background wakeup
+// (task stall self-check, task completion wake, ripple wake, routine notify,
+// deferred wakeup, etc.) to the bot's warm/sticky remote execution host so
+// internal wakes never pull warm sessions back to non-owner hosts and shatter
+// prompt cache.
+//
+// Return values:
+//   - handled == true: the wake was accepted by (or ambiguously transmitted to)
+//     a remote warm host; the caller must NOT execute it locally.
+//   - handled == false: no remote warm host was eligible or reachable before
+//     transmit; the caller should fall back to local execution.
+type InternalWarmWakeForwarder func(ctx context.Context, botID, prompt string, opts SendOptions, async bool) (*harness.TurnResult, SendReceipt, bool, error)
+
+func (h *Hub) SetInternalWarmWakeForwarder(fn InternalWarmWakeForwarder) {
+	if h == nil {
+		return
+	}
+	h.syncHookMu.Lock()
+	h.internalWarmWakeForwarder = fn
+	h.syncHookMu.Unlock()
+}
+
+func (h *Hub) tryForwardInternalWarmWake(ctx context.Context, botID, prompt string, opts SendOptions, async bool) (*harness.TurnResult, SendReceipt, bool, error) {
+	if h == nil || h.isClosed() {
+		return nil, SendReceipt{}, false, nil
+	}
+	if h.IsDraining() && opts.Hop == 0 {
+		return nil, SendReceipt{}, false, nil
+	}
+	h.syncHookMu.RLock()
+	fn := h.internalWarmWakeForwarder
+	h.syncHookMu.RUnlock()
+	if fn == nil {
+		return nil, SendReceipt{}, false, nil
+	}
+	if ctx == nil {
+		ctx = h.TurnContext()
+	}
+	return fn(ctx, botID, prompt, opts, async)
 }
 
 func (h *Hub) IsLocalBotActive(botID string) bool {

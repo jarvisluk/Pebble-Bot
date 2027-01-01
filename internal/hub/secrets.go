@@ -1004,8 +1004,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 						res = params.AsyncPostProcess(baseCtx, res)
 					}
 					prompt := buildMainBotSecretResumePrompt(item, res)
+					skipWarm := res.File != "" || len(res.Files) > 0
 					if _, err := h.SendToTaskWithOptions(baseCtx, taskID, prompt, TaskSendOptions{Source: "system:secret"}); err != nil {
-						_, _ = h.Send(baseCtx, botCfg.ID, prompt, SendOptions{Source: "system:secret"})
+						_, _ = h.Send(baseCtx, botCfg.ID, prompt, SendOptions{Source: "system:secret", SkipWarmRoute: skipWarm})
 					}
 				case <-baseCtx.Done():
 					h.cancelPendingSecretOnContext(id)
@@ -1032,7 +1033,8 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 					res = params.AsyncPostProcess(baseCtx, res)
 				}
 				prompt := buildMainBotSecretResumePrompt(item, res)
-				_, _ = h.Send(baseCtx, botCfg.ID, prompt, SendOptions{Source: "system:secret"})
+				skipWarm := res.File != "" || len(res.Files) > 0
+				_, _ = h.Send(baseCtx, botCfg.ID, prompt, SendOptions{Source: "system:secret", SkipWarmRoute: skipWarm})
 			case <-baseCtx.Done():
 				h.cancelPendingSecretOnContext(id)
 			}

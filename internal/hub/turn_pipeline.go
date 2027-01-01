@@ -56,6 +56,7 @@ type preparedTurn struct {
 	effectiveRuntimeSessionID  string
 	missingRuntimeCleared      bool
 	crossHostSuperseded        bool
+	preTurnRotationID          string
 	pendingColdReason          state.ColdReason
 	retryColdReason            state.ColdReason
 	fatalSessionRetried        bool
@@ -907,7 +908,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				EstSeedTokens:       estSeed,
 				CreatedAt:           pt.turnStart.UTC().Format(time.RFC3339Nano),
 			}
-			h.rotationLedger().RecordPreTurnRotation(coldResetRotRec, pt.sess.ID, pt.sess.TurnCount, retryState.userMsgID, pt.turnStart)
+			if recordedRot, ok := h.rotationLedger().RecordOrReusePreTurnColdResetRotation(coldResetRotRec, pt.sess.ID, pt.sess.TurnCount, retryState.userMsgID, pt.turnStart); ok {
+				pt.preTurnRotationID = recordedRot.ID
+			}
 			if pt.handoffKind == handoffSeed || clearedSessionContext {
 				lane.setInFlightSeedContext(pt.sess.ID, estSeed)
 				clearedSessionContext = false
@@ -2496,7 +2499,7 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 		}
 	}
 
-	h.rotationLedger().BackfillOnTurn(lane, bot.ID, pt.sess.ID, bot.Harness, ct.isCompactTurn, pt.isSlashCmd, ct.commitRes.CompletedRotation, ct.firstStepContextTokens, ct.actualContextTokens)
+	h.rotationLedger().BackfillOnTurn(lane, bot.ID, pt.sess.ID, bot.Harness, ct.isCompactTurn, pt.isSlashCmd, ct.commitRes.CompletedRotation, ct.firstStepContextTokens, ct.actualContextTokens, pt.preTurnRotationID, pt.crossHostSuperseded, pt.turnStart)
 
 	rotateDecision := ct.rotateDecision
 	passiveRecorded := false

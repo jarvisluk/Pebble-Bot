@@ -823,6 +823,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.SetOnLocalLiveEvent(s.enqueueLiveSyncEvent)
 		h.SetOnLocalPresenceChanged(s.schedulePresencePeerSync)
 		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
+		h.SetInternalWarmWakeForwarder(s.forwardInternalWarmWake)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
 		h.SetMeshTrustedChecker(s.isMeshPeerTrustedLocal)
@@ -1211,6 +1212,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 		s.hub.SetOnLocalLiveEvent(nil)
 		s.hub.SetOnLocalPresenceChanged(nil)
 		s.hub.SetOnMeshEventSync(nil)
+		s.hub.SetInternalWarmWakeForwarder(nil)
 	}
 	s.stopPresencePeerSync()
 	s.stopManifestPrewarmAndMemorySync()

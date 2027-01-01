@@ -286,6 +286,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const isAutoCompact = Boolean(disp?.isAutoCompact);
     const isManualRotate = Boolean(disp?.isManual);
     const isCompactHandoff = Boolean(disp?.isCompactHandoff);
+    const isCrossHostHandoff = Boolean(disp?.isCrossHostHandoff);
     const isHarnessSwitch = rot?.reason === 'harness_switched';
     const isModelSwitch = rot?.reason === 'model_switched';
     const hasAfter = Boolean(disp?.hasAfter);
@@ -313,7 +314,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           ? t('ctxRotManualDividerSummary', { from: disp.fromStr, to: disp.toStr })
           : t('ctxRotManualDividerEmpty');
         if (showDividerMetrics && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
-      } else if (isCompactHandoff) {
+      } else if (isCompactHandoff || isCrossHostHandoff) {
         summaryText = showDividerMetrics && disp.transition ? `${reasonText} · ${disp.transition}` : reasonText;
         if (showDividerMetrics && hasAfter && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
       } else if (showDividerMetrics && rot.prevContextTokens > 0) {

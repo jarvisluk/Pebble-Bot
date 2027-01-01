@@ -48,6 +48,35 @@ func (l ContextRotationLedger) record(rec state.ContextRotationRecord, dividerSe
 	return rec, dividerMsg
 }
 
+const crossHostSupersededDedupeWindow = 60 * time.Second
+
+// RecordOrReusePreTurnColdResetRotation records a same-session cold-reset
+// divider (model_switched / harness_switched / cross_host_superseded) while
+// preventing duplicate cross_host_superseded dividers for the same session
+// within a short window:
+//   - if an uncompleted pending cross_host_superseded already exists for the
+//     session, reuse its ID without appending a duplicate divider;
+//   - if a cross_host_superseded already completed within crossHostSupersededDedupeWindow,
+//     suppress the duplicate divider and return recorded=false.
+func (l ContextRotationLedger) RecordOrReusePreTurnColdResetRotation(rec state.ContextRotationRecord, dividerSessionID string, dividerTurn int, userMsgID string, turnStart time.Time) (state.ContextRotationRecord, bool) {
+	h := l.hub
+	if h != nil && h.store != nil && rec.Reason == "cross_host_superseded" && strings.TrimSpace(dividerSessionID) != "" {
+		now := turnStart
+		if now.IsZero() {
+			now = h.now()
+		}
+		existing, isPending, found, err := h.store.FindPendingOrRecentSameSessionRotation(rec.BotID, dividerSessionID, rec.Reason, crossHostSupersededDedupeWindow, now)
+		if err == nil && found {
+			if isPending {
+				return existing, true
+			}
+			return state.ContextRotationRecord{}, false
+		}
+	}
+	recorded, _ := l.RecordPreTurnRotation(rec, dividerSessionID, dividerTurn, userMsgID, turnStart)
+	return recorded, strings.TrimSpace(recorded.ID) != ""
+}
+
 // RecordPreTurnRotation appends a pre-turn divider (anchored 1ms before userMsgID)
 // and inserts the context_rotations row. Used by auto_rotate / cold_turn_compact /
 // context_limit_fallback and same-session coldReset (model_switched / cross_host_superseded).
@@ -83,7 +112,7 @@ func (l ContextRotationLedger) RecordImmediateRotation(rec state.ContextRotation
 // the updated divider; otherwise it queries SQLite via BackfillPendingRotationAndDivider
 // (covering cross-session manual/checkpoint/pebble_compact AND same-session
 // auto_compact/model_switched/cross_host_superseded, surviving Hub restarts).
-func (l ContextRotationLedger) BackfillOnTurn(lane *botLane, botID, sessionID, harnessKind string, isCompactTurn, isSlashCmd bool, completedInCommit *state.ContextRotationRecord, firstStepContextTokens, actualContextTokens int) {
+func (l ContextRotationLedger) BackfillOnTurn(lane *botLane, botID, sessionID, harnessKind string, isCompactTurn, isSlashCmd bool, completedInCommit *state.ContextRotationRecord, firstStepContextTokens, actualContextTokens int, preTurnRotationID string, crossHostSuperseded bool, turnStart time.Time) {
 	h := l.hub
 	if h == nil || h.store == nil || sessionID == "" || isCompactTurn {
 		return
@@ -104,7 +133,17 @@ func (l ContextRotationLedger) BackfillOnTurn(lane *botLane, botID, sessionID, h
 	if postTok <= 0 {
 		return
 	}
-	updatedMsg, ok, err := h.store.BackfillPendingRotationAndDivider(botID, sessionID, postTok)
+	var (
+		updatedMsg state.ChatMessage
+		ok         bool
+		err        error
+	)
+	if strings.TrimSpace(preTurnRotationID) != "" {
+		updatedMsg, ok, err = h.store.BackfillRotationByIDAndDivider(preTurnRotationID, sessionID, postTok)
+	}
+	if !ok && err == nil {
+		updatedMsg, ok, err = h.store.BackfillPendingRotationAndDividerForTurn(botID, sessionID, postTok, turnStart, crossHostSuperseded)
+	}
 	if err != nil || !ok {
 		return
 	}

@@ -497,9 +497,13 @@ type messageReq struct {
 	Mode          string                      `json:"mode,omitempty"`
 	ReplyDelivery string                      `json:"replyDelivery,omitempty"`
 	TargetHostID  string                      `json:"targetHostId,omitempty"`
-	ClientMsgID   string                      `json:"clientMsgId,omitempty"`
-	ReplyTo       *state.MessageReplyTo       `json:"replyTo,omitempty"`
-	ForwardedFrom *state.MessageForwardedFrom `json:"forwardedFrom,omitempty"`
+	ClientMsgID    string                      `json:"clientMsgId,omitempty"`
+	ReplyTo        *state.MessageReplyTo       `json:"replyTo,omitempty"`
+	ForwardedFrom  *state.MessageForwardedFrom `json:"forwardedFrom,omitempty"`
+	TaskID         string                      `json:"taskId,omitempty"`
+	Stage          *state.StageRef             `json:"stage,omitempty"`
+	ModelFallback  *state.ModelFallbackInfo    `json:"modelFallback,omitempty"`
+	InternalWakeup bool                        `json:"internalWakeup,omitempty"`
 }
 
 type forwardMessageReq struct {
@@ -663,9 +667,35 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	if s.tryForwardWarmBotMessage(w, r, botID, req) {
 		return
 	}
-	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ClientMsgID: req.ClientMsgID, ReplyTo: req.ReplyTo, ForwardedFrom: req.ForwardedFrom}
+	opts := hub.SendOptions{
+		Source:        src,
+		MediaIDs:      req.MediaIDs,
+		DeliveryMode:  req.Mode,
+		ClientMsgID:   req.ClientMsgID,
+		ReplyTo:       req.ReplyTo,
+		ForwardedFrom: req.ForwardedFrom,
+		SkipWarmRoute: true,
+	}
+	trustedPeerInternalWake := req.InternalWakeup && isPeerForwardedRequest(r) && canPrincipalProxyPeer(p)
+	if trustedPeerInternalWake {
+		opts.Hop = req.Hop
+		opts.TaskID = strings.TrimSpace(req.TaskID)
+		opts.Stage = req.Stage
+		opts.ModelFallback = state.CloneModelFallbackInfo(req.ModelFallback)
+	}
 	if req.Async {
-		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
+		var (
+			res      *harness.TurnResult
+			receipt  hub.SendReceipt
+			accepted bool
+			err      error
+		)
+		if trustedPeerInternalWake {
+			receipt, err = s.hub.SendAsyncWithReceipt(botID, req.Message, opts)
+			accepted = err == nil
+		} else {
+			res, receipt, accepted, err = s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
+		}
 		if err != nil {
 			if errors.Is(err, hub.ErrHubDraining) {
 				writeHubErr(w, err)
@@ -714,6 +744,9 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
+		if trustedPeerInternalWake {
+			return s.hub.Send(ctx, botID, req.Message, opts)
+		}
 		return s.hub.HandleInput(ctx, botID, req.Message, opts)
 	})
 	if disconnected {
