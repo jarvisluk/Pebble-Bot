@@ -93,8 +93,9 @@ func TestStartAgyLogRetryTailIncremental(t *testing.T) {
 	defer func() { agyRetryPollWait = oldPoll }()
 
 	var (
-		mu    sync.Mutex
-		lines []string
+		mu      sync.Mutex
+		lines   []string
+		gotLine = make(chan struct{}, 4)
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -102,6 +103,10 @@ func TestStartAgyLogRetryTailIncremental(t *testing.T) {
 		mu.Lock()
 		lines = append(lines, line)
 		mu.Unlock()
+		select {
+		case gotLine <- struct{}{}:
+		default:
+		}
 	})
 	defer stop()
 
@@ -115,15 +120,10 @@ func TestStartAgyLogRetryTailIncremental(t *testing.T) {
 	}
 	_ = f.Close()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(lines)
-		mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-gotLine:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tailed retry line")
 	}
 
 	stop()
