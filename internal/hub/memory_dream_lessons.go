@@ -136,32 +136,85 @@ func normalizeDedupSignalKey(s string) string {
 }
 
 func (h *Hub) collectTaskErrorEventNote(taskID string) string {
-	if h == nil || h.store == nil || h.store.DB() == nil || strings.TrimSpace(taskID) == "" {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
 		return ""
 	}
-	rows, err := h.store.DB().Query(`
-		SELECT event_type, payload_json
-		FROM bot_task_events
-		WHERE task_id = ? AND event_type IN (?, ?)
-		ORDER BY seq DESC
-		LIMIT 3
-	`, taskID, state.TaskEventError, state.TaskEventPermissionClamped)
-	if err != nil {
-		return ""
+	return h.collectTaskErrorEventNotesBatch([]string{taskID})[taskID]
+}
+
+const dreamErrorEventBatchSize = 200
+
+func (h *Hub) collectTaskErrorEventNotesBatch(taskIDs []string) map[string]string {
+	if h == nil || h.store == nil || h.store.DB() == nil || len(taskIDs) == 0 {
+		return nil
 	}
-	defer rows.Close()
-	var notes []string
-	for rows.Next() {
-		var evType, payloadJSON string
-		if rows.Scan(&evType, &payloadJSON) != nil {
+	seenIDs := make(map[string]struct{}, len(taskIDs))
+	uniqueIDs := make([]string, 0, len(taskIDs))
+	for _, id := range taskIDs {
+		tid := strings.TrimSpace(id)
+		if tid == "" {
 			continue
 		}
-		msg := extractEventPayloadSummary(payloadJSON)
-		if msg != "" {
-			notes = append(notes, evType+":"+msg)
+		if _, ok := seenIDs[tid]; ok {
+			continue
+		}
+		seenIDs[tid] = struct{}{}
+		uniqueIDs = append(uniqueIDs, tid)
+	}
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+
+	notesByTask := make(map[string][]string, len(uniqueIDs))
+	seenRows := make(map[string]int, len(uniqueIDs))
+	for start := 0; start < len(uniqueIDs); start += dreamErrorEventBatchSize {
+		end := start + dreamErrorEventBatchSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		chunk := uniqueIDs[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+2)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		args = append(args, state.TaskEventError, state.TaskEventPermissionClamped)
+
+		rows, err := h.store.DB().Query(`
+			SELECT task_id, event_type, payload_json
+			FROM bot_task_events
+			WHERE task_id IN (`+placeholders+`) AND event_type IN (?, ?)
+			ORDER BY task_id, seq DESC
+		`, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var tid, evType, payloadJSON string
+			if rows.Scan(&tid, &evType, &payloadJSON) != nil {
+				continue
+			}
+			if seenRows[tid] >= 3 {
+				continue
+			}
+			seenRows[tid]++
+			msg := extractEventPayloadSummary(payloadJSON)
+			if msg != "" {
+				notesByTask[tid] = append(notesByTask[tid], evType+":"+msg)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	out := make(map[string]string, len(notesByTask))
+	for tid, notes := range notesByTask {
+		if len(notes) > 0 {
+			out[tid] = truncateRunes(strings.Join(notes, "; "), 180)
 		}
 	}
-	return truncateRunes(strings.Join(notes, "; "), 180)
+	return out
 }
 
 func extractEventPayloadSummary(raw string) string {
@@ -218,13 +271,19 @@ func (h *Hub) collectDreamTaskLessons(botID, projectID, sinceUTC string, maxItem
 	}
 	args = append(args, dreamMaxTaskScanRows)
 
+	isIncremental := sinceUTC != ""
+	orderClause := "ORDER BY ts DESC, id DESC"
+	if isIncremental {
+		orderClause = "ORDER BY ts ASC, id ASC"
+	}
+
 	rows, err := h.store.DB().Query(`
 		SELECT id, bot_id, kind, title, status, project_id, ripple_id, alias, role,
 		       output, error, stalled_at, recovery_state, recovery_summary, permission_clamp_json,
 		       COALESCE(NULLIF(finished_at, ''), created_at) AS ts
 		FROM bot_tasks
 		WHERE `+strings.Join(where, " AND ")+`
-		ORDER BY ts DESC, id DESC
+		`+orderClause+`
 		LIMIT ?
 	`, args...)
 	if err != nil {
@@ -247,19 +306,30 @@ func (h *Hub) collectDreamTaskLessons(botID, projectID, sinceUTC string, maxItem
 	}
 	_ = rows.Close()
 
+	taskIDs := make([]string, 0, len(scanned))
+	for _, r := range scanned {
+		taskIDs = append(taskIDs, r.id)
+	}
+	eventNotesByTask := h.collectTaskErrorEventNotesBatch(taskIDs)
+
 	latestAt = sinceUTC
 	usedRunes := 0
 	seenKeys := make(map[string]bool)
 	seenRipples := make(map[string]bool)
+	taskOverflowed := false
 
 	for _, r := range scanned {
-		if r.ts > latestAt {
+		if isIncremental && (len(lessons) >= maxItems || usedRunes >= totalBudgetRunes) {
+			taskOverflowed = true
+			break
+		}
+		if !isIncremental && r.ts > latestAt {
 			latestAt = r.ts
 		}
 		if r.rippleID != "" {
 			seenRipples[r.rippleID] = true
 		}
-		if len(lessons) >= maxItems || usedRunes >= totalBudgetRunes {
+		if !isIncremental && (len(lessons) >= maxItems || usedRunes >= totalBudgetRunes) {
 			continue
 		}
 		isHardIssue := r.status == state.TaskStatusFailed ||
@@ -268,16 +338,13 @@ func (h *Hub) collectDreamTaskLessons(botID, projectID, sinceUTC string, maxItem
 			strings.TrimSpace(r.recoveryState) != "" ||
 			strings.TrimSpace(r.recoverySummary) != "" ||
 			strings.TrimSpace(r.permClampJSON) != ""
-		eventNote := ""
-		if !isHardIssue {
-			eventNote = h.collectTaskErrorEventNote(r.id)
-		}
+		eventNote := eventNotesByTask[r.id]
 		hasOutSignal := hasTroubleshootingSignal(r.output) || hasTroubleshootingSignal(r.title)
 		if !isHardIssue && eventNote == "" && !hasOutSignal {
+			if isIncremental && r.ts > latestAt {
+				latestAt = r.ts
+			}
 			continue
-		}
-		if eventNote == "" && isHardIssue {
-			eventNote = h.collectTaskErrorEventNote(r.id)
 		}
 
 		var parts []string
@@ -302,6 +369,9 @@ func (h *Hub) collectDreamTaskLessons(botID, projectID, sinceUTC string, maxItem
 			parts = append(parts, "summary="+ex)
 		}
 		if len(parts) == 0 {
+			if isIncremental && r.ts > latestAt {
+				latestAt = r.ts
+			}
 			continue
 		}
 
@@ -325,20 +395,36 @@ func (h *Hub) collectDreamTaskLessons(botID, projectID, sinceUTC string, maxItem
 
 		dedupKey := normalizeDedupSignalKey(r.projectID + "|" + title + "|" + r.errStr + "|" + strings.Join(parts, " "))
 		if dedupKey != "" && seenKeys[dedupKey] {
+			if isIncremental && r.ts > latestAt {
+				latestAt = r.ts
+			}
 			continue
 		}
 		seenKeys[dedupKey] = true
 
 		entryLen := len([]rune(entry))
 		if usedRunes+entryLen > totalBudgetRunes {
+			if isIncremental {
+				if len(lessons) > 0 {
+					taskOverflowed = true
+					break
+				}
+				// Livelock guard: advance cursor past a single oversized row.
+				if r.ts > latestAt {
+					latestAt = r.ts
+				}
+			}
 			continue
 		}
 		lessons = append(lessons, entry)
 		usedRunes += entryLen
+		if isIncremental && r.ts > latestAt {
+			latestAt = r.ts
+		}
 	}
 
 	// Also inspect high-signal Ripple posts (review/decision/blocker/error) for recent ripples.
-	if len(lessons) < maxItems && usedRunes < totalBudgetRunes {
+	if !taskOverflowed && len(lessons) < maxItems && usedRunes < totalBudgetRunes {
 		rippleLessons, rippleLatest := h.collectDreamRipplePostLessons(botID, projectID, sinceUTC, maxItems-len(lessons), totalBudgetRunes-usedRunes, seenKeys)
 		if rippleLatest > latestAt {
 			latestAt = rippleLatest
@@ -363,18 +449,25 @@ func (h *Hub) collectDreamRipplePostLessons(botID, projectID, sinceUTC string, m
 		where = append(where, "r.project_id = ?")
 		args = append(args, projectID)
 	}
+	sinceUTC = strings.TrimSpace(sinceUTC)
 	if sinceUTC != "" {
 		where = append(where, "p.created_at > ?")
 		args = append(args, sinceUTC)
 	}
 	args = append(args, dreamMaxRipplePostScanRows)
 
+	isIncremental := sinceUTC != ""
+	orderClause := "ORDER BY p.created_at DESC, p.seq DESC"
+	if isIncremental {
+		orderClause = "ORDER BY p.created_at ASC, p.seq ASC"
+	}
+
 	rows, err := h.store.DB().Query(`
 		SELECT p.ripple_id, r.project_id, r.title, p.author_alias, p.kind, p.body, p.created_at
 		FROM ripple_posts p
 		JOIN ripples r ON r.id = p.ripple_id
 		WHERE `+strings.Join(where, " AND ")+`
-		ORDER BY p.created_at DESC, p.seq DESC
+		`+orderClause+`
 		LIMIT ?
 	`, args...)
 	if err != nil {
@@ -386,21 +479,30 @@ func (h *Hub) collectDreamRipplePostLessons(botID, projectID, sinceUTC string, m
 	usedRunes := 0
 	var out []string
 	for rows.Next() {
+		if isIncremental && (len(out) >= maxItems || usedRunes >= budgetRunes) {
+			break
+		}
 		var rippleID, projID, rTitle, author, kind, body, createdAt string
 		if rows.Scan(&rippleID, &projID, &rTitle, &author, &kind, &body, &createdAt) != nil {
 			continue
 		}
-		if createdAt > latestAt {
+		if !isIncremental && createdAt > latestAt {
 			latestAt = createdAt
 		}
-		if len(out) >= maxItems || usedRunes >= budgetRunes {
+		if !isIncremental && (len(out) >= maxItems || usedRunes >= budgetRunes) {
 			continue
 		}
 		if !hasTroubleshootingSignal(body) {
+			if isIncremental && createdAt > latestAt {
+				latestAt = createdAt
+			}
 			continue
 		}
 		ex := extractPitfallExcerpt(body, 280)
 		if ex == "" || isNoisyRoutineOrTaskText(ex) {
+			if isIncremental && createdAt > latestAt {
+				latestAt = createdAt
+			}
 			continue
 		}
 		meta := []string{"ripple_post:" + kind}
@@ -414,15 +516,30 @@ func (h *Hub) collectDreamRipplePostLessons(botID, projectID, sinceUTC string, m
 		entry = truncateRunes(entry, dreamTaskLessonMaxRunes)
 		dedupKey := normalizeDedupSignalKey(projID + "|" + ex)
 		if dedupKey != "" && seenKeys[dedupKey] {
+			if isIncremental && createdAt > latestAt {
+				latestAt = createdAt
+			}
 			continue
 		}
 		seenKeys[dedupKey] = true
 		entryLen := len([]rune(entry))
 		if usedRunes+entryLen > budgetRunes {
+			if isIncremental {
+				if len(out) > 0 {
+					break
+				}
+				// Livelock guard: advance cursor past a single oversized row.
+				if createdAt > latestAt {
+					latestAt = createdAt
+				}
+			}
 			continue
 		}
 		out = append(out, entry)
 		usedRunes += entryLen
+		if isIncremental && createdAt > latestAt {
+			latestAt = createdAt
+		}
 	}
 	return out, latestAt
 }
