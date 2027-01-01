@@ -615,16 +615,12 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked SUPERSEDE %s: item is pinned", targetID))
 				continue
 			}
-			title := DeriveTitle(firstNonEmpty(op.Title, existingFM.Title), op.Text)
-			if s.IsDismissed(ctx, existingFM.Scope, existingFM.BotID, title, op.Text) {
+			created, blocked, saveErr := s.dreamSupersedeReplacement(ctx, existingFM, op, applyCtx, initBots, initSourceSession, nowISO, todayStr)
+			if blocked {
 				res.Blocked++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked SUPERSEDE %s: replacement matches dismissed memory", targetID))
 				continue
 			}
-			normKind := NormalizeKind(firstNonEmpty(op.Kind, existingFM.Kind))
-			status, conf := dreamNewItemStatus(existingFM.Scope, normKind, op.Confidence, op.Explicit), op.Confidence
-			zzIf(conf <= 0, func() { conf = DefaultConfidence })
-			created, saveErr := s.Save(ctx, SaveReq{Scope: existingFM.Scope, BotID: existingFM.BotID, Kind: normKind, Title: title, Text: strings.TrimSpace(op.Text), Why: strings.TrimSpace(firstNonEmpty(op.Why, op.Reason)), Tags: mergeTags(existingFM.Tags, op.Tags), Status: status, Explicit: op.Explicit, Confidence: &conf, EvidenceCount: 1, EvidenceBots: initBots, EvidenceSessions: applyCtx.SessionIDs, EvidenceDates: []string{todayStr}, LastConfirmedAt: nowISO, ValidFrom: strings.TrimSpace(firstNonEmpty(op.ValidFrom, nowISO)), SourceSession: initSourceSession, SourceAuthor: AuthorDream})
 			if saveErr != nil {
 				res.Blocked++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("SUPERSEDE %s create failed: %v", targetID, saveErr))
@@ -711,4 +707,40 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 	}
 	res.DiaryPath = diaryPath
 	return res, nil
+}
+
+func (s *Store) dreamSupersedeReplacement(ctx context.Context, existingFM Frontmatter, op DreamOp, applyCtx DreamApplyContext, initBots []string, initSourceSession, nowISO, todayStr string) (*SaveResult, bool, error) {
+	title := DeriveTitle(firstNonEmpty(op.Title, existingFM.Title), op.Text)
+	ownerID := existingFM.BotID
+	if existingFM.Scope == ScopeProject {
+		ownerID = existingFM.ProjectID
+	}
+	if s.IsDismissed(ctx, existingFM.Scope, ownerID, title, op.Text) {
+		return nil, true, nil
+	}
+	normKind := NormalizeKind(firstNonEmpty(op.Kind, existingFM.Kind))
+	status, conf := dreamNewItemStatus(existingFM.Scope, normKind, op.Confidence, op.Explicit), op.Confidence
+	zzIf(conf <= 0, func() { conf = DefaultConfidence })
+	created, err := s.Save(ctx, SaveReq{
+		Scope:            existingFM.Scope,
+		BotID:            existingFM.BotID,
+		ProjectID:        existingFM.ProjectID,
+		Kind:             normKind,
+		Title:            title,
+		Text:             strings.TrimSpace(op.Text),
+		Why:              strings.TrimSpace(firstNonEmpty(op.Why, op.Reason)),
+		Tags:             mergeTags(existingFM.Tags, op.Tags),
+		Status:           status,
+		Explicit:         op.Explicit,
+		Confidence:       &conf,
+		EvidenceCount:    1,
+		EvidenceBots:     initBots,
+		EvidenceSessions: applyCtx.SessionIDs,
+		EvidenceDates:    []string{todayStr},
+		LastConfirmedAt:  nowISO,
+		ValidFrom:        strings.TrimSpace(firstNonEmpty(op.ValidFrom, nowISO)),
+		SourceSession:    initSourceSession,
+		SourceAuthor:     AuthorDream,
+	})
+	return created, false, err
 }
