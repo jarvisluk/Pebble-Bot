@@ -16,6 +16,24 @@ func setSearchCacheLoadHookForTest(t *testing.T, fn func(ctx context.Context, s 
 	t.Cleanup(func() { searchCacheLoadFn = prev })
 }
 
+func waitForSearchCacheMisses(t *testing.T, s *Store, want int64) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for {
+		if s.searchCacheStats().misses.Load() >= want {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for search cache misses >= %d (got %d)", want, s.searchCacheStats().misses.Load())
+		}
+	}
+}
+
 func TestSearchCacheSingleFlight_FirstCallerCancelDoesNotAbortWaiter(t *testing.T) {
 	s, _, _ := newTestStore(t, Config{})
 	t.Cleanup(s.Close)
@@ -57,13 +75,7 @@ func TestSearchCacheSingleFlight_FirstCallerCancelDoesNotAbortWaiter(t *testing.
 	}()
 
 	// Wait until waiter has joined the in-flight rebuild.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if s.searchCacheStats().misses.Load() >= 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForSearchCacheMisses(t, s, 2)
 
 	leaderCancel()
 	select {
@@ -97,13 +109,14 @@ func TestSearchCacheSingleFlight_CloseDrainsDetachedRebuild(t *testing.T) {
 
 	started := make(chan struct{})
 	canceled := make(chan struct{})
+	releaseClose := make(chan struct{})
 	var exited atomic.Bool
 
 	setSearchCacheLoadHookForTest(t, func(ctx context.Context, _ *Store) (*searchCacheSnapshot, bool, error) {
 		close(started)
 		<-ctx.Done()
 		close(canceled)
-		time.Sleep(25 * time.Millisecond)
+		<-releaseClose
 		exited.Store(true)
 		return nil, false, ctx.Err()
 	})
@@ -115,6 +128,13 @@ func TestSearchCacheSingleFlight_CloseDrainsDetachedRebuild(t *testing.T) {
 	}()
 
 	<-started
+	go func() {
+		<-canceled
+		timer := time.NewTimer(25 * time.Millisecond)
+		defer timer.Stop()
+		<-timer.C
+		close(releaseClose)
+	}()
 	s.Close()
 
 	select {
@@ -171,13 +191,7 @@ func TestSearchCacheSingleFlight_PanicDoesNotHangWaiters(t *testing.T) {
 		waiterDone <- err
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if s.searchCacheStats().misses.Load() >= 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForSearchCacheMisses(t, s, 2)
 
 	close(release)
 	for name, ch := range map[string]chan error{"leader": leaderDone, "waiter": waiterDone} {
@@ -237,13 +251,7 @@ func TestSearchCacheSingleFlight_MidFlightInvalidationDoesNotReturnStale(t *test
 		waiterDone <- result{snap: snap, err: err}
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if s.searchCacheStats().misses.Load() >= 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForSearchCacheMisses(t, s, 2)
 
 	// Invalidate while rebuild #1 is in flight.
 	s.invalidateVecCache()
