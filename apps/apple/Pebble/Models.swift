@@ -2469,6 +2469,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var replyToBotId: String? = nil; var replyDelivery: String? = nil
     var projectId: String? = nil; var targetBranch: String? = nil; var landToMain: Bool? = nil; var dependsOnAliases: [String]? = nil; var waitingOnDeps: [String]? = nil
     var worktreeSync: WorktreeSyncStatus? = nil
+    var originHost: String? = nil
     private static func stripTaskDisplayWrappers(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }

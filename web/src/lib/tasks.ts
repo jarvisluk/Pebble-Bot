@@ -215,7 +215,59 @@ export function taskDisplayTitle(task: Pick<BotTask, 'id' | 'title' | 'routineNa
   if (routineName) return routineName;
   const line = firstMeaningfulTaskLine(task.prompt || '') || rawTitle || task.id;
   return line.length > 80 ? `${line.slice(0, 77)}…` : line;
-} export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
+} export interface TaskHostBadge { label: string; full: string; }
+export function formatHostBadgeLabel(raw: string): string {
+  const clean = raw.trim().replace(/^host:/i, '').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  if (lower === 'local' || lower === 'localhost') return 'Local';
+  if (lower.includes('macbook pro') || lower.includes('macbook-pro') || lower.includes('macbookpro')) return 'MBP';
+  if (lower.includes('macbook air') || lower.includes('macbook-air') || lower.includes('macbookair')) return 'MBA';
+  if (lower.includes('mac mini') || lower.includes('mac-mini') || lower.includes('macmini')) return 'Mini';
+  if (lower.includes('mac studio') || lower.includes('mac-studio') || lower.includes('macstudio')) return 'Studio';
+  if (lower.includes('predator')) return 'Predator';
+  if (clean.length <= 12) return clean;
+  const suffixMatch = /^([a-zA-Z0-9._-]+)-[0-9a-f]{4,}$/i.exec(clean);
+  if (suffixMatch && suffixMatch[1].length > 0 && suffixMatch[1].length <= 12) {
+    return suffixMatch[1];
+  }
+  return `${clean.slice(0, 11)}…`;
+}
+export function resolveTaskHostBadge(
+  task?: Pick<BotTask, 'deviceId' | 'originHost' | 'placement'> | null,
+  nodes?: readonly NodeInfo[],
+  selfDeviceName?: string,
+): TaskHostBadge | null {
+  if (!task) return null;
+  const placementName = (task.placement?.targetDeviceName || '').trim();
+  const rawDeviceId = (task.deviceId || task.placement?.targetDeviceId || '').trim();
+  const rawOriginHost = (task.originHost || '').trim();
+  let full = '';
+  if (placementName) {
+    full = placementName;
+  } else if (rawDeviceId) {
+    const bare = rawDeviceId.replace(/^host:/i, '').trim();
+    if (bare.toLowerCase() === 'local') {
+      full = (selfDeviceName || '').trim() || 'local';
+    } else {
+      const found = nodes?.find((n) => n.id === rawDeviceId || n.id === bare || `host:${n.id}` === rawDeviceId);
+      full = (found?.name || '').trim() || bare;
+    }
+  } else if (rawOriginHost) {
+    const bare = rawOriginHost.replace(/^host:/i, '').trim();
+    if (bare.toLowerCase() === 'local') {
+      full = (selfDeviceName || '').trim() || 'local';
+    } else {
+      const found = nodes?.find((n) => n.id === rawOriginHost || n.id === bare || `host:${n.id}` === rawOriginHost);
+      full = (found?.name || '').trim() || bare;
+    }
+  }
+  if (!full) return null;
+  const label = formatHostBadgeLabel(full);
+  if (!label) return null;
+  return { label, full };
+}
+export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
 export function formatTaskPlacement(
   task: Pick<BotTask, 'placement' | 'deviceId'>, nodes: NodeInfo[], t: (k: string, vars?: Record<string, string | number>) => string
 ): TaskPlacementDisplay | null {

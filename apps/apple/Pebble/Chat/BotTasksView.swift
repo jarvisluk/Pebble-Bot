@@ -1,4 +1,86 @@
-import SwiftUI; enum TaskFilterKind: String, CaseIterable, Hashable { case all; case worker; case routine; case desktop }; @MainActor func taskDeviceLabel(_ deviceId: String?, nodes: [NodeInfo]) -> String? { let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty, clean != "local" else { return nil }; if let match = nodes.first(where: { $0.id == clean }), let name = match.name, !name.isEmpty { return name }; return clean }; @MainActor func taskDeviceLabel(_ deviceId: String?, hub: HubStore) -> String? { let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty, clean != "local" else { return nil }; if let match = hub.node(for: clean), let name = match.name, !name.isEmpty { return name }; return clean }; @MainActor func taskRoutingDisplay(for placement: TaskPlacementView?, nodes: [NodeInfo], hub: HubStore) -> TaskRoutingInfo? { TaskRoutingInfo.resolve(placement: placement, nodes: nodes) { key, vars in hub.t(key, vars) } }
+import SwiftUI; enum TaskFilterKind: String, CaseIterable, Hashable { case all; case worker; case routine; case desktop }
+struct TaskHostBadge: Equatable {
+    let label: String
+    let full: String
+}
+func formatHostBadgeLabel(_ raw: String) -> String {
+    let stripped = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let clean = stripped.lowercased().hasPrefix("host:")
+        ? String(stripped.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        : stripped
+    guard !clean.isEmpty else { return "" }
+    let lower = clean.lowercased()
+    if lower == "local" || lower == "localhost" { return "Local" }
+    if lower.contains("macbook pro") || lower.contains("macbook-pro") || lower.contains("macbookpro") { return "MBP" }
+    if lower.contains("macbook air") || lower.contains("macbook-air") || lower.contains("macbookair") { return "MBA" }
+    if lower.contains("mac mini") || lower.contains("mac-mini") || lower.contains("macmini") { return "Mini" }
+    if lower.contains("mac studio") || lower.contains("mac-studio") || lower.contains("macstudio") { return "Studio" }
+    if lower.contains("predator") { return "Predator" }
+    if clean.count <= 12 { return clean }
+    if let dash = clean.lastIndex(of: "-") {
+        let base = String(clean[..<dash])
+        let suffix = String(clean[clean.index(after: dash)...])
+        if !base.isEmpty, base.count <= 12, suffix.count >= 4, suffix.allSatisfy({ $0.isHexDigit }) {
+            return base
+        }
+    }
+    return String(clean.prefix(11)) + "…"
+}
+@MainActor func taskHostBadge(for task: BotTask?, nodes: [NodeInfo], selfDeviceName: String? = nil) -> TaskHostBadge? {
+    guard let task else { return nil }
+    let placementName = (task.placement?.targetDeviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawDeviceId = (task.deviceId ?? task.placement?.targetDeviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawOriginHost = (task.originHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let full: String
+    if !placementName.isEmpty {
+        full = placementName
+    } else if !rawDeviceId.isEmpty {
+        let bare = rawDeviceId.lowercased().hasPrefix("host:")
+            ? String(rawDeviceId.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : rawDeviceId
+        if bare.lowercased() == "local" {
+            let selfName = (selfDeviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            full = selfName.isEmpty ? "local" : selfName
+        } else if let match = nodes.first(where: { $0.id == rawDeviceId || $0.id == bare || "host:\($0.id)" == rawDeviceId }), let name = match.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            full = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            full = bare
+        }
+    } else if !rawOriginHost.isEmpty {
+        let bare = rawOriginHost.lowercased().hasPrefix("host:")
+            ? String(rawOriginHost.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : rawOriginHost
+        if bare.lowercased() == "local" {
+            let selfName = (selfDeviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            full = selfName.isEmpty ? "local" : selfName
+        } else if let match = nodes.first(where: { $0.id == rawOriginHost || $0.id == bare || "host:\($0.id)" == rawOriginHost }), let name = match.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            full = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            full = bare
+        }
+    } else {
+        return nil
+    }
+    let label = formatHostBadgeLabel(full)
+    guard !label.isEmpty else { return nil }
+    return TaskHostBadge(label: label, full: full)
+}
+struct HostBadgePill: View {
+    @Environment(\.palette) private var p
+    let badge: TaskHostBadge
+    var body: some View {
+        Text(badge.label)
+            .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
+            .foregroundStyle(p.text2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(p.s2, in: Capsule())
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .help(badge.full)
+    }
+}
+@MainActor func taskDeviceLabel(_ deviceId: String?, nodes: [NodeInfo]) -> String? { let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty, clean != "local" else { return nil }; if let match = nodes.first(where: { $0.id == clean }), let name = match.name, !name.isEmpty { return name }; return clean }; @MainActor func taskDeviceLabel(_ deviceId: String?, hub: HubStore) -> String? { let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty, clean != "local" else { return nil }; if let match = hub.node(for: clean), let name = match.name, !name.isEmpty { return name }; return clean }; @MainActor func taskRoutingDisplay(for placement: TaskPlacementView?, nodes: [NodeInfo], hub: HubStore) -> TaskRoutingInfo? { TaskRoutingInfo.resolve(placement: placement, nodes: nodes) { key, vars in hub.t(key, vars) } }
 struct TaskRoutingInlineView: View {
     @Environment(\.palette) private var p; var routing: TaskRoutingInfo; var neutralBg: Color? = nil
     var body: some View {
@@ -78,16 +160,18 @@ struct BotChatTaskStrip: View {
             let matchedTakeover = isTakeover ? matchingTakeoverForTask(top, taskId: top.id, botId: taskBotId, hub: hub) : nil
             let resolvedTarget = isTakeover ? StageStateOps.resolveTakeoverTarget(takeover: matchedTakeover, task: top) : ""
             let deviceLabel = isTakeover ? StageStateOps.resolveTakeoverDeviceName(takeover: matchedTakeover, task: top, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName) : ""
+            let hostBadge = taskHostBadge(for: top, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
             let baseSummary = blockedItems.count == 1
                 ? hub.t("subBotNeedAttentionSingle", ["name": topLabel, "status": statusLabel])
                 : hub.t("subBotNeedAttentionMulti", ["n": "\(blockedItems.count)", "name": topLabel])
-            let summaryText = (!deviceLabel.isEmpty && !baseSummary.contains(deviceLabel)) ? "\(baseSummary) · \(deviceLabel)" : baseSummary
+            let summaryText = (hostBadge == nil && !deviceLabel.isEmpty && !baseSummary.contains(deviceLabel)) ? "\(baseSummary) · \(deviceLabel)" : baseSummary
             HStack(spacing: 8) {
                 Button { onSelectTask(top) } label: {
                     HStack(spacing: 8) {
                         Circle().fill(p.busy).frame(width: 7, height: 7)
                         BotAvatar(id: subBotAvatarSeed(top), size: 18, color: parentBotColorHex(taskBotId, hub: hub), busy: false, subBot: true)
                         Text(summaryText).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                        if let hostBadge { HostBadgePill(badge: hostBadge) }
                     }
                     .frame(minHeight: platformMinHitTarget, alignment: .leading)
                     .contentShape(Rectangle())
@@ -124,6 +208,7 @@ private struct SubBotTaskCardContent: View, Equatable {
     let status: String
     let statusText: String
     let clampBadgeText: String?
+    let hostBadge: TaskHostBadge?
     let metaLine: String
     let metaMonospaced: Bool
     let actionLabel: String
@@ -145,6 +230,7 @@ private struct SubBotTaskCardContent: View, Equatable {
             && lhs.status == rhs.status
             && lhs.statusText == rhs.statusText
             && lhs.clampBadgeText == rhs.clampBadgeText
+            && lhs.hostBadge == rhs.hostBadge
             && lhs.metaLine == rhs.metaLine
             && lhs.metaMonospaced == rhs.metaMonospaced
             && lhs.actionLabel == rhs.actionLabel
@@ -207,6 +293,7 @@ private struct SubBotTaskCardContent: View, Equatable {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
+                if let hostBadge { HostBadgePill(badge: hostBadge) }
                 Spacer(minLength: 8)
                 HStack(spacing: 2) {
                     Text(actionLabel)
@@ -288,11 +375,14 @@ private struct SubBotTaskCardContent: View, Equatable {
         HStack(spacing: 10) {
             BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let hostBadge { HostBadgePill(badge: hostBadge) }
+                }
                 HStack(spacing: 5) {
                     ChatL3PulseDot(color: vis.fg, animate: running && !stalled)
                     Text(statusText)
@@ -584,6 +674,7 @@ struct SubBotTimelineCard: View {
             status: status,
             statusText: taskStatusText(status, stalled: stalled, pendingSummary: pendingSummary, waitingDeps: cardState?.isWaitingOnDeps ?? false, hub: hub),
             clampBadgeText: clampBadge,
+            hostBadge: taskHostBadge(for: liveTask, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName),
             metaLine: metaLine,
             metaMonospaced: !liveTool.isEmpty && progressAgo.isEmpty,
             actionLabel: actionLabel,
@@ -655,6 +746,6 @@ struct BotTasksSection: View {
             guard !Task.isCancelled, isActive, hub.online else { return }; await reload()
         }
     }
-    private func taskRow(_ task: BotTask) -> some View { let vis = taskStatusVisual(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, palette: p); let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes); let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""; let progressAgo = task.status == "running" ? formatTaskProgressAgo(task.lastProgressAt ?? task.startedAt ?? task.createdAt, hub: hub) : ""; let resumedNote = task.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil; let dur = formatDurationMs(task.durationMs); let stamp = fastFormatShortTime(task.startedAt ?? task.createdAt); let meta = [taskKindText(task.kind, hub: hub), progressAgo.isEmpty ? nil : progressAgo, resumedNote, deviceLabel, dur.isEmpty ? nil : dur, stamp.isEmpty ? nil : stamp].compactMap { $0 }.joined(separator: " · "); let clampBadge = task.permissionClamp.map { formatPermissionClampBadgeText($0) { key, vars in hub.t(key, vars) } }; return Button { onSelectTask(task) } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); if let clampBadge, !clampBadge.isEmpty { Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false) }; StatusIndicator(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, waitingDeps: task.isWaitingOnDeps, hub: hub), color: vis.fg) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) }; if !activeTool.isEmpty { Text(hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.busyInk).lineLimit(1) } else if task.statusReason != nil || !(task.error ?? "").isEmpty { let localizedErr = formatTaskStatusReason(task.statusReason, fallbackText: task.error) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }; if !localizedErr.isEmpty { Text(localizedErr).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) } } }.padding(.horizontal, WorkspacePanelMetrics.rowInnerHorizontalPadding).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 12)) }
+    private func taskRow(_ task: BotTask) -> some View { let vis = taskStatusVisual(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, palette: p); let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes); let hostBadge = taskHostBadge(for: task, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName); let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""; let progressAgo = task.status == "running" ? formatTaskProgressAgo(task.lastProgressAt ?? task.startedAt ?? task.createdAt, hub: hub) : ""; let resumedNote = task.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil; let dur = formatDurationMs(task.durationMs); let stamp = fastFormatShortTime(task.startedAt ?? task.createdAt); let meta = [taskKindText(task.kind, hub: hub), progressAgo.isEmpty ? nil : progressAgo, resumedNote, hostBadge == nil ? deviceLabel : nil, dur.isEmpty ? nil : dur, stamp.isEmpty ? nil : stamp].compactMap { $0 }.joined(separator: " · "); let clampBadge = task.permissionClamp.map { formatPermissionClampBadgeText($0) { key, vars in hub.t(key, vars) } }; return Button { onSelectTask(task) } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); if let hostBadge { HostBadgePill(badge: hostBadge) }; if let clampBadge, !clampBadge.isEmpty { Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false) }; StatusIndicator(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, waitingDeps: task.isWaitingOnDeps, hub: hub), color: vis.fg) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) }; if !activeTool.isEmpty { Text(hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.busyInk).lineLimit(1) } else if task.statusReason != nil || !(task.error ?? "").isEmpty { let localizedErr = formatTaskStatusReason(task.statusReason, fallbackText: task.error) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }; if !localizedErr.isEmpty { Text(localizedErr).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) } } }.padding(.horizontal, WorkspacePanelMetrics.rowInnerHorizontalPadding).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 12)) }
     private func reload() async { guard hub.online else { return }; loading = true; defer { loading = false }; do { _ = try await hub.fetchBotTasks(botId, limit: 30); err = "" } catch { guard !isCancellationError(error) else { return }; if hub.connState == .connected && !hub.online { return }; err = errText(error, hub.t("connFailed")) } }
 }

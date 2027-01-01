@@ -17,7 +17,7 @@ import {
 } from '../../lib/chatBackgroundActivity';
 import type { CollabGroupStatus } from '../../lib/chatTimeline';
 import { ensureI18nNamespaces, translate } from '../../lib/i18n';
-import { isSubBotRunning } from '../../lib/tasks';
+import { isSubBotRunning, resolveTaskHostBadge, type TaskHostBadge } from '../../lib/tasks';
 import { formatStamp } from '../../lib/theme';
 import { CollabRow, MessageRow } from './MessageRow';
 
@@ -109,6 +109,25 @@ const BackgroundActivityRowInner: React.FC<BackgroundActivityRowProps> = ({
     () => buildBackgroundActivitySummaryParts(group.counts, (k, vars) => translate(lang, k, vars)),
     [group.counts, lang],
   );
+  const hostBadges = useMemo<TaskHostBadge[]>(() => {
+    const seen = new Set<string>();
+    const out: TaskHostBadge[] = [];
+    for (const { item } of group.items) {
+      const task =
+        item.kind === 'live_task'
+          ? item.task
+          : item.entry.kind === 'msg' && item.entry.msg.stage?.taskId
+            ? taskById.get(item.entry.msg.stage.taskId)
+            : undefined;
+      if (!task || !isSubBotRunning(task.status)) continue;
+      const badge = resolveTaskHostBadge(task, nodes, selfDeviceName);
+      if (!badge || seen.has(badge.full)) continue;
+      seen.add(badge.full);
+      out.push(badge);
+      if (out.length >= 3) break;
+    }
+    return out;
+  }, [group.items, taskById, nodes, selfDeviceName]);
   const toggleHint = t(expanded ? 'chatBgActivityCollapseHint' : 'chatBgActivityExpandHint');
   const ariaLabel = `${summary.plainText} · ${toggleHint}`;
   const midsAttr = group.messageIds.length > 0 ? group.messageIds.join(' ') : undefined;
@@ -148,6 +167,11 @@ const BackgroundActivityRowInner: React.FC<BackgroundActivityRowProps> = ({
               <span className="bg-activity-run-dot" aria-hidden="true" />
             ) : null}
             <span className="bg-activity-title">{summary.title}</span>
+            {hostBadges.map((hb) => (
+              <span key={hb.full} className="host-badge" title={hb.full}>
+                {hb.label}
+              </span>
+            ))}
             {summary.neutralParts.length > 0 ? (
               <span className="bg-activity-meta">
                 {` · ${summary.neutralParts.join(' · ')}`}
