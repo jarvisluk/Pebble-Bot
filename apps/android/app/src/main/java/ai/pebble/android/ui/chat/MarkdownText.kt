@@ -172,8 +172,22 @@ private fun RenderMarkdownBlock(
         is MarkdownBlock.Math -> MathBlockView(expr = block.expr, color = fg)
         is MarkdownBlock.Details -> DetailsBlockView(summary = block.summary, initiallyOpen = block.isOpen) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val subLastIdx = block.body.lastIndex
                 block.body.forEachIndexed { subIdx, sub ->
-                    RenderMarkdownBlock(sub, p, fg, isFirst = subIdx == 0, useCache = useCache)
+                    val isSubStreaming = isStreamingBlock && subIdx == subLastIdx
+                    val subKey = remember(sub, subIdx, isSubStreaming) {
+                        markdownBlockCompositionKey(sub, subIdx, isSubStreaming)
+                    }
+                    key(subKey, subIdx == 0) {
+                        RenderMarkdownBlock(
+                            sub,
+                            p,
+                            fg,
+                            isFirst = subIdx == 0,
+                            useCache = useCache || (isStreamingBlock && subIdx < subLastIdx),
+                            isStreamingBlock = isSubStreaming,
+                        )
+                    }
                 }
             }
         }
@@ -232,41 +246,45 @@ private fun RenderMarkdownBlock(
         is MarkdownBlock.Table -> TableBlockView(headers = block.headers, aligns = block.aligns, rows = block.rows, fg = fg, useCache = useCache)
         is MarkdownBlock.ListBlock -> {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val lastItemIdx = block.items.lastIndex
                 block.items.forEachIndexed { itemIdx, item ->
-                    val topGap = if (itemIdx > 0 && item.indent < block.items[itemIdx - 1].indent) 6.dp else 0.dp
-                    Row(
-                        modifier = Modifier.padding(start = (item.indent * 16).dp, top = topGap),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        if (item.task) {
-                            Icon(
-                                painter = painterResource(if (item.checked) PebbleIcons.CheckBox else PebbleIcons.CheckBoxOutlineBlank),
-                                contentDescription = null,
-                                tint = if (item.checked) p.accent else p.mute,
-                                modifier = Modifier
-                                    .padding(top = 3.dp)
-                                    .size(16.dp),
-                            )
-                        } else {
+                    val itemKey: Any = if (isStreamingBlock && itemIdx == lastItemIdx) itemIdx else item
+                    key(itemKey) {
+                        val topGap = if (itemIdx > 0 && item.indent < block.items[itemIdx - 1].indent) 6.dp else 0.dp
+                        Row(
+                            modifier = Modifier.padding(start = (item.indent * 16).dp, top = topGap),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            if (item.task) {
+                                Icon(
+                                    painter = painterResource(if (item.checked) PebbleIcons.CheckBox else PebbleIcons.CheckBoxOutlineBlank),
+                                    contentDescription = null,
+                                    tint = if (item.checked) p.accent else p.mute,
+                                    modifier = Modifier
+                                        .padding(top = 3.dp)
+                                        .size(16.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = item.marker,
+                                    fontSize = PebbleFont.body,
+                                    lineHeight = PebbleFont.body * 1.52f,
+                                    color = p.mute,
+                                )
+                            }
+                            val itemColor = if (item.task && item.checked) p.text2 else fg
+                            val itemText = remember(item.text, p.dark, itemColor, L.lang, useCache) {
+                                buildInlineMarkdown(item.text, p, itemColor, useCache = useCache, alreadySanitized = true)
+                            }
                             Text(
-                                text = item.marker,
+                                text = itemText,
                                 fontSize = PebbleFont.body,
                                 lineHeight = PebbleFont.body * 1.52f,
-                                color = p.mute,
+                                color = itemColor,
+                                textDecoration = if (item.task && item.checked) TextDecoration.LineThrough else null,
                             )
                         }
-                        val itemColor = if (item.task && item.checked) p.text2 else fg
-                        val itemText = remember(item.text, p.dark, itemColor, L.lang, useCache) {
-                            buildInlineMarkdown(item.text, p, itemColor, useCache = useCache, alreadySanitized = true)
-                        }
-                        Text(
-                            text = itemText,
-                            fontSize = PebbleFont.body,
-                            lineHeight = PebbleFont.body * 1.52f,
-                            color = itemColor,
-                            textDecoration = if (item.task && item.checked) TextDecoration.LineThrough else null,
-                        )
                     }
                 }
             }
@@ -425,50 +443,55 @@ private fun TableBlockView(
             val divH = 1.dp.roundToPx().coerceAtLeast(1)
             val rowCount = allRows.size
             val colWidths = IntArray(colCount) { minCellPx }
-            var idx = 0
+            val stride = colCount + 1
             for (r in 0 until rowCount) {
+                val rowBase = r * stride
                 for (c in 0 until colCount) {
-                    val w = measurables[idx++].maxIntrinsicWidth(Int.MAX_VALUE).coerceIn(minCellPx, maxCellPx)
+                    val w = measurables[rowBase + c].maxIntrinsicWidth(Int.MAX_VALUE).coerceIn(minCellPx, maxCellPx)
                     if (w > colWidths[c]) colWidths[c] = w
                 }
-                if (r < rowCount - 1) idx++
             }
+            var totalW = 0
+            for (c in 0 until colCount) totalW += colWidths[c]
+            val dividerCount = (rowCount - 1).coerceAtLeast(0)
+            val dividerConstraints = Constraints.fixed(totalW, divH)
             val rowHeights = IntArray(rowCount) { minRowPx }
-            idx = 0
+            var totalH = divH * dividerCount
             for (r in 0 until rowCount) {
+                val rowBase = r * stride
                 for (c in 0 until colCount) {
-                    val h = measurables[idx++].minIntrinsicHeight(colWidths[c]).coerceAtLeast(minRowPx)
+                    val h = measurables[rowBase + c].minIntrinsicHeight(colWidths[c]).coerceAtLeast(minRowPx)
                     if (h > rowHeights[r]) rowHeights[r] = h
                 }
-                if (r < rowCount - 1) idx++
+                totalH += rowHeights[r]
             }
-            val totalW = colWidths.sum()
-            val cellPlaceables = Array(rowCount) { arrayOfNulls<androidx.compose.ui.layout.Placeable>(colCount) }
-            val dividerPlaceables = mutableListOf<androidx.compose.ui.layout.Placeable>()
-            idx = 0
+            val cellPlaceables = arrayOfNulls<androidx.compose.ui.layout.Placeable>(rowCount * colCount)
+            val dividerPlaceables = if (dividerCount > 0) arrayOfNulls<androidx.compose.ui.layout.Placeable>(dividerCount) else null
             for (r in 0 until rowCount) {
+                val rowBase = r * stride
+                val outBase = r * colCount
+                val rowH = rowHeights[r]
                 for (c in 0 until colCount) {
-                    cellPlaceables[r][c] = measurables[idx++].measure(
-                        Constraints.fixed(colWidths[c], rowHeights[r])
+                    cellPlaceables[outBase + c] = measurables[rowBase + c].measure(
+                        Constraints.fixed(colWidths[c], rowH),
                     )
                 }
-                if (r < rowCount - 1) {
-                    dividerPlaceables.add(measurables[idx++].measure(Constraints.fixed(totalW, divH)))
+                if (dividerPlaceables != null && r < dividerCount) {
+                    dividerPlaceables[r] = measurables[rowBase + colCount].measure(dividerConstraints)
                 }
             }
-            val finalDividers = dividerPlaceables
-            val totalH = rowHeights.sum() + divH * (rowCount - 1).coerceAtLeast(0)
             layout(totalW, totalH) {
                 var y = 0
                 for (r in 0 until rowCount) {
+                    val outBase = r * colCount
                     var x = 0
                     for (c in 0 until colCount) {
-                        cellPlaceables[r][c]?.placeRelative(x, y)
+                        cellPlaceables[outBase + c]?.placeRelative(x, y)
                         x += colWidths[c]
                     }
                     y += rowHeights[r]
-                    if (r < rowCount - 1) {
-                        finalDividers[r].placeRelative(0, y)
+                    if (dividerPlaceables != null && r < dividerCount) {
+                        dividerPlaceables[r]?.placeRelative(0, y)
                         y += divH
                     }
                 }

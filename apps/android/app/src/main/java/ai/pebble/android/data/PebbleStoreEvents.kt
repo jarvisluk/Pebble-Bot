@@ -1,76 +1,80 @@
 package ai.pebble.android.data
 import ai.pebble.android.i18n.L; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.longOrNull
 private const val SYNC_MERGED_REFRESH_COOLDOWN_MS = 1000L
-private fun PebbleStore.scheduleSyncMergedRefresh(seq: Int) {
+private fun PebbleStore.scheduleCoalescedRefresh(
+    seq: Int,
+    getLastMs: () -> Long,
+    setLastMs: (Long) -> Unit,
+    getJob: () -> kotlinx.coroutines.Job?,
+    setJob: (kotlinx.coroutines.Job?) -> Unit,
+    action: suspend kotlinx.coroutines.CoroutineScope.(nowMs: Long) -> Unit,
+) {
     val now = android.os.SystemClock.elapsedRealtime()
-    val elapsed = now - lastSyncMergedRefreshMs
+    val elapsed = now - getLastMs()
     if (elapsed >= SYNC_MERGED_REFRESH_COOLDOWN_MS) {
-        syncMergedRefreshJob?.cancel()
-        syncMergedRefreshJob = null
-        lastSyncMergedRefreshMs = now
+        getJob()?.cancel()
+        setJob(null)
+        setLastMs(now)
         scope.launch {
             if (seq != connSeq) return@launch
-            launch { runCatching { loadSettings() } }
-            launch { runCatching { fetchClusterStatus() } }
+            action(now)
         }
         return
     }
-    if (syncMergedRefreshJob?.isActive == true) return
+    if (getJob()?.isActive == true) return
     val waitMs = (SYNC_MERGED_REFRESH_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
-    syncMergedRefreshJob = scope.launch {
-        delay(waitMs)
-        syncMergedRefreshJob = null
-        if (seq != connSeq) return@launch
-        lastSyncMergedRefreshMs = android.os.SystemClock.elapsedRealtime()
-        launch { runCatching { loadSettings() } }
+    setJob(
+        scope.launch {
+            delay(waitMs)
+            setJob(null)
+            if (seq != connSeq) return@launch
+            val firedAt = android.os.SystemClock.elapsedRealtime()
+            setLastMs(firedAt)
+            action(firedAt)
+        },
+    )
+}
+private fun PebbleStore.launchSettingsRefreshIfCooledDown(
+    nowMs: Long,
+    coroutineScope: kotlinx.coroutines.CoroutineScope,
+) {
+    if (nowMs - lastSettingsRefreshMs < SYNC_MERGED_REFRESH_COOLDOWN_MS) return
+    lastSettingsRefreshMs = nowMs
+    coroutineScope.launch { runCatching { loadSettings() } }
+}
+private fun PebbleStore.scheduleSyncMergedRefresh(seq: Int) {
+    scheduleCoalescedRefresh(
+        seq = seq,
+        getLastMs = { lastSyncMergedRefreshMs },
+        setLastMs = { lastSyncMergedRefreshMs = it },
+        getJob = { syncMergedRefreshJob },
+        setJob = { syncMergedRefreshJob = it },
+    ) { nowMs ->
+        launchSettingsRefreshIfCooledDown(nowMs, this)
         launch { runCatching { fetchClusterStatus() } }
     }
 }
 private fun PebbleStore.scheduleSettingsRefresh(seq: Int) {
-    val now = android.os.SystemClock.elapsedRealtime()
-    val elapsed = now - lastSettingsRefreshMs
-    if (elapsed >= SYNC_MERGED_REFRESH_COOLDOWN_MS) {
-        settingsRefreshJob?.cancel()
-        settingsRefreshJob = null
-        lastSettingsRefreshMs = now
-        scope.launch {
-            if (seq != connSeq) return@launch
-            launch { runCatching { loadSettings() } }
-            launch { runCatching { refreshBots() } }
-        }
-        return
-    }
-    if (settingsRefreshJob?.isActive == true) return
-    val waitMs = (SYNC_MERGED_REFRESH_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
-    settingsRefreshJob = scope.launch {
-        delay(waitMs)
-        settingsRefreshJob = null
-        if (seq == connSeq) {
-            lastSettingsRefreshMs = android.os.SystemClock.elapsedRealtime()
-            launch { runCatching { loadSettings() } }
-            launch { runCatching { refreshBots() } }
-        }
+    scheduleCoalescedRefresh(
+        seq = seq,
+        getLastMs = { lastSettingsRefreshMs },
+        setLastMs = { lastSettingsRefreshMs = it },
+        getJob = { settingsRefreshJob },
+        setJob = { settingsRefreshJob = it },
+    ) {
+        launch { runCatching { loadSettings() } }
+        launch { runCatching { refreshBots() } }
     }
 }
 private fun PebbleStore.scheduleClusterStatusRefresh(seq: Int) {
-    val now = android.os.SystemClock.elapsedRealtime()
-    val elapsed = now - lastClusterStatusRefreshMs
-    if (elapsed >= SYNC_MERGED_REFRESH_COOLDOWN_MS) {
-        clusterStatusRefreshJob?.cancel()
-        clusterStatusRefreshJob = null
-        lastClusterStatusRefreshMs = now
-        scope.launch { if (seq == connSeq) runCatching { fetchClusterStatus() } }
-        return
-    }
-    if (clusterStatusRefreshJob?.isActive == true) return
-    val waitMs = (SYNC_MERGED_REFRESH_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
-    clusterStatusRefreshJob = scope.launch {
-        delay(waitMs)
-        clusterStatusRefreshJob = null
-        if (seq == connSeq) {
-            lastClusterStatusRefreshMs = android.os.SystemClock.elapsedRealtime()
-            runCatching { fetchClusterStatus() }
-        }
+    scheduleCoalescedRefresh(
+        seq = seq,
+        getLastMs = { lastClusterStatusRefreshMs },
+        setLastMs = { lastClusterStatusRefreshMs = it },
+        getJob = { clusterStatusRefreshJob },
+        setJob = { clusterStatusRefreshJob = it },
+    ) {
+        runCatching { fetchClusterStatus() }
     }
 }
 internal fun PebbleStore.startStreamImpl(url: String, tok: String) {

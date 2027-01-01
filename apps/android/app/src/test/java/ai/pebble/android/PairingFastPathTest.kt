@@ -30,9 +30,13 @@ import ai.pebble.android.ui.connect.isValidPairingQr
 import ai.pebble.android.ui.connect.transitionOnCancelPairing
 import ai.pebble.android.ui.connect.transitionOnScannedQr
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -156,10 +160,11 @@ class PairingFastPathTest {
         assertFalse(hasDualPathMeshLink("mesh://peer1@192.168.1.5:55615"))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun parallelRaceWinsInRelayLatencyAndCancelsBlackholedLan() = runBlocking {
+    fun parallelRaceWinsInRelayLatencyAndCancelsBlackholedLan() = runTest {
         val lanCancelled = AtomicBoolean(false)
-        val startMs = System.currentTimeMillis()
+        val startMs = currentTime
         val winner = EndpointRacer.race(
             candidates = listOf(
                 RaceCandidate(id = "lan-blackhole", isLanLocal = true) {
@@ -178,17 +183,18 @@ class PairingFastPathTest {
             ),
             staggerMs = 100L,
         )
-        val elapsedMs = System.currentTimeMillis() - startMs
+        val elapsedMs = currentTime - startMs
 
         assertEquals("relay", winner)
         assertTrue("Expected parallel race to finish in < 1000ms, took ${elapsedMs}ms", elapsedMs < 1_000L)
-        delay(20L)
+        runCurrent()
         assertTrue("Losing blackholed LAN attempt must be cancelled immediately", lanCancelled.get())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun parallelRaceWakesRemoteImmediatelyWhenLanFailsFast() = runBlocking {
-        val startMs = System.currentTimeMillis()
+    fun parallelRaceWakesRemoteImmediatelyWhenLanFailsFast() = runTest {
+        val startMs = currentTime
         val winner = EndpointRacer.race(
             candidates = listOf(
                 RaceCandidate(id = "lan-refused", isLanLocal = true) {
@@ -202,16 +208,17 @@ class PairingFastPathTest {
             ),
             staggerMs = 1_500L,
         )
-        val elapsedMs = System.currentTimeMillis() - startMs
+        val elapsedMs = currentTime - startMs
 
         assertEquals("relay", winner)
         assertTrue("Remote should start immediately after LAN fast-fails without waiting 1500ms stagger, took ${elapsedMs}ms", elapsedMs < 500L)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun parallelRaceAbortsImmediatelyOnUnauthorizedAndCancelsLosers() = runBlocking {
+    fun parallelRaceAbortsImmediatelyOnUnauthorizedAndCancelsLosers() = runTest {
         val slowCancelled = AtomicBoolean(false)
-        val startMs = System.currentTimeMillis()
+        val startMs = currentTime
         var caught: Throwable? = null
         try {
             EndpointRacer.race(
@@ -235,16 +242,17 @@ class PairingFastPathTest {
         } catch (t: Throwable) {
             caught = t
         }
-        val elapsedMs = System.currentTimeMillis() - startMs
+        val elapsedMs = currentTime - startMs
 
-        assertTrue(caught is HubException && (caught as HubException).unauthorized)
+        assertTrue(caught is HubException && caught.unauthorized)
         assertTrue("Expected fast-fail < 500ms, took ${elapsedMs}ms", elapsedMs < 500L)
-        delay(20L)
+        runCurrent()
         assertTrue("Slow candidate must be cancelled on 401 abort", slowCancelled.get())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun outerCancellationCancelsAllInFlightCandidates() = runBlocking {
+    fun outerCancellationCancelsAllInFlightCandidates() = runTest {
         val cand1Started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val cand2Started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val cand1Cancelled = AtomicBoolean(false)
@@ -276,7 +284,10 @@ class PairingFastPathTest {
                 staggerMs = 10L,
             )
         }
+        runCurrent()
         cand1Started.await()
+        advanceTimeBy(10L)
+        runCurrent()
         cand2Started.await()
         job.cancel()
         job.join()

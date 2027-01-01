@@ -5,7 +5,9 @@ import ai.pebble.android.data.LANDiscoveredPeer
 import ai.pebble.android.data.LanDiscoveryBrowser
 import ai.pebble.android.data.RaceCandidate
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LanConnectFastPathTest {
 
     @Test
-    fun cachedWinnerTierBeatsBlackholedPrimaryAndCancelsLosers() = runBlocking {
+    fun cachedWinnerTierBeatsBlackholedPrimaryAndCancelsLosers() = runTest {
         val primaryCancelled = AtomicBoolean(false)
         val remoteStarted = AtomicBoolean(false)
         val winner = EndpointRacer.race(
@@ -46,7 +48,7 @@ class LanConnectFastPathTest {
     }
 
     @Test
-    fun tier0ImmediateFailureEarlyAdvancesToTier1() = runBlocking {
+    fun tier0ImmediateFailureEarlyAdvancesToTier1() = runTest {
         val winner = EndpointRacer.race(
             candidates = listOf(
                 RaceCandidate(id = "cached-dead", isLanLocal = true, isCachedWinner = true) {
@@ -114,10 +116,11 @@ class LanConnectFastPathTest {
         assertTrue(meshLinks.none { it.contains(otherPeer) })
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun benchmarkSerialStaleFallbackVsCachedThreeTierRace() = runBlocking {
+    fun benchmarkSerialStaleFallbackVsCachedThreeTierRace() = runTest {
         // Baseline: 2 stale LAN endpoints timing out serially (300ms each = 600ms) before hitting live LAN peer.
-        val serialStart = System.nanoTime()
+        val serialStart = currentTime
         var serialWinner = ""
         val serialEndpoints = listOf("stale-1", "stale-2", "live-lan")
         for (ep in serialEndpoints) {
@@ -128,11 +131,11 @@ class LanConnectFastPathTest {
                 delay(300)
             }
         }
-        val serialMs = (System.nanoTime() - serialStart) / 1_000_000.0
+        val serialMs = (currentTime - serialStart).toDouble()
         assertEquals("live-lan", serialWinner)
 
         // Optimized: 3-tier EndpointRacer with cached LAN winner starting at 0ms.
-        val raceStart = System.nanoTime()
+        val raceStart = currentTime
         val raceWinner = EndpointRacer.race(
             candidates = listOf(
                 RaceCandidate(id = "cached-live-lan", isLanLocal = true, isCachedWinner = true) { "live-lan" },
@@ -148,7 +151,7 @@ class LanConnectFastPathTest {
             staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS,
             cachedHeadStartMs = EndpointRacer.DEFAULT_CACHED_HEAD_START_MS,
         )
-        val raceMs = (System.nanoTime() - raceStart) / 1_000_000.0
+        val raceMs = (currentTime - raceStart).toDouble()
         assertEquals("live-lan", raceWinner)
         val speedup = serialMs / raceMs.coerceAtLeast(0.01)
         println(
