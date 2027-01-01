@@ -160,6 +160,10 @@ class PebbleStore(context: Context) {
         internal set
     var desktopTargets by mutableStateOf<List<DesktopTarget>>(emptyList())
         internal set
+    var desktopMachines by mutableStateOf<List<DesktopMachine>>(emptyList())
+        internal set
+    val physicalDesktopTargets: List<DesktopTarget>
+        get() = DesktopTargetHelpers.filterPhysicalTargets(desktopTargets)
     var clusterStatus by mutableStateOf<ClusterStatus?>(null)
         internal set
     var liveOfflinePrimaryHosts by mutableStateOf<List<PrimaryHostOfflineAlert>?>(null)

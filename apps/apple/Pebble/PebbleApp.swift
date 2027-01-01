@@ -1599,7 +1599,7 @@ final class Router {
         if let firstTakeover = hub.takeovers.first {
             return StageStateOps.resolveTakeoverTarget(takeover: firstTakeover)
         }
-        let targets = hub.desktopTargets
+        let targets = hub.physicalDesktopTargets
         if targets.count > 1 {
             let remoteTargets = targets.filter { !hub.isSelfControlDesktopTarget($0.id) }
             if remoteTargets.count == 1, let only = remoteTargets.first {

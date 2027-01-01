@@ -836,12 +836,13 @@ extension HubStore {
         if let ts = boot.tailscale { hostTailscale = ts; saveHostTailscaleHint(ts, for: activeServer) } else { Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts; self.saveHostTailscaleHint(ts, for: self.activeServer) } } }
         if let items = boot.takeovers { takeovers = items; syncTakeoverActivitiesAndNotifications(items) } else { Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; self.syncTakeoverActivitiesAndNotifications(items) } } }
         if let d = boot.desktopTargets {
-            desktopTargets = d.targets ?? []
+            desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(d.targets ?? [])
+            if let machines = d.machines { desktopMachines = machines }
             if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }
             if let same = d.clientSameHost { desktopClientSameHost = same }
             if let at = d.activeTarget { activeDesktopTarget = at }
         } else {
-            Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
+            Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(d.targets ?? []); if let machines = d.machines { self.desktopMachines = machines }; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
         }
         if let q = boot.questions { questions = q } else { Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } } }
         if let s = boot.secrets { secrets = s } else { Task { guard seq == self.connSeq else { return }; if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] } } }
@@ -1106,7 +1107,7 @@ extension HubStore {
         Task { guard seq == self.connSeq else { return }; if let t: TailcatStatus = try? await self.callAPI("/api/tailcat"), seq == self.connSeq { self.tailcat = t } }
         Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts; self.saveHostTailscaleHint(ts, for: self.activeServer) } }
         Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; self.syncTakeoverActivitiesAndNotifications(items) } }
-        Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
+        Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(d.targets ?? []); if let machines = d.machines { self.desktopMachines = machines }; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
         Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } }
         Task { guard seq == self.connSeq else { return }; if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] } }
         Task { guard seq == self.connSeq else { return }; if let a: ApprovalsResp = try? await self.callAPI("/api/approvals"), seq == self.connSeq { let items = a.items ?? []; self.approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: self.bots) } }

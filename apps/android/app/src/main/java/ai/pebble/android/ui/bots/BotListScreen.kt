@@ -117,9 +117,21 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
             modifier = modifier.fillMaxWidth(),
         )
     }
-    fun openQuickDesktop() { val dest = resolveQuickDesktopDestination(takeovers = store.takeovers, targets = store.desktopTargets, activeDesktopTarget = store.activeDesktopTarget.target); if (dest.gridMode) { onOpenStandaloneDesktopGrid() } else { onOpenStandaloneDesktop(dest.target) } }
-    val takeoverTargetIds by remember(store) { derivedStateOf { store.takeovers.mapTo(HashSet()) { it.target?.trim().orEmpty().ifEmpty { "local" } } } }
-    val sortedDesktopTargets by remember(store) { derivedStateOf { store.desktopTargets.sortedByDescending { it.id in takeoverTargetIds } } }
+    fun openQuickDesktop() { val dest = resolveQuickDesktopDestination(takeovers = store.takeovers, targets = store.physicalDesktopTargets, activeDesktopTarget = store.activeDesktopTarget.target); if (dest.gridMode) { onOpenStandaloneDesktopGrid() } else { onOpenStandaloneDesktop(dest.target) } }
+    val takeoverTargetIds by remember(store) {
+        derivedStateOf {
+            val physical = store.physicalDesktopTargets
+            val selfId = store.effectiveSelfHostId
+            HashSet<String>().apply {
+                store.takeovers.forEach { to ->
+                    val raw = to.target?.trim().orEmpty().ifEmpty { "local" }
+                    add(raw)
+                    add(ai.pebble.android.data.DesktopTargetHelpers.resolveBasePhysicalTarget(raw, physical, selfId))
+                }
+            }
+        }
+    }
+    val sortedDesktopTargets by remember(store) { derivedStateOf { store.physicalDesktopTargets.sortedByDescending { it.id in takeoverTargetIds } } }
     val pinnedIdSet by remember(store) { derivedStateOf { store.botListLayout.pinnedIds.toHashSet() } }
     @Composable fun DesktopTargetsDropdownMenu(expanded: Boolean, onDismiss: () -> Unit) {
         if (!expanded) return
@@ -127,7 +139,7 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
     }
     @Composable fun DesktopShortcutIconButton(tint: Color, tag: String) {
         Box {
-            IconButton(onClick = { if (store.desktopTargets.size > 1) { desktopMenuOpen = true } else { openQuickDesktop() } }, enabled = store.isConnected, modifier = Modifier.testTag(tag)) { BadgedBox(badge = { if (store.takeovers.isNotEmpty()) { Badge(containerColor = p.busy) } }) { Icon(painter = painterResource(PebbleIcons.DesktopWindows), contentDescription = store.t("remoteDesktop"), tint = if (store.isConnected) tint else p.mute, modifier = Modifier.size(scaledIconDp(20.dp))) } }
+            IconButton(onClick = { if (store.physicalDesktopTargets.size > 1) { desktopMenuOpen = true } else { openQuickDesktop() } }, enabled = store.isConnected, modifier = Modifier.testTag(tag)) { BadgedBox(badge = { if (store.takeovers.isNotEmpty()) { Badge(containerColor = p.busy) } }) { Icon(painter = painterResource(PebbleIcons.DesktopWindows), contentDescription = store.t("remoteDesktop"), tint = if (store.isConnected) tint else p.mute, modifier = Modifier.size(scaledIconDp(20.dp))) } }
             DesktopTargetsDropdownMenu(expanded = desktopMenuOpen, onDismiss = { desktopMenuOpen = false })
         }
     }

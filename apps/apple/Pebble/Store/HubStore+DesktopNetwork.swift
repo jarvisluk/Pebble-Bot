@@ -169,7 +169,7 @@ extension HubStore {
         }
         let token = UUID()
         let task = Task<[DesktopTarget], Error> { @MainActor in
-            let d: TargetsResp = try await self.callAPI("/api/desktop/targets"); let list = d.targets ?? []; self.derivedCache.desktopTargetsFetchedAt = .now; self.desktopTargets = list; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at }; let nextTakeovers = d.takeovers ?? []; self.takeovers = nextTakeovers; self.syncTakeoverActivitiesAndNotifications(nextTakeovers); return list
+            let d: TargetsResp = try await self.callAPI("/api/desktop/targets"); let list = DesktopTargetHelpers.filterPhysicalTargets(d.targets ?? []); self.derivedCache.desktopTargetsFetchedAt = .now; self.desktopTargets = list; if let machines = d.machines { self.desktopMachines = machines }; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at }; let nextTakeovers = d.takeovers ?? []; self.takeovers = nextTakeovers; self.syncTakeoverActivitiesAndNotifications(nextTakeovers); return list
         }
         derivedCache.desktopTargetsTask = (token, task)
         defer {
@@ -287,7 +287,7 @@ extension HubStore {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/grid/ws"; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
     func fetchDesktopDirectory() async throws -> TargetsResp {
-        let d: TargetsResp = try await callAPI("/api/desktop/targets"); desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }; if let same = d.clientSameHost { desktopClientSameHost = same }; if let at = d.activeTarget { activeDesktopTarget = at }; takeovers = d.takeovers ?? []; return d
+        let d: TargetsResp = try await callAPI("/api/desktop/targets"); desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(d.targets ?? []); if let machines = d.machines { desktopMachines = machines }; if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }; if let same = d.clientSameHost { desktopClientSameHost = same }; if let at = d.activeTarget { activeDesktopTarget = at }; takeovers = d.takeovers ?? []; return d
     }
     func wakeDesktopTarget(_ target: String) async throws {
         _ = try await rawAPI("/api/desktop/power", method: "POST", body: ["target": target, "action": "wake"])

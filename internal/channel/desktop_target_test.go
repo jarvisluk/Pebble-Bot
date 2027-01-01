@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
@@ -322,42 +323,238 @@ func TestDesktopEnginePoolRemainsLazyAcrossReadOnlyStartupEndpoints(t *testing.T
 	}
 }
 
-func TestHandleDesktopTargetsIncludesPeerHostBoundVirtualScreens(t *testing.T) {
+func TestHandleDesktopTargetsListsOnlyPhysicalMachinesAndActiveMachineVirtualScreens(t *testing.T) {
 	t.Parallel()
-	s, _ := newTestServer(t, `{
+	s, h := newTestServer(t, `{
 		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "tok"},
 		"sync": {
 			"hostId": "mac-mini",
 			"peers": [{"id": "predator-a0c1", "label": "predator", "url": "http://127.0.0.1:1"}]
 		},
-		"bots": [{"id": "beacon", "name": "Beacon", "desktopTarget": "host:predator-a0c1:virtual:beacon"}]
+		"bots": [
+			{"id": "beacon", "name": "Beacon", "desktopTarget": "host:predator-a0c1:virtual:beacon"},
+			{"id": "idle-bot", "name": "Idle", "desktopTarget": "host:predator-a0c1:virtual:unstarted"}
+		]
 	}`)
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
-	s.handleDesktopTargets(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	// Initially predator has no active virtual screens (static bot bindings must not appear).
+	s.fleetObsMu.Lock()
+	if s.fleetPeerObs == nil {
+		s.fleetPeerObs = make(map[string]cluster.PeerObservation)
 	}
-	var resp struct {
-		Targets []struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			HostID  string `json:"hostId"`
-			Slot    string `json:"slot"`
-			Virtual bool   `json:"virtual"`
-		} `json:"targets"`
+	s.fleetPeerObs["predator-a0c1"] = cluster.PeerObservation{
+		HostID: "predator-a0c1",
+		Online: true,
 	}
-	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	var found bool
-	for _, tgt := range resp.Targets {
-		if tgt.ID == "host:predator-a0c1:virtual:beacon" && tgt.Virtual && tgt.HostID == "predator-a0c1" && tgt.Slot == "beacon" {
-			found = true
-			if tgt.Name != "predator · Virtual Screen beacon" {
-				t.Fatalf("unexpected peer virtual target name: %q", tgt.Name)
-			}
+	s.fleetObsMu.Unlock()
+
+	type targetEntry struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		HostID  string `json:"hostId"`
+		Slot    string `json:"slot"`
+		Virtual bool   `json:"virtual"`
+	}
+	type virtualEntry struct {
+		ID         string `json:"id"`
+		Slot       string `json:"slot"`
+		PowerState string `json:"powerState"`
+		Virtual    bool   `json:"virtual"`
+	}
+	type machineEntry struct {
+		MachineID      string         `json:"machineId"`
+		HostID         string         `json:"hostId"`
+		NodeID         string         `json:"nodeId"`
+		Name           string         `json:"name"`
+		VirtualScreens []virtualEntry `json:"virtualScreens"`
+	}
+	fetchTargets := func() (targets []targetEntry, machines []machineEntry) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
+		s.handleDesktopTargets(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Targets  []targetEntry  `json:"targets"`
+			Machines []machineEntry `json:"machines"`
+		}
+		tbMust(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.Targets, resp.Machines
+	}
+
+	targets, machines := fetchTargets()
+	for _, tgt := range targets {
+		if tgt.Virtual || strings.Contains(tgt.ID, ":virtual:") || strings.HasPrefix(tgt.ID, "virtual:") {
+			t.Fatalf("top-level targets must contain only physical machines, found virtual target: %+v", tgt)
 		}
 	}
-	if !found {
-		t.Fatalf("expected peer host virtual target in /api/desktop/targets, got %+v", resp.Targets)
+	for _, m := range machines {
+		if m.HostID == "predator-a0c1" && len(m.VirtualScreens) != 0 {
+			t.Fatalf("expected 0 virtualScreens for unstarted static bindings, got %+v", m.VirtualScreens)
+		}
+	}
+
+	// Report running, frozen, and stopped virtual screens on predator + a connected linux node.
+	s.fleetObsMu.Lock()
+	obs := s.fleetPeerObs["predator-a0c1"]
+	obs.VirtualScreens = []cluster.PeerVirtualScreen{
+		{Slot: "beacon", PowerState: string(desktop.PowerRunning)},
+		{Slot: "atlas", PowerState: string(desktop.PowerFrozen)},
+		{Slot: "released", PowerState: string(desktop.PowerStopped)},
+	}
+	s.fleetPeerObs["predator-a0c1"] = obs
+	s.fleetObsMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, _ = h.Nodes().Poll(ctx, node.PollRequest{
+			ID:              "linux-box",
+			Name:            "Linux Box",
+			OS:              "linux",
+			Arch:            "amd64",
+			Permissions:     []string{node.PermDesktop},
+			ProtocolVersion: protocol.CurrentProtocol,
+			Capabilities:    []string{protocol.CapNodeVirtualSlots},
+			VirtualScreens: []node.NodeVirtualScreen{
+				{Slot: "worker", PowerState: string(desktop.PowerRunning)},
+				{Slot: "gone", PowerState: string(desktop.PowerStopped)},
+			},
+		}, 2*time.Second)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	pollTick := time.NewTicker(10 * time.Millisecond)
+	defer pollTick.Stop()
+	for time.Now().Before(deadline) {
+		if n, ok := h.Nodes().Get("linux-box"); ok && n.Connected {
+			break
+		}
+		<-pollTick.C
+	}
+
+	targets, machines = fetchTargets()
+	for _, tgt := range targets {
+		if tgt.Virtual || strings.Contains(tgt.ID, ":virtual:") || strings.HasPrefix(tgt.ID, "virtual:") {
+			t.Fatalf("top-level targets must never include virtual screens even when active, got %+v", tgt)
+		}
+	}
+	var predatorVS, nodeVS []virtualEntry
+	for _, m := range machines {
+		if m.HostID == "predator-a0c1" {
+			predatorVS = m.VirtualScreens
+		}
+		if m.NodeID == "linux-box" {
+			nodeVS = m.VirtualScreens
+		}
+	}
+	if len(predatorVS) != 2 || predatorVS[0].Slot != "beacon" || predatorVS[0].PowerState != "running" || predatorVS[1].Slot != "atlas" || predatorVS[1].PowerState != "frozen" {
+		t.Fatalf("unexpected predator active virtualScreens: %+v", predatorVS)
+	}
+	if len(nodeVS) != 1 || nodeVS[0].Slot != "worker" || nodeVS[0].PowerState != "running" {
+		t.Fatalf("unexpected node active virtualScreens: %+v", nodeVS)
+	}
+}
+
+func TestHandleDesktopStatePeerVirtualScreensLifecycleSync(t *testing.T) {
+	t.Parallel()
+	var (
+		mu    sync.Mutex
+		slots = []cluster.PeerVirtualScreen{
+			{Slot: "beacon", PowerState: string(desktop.PowerRunning)},
+		}
+	)
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/peer/desktop/state" {
+			http.NotFound(w, r)
+			return
+		}
+		slot := r.URL.Query().Get("slot")
+		mu.Lock()
+		curSlots := append([]cluster.PeerVirtualScreen(nil), slots...)
+		mu.Unlock()
+		st := desktop.HostStatus{Platform: "linux", Supported: true, PowerState: "awake"}
+		if slot != "" {
+			st.Virtual = true
+			st.PowerState = string(desktop.PowerStopped)
+			for _, vs := range curSlots {
+				if vs.Slot == slot {
+					st.PowerState = vs.PowerState
+					break
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           st,
+			"allowPeerView":    true,
+			"allowPeerControl": true,
+			"virtualScreens":   curSlots,
+		})
+	}))
+	defer peerSrv.Close()
+
+	s, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "tok"},
+		"bots": [{"id": "a", "name": "A"}],
+		"sync": {
+			"hostId": "mac-mini",
+			"peers": [{"id": "predator-a0c1", "label": "predator", "url": "`+peerSrv.URL+`"}]
+		}
+	}`)
+	s.fleetObsMu.Lock()
+	if s.fleetPeerObs == nil {
+		s.fleetPeerObs = make(map[string]cluster.PeerObservation)
+	}
+	s.fleetPeerObs["predator-a0c1"] = cluster.PeerObservation{HostID: "predator-a0c1", Online: true}
+	s.fleetObsMu.Unlock()
+
+	callState := func(target string) (powerState string, vsCount int, firstState string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/state?target="+target, nil)
+		s.handleDesktopState(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/desktop/state?target=%s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Status         desktop.HostStatus `json:"status"`
+			VirtualScreens []struct {
+				ID         string `json:"id"`
+				Slot       string `json:"slot"`
+				PowerState string `json:"powerState"`
+			} `json:"virtualScreens"`
+		}
+		tbMust(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		if len(resp.VirtualScreens) > 0 {
+			firstState = resp.VirtualScreens[0].PowerState
+		}
+		return resp.Status.PowerState, len(resp.VirtualScreens), firstState
+	}
+
+	// 1. Running
+	ps, n, first := callState("host:predator-a0c1:virtual:beacon")
+	if ps != "running" || n != 1 || first != "running" {
+		t.Fatalf("expected running virtual screen, got ps=%q n=%d first=%q", ps, n, first)
+	}
+	// 2. Frozen
+	mu.Lock()
+	slots = []cluster.PeerVirtualScreen{{Slot: "beacon", PowerState: string(desktop.PowerFrozen)}}
+	mu.Unlock()
+	ps, n, first = callState("host:predator-a0c1:virtual:beacon")
+	if ps != "frozen" || n != 1 || first != "frozen" {
+		t.Fatalf("expected frozen virtual screen, got ps=%q n=%d first=%q", ps, n, first)
+	}
+	// 3. Released -> disappears from virtualScreens and status becomes stopped
+	mu.Lock()
+	slots = nil
+	mu.Unlock()
+	ps, n, _ = callState("host:predator-a0c1:virtual:beacon")
+	if ps != "stopped" || n != 0 {
+		t.Fatalf("expected stopped & empty virtualScreens after release, got ps=%q n=%d", ps, n)
+	}
+	// Verify fleetPeerObs was updated so /api/desktop/targets also reflects release immediately.
+	s.fleetObsMu.Lock()
+	obsSlots := append([]cluster.PeerVirtualScreen(nil), s.fleetPeerObs["predator-a0c1"].VirtualScreens...)
+	s.fleetObsMu.Unlock()
+	if len(obsSlots) != 0 {
+		t.Fatalf("expected fleetPeerObs.VirtualScreens cleared after release, got %+v", obsSlots)
 	}
 }

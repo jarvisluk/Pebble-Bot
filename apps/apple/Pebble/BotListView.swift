@@ -68,10 +68,15 @@ struct BotListView: View {
         }.alert(hub.t("botGroupRename"), isPresented: Binding(get: { renameGroupId != nil }, set: { if !$0 { renameGroupId = nil; groupNameDraft = "" } })) { TextField(hub.t("botGroupNamePh"), text: $groupNameDraft); Button(hub.t("cancel"), role: .cancel) { renameGroupId = nil; groupNameDraft = "" }; Button(hub.t("save")) { commitRenameGroup() } }
     }
     private func sortedDesktopTargetsWithMeta() -> (targets: [DesktopTarget], takeoverTargets: Set<String>, selfIds: Set<String>) {
-        let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds
-        var selfIds = Set<String>(minimumCapacity: hub.desktopTargets.count)
-        for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) { selfIds.insert(tr.id) }
-        let sorted = hub.desktopTargets.sorted { a, b in
+        let physical = hub.physicalDesktopTargets
+        let selfHostId = hub.serverInfo?.hostId ?? ""
+        var takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds
+        for raw in Array(takeoverTargets) {
+            takeoverTargets.insert(DesktopTargetHelpers.resolveBasePhysicalTarget(raw, targets: physical, selfHostId: selfHostId))
+        }
+        var selfIds = Set<String>(minimumCapacity: physical.count)
+        for tr in physical where hub.isSelfControlDesktopTarget(tr.id) { selfIds.insert(tr.id) }
+        let sorted = physical.sorted { a, b in
             let aTake = takeoverTargets.contains(a.id); let bTake = takeoverTargets.contains(b.id)
             if aTake != bTake { return aTake }
             let aSelf = selfIds.contains(a.id); let bSelf = selfIds.contains(b.id)
@@ -93,7 +98,7 @@ struct BotListView: View {
         Button { router.openStandaloneDesktopGrid() } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") }
     }
     @ToolbarContentBuilder
-    private var compactToolbar: some ToolbarContent { ToolbarItem(placement: .hubLeading) { if hub.desktopTargets.count > 1 { Menu { desktopTargetMenuItems } label: { ZStack(alignment: .topTrailing) { Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly); if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) } } }.disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("botlist.toolbar.desktop") } else { Button { router.openQuickDesktop(hub: hub) } label: { ZStack(alignment: .topTrailing) { Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly); if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) } } }.disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("botlist.toolbar.desktop") } }; ToolbarItemGroup(placement: .hubTrailing) { Button { go(.createBot) } label: { Label(hub.t("newBot"), systemImage: "plus") }.disabled(hub.managedMode && !hub.isConnected).accessibilityLabel(hub.t("newBot")).help(hub.t("newBot")).accessibilityIdentifier("botlist.toolbar.newbot"); Button { router.openSettings(compact: compact) } label: { Label(hub.t("settings"), systemImage: "gearshape") }.accessibilityLabel(hub.t("settings")).help(hub.t("settings")).accessibilityIdentifier("botlist.toolbar.settings") } }
+    private var compactToolbar: some ToolbarContent { ToolbarItem(placement: .hubLeading) { if hub.physicalDesktopTargets.count > 1 { Menu { desktopTargetMenuItems } label: { ZStack(alignment: .topTrailing) { Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly); if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) } } }.disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("botlist.toolbar.desktop") } else { Button { router.openQuickDesktop(hub: hub) } label: { ZStack(alignment: .topTrailing) { Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly); if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) } } }.disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("botlist.toolbar.desktop") } }; ToolbarItemGroup(placement: .hubTrailing) { Button { go(.createBot) } label: { Label(hub.t("newBot"), systemImage: "plus") }.disabled(hub.managedMode && !hub.isConnected).accessibilityLabel(hub.t("newBot")).help(hub.t("newBot")).accessibilityIdentifier("botlist.toolbar.newbot"); Button { router.openSettings(compact: compact) } label: { Label(hub.t("settings"), systemImage: "gearshape") }.accessibilityLabel(hub.t("settings")).help(hub.t("settings")).accessibilityIdentifier("botlist.toolbar.settings") } }
     @ViewBuilder private func statusBannerCard<Content: View>(fill: Color, isCompactList: Bool, @ViewBuilder content: () -> Content) -> some View {
         let card = content().padding(10).frame(maxWidth: .infinity, alignment: .leading).background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         if isCompactList {
@@ -211,7 +216,7 @@ struct BotListView: View {
     }
     @ViewBuilder private var sidebarFooterBar: some View {
         HStack(spacing: 4) {
-            if hub.desktopTargets.count > 1 {
+            if hub.physicalDesktopTargets.count > 1 {
                 Menu { desktopTargetMenuItems } label: {
                     HStack(spacing: 6) {
                         ZStack(alignment: .topTrailing) {

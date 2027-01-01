@@ -66,7 +66,77 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
             retrySeq += 1
         }
     }
-    val targets = remember(store.desktopTargets, target, store.serverInfo, store.clusterStatus) { val fallbackId = store.effectiveSelfDesktopTarget; val base = store.desktopTargets.ifEmpty { listOf(DesktopTarget(id = fallbackId, name = store.effectiveSelfDeviceName.ifEmpty { fallbackId }, local = true, supported = true)) }; if (target.isNotEmpty() && base.none { it.id == target }) { base + DesktopTarget(id = target, name = target, local = store.isLocalDesktopTarget(target), supported = true) } else { base } }
+    val targets = remember(store.desktopTargets, target, store.serverInfo, store.clusterStatus) {
+        val fallbackId = store.effectiveSelfDesktopTarget
+        val physical = store.physicalDesktopTargets
+        val base = physical.ifEmpty { listOf(DesktopTarget(id = fallbackId, name = store.effectiveSelfDeviceName.ifEmpty { fallbackId }, local = true, supported = true)) }
+        val basePhys = ai.pebble.android.data.DesktopTargetHelpers.resolveBasePhysicalTarget(target, base, store.effectiveSelfHostId)
+        if (basePhys.isNotEmpty() && !ai.pebble.android.data.DesktopTargetHelpers.isVirtualTarget(basePhys) && base.none { it.id == basePhys }) {
+            base + DesktopTarget(id = basePhys, name = basePhys, local = store.isLocalDesktopTarget(basePhys), supported = true)
+        } else {
+            base
+        }
+    }
+    val isVirtualTarget = ai.pebble.android.data.DesktopTargetHelpers.isVirtualTarget(target)
+    val activeVirtualSlot = ai.pebble.android.data.DesktopTargetHelpers.extractVirtualSlot(target)
+    val basePhysicalTarget = remember(target, targets, store.effectiveSelfHostId) {
+        ai.pebble.android.data.DesktopTargetHelpers.resolveBasePhysicalTarget(target, targets, store.effectiveSelfHostId)
+    }
+    var liveVirtualScreensByBase by remember { mutableStateOf<Map<String, List<ai.pebble.android.data.DesktopMachineVirtualScreen>>>(emptyMap()) }
+    var physicalDisplaysByBase by remember { mutableStateOf<Map<String, List<DesktopDisplayInfo>>>(emptyMap()) }
+    var pendingPhysicalDisplayId by remember { mutableStateOf("") }
+    var virtualFallbackHandledTarget by remember { mutableStateOf("") }
+    fun switchDesktopTarget(next: String) {
+        if (target == next) return
+        target = next
+        if (!standalone) {
+            val curTab = activeTab
+            if (curTab != null && curTab.kind == StageKind.DESKTOP) {
+                router.replaceStageTab(stageBotKey, curTab.id, StageStateOps.desktopTab(target = next, title = store.t("stageDesktopTab")))
+            }
+        }
+    }
+    fun handleVirtualScreenReleasedIfNeeded(releasedTarget: String) {
+        if (!ai.pebble.android.data.DesktopTargetHelpers.isVirtualTarget(releasedTarget)) return
+        if (virtualFallbackHandledTarget == releasedTarget) return
+        virtualFallbackHandledTarget = releasedTarget
+        pendingPhysicalDisplayId = ""
+        val fallbackBase = ai.pebble.android.data.DesktopTargetHelpers.resolveBasePhysicalTarget(releasedTarget, targets, store.effectiveSelfHostId)
+        switchDesktopTarget(fallbackBase)
+        localHintText = store.t("deskVirtualScreenReleasedFallback")
+    }
+    LaunchedEffect(target) {
+        virtualFallbackHandledTarget = ""
+    }
+    LaunchedEffect(isVirtualTarget, basePhysicalTarget, controlClient.displays, controlClient.connected, controlClient.activeDisplayId) {
+        if (!isVirtualTarget && controlClient.displays.isNotEmpty()) {
+            physicalDisplaysByBase = physicalDisplaysByBase + (basePhysicalTarget to controlClient.displays)
+            val want = pendingPhysicalDisplayId
+            if (want.isNotEmpty() && controlClient.connected) {
+                pendingPhysicalDisplayId = ""
+                if (controlClient.displays.any { it.id == want } && controlClient.activeDisplayId != want) {
+                    controlClient.sendSwitchDisplay(want)
+                }
+            }
+        }
+    }
+    val activeVirtualScreens = remember(basePhysicalTarget, liveVirtualScreensByBase, store.desktopMachines, store.effectiveSelfHostId) {
+        val live = liveVirtualScreensByBase[basePhysicalTarget]
+        if (live != null) {
+            ai.pebble.android.data.DesktopTargetHelpers.filterActiveVirtualScreens(live)
+        } else {
+            val machine = ai.pebble.android.data.DesktopTargetHelpers.findMachineForTarget(basePhysicalTarget, store.desktopMachines, store.effectiveSelfHostId)
+            ai.pebble.android.data.DesktopTargetHelpers.filterActiveVirtualScreens(machine?.virtualScreens)
+        }
+    }
+    val effectivePhysicalDisplays = remember(isVirtualTarget, controlClient.displays, physicalDisplaysByBase, basePhysicalTarget, store.langRevision) {
+        when {
+            !isVirtualTarget && controlClient.displays.isNotEmpty() -> controlClient.displays
+            !physicalDisplaysByBase[basePhysicalTarget].isNullOrEmpty() -> physicalDisplaysByBase[basePhysicalTarget].orEmpty()
+            isVirtualTarget -> listOf(DesktopDisplayInfo(id = "__physical__", name = store.t("deskPhysicalDisplay"), primary = true))
+            else -> emptyList()
+        }
+    }
     val activeTakeover = remember(store.takeovers, target, store.desktopTargets, store.effectiveSelfHostId, store.tasks.size) {
         store.takeovers.firstOrNull { to ->
             val matchedTask = to.taskId?.takeIf { it.isNotBlank() }?.let { tid ->
@@ -152,6 +222,9 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     LaunchedEffect(controlClient.targetState) {
         val st = controlClient.targetState.trim().lowercase()
         when {
+            st == "stopped" && isVirtualTarget -> {
+                handleVirtualScreenReleasedIfNeeded(target)
+            }
             st == "locked" && fsm.currentState != DesktopSessionState.Disconnected -> {
                 syncFsm(fsm.onTargetState(st, DesktopV2Protocol.ERR_SCREEN_LOCKED))
             }
@@ -177,6 +250,26 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         while (isActive) { if (activeKind == StageKind.DESKTOP_GRID) { store.reportViewerFocus(clientId = viewerClientId, botId = resolvedBotId, mode = "grid", targets = targets.map { it.id }) } else { val label = targets.firstOrNull { it.id == target }?.displayName ?: target; store.reportViewerFocus(clientId = viewerClientId, botId = resolvedBotId, mode = "single", target = target, name = label) }; delay(45_000L) }
     }
     DisposableEffect(Unit) { onDispose { audioClient.dispose(); router.desktopStream.releaseLease(DesktopStreamOwner.STAGE, immediate = false); store.scope.launch { kotlinx.coroutines.yield(); controlClient.dispose(); store.reportViewerFocus(clientId = viewerClientId, clear = true) } } }
+    LaunchedEffect(activeKind, isStarted, target) {
+        if (activeKind != StageKind.DESKTOP || !isStarted) return@LaunchedEffect
+        val watchedTarget = target
+        val watchedBase = basePhysicalTarget
+        while (isActive) {
+            runCatching { store.fetchDesktopState(watchedTarget) }.getOrNull()?.let { st ->
+                st.virtualScreens?.let { vsList ->
+                    liveVirtualScreensByBase = liveVirtualScreensByBase + (watchedBase to ai.pebble.android.data.DesktopTargetHelpers.filterActiveVirtualScreens(vsList))
+                }
+                if (ai.pebble.android.data.DesktopTargetHelpers.isVirtualTarget(watchedTarget) &&
+                    st.status?.virtual == true &&
+                    st.status.powerState.orEmpty().trim().lowercase() == "stopped"
+                ) {
+                    handleVirtualScreenReleasedIfNeeded(watchedTarget)
+                    return@LaunchedEffect
+                }
+            }
+            delay(5_000L)
+        }
+    }
     LaunchedEffect(target, streaming, activeKind, isStarted, retrySeq, useV2Control, controlClient.connected) {
         if (activeKind != StageKind.DESKTOP || !isStarted) return@LaunchedEffect; if (useV2Control && controlClient.connected) return@LaunchedEffect; delay(80L)
         while (isActive && streaming && activeKind == StageKind.DESKTOP && isStarted) {
@@ -699,8 +792,12 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     onOpenPermissionSettings = { permission -> scope.launch { runCatching { store.requestDesktopPermission(target, permission, openSettings = true) } } },
                                     onDismissControlWarning = { legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; controlClient.dismissInputWarning() },
                                     onRetryControlPermission = { legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; controlClient.dismissInputWarning(); if (useV2Control) { controlClient.reconnectNow() }; scope.launch { runCatching { store.fetchDesktopPermissions(target) } } },
-                                    displays = controlClient.displays,
+                                    displays = effectivePhysicalDisplays,
                                     activeDisplayId = controlClient.activeDisplayId,
+                                    virtualScreens = activeVirtualScreens,
+                                    isVirtualTarget = isVirtualTarget,
+                                    activeVirtualSlot = activeVirtualSlot,
+                                    basePhysicalTarget = basePhysicalTarget,
                                     cursorShape = controlClient.cursorShape,
                                     audioEnabled = audioEnabled,
                                     autoSyncClipboard = autoSyncClipboard,
@@ -713,7 +810,20 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     showStatsHud = showStatsHud,
                                     curtainEnabled = controlClient.curtainEnabled,
                                     lockOnDisconnect = controlClient.lockOnDisconnect,
-                                    onSwitchDisplay = { displayId -> controlClient.sendSwitchDisplay(displayId) },
+                                    onSwitchDisplay = { displayId ->
+                                        if (!isVirtualTarget) {
+                                            if (displayId.isNotEmpty() && displayId != "__physical__") {
+                                                controlClient.sendSwitchDisplay(displayId)
+                                            }
+                                        } else {
+                                            pendingPhysicalDisplayId = if (displayId == "__physical__") "" else displayId
+                                            switchDesktopTarget(basePhysicalTarget)
+                                        }
+                                    },
+                                    onSelectVirtualScreen = { vs ->
+                                        pendingPhysicalDisplayId = ""
+                                        switchDesktopTarget(vs.id)
+                                    },
                                     onTakeOverControl = {
                                         viewOnly = false
                                         controlClient.sendTakeOverControl()

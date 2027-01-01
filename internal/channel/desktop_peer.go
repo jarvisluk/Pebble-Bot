@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1641,6 +1642,24 @@ func (s *HTTPServer) getOrCreatePeerDesktopStateEntryLocked(slot string) (*peerD
 }
 
 func (s *HTTPServer) computePeerDesktopState(ctx context.Context, slot string) (peerDesktopStateSnap, error) {
+	if cleanSlot := strings.TrimSpace(slot); cleanSlot != "" {
+		pool := s.peekLocalDeskPool()
+		if pool == nil || pool.PeekSlot(cleanSlot) == nil {
+			statusEng := s.localDeskStatusEngine()
+			st := &desktop.HostStatus{
+				Platform:   runtime.GOOS,
+				Supported:  statusEng != nil && statusEng.VirtualSupported(),
+				Virtual:    true,
+				PowerState: string(desktop.PowerStopped),
+			}
+			snap := peerDesktopStateSnap{status: st}
+			if bridge := s.DesktopMeshBridge(); bridge != nil {
+				snap.meshEnabled = true
+				snap.meshDisplaySlot = bridge.ResolveOrAssignDisplaySlot(cleanSlot)
+			}
+			return snap, nil
+		}
+	}
 	eng, err := s.localDeskEngineForRead(slot)
 	if err != nil {
 		return peerDesktopStateSnap{}, err
@@ -1667,6 +1686,12 @@ func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fres
 	slot = strings.TrimSpace(slot)
 	// Reject invalid/arbitrary slots before touching the cache so unbounded
 	// caller-supplied keys can never grow peerDesktopStateCache.
+	if slot != "" {
+		pool := s.peekLocalDeskPool()
+		if pool == nil || pool.PeekSlot(slot) == nil {
+			return s.computePeerDesktopState(ctx, slot)
+		}
+	}
 	if _, err := s.localDeskEngineForRead(slot); err != nil {
 		return peerDesktopStateSnap{}, err
 	}
@@ -1798,7 +1823,7 @@ func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	respPayload := map[string]any{"status": snap.status, "allowPeerView": s.peerDesktopViewAllowed(), "allowPeerControl": s.peerDesktopControlAllowed()}
+	respPayload := map[string]any{"status": snap.status, "allowPeerView": s.peerDesktopViewAllowed(), "allowPeerControl": s.peerDesktopControlAllowed(), "virtualScreens": s.activeLocalPeerVirtualScreens()}
 	if snap.meshEnabled {
 		respPayload["meshEnabled"] = true
 		respPayload["meshDisplaySlot"] = snap.meshDisplaySlot

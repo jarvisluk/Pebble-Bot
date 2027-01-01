@@ -269,6 +269,10 @@ internal fun StageDesktopCanvas(
     onRetryControlPermission: () -> Unit,
     displays: List<DesktopDisplayInfo> = emptyList(),
     activeDisplayId: String = "",
+    virtualScreens: List<ai.pebble.android.data.DesktopMachineVirtualScreen> = emptyList(),
+    isVirtualTarget: Boolean = false,
+    activeVirtualSlot: String = "",
+    basePhysicalTarget: String = target,
     cursorShape: String = "default",
     audioEnabled: Boolean = false,
     autoSyncClipboard: Boolean = true,
@@ -283,6 +287,7 @@ internal fun StageDesktopCanvas(
     curtainEnabled: Boolean = false,
     lockOnDisconnect: Boolean = false,
     onSwitchDisplay: (String) -> Unit = {},
+    onSelectVirtualScreen: (ai.pebble.android.data.DesktopMachineVirtualScreen) -> Unit = {},
     onTakeOverControl: (() -> Unit)? = null,
     onToggleViewOnly: () -> Unit = {},
     onToggleStatsHud: () -> Unit = {},
@@ -2040,10 +2045,22 @@ internal fun StageDesktopCanvas(
                         warn = p.busy,
                         danger = m3Colors.error,
                     )
-                    val canSwitchTarget = allTargets.size > 1 || standalone
-                    val currentTargetLabel = remember(target, allTargets) {
-                        allTargets.firstOrNull { it.id == target }?.let { store.desktopTargetDisplayName(it) }
-                            ?: if (target == "local") store.effectiveSelfDeviceName.ifEmpty { target } else target
+                    val physicalTargets = remember(allTargets) {
+                        ai.pebble.android.data.DesktopTargetHelpers.filterPhysicalTargets(allTargets)
+                    }
+                    val activeVirtualScreens = remember(virtualScreens) {
+                        ai.pebble.android.data.DesktopTargetHelpers.filterActiveVirtualScreens(virtualScreens)
+                    }
+                    val hasMultipleScreens = (displays.size + activeVirtualScreens.size) > 1 || isVirtualTarget
+                    fun formatVirtualLabel(vs: ai.pebble.android.data.DesktopMachineVirtualScreen): String {
+                        val slotName = (vs.slot?.takeIf { it.isNotBlank() } ?: vs.name?.takeIf { it.isNotBlank() } ?: vs.id).trim()
+                        val isFrozen = vs.powerState.orEmpty().trim().lowercase() == "frozen"
+                        return store.t(if (isFrozen) "deskVirtualScreenFrozen" else "deskVirtualScreenRunning", mapOf("name" to slotName))
+                    }
+                    val canSwitchTarget = physicalTargets.size > 1 || standalone
+                    val currentTargetLabel = remember(basePhysicalTarget, physicalTargets) {
+                        physicalTargets.firstOrNull { it.id == basePhysicalTarget }?.let { store.desktopTargetDisplayName(it) }
+                            ?: if (basePhysicalTarget == "local") store.effectiveSelfDeviceName.ifEmpty { basePhysicalTarget } else basePhysicalTarget
                     }
                     val displayDropdown: @Composable () -> Unit = {
                         DropdownMenu(
@@ -2058,7 +2075,7 @@ internal fun StageDesktopCanvas(
                                     if (disp.width > 0 && disp.height > 0) {
                                         append(" (${disp.width}×${disp.height})")
                                     }
-                                    if (disp.primary) {
+                                    if (disp.primary && displays.size > 1) {
                                         append(" · ")
                                         append(primaryLabel)
                                     }
@@ -2066,7 +2083,7 @@ internal fun StageDesktopCanvas(
                                 DropdownMenuItem(
                                     text = { Text(title, color = p.text, fontSize = PebbleFont.body) },
                                     trailingIcon = {
-                                        if (disp.id == activeDisplayId || (activeDisplayId.isEmpty() && disp.primary)) {
+                                        if (!isVirtualTarget && (disp.id == activeDisplayId || (activeDisplayId.isEmpty() && disp.primary))) {
                                             Icon(
                                                 painter = painterResource(PebbleIcons.Check),
                                                 contentDescription = null,
@@ -2080,6 +2097,31 @@ internal fun StageDesktopCanvas(
                                         onSwitchDisplay(disp.id)
                                     },
                                 )
+                            }
+                            if (activeVirtualScreens.isNotEmpty()) {
+                                if (displays.isNotEmpty()) {
+                                    HorizontalDivider(color = p.s2)
+                                }
+                                activeVirtualScreens.forEach { vs ->
+                                    val selected = isVirtualTarget && (vs.id == target || (!vs.slot.isNullOrBlank() && vs.slot == activeVirtualSlot))
+                                    DropdownMenuItem(
+                                        text = { Text(formatVirtualLabel(vs), color = p.text, fontSize = PebbleFont.body) },
+                                        trailingIcon = {
+                                            if (selected) {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Check),
+                                                    contentDescription = null,
+                                                    tint = p.text,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            displayMenuOpen = false
+                                            onSelectVirtualScreen(vs)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -2133,7 +2175,7 @@ internal fun StageDesktopCanvas(
                                                 onToggleStreaming()
                                             },
                                         )
-                                        if (displays.size > 1) {
+                                        if (hasMultipleScreens) {
                                             val primaryLabel = stringResource(R.string.desk_display_primary)
                                             displays.forEach { disp ->
                                                 val title = buildString {
@@ -2141,7 +2183,7 @@ internal fun StageDesktopCanvas(
                                                     if (disp.width > 0 && disp.height > 0) {
                                                         append(" (${disp.width}×${disp.height})")
                                                     }
-                                                    if (disp.primary) {
+                                                    if (disp.primary && displays.size > 1) {
                                                         append(" · ")
                                                         append(primaryLabel)
                                                     }
@@ -2157,7 +2199,7 @@ internal fun StageDesktopCanvas(
                                                         )
                                                     },
                                                     trailingIcon = {
-                                                        if (disp.id == activeDisplayId || (activeDisplayId.isEmpty() && disp.primary)) {
+                                                        if (!isVirtualTarget && (disp.id == activeDisplayId || (activeDisplayId.isEmpty() && disp.primary))) {
                                                             Icon(
                                                                 painter = painterResource(PebbleIcons.Check),
                                                                 contentDescription = null,
@@ -2169,6 +2211,34 @@ internal fun StageDesktopCanvas(
                                                     onClick = {
                                                         settingsMenuOpen = false
                                                         onSwitchDisplay(disp.id)
+                                                    },
+                                                )
+                                            }
+                                            activeVirtualScreens.forEach { vs ->
+                                                val selected = isVirtualTarget && (vs.id == target || (!vs.slot.isNullOrBlank() && vs.slot == activeVirtualSlot))
+                                                DropdownMenuItem(
+                                                    text = { Text(formatVirtualLabel(vs), color = p.text, fontSize = PebbleFont.body) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            painter = painterResource(PebbleIcons.Devices),
+                                                            contentDescription = null,
+                                                            tint = p.text2,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    trailingIcon = {
+                                                        if (selected) {
+                                                            Icon(
+                                                                painter = painterResource(PebbleIcons.Check),
+                                                                contentDescription = null,
+                                                                tint = p.text,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        settingsMenuOpen = false
+                                                        onSelectVirtualScreen(vs)
                                                     },
                                                 )
                                             }
@@ -2579,14 +2649,14 @@ internal fun StageDesktopCanvas(
                                             onWakeUnlock()
                                         },
                                     )
-                                    if (allTargets.size > 1) {
+                                    if (physicalTargets.size > 1) {
                                         HorizontalDivider(color = p.s2)
-                                        allTargets.forEach { tr ->
+                                        physicalTargets.forEach { tr ->
                                             val lbl = store.desktopTargetDisplayName(tr)
                                             DropdownMenuItem(
                                                 text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
                                                 trailingIcon = {
-                                                    if (target == tr.id) {
+                                                    if (basePhysicalTarget == tr.id) {
                                                         Icon(
                                                             painter = painterResource(PebbleIcons.Check),
                                                             contentDescription = null,
@@ -2784,9 +2854,9 @@ internal fun StageDesktopCanvas(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        allTargets.forEach { tr ->
+                                        physicalTargets.forEach { tr ->
                                             FilterChip(
-                                                selected = target == tr.id,
+                                                selected = basePhysicalTarget == tr.id,
                                                 onClick = { onSelectTarget(tr.id) },
                                                 label = { Text(store.desktopTargetDisplayName(tr), maxLines = 1) },
                                             )
@@ -2876,14 +2946,34 @@ internal fun StageDesktopCanvas(
                                     }
                                 }
 
-                                // Inline Display Selector (zero DropdownMenu)
-                                if (displays.size > 1) {
-                                    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
-                                        options = displays.mapIndexed { idx, disp -> disp.id to "${idx + 1}" },
-                                        selected = activeDisplayId,
-                                        showCheckIcon = false,
-                                        onSelect = { onSwitchDisplay(it) },
-                                    )
+                                // Inline Unified Display Selector (Physical Displays + Same-Machine Active Virtual Screens)
+                                if (hasMultipleScreens) {
+                                    val primaryLabel = stringResource(R.string.desk_display_primary)
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        displays.forEachIndexed { idx, disp ->
+                                            val label = disp.name.ifBlank {
+                                                if (displays.size > 1) "${store.t("deskPhysicalDisplay")} ${idx + 1}" else store.t("deskPhysicalDisplay")
+                                            } + if (disp.primary && displays.size > 1) " ($primaryLabel)" else ""
+                                            val selected = !isVirtualTarget && (disp.id == activeDisplayId || (activeDisplayId.isEmpty() && disp.primary))
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = { onSwitchDisplay(disp.id) },
+                                                label = { Text(label, maxLines = 1) },
+                                            )
+                                        }
+                                        activeVirtualScreens.forEach { vs ->
+                                            val selected = isVirtualTarget && (vs.id == target || (!vs.slot.isNullOrBlank() && vs.slot == activeVirtualSlot))
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = { onSelectVirtualScreen(vs) },
+                                                label = { Text(formatVirtualLabel(vs), maxLines = 1) },
+                                            )
+                                        }
+                                    }
                                 }
 
                                 // Inline Key Remap Selector (zero DropdownMenu)
@@ -3073,7 +3163,7 @@ internal fun StageDesktopCanvas(
                                         )
                                     }
                                 }
-                                if (!isNarrowBar && displays.size > 1) {
+                                if (!isNarrowBar && hasMultipleScreens) {
                                     Box {
                                         IconButton(onClick = { displayMenuOpen = true }) {
                                             Icon(

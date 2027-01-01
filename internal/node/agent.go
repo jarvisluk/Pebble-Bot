@@ -465,6 +465,30 @@ func (a *Agent) desktopEngine() *desktop.Engine { return a.desktopPool().Default
 
 // PurgeIdleCaches evicts expired desktop frame/snapshot caches if a desktop
 // engine pool has been initialized on this node agent.
+func (a *Agent) activeVirtualScreens() []NodeVirtualScreen {
+	if a == nil {
+		return nil
+	}
+	a.deskMu.Lock()
+	pool := a.desk
+	a.deskMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	raw := pool.ListSlots()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]NodeVirtualScreen, 0, len(raw))
+	for _, slot := range raw {
+		if slot.PowerState != desktop.PowerRunning && slot.PowerState != desktop.PowerFrozen {
+			continue
+		}
+		out = append(out, NodeVirtualScreen{Slot: slot.Slot, PowerState: string(slot.PowerState)})
+	}
+	return out
+}
+
 func (a *Agent) PurgeIdleCaches() {
 	if a == nil {
 		return
@@ -929,7 +953,7 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	target, ver := a.nodeInstallTarget(), strings.TrimSpace(a.versionOverride)
 	ver = cmp.Or(ver, protocol.AppVersion)
 	embedModels, embedWarm := a.snapshotEmbedding()
-	payload, _ := json.Marshal(PollRequest{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(a.activeTaskIDs()), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: a.snapshotWorkspaces(), MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm})
+	payload, _ := json.Marshal(PollRequest{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(a.activeTaskIDs()), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: a.snapshotWorkspaces(), MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, VirtualScreens: a.activeVirtualScreens()})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.baseURL+"/api/nodes/poll", bytes.NewReader(payload))

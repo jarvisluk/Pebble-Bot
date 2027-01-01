@@ -657,8 +657,8 @@ fun canEditPeerWorkspaces(peer: MeshPeerItem?): Boolean {
     val displayName: String get() = name?.takeIf { it.isNotBlank() } ?: id; val isOnline: Boolean get() = supported != false; val isSleeping: Boolean get() = powerState == "frozen" || powerState == "stopped"
 }
 @Serializable data class DesktopFrame(val jpegBase64: String = "", val imageWidth: Double? = null, val imageHeight: Double? = null, val logicalX: Double? = null, val logicalY: Double? = null, val logicalWidth: Double? = null, val logicalHeight: Double? = null)
-@Immutable @Serializable data class DesktopStatus(val screenRecording: String? = null, val accessibility: String? = null)
-@Immutable @Serializable data class DesktopState(val target: String? = null, val isSelf: Boolean? = null, val allowPeerView: Boolean? = null, val allowPeerControl: Boolean? = null, val screen: ScreenState? = null, val takeovers: List<TakeoverRequest>? = null, val status: DesktopStatus? = null)
+@Immutable @Serializable data class DesktopStatus(val screenRecording: String? = null, val accessibility: String? = null, val virtual: Boolean? = null, val powerState: String? = null)
+@Immutable @Serializable data class DesktopState(val target: String? = null, val isSelf: Boolean? = null, val allowPeerView: Boolean? = null, val allowPeerControl: Boolean? = null, val screen: ScreenState? = null, val takeovers: List<TakeoverRequest>? = null, val status: DesktopStatus? = null, val virtualScreens: List<DesktopMachineVirtualScreen>? = null)
 @Immutable @Serializable data class FallbackHost(val label: String? = null, val address: String, val token: String? = null)
 @Immutable @Serializable data class ServerProfile(val id: String, val label: String, val address: String, val token: String = "", val standbyAddress: String? = null, val standbyToken: String? = null, val fallbackHosts: List<FallbackHost>? = null)
 @Immutable @Serializable data class RoutineRun(val id: String, val routineId: String? = null, val routineName: String? = null, val trigger: String? = null, val status: String? = null, val delivery: String? = null, val harness: String? = null, val model: String? = null, val modelFallback: ModelFallbackInfo? = null, val output: String? = null, val error: String? = null, val durationMs: Double? = null, val costUsd: Double? = null, val inputTokens: Int? = null, val outputTokens: Int? = null, val startedAt: String? = null, val finishedAt: String? = null)
@@ -949,6 +949,102 @@ private fun stripTaskDisplayWrappers(raw: String): String {
 @Serializable data class OkResp(val ok: Boolean? = null, val output: String? = null, val error: String? = null)
 @Serializable data class TicketResp(val ticket: String? = null)
 @Immutable @Serializable data class DesktopMachineVirtualScreen(val id: String, val canonicalId: String? = null, val slot: String? = null, val name: String? = null, val powerState: String? = null, val boundBotIds: List<String>? = null, val screen: ScreenState? = null)
+object DesktopTargetHelpers {
+    fun isVirtualTarget(raw: String?): Boolean {
+        val lower = raw.orEmpty().trim().lowercase()
+        return lower.startsWith("virtual:") || lower.contains(":virtual:")
+    }
+    fun extractVirtualSlot(raw: String?): String {
+        val clean = raw.orEmpty().trim()
+        val lower = clean.lowercase()
+        if (lower.startsWith("virtual:")) {
+            return clean.substring("virtual:".length).trim()
+        }
+        val idx = lower.indexOf(":virtual:")
+        if (idx >= 0) {
+            return clean.substring(idx + ":virtual:".length).trim()
+        }
+        return ""
+    }
+    fun stripVirtualTarget(raw: String?, localFallback: String = "local"): String {
+        val clean = raw.orEmpty().trim()
+        if (clean.isEmpty()) return localFallback
+        val lower = clean.lowercase()
+        if (lower.startsWith("virtual:") || lower.startsWith("local:virtual:")) {
+            return localFallback
+        }
+        val idx = lower.indexOf(":virtual:")
+        if (idx >= 0) {
+            val base = clean.substring(0, idx).trim()
+            return if (base.isEmpty() || base.equals("local", ignoreCase = true)) localFallback else base
+        }
+        return clean
+    }
+    fun filterPhysicalTargets(targets: List<DesktopTarget>): List<DesktopTarget> =
+        targets.filter { it.virtual != true && !isVirtualTarget(it.id) }
+    fun isActiveVirtualPowerState(raw: String?): Boolean {
+        val ps = raw.orEmpty().trim().lowercase()
+        return ps == "running" || ps == "frozen"
+    }
+    fun filterActiveVirtualScreens(items: List<DesktopMachineVirtualScreen>?): List<DesktopMachineVirtualScreen> {
+        if (items.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<DesktopMachineVirtualScreen>(items.size)
+        val seen = HashSet<String>(items.size)
+        for (item in items) {
+            if (!isActiveVirtualPowerState(item.powerState)) continue
+            val key = (item.slot?.takeIf { it.isNotBlank() } ?: item.id).trim()
+            if (key.isEmpty() || !seen.add(key)) continue
+            out.add(item)
+        }
+        return out
+    }
+    fun resolveBasePhysicalTarget(raw: String?, targets: List<DesktopTarget>, selfHostId: String): String {
+        val physical = filterPhysicalTargets(targets)
+        val localMatch = physical.firstOrNull { it.local == true } ?: targets.firstOrNull { it.local == true }
+        val cleanSelf = selfHostId.trim()
+        val localFallback = localMatch?.id ?: if (cleanSelf.isNotEmpty()) "host:$cleanSelf" else "local"
+        val stripped = stripVirtualTarget(raw, localFallback)
+        if (stripped.equals("local", ignoreCase = true)) return localFallback
+        val lower = stripped.lowercase()
+        val bare = when {
+            lower.startsWith("host:") -> stripped.substring(5)
+            lower.startsWith("node:") -> stripped.substring(5)
+            else -> stripped
+        }
+        physical.firstOrNull { tr ->
+            tr.id == stripped ||
+                tr.canonicalId == stripped ||
+                tr.id == bare ||
+                tr.id == "host:$bare" ||
+                tr.canonicalId == "host:$bare" ||
+                tr.canonicalId == "node:$bare"
+        }?.let { return it.id }
+        if (cleanSelf.isNotEmpty() && bare == cleanSelf) return localFallback
+        return stripped
+    }
+    fun findMachineForTarget(target: String?, machines: List<DesktopMachine>, selfHostId: String): DesktopMachine? {
+        if (machines.isEmpty()) return null
+        val cleanSelf = selfHostId.trim()
+        val localFallback = if (cleanSelf.isNotEmpty()) "host:$cleanSelf" else "local"
+        val base = stripVirtualTarget(target, localFallback)
+        val lower = base.lowercase()
+        val bare = when {
+            lower.startsWith("host:") -> base.substring(5)
+            lower.startsWith("node:") -> base.substring(5)
+            else -> base
+        }
+        for (m in machines) {
+            val candidates = listOfNotNull(m.primaryTargetId, m.machineId, m.canonicalId, m.hostId, m.nodeId)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (base in candidates || bare in candidates || "host:$bare" in candidates || "node:$bare" in candidates) {
+                return m
+            }
+        }
+        if (lower == "local") return machines.firstOrNull()
+        return null
+    }
+}
 @Immutable @Serializable data class DesktopMachine(val machineId: String, val kind: String? = null, val hostId: String? = null, val nodeId: String? = null, val priority: Int? = null, val roleState: String? = null, val name: String? = null, val os: String? = null, val arch: String? = null, val online: Boolean? = null, val powerState: String? = null, val capabilities: List<String>? = null, val primaryTargetId: String? = null, val canonicalId: String? = null, val boundBotIds: List<String>? = null, val screen: ScreenState? = null, val virtualScreens: List<DesktopMachineVirtualScreen>? = null) {
     val resolvedId: String get() = primaryTargetId?.takeIf { it.isNotBlank() } ?: machineId; val displayName: String get() = name?.takeIf { it.isNotBlank() } ?: resolvedId
 }

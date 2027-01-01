@@ -104,8 +104,9 @@ type WSHelloPayload struct {
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
 	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
-	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
-	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
+	EmbeddingModels     []string            `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool                `json:"embeddingWarm,omitempty"`
+	VirtualScreens      []NodeVirtualScreen `json:"virtualScreens,omitempty"`
 }
 type WSHelloAckPayload struct {
 	OK              bool             `json:"ok"`
@@ -2567,7 +2568,7 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!slices.Equal(e.info.EmbeddingModels, hello.EmbeddingModels) ||
 		e.info.EmbeddingWarm != hello.EmbeddingWarm
 	e.reportedActiveTasks = reportedActive
-	e.info = NodeInfo{ID: id, Name: name, OS: hello.OS, Arch: hello.Arch, Hostname: hello.Hostname, HomeDir: hello.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: hello.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: installKind, SelfUpdateSupported: hello.SelfUpdateSupported, UpdateState: updateState, CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), hello.Harnesses...), HarnessesProbed: hello.HarnessesProbed, Workspaces: cloneNodeWorkspaces(hello.Workspaces), RestrictWorkspaces: hello.RestrictWorkspaces, MaxPermissionMode: maxPerm, ActiveTaskIDs: append([]string(nil), hello.ActiveTaskIDs...), MeshPeerID: strings.TrimSpace(hello.MeshPeerID), MeshListenAddrs: append([]string(nil), hello.MeshListenAddrs...), EmbeddingModels: append([]string(nil), hello.EmbeddingModels...), EmbeddingWarm: hello.EmbeddingWarm}
+	e.info = NodeInfo{ID: id, Name: name, OS: hello.OS, Arch: hello.Arch, Hostname: hello.Hostname, HomeDir: hello.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: hello.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: installKind, SelfUpdateSupported: hello.SelfUpdateSupported, UpdateState: updateState, CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), hello.Harnesses...), HarnessesProbed: hello.HarnessesProbed, Workspaces: cloneNodeWorkspaces(hello.Workspaces), RestrictWorkspaces: hello.RestrictWorkspaces, MaxPermissionMode: maxPerm, ActiveTaskIDs: append([]string(nil), hello.ActiveTaskIDs...), MeshPeerID: strings.TrimSpace(hello.MeshPeerID), MeshListenAddrs: append([]string(nil), hello.MeshListenAddrs...), EmbeddingModels: append([]string(nil), hello.EmbeddingModels...), EmbeddingWarm: hello.EmbeddingWarm, VirtualScreens: append([]NodeVirtualScreen(nil), hello.VirtualScreens...)}
 	e.connected = true
 	e.setLastSeen(now)
 	r.refreshMeshPeerCountLocked()

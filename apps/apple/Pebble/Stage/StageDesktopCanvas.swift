@@ -348,7 +348,7 @@ struct StageDesktopCanvas: View {
     @Binding var frameFps: Int; @Binding var error: String; var streamCtrl: H264StreamController; @Binding var draftFocused: Bool; var fullscreenMode: DesktopFullscreenMode = .none; var fullscreenSafeInsets: EdgeInsets = EdgeInsets(); var onTogglePageFullscreen: (() -> Void)? = nil; var onToggleDisplayFullscreen: (() -> Void)? = nil; var standalone: Bool = false; var allTargets: [DesktopTarget] = []; var onOpenAllScreens: (() -> Void)? = nil; var onCloseStandalone: (() -> Void)? = nil; var reconnectSeq: Int = 0
     enum StreamMode: Equatable { case wsHEVC; case wsH264; case wsJPEG; case framePolling }
     @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
-    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var isDrawerOpen = false; @State private var showInlineDiagnostics = false; @State private var exitConfirmArmed = false; @State private var exitArmResetTask: Task<Void, Never>? = nil; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @StateObject private var softKeyboard = PebbleSoftKeyboardObserver(); @State private var directKeyboardFocused = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.platformDefault.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
+    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var isDrawerOpen = false; @State private var showInlineDiagnostics = false; @State private var exitConfirmArmed = false; @State private var exitArmResetTask: Task<Void, Never>? = nil; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @State private var liveVirtualScreensByBase: [String: [DesktopMachineVirtualScreen]] = [:]; @State private var physicalDisplaysByBase: [String: [DesktopStageDisplayInfo]] = [:]; @State private var pendingPhysicalDisplayId: String = ""; @State private var virtualFallbackHandledTarget: String = ""; @StateObject private var softKeyboard = PebbleSoftKeyboardObserver(); @State private var directKeyboardFocused = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.platformDefault.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
     private var shouldShowSoftKeyboardAccessoryBar: Bool {
         PebbleSoftKeyboardGeometry.shouldShowAccessoryBar(
             isTouchPlatform: platformIsTouch,
@@ -391,12 +391,95 @@ struct StageDesktopCanvas: View {
     private func localizedControlHeldText(ownerName: String? = nil) -> String { let explicit = (ownerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let fromClient = controlClient.lastInputErrorOwnerName.trimmingCharacters(in: .whitespacesAndNewlines); let fromScreen = (controlClient.screenState?.ownerClientName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let effective = !explicit.isEmpty ? explicit : (!fromClient.isEmpty ? fromClient : fromScreen); if !effective.isEmpty { return hub.t("deskControlHeldBy", ["name": effective]) }; return hub.t("deskControlHeld") }; private var transientInputToastText: String { if effectiveSelfControl { return "" }; let code = controlClient.lastInputErrorCode; if code == "accessibility_denied" || code == "screen_recording_denied" { return "" }; if code == "control_held" { return localizedControlHeldText() }; if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) { return hub.t(key) }; return controlClient.lastInputErrorMessage.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFullscreenStage: Bool { fullscreenMode != .none }
     private var hasTopBanner: Bool { hub.activeDesktopTarget.temporary || activeTakeover != nil || showAccessibilityBanner }
+    private var physicalTargets: [DesktopTarget] { DesktopTargetHelpers.filterPhysicalTargets(allTargets) }
+    private var isVirtualTarget: Bool { DesktopTargetHelpers.isVirtualTarget(target) }
+    private var activeVirtualSlot: String { DesktopTargetHelpers.extractVirtualSlot(target) }
+    private var basePhysicalTarget: String {
+        DesktopTargetHelpers.resolveBasePhysicalTarget(target, targets: physicalTargets, selfHostId: hub.serverInfo?.hostId ?? "")
+    }
+    private var activeVirtualScreens: [DesktopMachineVirtualScreen] {
+        if let live = liveVirtualScreensByBase[basePhysicalTarget] {
+            return DesktopTargetHelpers.filterActiveVirtualScreens(live)
+        }
+        let machine = DesktopTargetHelpers.findMachine(for: basePhysicalTarget, machines: hub.desktopMachines, selfHostId: hub.serverInfo?.hostId ?? "")
+        return DesktopTargetHelpers.filterActiveVirtualScreens(machine?.virtualScreens)
+    }
+    private var effectivePhysicalDisplays: [DesktopStageDisplayInfo] {
+        if !isVirtualTarget, !controlClient.displays.isEmpty {
+            return controlClient.displays
+        }
+        if let cached = physicalDisplaysByBase[basePhysicalTarget], !cached.isEmpty {
+            return cached
+        }
+        if isVirtualTarget {
+            return [DesktopStageDisplayInfo(id: "__physical__", name: hub.t("deskPhysicalDisplay"), isPrimary: true)]
+        }
+        return []
+    }
+    private var hasMultipleScreens: Bool {
+        (effectivePhysicalDisplays.count + activeVirtualScreens.count) > 1 || isVirtualTarget
+    }
+    private var currentUnifiedDisplaySelection: String {
+        if isVirtualTarget {
+            if let matched = activeVirtualScreens.first(where: { $0.id == target || ($0.slot ?? "") == activeVirtualSlot }) {
+                return "virt:\(matched.id)"
+            }
+            return "virt:\(target)"
+        }
+        let activeId = controlClient.activeDisplayId.isEmpty
+            ? (effectivePhysicalDisplays.first(where: \.isPrimary)?.id ?? effectivePhysicalDisplays.first?.id ?? "__physical__")
+            : controlClient.activeDisplayId
+        return "phys:\(activeId)"
+    }
+    private func formattedVirtualScreenLabel(_ vs: DesktopMachineVirtualScreen) -> String {
+        let slotName = ((vs.slot?.isEmpty == false ? vs.slot : vs.name) ?? vs.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFrozen = (vs.powerState ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "frozen"
+        return hub.t(isFrozen ? "deskVirtualScreenFrozen" : "deskVirtualScreenRunning", ["name": slotName])
+    }
+    private func switchDesktopTarget(_ next: String) {
+        if let onSelectTarget { onSelectTarget(next) } else { target = next }
+    }
+    private func selectPhysicalDisplay(_ displayId: String) {
+        if !isVirtualTarget {
+            if !displayId.isEmpty && displayId != "__physical__" {
+                _ = controlClient.sendSwitchDisplay(displayId)
+            }
+            return
+        }
+        pendingPhysicalDisplayId = (displayId == "__physical__") ? "" : displayId
+        switchDesktopTarget(basePhysicalTarget)
+    }
+    private func selectVirtualScreen(_ vs: DesktopMachineVirtualScreen) {
+        pendingPhysicalDisplayId = ""
+        guard vs.id != target else { return }
+        switchDesktopTarget(vs.id)
+    }
+    private func handleVirtualScreenReleasedIfNeeded(for releasedTarget: String) {
+        guard DesktopTargetHelpers.isVirtualTarget(releasedTarget), virtualFallbackHandledTarget != releasedTarget else { return }
+        virtualFallbackHandledTarget = releasedTarget
+        let fallbackBase = DesktopTargetHelpers.resolveBasePhysicalTarget(releasedTarget, targets: physicalTargets, selfHostId: hub.serverInfo?.hostId ?? "")
+        pendingPhysicalDisplayId = ""
+        switchDesktopTarget(fallbackBase)
+        showLocalHint(hub.t("deskVirtualScreenReleasedFallback"))
+    }
+    private func applyUnifiedDisplaySelection(_ value: String) {
+        if value.hasPrefix("virt:") {
+            let vid = String(value.dropFirst(5))
+            if let vs = activeVirtualScreens.first(where: { $0.id == vid }) {
+                selectVirtualScreen(vs)
+            }
+            return
+        }
+        if value.hasPrefix("phys:") {
+            selectPhysicalDisplay(String(value.dropFirst(5)))
+        }
+    }
     private var currentTargetDisplayName: String {
-        if let found = allTargets.first(where: { $0.id == target }) {
+        if let found = physicalTargets.first(where: { $0.id == basePhysicalTarget }) {
             return hub.desktopTargetDisplayName(found)
         }
-        if target == "local", !hub.selfDeviceDisplayName.isEmpty { return hub.selfDeviceDisplayName }
-        return target.hasPrefix("host:") ? String(target.dropFirst(5)) : target
+        if basePhysicalTarget == "local", !hub.selfDeviceDisplayName.isEmpty { return hub.selfDeviceDisplayName }
+        return basePhysicalTarget.hasPrefix("host:") ? String(basePhysicalTarget.dropFirst(5)) : basePhysicalTarget
     }
     var body: some View {
         let canvas = ZStack(alignment: .bottom) {
@@ -465,6 +548,7 @@ struct StageDesktopCanvas: View {
             if target != next { target = next }
         }.onChange(of: target) { _, _ in
             accessibilityBannerDismissed = false; serverFlaggedSelfControl = false; showViewOnlyAlert = false
+            virtualFallbackHandledTarget = ""
             viewport.reset()
             dismissSoftKeyboardState(dismissSystemKeyboard: true)
             relativeMouseMode = false
@@ -501,6 +585,7 @@ struct StageDesktopCanvas: View {
             copyToClipboard(remoteText)
             lastLocalPasteboardChangeCount = readClipboardChangeCount()
         }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard isActive, windowVisible, autoSyncClipboard else { return }; syncLocalClipboardToRemoteIfChanged(force: false) }.onChange(of: controlClient.lastAckEditableSeq) { _, _ in guard platformIsTouch, isActive, !inputReadOnly, controlClient.lastAckEditable, !showText, Date().timeIntervalSince(lastKeyboardClosedAt) >= 1.2 else { return }; showText = true; draftFocused = true }.onChange(of: showText) { _, next in if !next { stickyMods.reset(); lastKeyboardClosedAt = Date() } }.onChange(of: draft) { oldValue, newValue in guard stickyMods.hasAny, let hit = DesktopStickyModifiers.shortcutKeyFromTypedDelta(oldText: oldValue, newText: newValue) else { return }; draft = oldValue; sendKeyWithSticky(key: hit.key, code: hit.code) }
+        .modifier(StageDesktopVirtualScreenSyncModifier(controlClient: controlClient, target: target, basePhysicalTarget: basePhysicalTarget, isVirtualTarget: isVirtualTarget, isActive: isActive, windowVisible: windowVisible, physicalDisplaysByBase: $physicalDisplaysByBase, liveVirtualScreensByBase: $liveVirtualScreensByBase, pendingPhysicalDisplayId: $pendingPhysicalDisplayId, onVirtualReleased: { handleVirtualScreenReleasedIfNeeded(for: $0) }))
         let canvasWithControl = canvas
             .modifier(StageDesktopCoordinatorSyncModifier(
                 coordinator: coordinator,
@@ -851,7 +936,7 @@ struct StageDesktopCanvas: View {
     private var edgeSide: PebbleStageEdgeSide { PebbleStageEdgeSide(rawValue: edgeSideRaw) ?? .trailing }
 
     @ViewBuilder private func fullscreenStageChrome(boxSize: CGSize, state: DesktopSessionState, isPolling: Bool) -> some View {
-        let canSwitchTarget = allTargets.count > 1 || (standalone && onOpenAllScreens != nil)
+        let canSwitchTarget = physicalTargets.count > 1 || (standalone && onOpenAllScreens != nil)
         let statusTone: PebbleStageStatusTone = {
             if viewOnly || effectiveSelfControl { return .alert }
             switch state {
@@ -1030,13 +1115,14 @@ struct StageDesktopCanvas: View {
                         if canSwitchTarget {
                             Section(hub.t("botDesktopTarget")) {
                                 Picker(hub.t("botDesktopTarget"), selection: Binding(
-                                    get: { target },
+                                    get: { basePhysicalTarget },
                                     set: { next in
                                         feedbackCount += 1
-                                        if let onSelectTarget { onSelectTarget(next) } else { target = next }
+                                        pendingPhysicalDisplayId = ""
+                                        switchDesktopTarget(next)
                                     }
                                 )) {
-                                    ForEach(allTargets) { tr in
+                                    ForEach(physicalTargets) { tr in
                                         let base = hub.desktopTargetDisplayName(tr)
                                         let lbl = hub.isSelfControlDesktopTarget(tr.id)
                                             ? "\(base) (\(hub.t("deskSelfControlTag")))"
@@ -1142,16 +1228,19 @@ struct StageDesktopCanvas: View {
                             }
                             .padding(.vertical, 2)
 
-                            if controlClient.displays.count > 1 {
+                            if hasMultipleScreens {
                                 Picker(hub.t("deskSwitchDisplay"), selection: Binding(
-                                    get: { controlClient.activeDisplayId ?? controlClient.displays.first?.id ?? "" },
+                                    get: { currentUnifiedDisplaySelection },
                                     set: { next in
                                         feedbackCount += 1
-                                        _ = controlClient.sendSwitchDisplay(next)
+                                        applyUnifiedDisplaySelection(next)
                                     }
                                 )) {
-                                    ForEach(controlClient.displays) { disp in
-                                        Text(disp.displayLabel).tag(disp.id)
+                                    ForEach(effectivePhysicalDisplays) { disp in
+                                        Text(disp.displayLabel).tag("phys:\(disp.id)")
+                                    }
+                                    ForEach(activeVirtualScreens) { vs in
+                                        Text(formattedVirtualScreenLabel(vs)).tag("virt:\(vs.id)")
                                     }
                                 }
                             }
@@ -1246,22 +1335,8 @@ struct StageDesktopCanvas: View {
         )
     }
 
-    @ViewBuilder private var targetSwitcherMenuContent: some View {
-        if effectiveSelfControl { Section { Text(hub.t("deskSelfControlTag")) } }
-        ForEach(allTargets) { tr in
-            let base = hub.desktopTargetDisplayName(tr)
-            let lbl = hub.isSelfControlDesktopTarget(tr.id)
-                ? "\(base) (\(hub.t("deskSelfControlTag")))"
-                : base
-            Button {
-                if let onSelectTarget { onSelectTarget(tr.id) } else { target = tr.id }
-            } label: { Label(lbl, systemImage: tr.id == target ? "checkmark" : "display") }
-        }
-        if standalone, let onOpenAllScreens {
-            Divider()
-            Button { onOpenAllScreens() } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") }
-        }
-    }
+    private var unifiedDisplayMenuContent: some View { DesktopUnifiedDisplayMenuContent(physicalDisplays: effectivePhysicalDisplays, activeDisplayId: controlClient.activeDisplayId, activeVirtualScreens: activeVirtualScreens, isVirtualTarget: isVirtualTarget, activeTarget: target, activeVirtualSlot: activeVirtualSlot, physicalSectionTitle: hub.t("deskPhysicalDisplaysSection"), virtualSectionTitle: hub.t("deskVirtualScreensSection"), formatVirtualLabel: { formattedVirtualScreenLabel($0) }, onSelectPhysical: { feedbackCount += 1; selectPhysicalDisplay($0) }, onSelectVirtual: { feedbackCount += 1; selectVirtualScreen($0) }) }
+    private var targetSwitcherMenuContent: some View { DesktopTargetSwitcherMenuContent(physicalTargets: physicalTargets, basePhysicalTarget: basePhysicalTarget, effectiveSelfControl: effectiveSelfControl, standalone: standalone, selfControlTag: hub.t("deskSelfControlTag"), allScreensLabel: hub.t("stageAllScreens"), resolveDisplayName: { hub.desktopTargetDisplayName($0) }, isSelfControlTarget: { hub.isSelfControlDesktopTarget($0) }, onSelectTarget: { pendingPhysicalDisplayId = ""; switchDesktopTarget($0) }, onOpenAllScreens: onOpenAllScreens) }
 
     @ViewBuilder private func desktopFloatingBar(boxSize: CGSize) -> some View {
         let isCompactBar = boxSize.width < 540
@@ -1324,19 +1399,10 @@ struct StageDesktopCanvas: View {
                     } label: {
                         Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
                     }
-                    if controlClient.displays.count > 1 {
-                        Section(hub.t("deskSwitchDisplay")) {
-                            ForEach(controlClient.displays) { disp in
-                                Button {
-                                    feedbackCount += 1
-                                    _ = controlClient.sendSwitchDisplay(disp.id)
-                                } label: {
-                                    Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
-                                }
-                            }
-                        }
+                    if hasMultipleScreens {
+                        unifiedDisplayMenuContent
                     }
-                    if !isFullscreen && (allTargets.count > 1 || (standalone && onOpenAllScreens != nil)) {
+                    if !isFullscreen && (physicalTargets.count > 1 || (standalone && onOpenAllScreens != nil)) {
                         Section(hub.t("botDesktopTarget")) {
                             targetSwitcherMenuContent
                         }
@@ -1369,16 +1435,9 @@ struct StageDesktopCanvas: View {
                     platformTriggerDesktopHaptic(.selection)
                     audioEnabled.toggle()
                 }
-                if controlClient.displays.count > 1 {
+                if hasMultipleScreens {
                     Menu {
-                        ForEach(controlClient.displays) { disp in
-                            Button {
-                                feedbackCount += 1
-                                _ = controlClient.sendSwitchDisplay(disp.id)
-                            } label: {
-                                Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
-                            }
-                        }
+                        unifiedDisplayMenuContent
                     } label: {
                         Image(systemName: "display.2")
                             .font(AppFont.font(.secondary, weight: .semibold))
@@ -1491,7 +1550,7 @@ struct StageDesktopCanvas: View {
                         }
                     } label: { Image(systemName: inputReadOnly ? "ellipsis.circle" : "keyboard").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(showText && !inputReadOnly ? p.stage : p.stageMute).padding(.horizontal, 8).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(showText && !inputReadOnly ? p.stageText : Color.clear)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(inputReadOnly ? hub.t("moreActions") : hub.t("aaInput")).help(inputReadOnly ? hub.t("moreActions") : hub.t("aaInput"))
                 }
-                if !isFullscreen && (allTargets.count > 1 || (standalone && onOpenAllScreens != nil)) {
+                if !isFullscreen && (physicalTargets.count > 1 || (standalone && onOpenAllScreens != nil)) {
                     Menu {
                         targetSwitcherMenuContent
                     } label: { Image(systemName: "display").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.stageMute).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(hub.t("botDesktopTarget")).help(hub.t("botDesktopTarget")).accessibilityIdentifier(standalone ? "standalone.desktop.targets" : "stage.desktop.targets")
@@ -2275,6 +2334,131 @@ private struct StageDesktopControlSyncModifier: ViewModifier {
                     if (try? await hub.fetchDesktopState(target)) != nil {
                         coordinator.manualRetry()
                     }
+                }
+            }
+    }
+}
+
+private struct DesktopUnifiedDisplayMenuContent: View {
+    let physicalDisplays: [DesktopStageDisplayInfo]
+    let activeDisplayId: String
+    let activeVirtualScreens: [DesktopMachineVirtualScreen]
+    let isVirtualTarget: Bool
+    let activeTarget: String
+    let activeVirtualSlot: String
+    let physicalSectionTitle: String
+    let virtualSectionTitle: String
+    let formatVirtualLabel: (DesktopMachineVirtualScreen) -> String
+    let onSelectPhysical: (String) -> Void
+    let onSelectVirtual: (DesktopMachineVirtualScreen) -> Void
+
+    var body: some View {
+        if !physicalDisplays.isEmpty {
+            Section(physicalSectionTitle) {
+                ForEach(physicalDisplays) { disp in
+                    let isSelected = !isVirtualTarget && (disp.id == activeDisplayId || (activeDisplayId.isEmpty && disp.isPrimary))
+                    Button {
+                        onSelectPhysical(disp.id)
+                    } label: {
+                        Label(disp.displayLabel, systemImage: isSelected ? "checkmark" : "display")
+                    }
+                }
+            }
+        }
+        if !activeVirtualScreens.isEmpty {
+            Section(virtualSectionTitle) {
+                ForEach(activeVirtualScreens) { vs in
+                    let isSelected = isVirtualTarget && (vs.id == activeTarget || (vs.slot ?? "") == activeVirtualSlot)
+                    Button {
+                        onSelectVirtual(vs)
+                    } label: {
+                        Label(formatVirtualLabel(vs), systemImage: isSelected ? "checkmark" : "rectangle.on.rectangle")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct DesktopTargetSwitcherMenuContent: View {
+    let physicalTargets: [DesktopTarget]
+    let basePhysicalTarget: String
+    let effectiveSelfControl: Bool
+    let standalone: Bool
+    let selfControlTag: String
+    let allScreensLabel: String
+    let resolveDisplayName: (DesktopTarget) -> String
+    let isSelfControlTarget: (String) -> Bool
+    let onSelectTarget: (String) -> Void
+    let onOpenAllScreens: (() -> Void)?
+
+    var body: some View {
+        if effectiveSelfControl { Section { Text(selfControlTag) } }
+        ForEach(physicalTargets) { tr in
+            let base = resolveDisplayName(tr)
+            let lbl = isSelfControlTarget(tr.id) ? "\(base) (\(selfControlTag))" : base
+            Button {
+                onSelectTarget(tr.id)
+            } label: {
+                Label(lbl, systemImage: tr.id == basePhysicalTarget ? "checkmark" : "display")
+            }
+        }
+        if standalone, let onOpenAllScreens {
+            Divider()
+            Button { onOpenAllScreens() } label: { Label(allScreensLabel, systemImage: "square.grid.2x2") }
+        }
+    }
+}
+
+private struct StageDesktopVirtualScreenSyncModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    let controlClient: DesktopControlClient
+    let target: String
+    let basePhysicalTarget: String
+    let isVirtualTarget: Bool
+    let isActive: Bool
+    let windowVisible: Bool
+    @Binding var physicalDisplaysByBase: [String: [DesktopStageDisplayInfo]]
+    @Binding var liveVirtualScreensByBase: [String: [DesktopMachineVirtualScreen]]
+    @Binding var pendingPhysicalDisplayId: String
+    let onVirtualReleased: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: controlClient.displays) { _, nextDisplays in
+                guard !isVirtualTarget, !nextDisplays.isEmpty else { return }
+                physicalDisplaysByBase[basePhysicalTarget] = nextDisplays
+                if !pendingPhysicalDisplayId.isEmpty, controlClient.connected {
+                    let want = pendingPhysicalDisplayId
+                    pendingPhysicalDisplayId = ""
+                    if nextDisplays.contains(where: { $0.id == want }), controlClient.activeDisplayId != want {
+                        _ = controlClient.sendSwitchDisplay(want)
+                    }
+                }
+            }
+            .onChange(of: controlClient.targetStateSeq) { _, _ in
+                let st = controlClient.targetState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if st == "stopped", isVirtualTarget {
+                    onVirtualReleased(target)
+                }
+            }
+            .task(id: "\(isActive)|\(windowVisible)|\(target)") {
+                guard isActive, windowVisible else { return }
+                let watchedTarget = target
+                let watchedBase = basePhysicalTarget
+                while !Task.isCancelled {
+                    if let st = try? await hub.fetchDesktopState(watchedTarget) {
+                        if let vsList = st.virtualScreens {
+                            liveVirtualScreensByBase[watchedBase] = DesktopTargetHelpers.filterActiveVirtualScreens(vsList)
+                        }
+                        if DesktopTargetHelpers.isVirtualTarget(watchedTarget),
+                           st.status?.virtual == true,
+                           (st.status?.powerState ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stopped" {
+                            onVirtualReleased(watchedTarget)
+                            break
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
             }
     }

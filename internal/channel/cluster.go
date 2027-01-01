@@ -59,9 +59,10 @@ type clusterHostView struct {
 	RoleState           cluster.RoleState       `json:"roleState"`
 	Online              bool                    `json:"online"`
 	LastSyncAt          string                  `json:"lastSyncAt,omitempty"`
-	AllowPeerView       bool                    `json:"allowPeerView"`
-	AllowPeerControl    bool                    `json:"allowPeerControl"`
-	AllowPeerIntranet   bool                    `json:"allowPeerIntranet"`
+	AllowPeerView       bool                        `json:"allowPeerView"`
+	AllowPeerControl    bool                        `json:"allowPeerControl"`
+	AllowPeerIntranet   bool                        `json:"allowPeerIntranet"`
+	VirtualScreens      []cluster.PeerVirtualScreen `json:"virtualScreens,omitempty"`
 	PriorityTier        string                  `json:"priorityTier,omitempty"`
 	PriorityWeight      int                     `json:"priorityWeight,omitempty"`
 	AlwaysOn            bool                    `json:"alwaysOn,omitempty"`
@@ -592,6 +593,7 @@ type peerProbeResult struct {
 	permsKnown         bool
 	maxPermissionMode  string
 	capabilities       []string
+	virtualScreens     []cluster.PeerVirtualScreen
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -640,9 +642,10 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			ArtifactRelaySupported bool                    `json:"artifactRelaySupported"`
 			IsSelf              bool                    `json:"isSelf"`
 			Online              bool                    `json:"online"`
-			AllowPeerView       *bool                   `json:"allowPeerView"`
-			AllowPeerControl    *bool                   `json:"allowPeerControl"`
-			AllowPeerIntranet   *bool                   `json:"allowPeerIntranet"`
+			AllowPeerView       *bool                       `json:"allowPeerView"`
+			AllowPeerControl    *bool                       `json:"allowPeerControl"`
+			AllowPeerIntranet   *bool                       `json:"allowPeerIntranet"`
+			VirtualScreens      []cluster.PeerVirtualScreen `json:"virtualScreens"`
 			PriorityTier        string                  `json:"priorityTier"`
 			PriorityWeight      int                     `json:"priorityWeight"`
 			OnBattery           bool                    `json:"onBattery"`
@@ -742,6 +745,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			if h.AllowPeerIntranet != nil {
 				in := *h.AllowPeerIntranet
 				res.allowPeerIntranet = &in
+			}
+			if len(h.VirtualScreens) > 0 {
+				res.virtualScreens = filterActivePeerVirtualScreens(h.VirtualScreens)
 			}
 			if h.PriorityTier != "" {
 				res.priorityTier = strings.TrimSpace(h.PriorityTier)
@@ -893,7 +899,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, VirtualScreens: append([]cluster.PeerVirtualScreen(nil), pr.virtualScreens...), PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
 		if obs.PriorityTier == "" && strings.TrimSpace(p.PriorityTier) != "" {
 			obs.PriorityTier = strings.TrimSpace(p.PriorityTier)
 		}
@@ -1706,6 +1712,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		AllowPeerView:       f.allowPeerView,
 		AllowPeerControl:    f.allowPeerControl,
 		AllowPeerIntranet:   f.allowPeerIntranet,
+		VirtualScreens:      s.activeLocalPeerVirtualScreens(),
 		PriorityTier:        f.selfPriorityTier,
 		PriorityWeight:      f.selfPriorityWeight,
 		AlwaysOn:            s.hub != nil && s.hub.IsLocalAlwaysOnPrimary(),
@@ -1785,6 +1792,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			AllowPeerView:       peerAllowView,
 			AllowPeerControl:    peerAllowControl,
 			AllowPeerIntranet:   peerAllowIntranet,
+			VirtualScreens:      filterActivePeerVirtualScreens(obs.VirtualScreens),
 			PriorityTier:        obs.PriorityTier,
 			PriorityWeight:      obs.PriorityWeight,
 			AlwaysOn:            protocol.IsAlwaysOnPrimaryHost(obs.PriorityTier, obs.AlwaysOn),
