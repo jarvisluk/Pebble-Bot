@@ -649,18 +649,36 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
             guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.doubleClick(x: x, y: y, button: button, seq: seq)
         case "scroll":
-            guard let dxRaw = obj["dx"], let dx = Self.coerceScrollInt(dxRaw),
-                  let dyRaw = obj["dy"], let dy = Self.coerceScrollInt(dyRaw) else { return nil }
+            guard let dxRaw = obj["dx"], let dx = Self.coerceScrollDouble(dxRaw),
+                  let dyRaw = obj["dy"], let dy = Self.coerceScrollDouble(dyRaw) else { return nil }
             let scrollUnit = obj["scrollUnit"] as? String
             if obj["scrollUnit"] != nil && scrollUnit == nil { return nil }
             let phase = obj["phase"] as? String
             if obj["phase"] != nil && phase == nil { return nil }
             let momentumPhase = obj["momentumPhase"] as? String
             if obj["momentumPhase"] != nil && momentumPhase == nil { return nil }
+            let directionInverted = obj["directionInverted"] as? Bool
+            if obj["directionInverted"] != nil && directionInverted == nil { return nil }
+            let shiftOpt = obj["shift"] as? Bool
+            if obj["shift"] != nil && shiftOpt == nil { return nil }
+            let ctrlOpt = obj["ctrl"] as? Bool
+            if obj["ctrl"] != nil && ctrlOpt == nil { return nil }
+            let altOpt = obj["alt"] as? Bool
+            if obj["alt"] != nil && altOpt == nil { return nil }
+            let metaOpt = obj["meta"] as? Bool
+            if obj["meta"] != nil && metaOpt == nil { return nil }
+            if shiftOpt == false || ctrlOpt == false || altOpt == false || metaOpt == false {
+                return nil
+            }
             let expectedCount = 5 + seqBonus
                 + (scrollUnit == nil ? 0 : 1)
                 + (phase == nil ? 0 : 1)
                 + (momentumPhase == nil ? 0 : 1)
+                + (directionInverted == nil ? 0 : 1)
+                + (shiftOpt == nil ? 0 : 1)
+                + (ctrlOpt == nil ? 0 : 1)
+                + (altOpt == nil ? 0 : 1)
+                + (metaOpt == nil ? 0 : 1)
             guard obj.count == expectedCount else { return nil }
             if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
                 return DesktopFastControlEncoder.scroll(
@@ -671,6 +689,11 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
                     scrollUnit: scrollUnit,
                     phase: phase,
                     momentumPhase: momentumPhase,
+                    directionInverted: directionInverted,
+                    shift: shiftOpt ?? false,
+                    ctrl: ctrlOpt ?? false,
+                    alt: altOpt ?? false,
+                    meta: metaOpt ?? false,
                     seq: seq
                 )
             }
@@ -683,26 +706,35 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
                 scrollUnit: scrollUnit,
                 phase: phase,
                 momentumPhase: momentumPhase,
+                directionInverted: directionInverted,
+                shift: shiftOpt ?? false,
+                ctrl: ctrlOpt ?? false,
+                alt: altOpt ?? false,
+                meta: metaOpt ?? false,
                 seq: seq
             )
         case "gesture":
-            guard let gesture = obj["gesture"] as? String, gesture == "pinch",
-                  let scale = obj["scale"] as? Double, scale.isFinite else { return nil }
-            let phase = obj["phase"] as? String
-            let nx = obj["nx"] as? Double
-            let ny = obj["ny"] as? Double
-            if (nx == nil) != (ny == nil) { return nil }
-            if let nx, !nx.isFinite { return nil }
-            if let ny, !ny.isFinite { return nil }
-            let expectedCount = 3 + seqBonus + (phase == nil ? 0 : 1) + (nx == nil ? 0 : 2)
-            guard obj.count == expectedCount else { return nil }
-            return DesktopFastControlEncoder.pinchGesture(
-                nx: nx,
-                ny: ny,
-                scale: scale,
-                phase: phase,
-                seq: seq
-            )
+            guard let gesture = obj["gesture"] as? String, !gesture.isEmpty else { return nil }
+            if gesture == "pinch" {
+                guard let scale = obj["scale"] as? Double, scale.isFinite else { return nil }
+                let phase = obj["phase"] as? String
+                let nx = obj["nx"] as? Double
+                let ny = obj["ny"] as? Double
+                if (nx == nil) != (ny == nil) { return nil }
+                if let nx, !nx.isFinite { return nil }
+                if let ny, !ny.isFinite { return nil }
+                let expectedCount = 3 + seqBonus + (phase == nil ? 0 : 1) + (nx == nil ? 0 : 2)
+                guard obj.count == expectedCount else { return nil }
+                return DesktopFastControlEncoder.pinchGesture(
+                    nx: nx,
+                    ny: ny,
+                    scale: scale,
+                    phase: phase,
+                    seq: seq
+                )
+            }
+            guard obj.count == 2 + seqBonus else { return nil }
+            return DesktopFastControlEncoder.gesture(gesture, seq: seq)
         case "key", "key_down", "key_up":
             guard let key = obj["key"] as? String,
                   let modifiers = obj["modifiers"] as? [String] else { return nil }
@@ -746,19 +778,18 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         }
     }
 
-    private static func coerceScrollInt(_ value: Any) -> Int? {
-        if let i = value as? Int { return i }
-        if let i32 = value as? Int32 { return Int(i32) }
-        if let i64 = value as? Int64, let i = Int(exactly: i64) { return i }
+    private static func coerceScrollDouble(_ value: Any) -> Double? {
         if let d = value as? Double {
-            guard d.isFinite, d >= Double(Int.min), d <= Double(Int.max) else { return nil }
-            return Int(d.rounded())
+            guard d.isFinite else { return nil }
+            return d == 0 ? 0 : d
         }
+        if let i = value as? Int { return Double(i) }
+        if let i32 = value as? Int32 { return Double(i32) }
+        if let i64 = value as? Int64 { return Double(i64) }
         if let f = value as? Float {
             guard f.isFinite else { return nil }
             let d = Double(f)
-            guard d >= Double(Int.min), d <= Double(Int.max) else { return nil }
-            return Int(d.rounded())
+            return d == 0 ? 0 : d
         }
         return nil
     }

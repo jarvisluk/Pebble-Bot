@@ -400,17 +400,27 @@ public enum DesktopFastControlEncoder: Sendable {
         scrollUnit: String? = nil,
         phase: String? = nil,
         momentumPhase: String? = nil,
+        directionInverted: Bool? = nil,
+        shift: Bool = false,
+        ctrl: Bool = false,
+        alt: Bool = false,
+        meta: Bool = false,
         seq: UInt64? = nil
     ) -> String {
         encodeScroll(
             normalized: false,
             x: x,
             y: y,
-            dx: dx,
-            dy: dy,
+            dx: Double(dx),
+            dy: Double(dy),
             scrollUnit: scrollUnit,
             phase: phase,
             momentumPhase: momentumPhase,
+            directionInverted: directionInverted,
+            shift: shift,
+            ctrl: ctrl,
+            alt: alt,
+            meta: meta,
             seq: seq
         )
     }
@@ -423,6 +433,77 @@ public enum DesktopFastControlEncoder: Sendable {
         scrollUnit: String? = nil,
         phase: String? = nil,
         momentumPhase: String? = nil,
+        directionInverted: Bool? = nil,
+        shift: Bool = false,
+        ctrl: Bool = false,
+        alt: Bool = false,
+        meta: Bool = false,
+        seq: UInt64? = nil
+    ) -> String {
+        encodeScroll(
+            normalized: true,
+            x: nx,
+            y: ny,
+            dx: Double(dx),
+            dy: Double(dy),
+            scrollUnit: scrollUnit,
+            phase: phase,
+            momentumPhase: momentumPhase,
+            directionInverted: directionInverted,
+            shift: shift,
+            ctrl: ctrl,
+            alt: alt,
+            meta: meta,
+            seq: seq
+        )
+    }
+
+    public static func scroll(
+        x: Double,
+        y: Double,
+        dx: Double,
+        dy: Double,
+        scrollUnit: String? = nil,
+        phase: String? = nil,
+        momentumPhase: String? = nil,
+        directionInverted: Bool? = nil,
+        shift: Bool = false,
+        ctrl: Bool = false,
+        alt: Bool = false,
+        meta: Bool = false,
+        seq: UInt64? = nil
+    ) -> String {
+        encodeScroll(
+            normalized: false,
+            x: x,
+            y: y,
+            dx: dx,
+            dy: dy,
+            scrollUnit: scrollUnit,
+            phase: phase,
+            momentumPhase: momentumPhase,
+            directionInverted: directionInverted,
+            shift: shift,
+            ctrl: ctrl,
+            alt: alt,
+            meta: meta,
+            seq: seq
+        )
+    }
+
+    public static func scroll(
+        nx: Double,
+        ny: Double,
+        dx: Double,
+        dy: Double,
+        scrollUnit: String? = nil,
+        phase: String? = nil,
+        momentumPhase: String? = nil,
+        directionInverted: Bool? = nil,
+        shift: Bool = false,
+        ctrl: Bool = false,
+        alt: Bool = false,
+        meta: Bool = false,
         seq: UInt64? = nil
     ) -> String {
         encodeScroll(
@@ -434,6 +515,11 @@ public enum DesktopFastControlEncoder: Sendable {
             scrollUnit: scrollUnit,
             phase: phase,
             momentumPhase: momentumPhase,
+            directionInverted: directionInverted,
+            shift: shift,
+            ctrl: ctrl,
+            alt: alt,
+            meta: meta,
             seq: seq
         )
     }
@@ -442,20 +528,26 @@ public enum DesktopFastControlEncoder: Sendable {
         normalized: Bool,
         x: Double,
         y: Double,
-        dx: Int,
-        dy: Int,
+        dx: Double,
+        dy: Double,
         scrollUnit: String?,
         phase: String?,
         momentumPhase: String?,
+        directionInverted: Bool?,
+        shift: Bool,
+        ctrl: Bool,
+        alt: Bool,
+        meta: Bool,
         seq: UInt64?
     ) -> String {
         let hasUnit = scrollUnit.map { !$0.isEmpty } ?? false
         let hasPhase = phase.map { !$0.isEmpty } ?? false
         let hasMomentum = momentumPhase.map { !$0.isEmpty } ?? false
-        if !hasUnit && !hasPhase && !hasMomentum {
+        let hasExtra = hasUnit || hasPhase || hasMomentum || directionInverted != nil || shift || ctrl || alt || meta
+        if !hasExtra {
             let xKey: StaticString = normalized ? "\"nx\":" : "\"x\":"
             let yKey: StaticString = normalized ? ",\"ny\":" : ",\"y\":"
-            return String(unsafeUninitializedCapacity: 168) { buf in
+            return String(unsafeUninitializedCapacity: 192) { buf in
                 guard let base = buf.baseAddress else { return 0 }
                 var pos = 0
                 writeLiteral("{\"type\":\"scroll\",", to: base, pos: &pos)
@@ -464,9 +556,9 @@ public enum DesktopFastControlEncoder: Sendable {
                 writeLiteral(yKey, to: base, pos: &pos)
                 writeNumber(y, to: base, pos: &pos)
                 writeLiteral(",\"dx\":", to: base, pos: &pos)
-                writeInt(dx, to: base, pos: &pos)
+                writeNumber(dx, to: base, pos: &pos)
                 writeLiteral(",\"dy\":", to: base, pos: &pos)
-                writeInt(dy, to: base, pos: &pos)
+                writeNumber(dy, to: base, pos: &pos)
                 if let seq {
                     writeLiteral(",\"seq\":", to: base, pos: &pos)
                     writeUInt64(seq, to: base, pos: &pos)
@@ -477,14 +569,14 @@ public enum DesktopFastControlEncoder: Sendable {
             }
         }
         var s = normalized ? "{\"type\":\"scroll\",\"nx\":" : "{\"type\":\"scroll\",\"x\":"
-        s.reserveCapacity(192)
+        s.reserveCapacity(240)
         appendNumber(x, to: &s)
         s += normalized ? ",\"ny\":" : ",\"y\":"
         appendNumber(y, to: &s)
         s += ",\"dx\":"
-        appendInt(dx, to: &s)
+        appendNumber(dx, to: &s)
         s += ",\"dy\":"
-        appendInt(dy, to: &s)
+        appendNumber(dy, to: &s)
         if let scrollUnit, !scrollUnit.isEmpty {
             s += ",\"scrollUnit\":\""
             appendEscaped(scrollUnit, to: &s)
@@ -500,6 +592,33 @@ public enum DesktopFastControlEncoder: Sendable {
             appendEscaped(momentumPhase, to: &s)
             s += "\""
         }
+        if let directionInverted {
+            s += directionInverted ? ",\"directionInverted\":true" : ",\"directionInverted\":false"
+        }
+        if shift { s += ",\"shift\":true" }
+        if ctrl { s += ",\"ctrl\":true" }
+        if alt { s += ",\"alt\":true" }
+        if meta { s += ",\"meta\":true" }
+        appendSeq(seq, to: &s)
+        s += "}"
+        return s
+    }
+
+    public static func systemAction(
+        _ action: DesktopRemoteSystemAction,
+        seq: UInt64? = nil
+    ) -> String {
+        gesture(action.rawValue, seq: seq)
+    }
+
+    public static func gesture(
+        _ gesture: String,
+        seq: UInt64? = nil
+    ) -> String {
+        var s = "{\"type\":\"gesture\",\"gesture\":\""
+        s.reserveCapacity(64)
+        appendEscaped(gesture, to: &s)
+        s += "\""
         appendSeq(seq, to: &s)
         s += "}"
         return s
