@@ -110,19 +110,19 @@
     },
     "cmd/bot-hub-desktop/rsrc_windows_amd64.syso": {
       "bytes": 32288,
-      "sha256": "3ad92f59f3003428bbea0cddb07ea05154b28e1060231894f88ec1dbe6fc4656"
+      "sha256": "7c5deb27e65df52a2caeaa4429a2fbdd34f6122de948d58224a7a91fdff0e9c7"
     },
     "cmd/bot-hub-desktop/rsrc_windows_arm64.syso": {
       "bytes": 32288,
-      "sha256": "4b1b50b4ebf8f956b66e4c23abf7a81f9a54ff8e320caf60ef70575abf087516"
+      "sha256": "bac585a1acfcd176264d9ff5f7e40ccdb83e94ef6e04ef9284d24b175254b0a0"
     },
     "cmd/pebble/rsrc_windows_amd64.syso": {
       "bytes": 780,
-      "sha256": "54bee84416da0d4023371447d7f976cbeb58503ce33ae24e0a8008e548aacf60"
+      "sha256": "8c3bd708698ab8039b7cfdd64b0871cf8ad7c4049e96102a37d9fb4d1c30684f"
     },
     "cmd/pebble/rsrc_windows_arm64.syso": {
       "bytes": 780,
-      "sha256": "392cc82ab892f2761e0226985ec6b73c26d477e5dc1ee3d7570f082e62ee5c19"
+      "sha256": "cc8b66c4a015d9b319313cbf7e632747aad12b38d1f0c7b4ad856db9e78300a2"
     },
     "site/apple-touch-icon.png": {
       "bytes": 12384,
