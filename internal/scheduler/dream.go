@@ -147,7 +147,7 @@ func (s *Scheduler) executeMemoryDreamNotice(ctx context.Context, scheduledAt ti
 	}
 	slotKey := fmt.Sprintf("%s:%s:daily:%s", memoryDreamBotID, memoryDreamNoticeRoutineID, slotAt.In(s.defaultLocation()).Format("2006-01-02"))
 	noticeSched := config.ScheduleConfig{ID: memoryDreamNoticeRoutineID, Name: "Dream Morning Notice", DailyAt: hub.DefaultDreamMorningNoticeTime, FailoverPolicy: config.RoutineFailoverAuto}
-	if !s.shouldRunScheduled(ctx, config.BotConfig{}, noticeSched, slotKey, "daily") {
+	if !s.shouldRunScheduled(ctx, config.BotConfig{ID: memoryDreamBotID}, noticeSched, slotKey, "daily") {
 		return false, nil
 	}
 	s.hub.RecordMeshRoutineSlotStarted(memoryDreamBotID, memoryDreamNoticeRoutineID, slotKey)
@@ -162,7 +162,7 @@ func (s *Scheduler) executeMemoryDreamNotice(ctx context.Context, scheduledAt ti
 		status, errStr = "error", err.Error()
 		zzSet(isCancelledError(ctx, err), &recSlotKey, "")
 	}
-	if saved, recErr := s.hub.RecordRoutineRun(state.RoutineRun{
+	savedRun := state.RoutineRun{
 		BotID:       memoryDreamBotID,
 		RoutineID:   memoryDreamNoticeRoutineID,
 		RoutineName: "Dream Morning Notice",
@@ -175,8 +175,15 @@ func (s *Scheduler) executeMemoryDreamNotice(ctx context.Context, scheduledAt ti
 		StartedAt:   started.UTC().Format(state.FixedWidthUTCFormat),
 		FinishedAt:  finished.UTC().Format(state.FixedWidthUTCFormat),
 		SlotKey:     recSlotKey,
-	}); recErr == nil {
+	}
+	if saved, recErr := s.hub.RecordRoutineRun(savedRun); recErr == nil {
+		savedRun = saved
 		s.hub.BroadcastRoutineRun(saved)
+	}
+	if status == "ok" {
+		s.clearRoutineFailureState(memoryDreamBotID, memoryDreamNoticeRoutineID)
+	} else if !isCancelledError(ctx, err) {
+		s.notifySystemJobFailure(memoryDreamNoticeRoutineID, "Dream Morning Notice", savedRun, RoutineFailureCodeDreamNoticeError, errStr)
 	}
 	return flushed > 0, err
 }
@@ -239,7 +246,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		slotAt = s.currentTime()
 	}
 	slotKey, dreamSched := fmt.Sprintf("%s:%s:daily:%s", memoryDreamBotID, memoryDreamRoutineID, slotAt.In(s.defaultLocation()).Format("2006-01-02")), config.ScheduleConfig{ID: memoryDreamRoutineID, Name: "Memory Dream", DailyAt: memCfg.Dream.DailyAt, FailoverPolicy: config.RoutineFailoverAuto}
-	if !s.shouldRunScheduled(ctx, config.BotConfig{}, dreamSched, slotKey, "daily") {
+	if !s.shouldRunScheduled(ctx, config.BotConfig{ID: memoryDreamBotID}, dreamSched, slotKey, "daily") {
 		return false, nil
 	}
 	log.Printf("[scheduler] firing system memory dream")
@@ -258,6 +265,22 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		} else if !r.Skipped && r.Summary != "" {
 			summaries = append(summaries, fmt.Sprintf("%s: %s", label, r.Summary))
 		}
+		for _, pr := range r.ProjectResults {
+			projLabel := strings.TrimSpace(pr.ProjectID)
+			switch {
+			case label != "" && projLabel != "":
+				projLabel = fmt.Sprintf("%s/project:%s", label, projLabel)
+			case projLabel != "":
+				projLabel = "project:" + projLabel
+			default:
+				projLabel = label
+			}
+			if pr.Error != "" {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", projLabel, pr.Error))
+			} else if !pr.Skipped && pr.Summary != "" {
+				summaries = append(summaries, fmt.Sprintf("%s: %s", projLabel, pr.Summary))
+			}
+		}
 	}
 	status, errStr, recSlotKey := "ok", "", slotKey
 	if err != nil {
@@ -265,9 +288,31 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		zzSet(isCancelledError(ctx, err), &recSlotKey, "")
 	} else if len(errMsgs) > 0 {
 		status, errStr = "error", strings.Join(errMsgs, "; ")
+		err = errors.New(errStr)
 	}
-	if savedDream, recErr := s.hub.RecordRoutineRun(state.RoutineRun{BotID: memoryDreamBotID, RoutineID: memoryDreamRoutineID, RoutineName: "Memory Dream", Trigger: "schedule", Status: status, Delivery: config.RoutineDeliveryNone, Model: bgModelLabel, Output: strings.Join(summaries, "\n"), Error: errStr, DurationMs: finished.Sub(started).Milliseconds(), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}); recErr == nil {
-		s.hub.BroadcastRoutineRun(savedDream)
+	savedDream := state.RoutineRun{
+		BotID:       memoryDreamBotID,
+		RoutineID:   memoryDreamRoutineID,
+		RoutineName: "Memory Dream",
+		Trigger:     "schedule",
+		Status:      status,
+		Delivery:    config.RoutineDeliveryNone,
+		Model:       bgModelLabel,
+		Output:      strings.Join(summaries, "\n"),
+		Error:       errStr,
+		DurationMs:  finished.Sub(started).Milliseconds(),
+		StartedAt:   started.UTC().Format(state.FixedWidthUTCFormat),
+		FinishedAt:  finished.UTC().Format(state.FixedWidthUTCFormat),
+		SlotKey:     recSlotKey,
+	}
+	if saved, recErr := s.hub.RecordRoutineRun(savedDream); recErr == nil {
+		savedDream = saved
+		s.hub.BroadcastRoutineRun(saved)
+	}
+	if status == "ok" {
+		s.clearRoutineFailureState(memoryDreamBotID, memoryDreamRoutineID)
+	} else if !isCancelledError(ctx, err) {
+		s.notifySystemJobFailure(memoryDreamRoutineID, "Memory Dream", savedDream, RoutineFailureCodeDreamError, errStr)
 	}
 	return true, err
 }

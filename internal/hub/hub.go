@@ -1839,6 +1839,7 @@ const (
 	pushModeNormal broadcastPushMode = iota
 	pushModeSkip
 	pushModeForceAlert
+	pushModeNoPush
 )
 
 func (h *Hub) broadcast(evt Event) { h.broadcastInternalWithMode(evt, pushModeNormal) }
@@ -1926,7 +1927,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 	if pushMode != pushModeSkip {
 		h.publishLedgerFromLocalEvent(evt)
 		h.notifyLocalLiveEvent(evt)
-		if h.push != nil {
+		if h.push != nil && pushMode != pushModeNoPush && !strings.HasPrefix(strings.TrimSpace(evt.BotID), "_") {
 			if pushMode == pushModeForceAlert && evt.Type == "message" {
 				h.push.EnqueueMessage(evt.BotID, evt.Payload, true)
 			} else {
