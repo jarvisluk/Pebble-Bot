@@ -688,9 +688,22 @@ internal fun StageDesktopCanvas(
                 }
             }
 
-            fun emitWheelDeltas(wheelDx: Double, wheelDy: Double, anchor: MappedDesktopPoint?) {
+            fun emitWheelDeltas(
+                wheelDx: Double,
+                wheelDy: Double,
+                anchor: MappedDesktopPoint?,
+                scrollUnit: String = "pixel",
+                phase: String? = null,
+                momentumPhase: String? = null,
+                shift: Boolean = false,
+                ctrl: Boolean = false,
+                alt: Boolean = false,
+                meta: Boolean = false,
+            ) {
                 if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return
-                if (abs(wheelDx) < 0.5 && abs(wheelDy) < 0.5) return
+                val isTerminalPhase = phase == "ended" || phase == "cancelled" || momentumPhase == "ended"
+                if (abs(wheelDx) < 0.5 && abs(wheelDy) < 0.5 && !isTerminalPhase) return
+                val effectiveShift = shift && !DesktopMouseWheel.shouldStripShift(scrollUnit, wheelDx, wheelDy)
                 if (currentControlConnected) {
                     currentOnSendControlEvent(
                         DesktopControlInputEvent(
@@ -701,12 +714,28 @@ internal fun StageDesktopCanvas(
                             y = anchor?.y,
                             dx = wheelDx,
                             dy = wheelDy,
+                            scrollUnit = scrollUnit,
+                            phase = phase,
+                            momentumPhase = momentumPhase,
+                            shift = effectiveShift,
+                            ctrl = ctrl,
+                            alt = alt,
+                            meta = meta,
                         ),
                     )
                 } else {
-                    val deltaX = (wheelDx / 18.0).toInt().coerceIn(-10, 10)
-                    val deltaY = (wheelDy / 18.0).toInt().coerceIn(-10, 10)
-                    val body = mapOf("kind" to "scroll", "deltaX" to deltaX, "deltaY" to deltaY)
+                    val body = LinkedHashMap<String, Any>().apply {
+                        put("kind", "scroll")
+                        put("dx", wheelDx)
+                        put("dy", wheelDy)
+                        put("scrollUnit", scrollUnit)
+                        if (!phase.isNullOrEmpty()) put("phase", phase)
+                        if (!momentumPhase.isNullOrEmpty()) put("momentumPhase", momentumPhase)
+                        if (effectiveShift) put("shift", true)
+                        if (ctrl) put("ctrl", true)
+                        if (alt) put("alt", true)
+                        if (meta) put("meta", true)
+                    }
                     if (currentStreamConnected) {
                         streamCtrl.sendInput(body)
                     } else {
@@ -898,8 +927,37 @@ internal fun StageDesktopCanvas(
 
                                 if (event.type == PointerEventType.Scroll) {
                                     val sd = primaryChange.scrollDelta
-                                    val (wheelDx, wheelDy) = DesktopMouseWheel.wheelDelta(sd.x, sd.y)
-                                    emitWheelDeltas(wheelDx, wheelDy, pt)
+                                    val isTouchpad = event.motionEvent?.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) == true
+                                    val metaState = event.motionEvent?.metaState ?: 0
+                                    val modShift = (metaState and android.view.KeyEvent.META_SHIFT_ON) != 0
+                                    val modCtrl = (metaState and android.view.KeyEvent.META_CTRL_ON) != 0
+                                    val modAlt = (metaState and android.view.KeyEvent.META_ALT_ON) != 0
+                                    val modMeta = (metaState and android.view.KeyEvent.META_META_ON) != 0
+                                    if (isTouchpad) {
+                                        val (wheelDx, wheelDy) = DesktopMouseWheel.wheelDelta(sd.x, sd.y)
+                                        emitWheelDeltas(
+                                            wheelDx = wheelDx,
+                                            wheelDy = wheelDy,
+                                            anchor = pt,
+                                            scrollUnit = "pixel",
+                                            shift = modShift,
+                                            ctrl = modCtrl,
+                                            alt = modAlt,
+                                            meta = modMeta,
+                                        )
+                                    } else {
+                                        val (lineDx, lineDy) = DesktopMouseWheel.lineDelta(sd.x, sd.y)
+                                        emitWheelDeltas(
+                                            wheelDx = lineDx,
+                                            wheelDy = lineDy,
+                                            anchor = pt,
+                                            scrollUnit = "line",
+                                            shift = modShift,
+                                            ctrl = modCtrl,
+                                            alt = modAlt,
+                                            meta = modMeta,
+                                        )
+                                    }
                                     primaryChange.consume()
                                     continue
                                 }

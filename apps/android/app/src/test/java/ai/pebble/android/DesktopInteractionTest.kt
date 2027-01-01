@@ -481,4 +481,47 @@ class DesktopInteractionTest {
         assertNull(resolveHiddenImePreviewKey(Key.Backspace, isComposing = false, isSentinelOnly = false))
         assertNull(resolveHiddenImePreviewKey(Key.A, isComposing = false, isSentinelOnly = true))
     }
+
+    @Test fun mouseWheelLineDeltaAndControlJsonSerializeScrollUnitAndPhases() {
+        val (lineDx, lineDy) = DesktopMouseWheel.lineDelta(scrollDeltaX = -1.0f, scrollDeltaY = 2.0f)
+        assertEquals(-3.0, lineDx, 0.001)
+        assertEquals(6.0, lineDy, 0.001)
+
+        val (tinyDx, tinyDy) = DesktopMouseWheel.lineDelta(scrollDeltaX = 0.05f, scrollDeltaY = 0f)
+        assertEquals(1.0, tinyDx, 0.001)
+        assertEquals(0.0, tinyDy, 0.001)
+
+        assertTrue(DesktopMouseWheel.shouldStripShift("line", dx = 3.0, dy = 0.0))
+        assertFalse(DesktopMouseWheel.shouldStripShift("line", dx = 0.0, dy = 3.0))
+        assertFalse(DesktopMouseWheel.shouldStripShift("pixel", dx = 3.0, dy = 0.0))
+
+        val lineEv = ai.pebble.android.ui.desktop.DesktopControlInputEvent(
+            kind = "wheel",
+            nx = 0.5,
+            ny = 0.5,
+            dx = 3.0,
+            dy = 0.0,
+            scrollUnit = "line",
+        )
+        val lineJson = ai.pebble.android.ui.desktop.buildControlInputJson(11L, lineEv)
+        assertTrue(lineJson.contains(""""scrollUnit":"line""""))
+        assertEquals("line", lineEv.toMap()["scrollUnit"])
+
+        val phaseEv = ai.pebble.android.ui.desktop.DesktopControlInputEvent(
+            kind = "wheel",
+            nx = 0.5,
+            ny = 0.5,
+            dx = 0.0,
+            dy = 0.0,
+            scrollUnit = "pixel",
+            phase = "ended",
+            momentumPhase = "none",
+        )
+        val phaseJson = ai.pebble.android.ui.desktop.buildControlInputJson(12L, phaseEv)
+        assertTrue(phaseJson.contains(""""scrollUnit":"pixel""""))
+        assertTrue(phaseJson.contains(""""phase":"ended""""))
+        assertTrue(phaseJson.contains(""""momentumPhase":"none""""))
+        assertEquals("ended", phaseEv.toMap()["phase"])
+        assertEquals("none", phaseEv.toMap()["momentumPhase"])
+    }
 }

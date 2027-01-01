@@ -966,4 +966,140 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertTrue(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 100, y: 30), excludedRects: nonFullscreenRects))
         XCTAssertFalse(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 196, y: 350), excludedRects: nonFullscreenRects))
     }
+
+    func testMacScrollHelperDiscreteLineVsPixelAndPhaseMapping() {
+        // CGEvent discrete axis 1 (Y) & axis 2 (X): macOS +Y up / +X left -> Web +dy down / +dx right.
+        let vertical = DesktopMacScrollHelper.normalizeDiscreteWheel(
+            cgDeltaX: 0,
+            cgDeltaY: -3,
+            fallbackDeltaX: 0,
+            fallbackDeltaY: -0.1
+        )
+        XCTAssertEqual(vertical?.dx, 0)
+        XCTAssertEqual(vertical?.dy, 3)
+
+        let horizontal = DesktopMacScrollHelper.normalizeDiscreteWheel(
+            cgDeltaX: 2,
+            cgDeltaY: 0,
+            fallbackDeltaX: 0,
+            fallbackDeltaY: 0
+        )
+        XCTAssertEqual(horizontal?.dx, -2)
+        XCTAssertEqual(horizontal?.dy, 0)
+
+        // Fallback fractional non-zero delta floors to magnitude 1.
+        let fallback = DesktopMacScrollHelper.normalizeDiscreteWheel(
+            cgDeltaX: nil,
+            cgDeltaY: nil,
+            fallbackDeltaX: 0.1,
+            fallbackDeltaY: -0.2
+        )
+        XCTAssertEqual(fallback?.dx, -1)
+        XCTAssertEqual(fallback?.dy, 1)
+
+        // Pure horizontal discrete line scroll strips Shift; vertical preserves it.
+        XCTAssertTrue(DesktopMacScrollHelper.shouldStripShift(scrollUnit: "line", dx: 3, dy: 0))
+        XCTAssertFalse(DesktopMacScrollHelper.shouldStripShift(scrollUnit: "line", dx: 0, dy: 3))
+        XCTAssertFalse(DesktopMacScrollHelper.shouldStripShift(scrollUnit: "pixel", dx: 3, dy: 0))
+
+        XCTAssertEqual(DesktopMacScrollHelper.phaseString(mayBegin: true), "may_begin")
+        XCTAssertEqual(DesktopMacScrollHelper.phaseString(began: true), "began")
+        XCTAssertEqual(DesktopMacScrollHelper.phaseString(changed: true), "changed")
+        XCTAssertEqual(DesktopMacScrollHelper.phaseString(ended: true), "ended")
+        XCTAssertEqual(DesktopMacScrollHelper.phaseString(cancelled: true), "cancelled")
+        XCTAssertNil(DesktopMacScrollHelper.phaseString())
+
+        XCTAssertEqual(DesktopMacScrollHelper.momentumPhaseString(began: true), "began")
+        XCTAssertEqual(DesktopMacScrollHelper.momentumPhaseString(changed: true), "changed")
+        XCTAssertEqual(DesktopMacScrollHelper.momentumPhaseString(ended: true), "ended")
+        XCTAssertEqual(DesktopMacScrollHelper.momentumPhaseString(cancelled: true), "ended")
+        XCTAssertNil(DesktopMacScrollHelper.momentumPhaseString())
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testMacSampleBufferCanvasScrollWheelLineAndTrackpadPhases() {
+        let view = SampleBufferCanvasNSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        view.isInputActive = true
+        var received: [[String: Any]] = []
+        view.onInput = { payload in received.append(payload) }
+        let pt = DesktopMappedPoint(x: 400, y: 300, nx: 0.5, ny: 0.5)
+
+        // 1. Discrete vertical wheel emits scrollUnit="line" immediately.
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: false,
+            scrollingDeltaX: 0,
+            scrollingDeltaY: -3,
+            cgDeltaX: 0,
+            cgDeltaY: -3,
+            modifierFlags: [.control]
+        )
+        XCTAssertEqual(received.count, 1)
+        XCTAssertEqual(received[0]["kind"] as? String, "wheel")
+        XCTAssertEqual(received[0]["dx"] as? Int, 0)
+        XCTAssertEqual(received[0]["dy"] as? Int, 3)
+        XCTAssertEqual(received[0]["scrollUnit"] as? String, "line")
+        XCTAssertEqual(received[0]["ctrl"] as? Bool, true)
+        XCTAssertNil(received[0]["phase"])
+
+        // 2. Discrete horizontal wheel with Shift strips shift so remote macOS does not transpose twice.
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: false,
+            scrollingDeltaX: 1,
+            scrollingDeltaY: 0,
+            cgDeltaX: 1,
+            cgDeltaY: 0,
+            modifierFlags: [.shift]
+        )
+        XCTAssertEqual(received.count, 2)
+        XCTAssertEqual(received[1]["dx"] as? Int, -1)
+        XCTAssertEqual(received[1]["dy"] as? Int, 0)
+        XCTAssertEqual(received[1]["scrollUnit"] as? String, "line")
+        XCTAssertNil(received[1]["shift"])
+
+        // 3. Synthetic momentum on discrete wheel is dropped.
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: false,
+            scrollingDeltaX: 0,
+            scrollingDeltaY: -1,
+            cgDeltaX: 0,
+            cgDeltaY: -1,
+            momentumPhase: .changed
+        )
+        XCTAssertEqual(received.count, 2)
+
+        // 4. Continuous trackpad pixel scroll forwards phase + momentumPhase and emits 0-delta terminal ended frame.
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: true,
+            scrollingDeltaX: -4.0,
+            scrollingDeltaY: 12.0,
+            phase: .changed,
+            momentumPhase: []
+        )
+        XCTAssertEqual(received.count, 3)
+        XCTAssertEqual(received[2]["dx"] as? Int, 4)
+        XCTAssertEqual(received[2]["dy"] as? Int, -12)
+        XCTAssertEqual(received[2]["scrollUnit"] as? String, "pixel")
+        XCTAssertEqual(received[2]["phase"] as? String, "changed")
+        XCTAssertNil(received[2]["momentumPhase"])
+
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: true,
+            scrollingDeltaX: 0.0,
+            scrollingDeltaY: 0.0,
+            phase: .ended,
+            momentumPhase: []
+        )
+        XCTAssertEqual(received.count, 4)
+        XCTAssertEqual(received[3]["dx"] as? Int, 0)
+        XCTAssertEqual(received[3]["dy"] as? Int, 0)
+        XCTAssertEqual(received[3]["scrollUnit"] as? String, "pixel")
+        XCTAssertEqual(received[3]["phase"] as? String, "ended")
+    }
+    #endif
 }

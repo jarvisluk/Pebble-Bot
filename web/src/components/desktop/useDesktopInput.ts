@@ -4,6 +4,10 @@ import type { DesktopFrame, DesktopHostStatus, DesktopWindow } from '../../types
 import { api, APIError } from '../../lib/api';
 import type { DesktopDisplayMetrics, DesktopMouseButton, DesktopV2InputEvent } from './desktopV2Protocol';
 import {
+  classifyAndNormalizeWheel,
+  type WheelEventLike,
+} from './desktopInputCoalescer';
+import {
   DEFAULT_DESKTOP_GESTURE_MODE,
   LONG_PRESS_DRAG_DELAY_MS,
   LONG_PRESS_RIGHT_CLICK_DELAY_MS,
@@ -27,7 +31,6 @@ import {
   isTwoFingerRightClickTap,
   isViewportZoomed,
   mapPointerButton,
-  normalizeWheelDelta,
   reconcileMouseButtons,
   snapViewportAfterGesture,
   type ClickChainMeta,
@@ -732,11 +735,53 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
       pinchController.end('ended');
       if (readOnlyRef.current) return;
-      const { dx, dy } = normalizeWheelDelta(e.deltaX, e.deltaY, e.deltaMode);
-      wheelAccRef.current.dx += dx;
-      wheelAccRef.current.dy += dy;
-      wheelCoordsRef.current = mapClientPoint(e.clientX, e.clientY, true) ?? lastCoordsRef.current;
-      wheelModsRef.current = { shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey };
+      const normalized = classifyAndNormalizeWheel(e as WheelEvent & WheelEventLike);
+      if (!normalized) return;
+      const ptNow = mapClientPoint(e.clientX, e.clientY, true) ?? lastCoordsRef.current;
+      if (normalized.immediate) {
+        if (wheelTimerRef.current !== null) {
+          window.clearTimeout(wheelTimerRef.current);
+          wheelTimerRef.current = null;
+        }
+        const { dx: pendingDx, dy: pendingDy } = wheelAccRef.current;
+        wheelAccRef.current = { dx: 0, dy: 0 };
+        if (pendingDx || pendingDy) {
+          const pendingPt = wheelCoordsRef.current;
+          const pendingMods = wheelModsRef.current;
+          sendInput({
+            kind: 'wheel',
+            dx: pendingDx,
+            dy: pendingDy,
+            scrollUnit: 'pixel',
+            ...(pendingPt ? { nx: pendingPt.nx, ny: pendingPt.ny, x: pendingPt.x, y: pendingPt.y } : {}),
+            ...(pendingMods.shift ? { shift: true } : {}),
+            ...(pendingMods.ctrl ? { ctrl: true } : {}),
+            ...(pendingMods.alt ? { alt: true } : {}),
+            ...(pendingMods.meta ? { meta: true } : {}),
+          });
+        }
+        sendInput({
+          kind: 'wheel',
+          dx: normalized.dx,
+          dy: normalized.dy,
+          scrollUnit: normalized.scrollUnit,
+          ...(ptNow ? { nx: ptNow.nx, ny: ptNow.ny, x: ptNow.x, y: ptNow.y } : {}),
+          ...(normalized.shift ? { shift: true } : {}),
+          ...(normalized.ctrl ? { ctrl: true } : {}),
+          ...(normalized.alt ? { alt: true } : {}),
+          ...(normalized.meta ? { meta: true } : {}),
+        });
+        return;
+      }
+      wheelAccRef.current.dx += normalized.dx;
+      wheelAccRef.current.dy += normalized.dy;
+      wheelCoordsRef.current = ptNow;
+      wheelModsRef.current = {
+        shift: normalized.shift,
+        ctrl: normalized.ctrl,
+        alt: normalized.alt,
+        meta: normalized.meta,
+      };
       if (!wheelTimerRef.current) {
         wheelTimerRef.current = window.setTimeout(() => {
           wheelTimerRef.current = null;
@@ -749,6 +794,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
               kind: 'wheel',
               dx: accDx,
               dy: accDy,
+              scrollUnit: 'pixel',
               ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
               ...(mods.shift ? { shift: true } : {}),
               ...(mods.ctrl ? { ctrl: true } : {}),
@@ -839,7 +885,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       if (Math.abs(delta.dx) < 0.5 && Math.abs(delta.dy) < 0.5) return;
       acc.lastSentAt = now;
       const pt = mapClientPoint(midX, midY, true) ?? lastCoordsRef.current;
-      sendInput({ kind: 'wheel', dx: delta.dx, dy: delta.dy, ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}) });
+      sendInput({ kind: 'wheel', dx: delta.dx, dy: delta.dy, scrollUnit: 'pixel', ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}) });
     },
     [mapClientPoint, sendInput]
   );

@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { classifyAndNormalizeWheel } from '../components/desktop/desktopInputCoalescer.ts';
+import {
+  encodeWrappedInputEventControl,
+  encodeWrappedMouseWheelControl,
+} from '../components/desktop/desktopVideoWorkerCore.ts';
 import {
   INITIAL_VIEWPORT,
   LONG_PRESS_RIGHT_CLICK_DELAY_MS,
@@ -250,4 +258,79 @@ test('quick remote shortcuts map accurately for macOS and non-macOS hosts', () =
   assert.deepEqual(buildRemoteQuickShortcut('lock_screen', false), { kind: 'key', key: 'l', code: 'KeyL', meta: true });
   assert.deepEqual(buildRemoteQuickShortcut('copy', true), { kind: 'key', key: 'c', code: 'KeyC', meta: true });
   assert.deepEqual(buildRemoteQuickShortcut('paste', false), { kind: 'key', key: 'v', code: 'KeyV', ctrl: true });
+});
+
+test('discrete line vs continuous pixel wheel classification and wrapped encoding', () => {
+  // Discrete vertical mouse wheel (DOM_DELTA_LINE) -> line unit, immediate
+  const lineV = classifyAndNormalizeWheel({ deltaX: 0, deltaY: 3, deltaMode: 1 });
+  assert.deepEqual(lineV, {
+    dx: 0,
+    dy: 3,
+    scrollUnit: 'line',
+    immediate: true,
+    shift: false,
+    ctrl: false,
+    alt: false,
+    meta: false,
+  });
+
+  // Discrete horizontal mouse wheel with Shift held -> strips shift so macOS does not double-transpose
+  const lineHShift = classifyAndNormalizeWheel({ deltaX: -120, deltaY: 0, deltaMode: 0, shiftKey: true });
+  assert.deepEqual(lineHShift, {
+    dx: -3,
+    dy: 0,
+    scrollUnit: 'line',
+    immediate: true,
+    shift: false,
+    ctrl: false,
+    alt: false,
+    meta: false,
+  });
+
+  // Continuous trackpad pixel deltas -> pixel unit, coalesced
+  const trackpad = classifyAndNormalizeWheel({ deltaX: -2.5, deltaY: 7.5, deltaMode: 0 });
+  assert.deepEqual(trackpad, {
+    dx: -2.5,
+    dy: 7.5,
+    scrollUnit: 'pixel',
+    immediate: false,
+    shift: false,
+    ctrl: false,
+    alt: false,
+    meta: false,
+  });
+
+  // Wrapped input encoder preserves scrollUnit, phase, and momentumPhase
+  assert.deepEqual(
+    JSON.parse(encodeWrappedMouseWheelControl(9, 0, 0, 0.5, 0.5, 'pixel', 'ended', 'none')),
+    {
+      type: 'input',
+      id: 9,
+      event: { kind: 'wheel', nx: 0.5, ny: 0.5, dx: 0, dy: 0, scrollUnit: 'pixel', phase: 'ended', momentumPhase: 'none' },
+    }
+  );
+  assert.deepEqual(
+    JSON.parse(
+      encodeWrappedInputEventControl(10, {
+        kind: 'wheel',
+        nx: 0.5,
+        ny: 0.5,
+        dx: 3,
+        dy: 0,
+        scrollUnit: 'line',
+      })
+    ),
+    {
+      type: 'input',
+      id: 10,
+      event: { kind: 'wheel', nx: 0.5, ny: 0.5, dx: 3, dy: 0, scrollUnit: 'line' },
+    }
+  );
+
+  // Guard: useDesktopInput wires classifyAndNormalizeWheel and forwards scrollUnit
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const inputSrc = fs.readFileSync(path.resolve(here, '../components/desktop/useDesktopInput.ts'), 'utf8');
+  assert.ok(inputSrc.includes('classifyAndNormalizeWheel('), 'useDesktopInput must use classifyAndNormalizeWheel');
+  assert.ok(inputSrc.includes('scrollUnit: normalized.scrollUnit'), 'useDesktopInput must pass discrete scrollUnit');
+  assert.ok(inputSrc.includes("scrollUnit: 'pixel'"), 'useDesktopInput must tag continuous scroll as pixel');
 });

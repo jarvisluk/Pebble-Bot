@@ -208,6 +208,50 @@ func TestV2InputEventExtendedFieldsAndConversion(t *testing.T) {
 		t.Fatalf("unexpected unified scroll: %+v", su)
 	}
 
+	// Continuous trackpad pixel scroll with phase + momentumPhase (including 0-delta terminal phase)
+	// must survive V2 -> Unified -> V2 peer mesh conversion and force JSON fallback (not binary HID).
+	for _, tc := range []struct {
+		raw           string
+		dx, dy        float64
+		unit          string
+		phase         string
+		momentumPhase string
+	}{
+		{
+			raw:           `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":-4,"dy":12,"scrollUnit":"pixel","phase":"changed","momentumPhase":"began"}`,
+			dx:            -4,
+			dy:            12,
+			unit:          "pixel",
+			phase:         "changed",
+			momentumPhase: "began",
+		},
+		{
+			raw:           `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":0,"dy":0,"scrollUnit":"pixel","phase":"ended","momentumPhase":"none"}`,
+			dx:            0,
+			dy:            0,
+			unit:          "pixel",
+			phase:         "ended",
+			momentumPhase: "none",
+		},
+	} {
+		var ev V2InputEvent
+		if err := json.Unmarshal([]byte(tc.raw), &ev); err != nil {
+			t.Fatalf("unmarshal trackpad scroll (%s): %v", tc.raw, err)
+		}
+		uScroll := v2EventToUnified(ev, metrics)
+		if uScroll.DX != tc.dx || uScroll.DY != tc.dy || uScroll.ScrollUnit != tc.unit || uScroll.Phase != tc.phase || uScroll.MomentumPhase != tc.momentumPhase {
+			t.Fatalf("unexpected unified trackpad scroll: %+v", uScroll)
+		}
+		back := unifiedToV2InputEvent(uScroll)
+		if back == nil || back.ScrollUnit != tc.unit || back.Phase != tc.phase || back.MomentumPhase != tc.momentumPhase {
+			t.Fatalf("unifiedToV2InputEvent dropped scroll phase fields: %+v", back)
+		}
+		var binBuf [128]byte
+		if _, ok := EncodeMeshHIDBinaryTo(binBuf[:], "c1", uScroll); ok {
+			t.Fatalf("scroll with phase/momentumPhase (%+v) must fall back to JSON instead of binary HID", uScroll)
+		}
+	}
+
 	if !shouldProbeEditableForEvent(desktop.UnifiedInput{Kind: "mouse_up", Button: "left"}) {
 		t.Fatal("expected mouse_up left to probe editable")
 	}

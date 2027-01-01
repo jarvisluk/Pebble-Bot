@@ -463,6 +463,77 @@ struct DesktopMacScrollAccumulator: Sendable {
         return (stepX, stepY)
     }
 }
+enum DesktopMacScrollHelper: Sendable {
+    static func phaseString(
+        mayBegin: Bool = false,
+        began: Bool = false,
+        changed: Bool = false,
+        ended: Bool = false,
+        cancelled: Bool = false
+    ) -> String? {
+        if cancelled { return "cancelled" }
+        if ended { return "ended" }
+        if began { return "began" }
+        if changed { return "changed" }
+        if mayBegin { return "may_begin" }
+        return nil
+    }
+
+    static func momentumPhaseString(
+        began: Bool = false,
+        changed: Bool = false,
+        ended: Bool = false,
+        cancelled: Bool = false
+    ) -> String? {
+        if ended || cancelled { return "ended" }
+        if began { return "began" }
+        if changed { return "changed" }
+        return nil
+    }
+
+    /// Normalizes a discrete macOS mouse-wheel event (where `hasPreciseScrollingDeltas == false`)
+    /// into Web-direction integer line ticks (`+dx` right, `+dy` down).
+    /// Prefers raw CGEvent discrete axis fields (`scrollWheelEventDeltaAxis2/1`) and falls back
+    /// to `NSEvent.deltaX/deltaY` with a minimum magnitude of `±1` when non-zero.
+    static func normalizeDiscreteWheel(
+        cgDeltaX: Int?,
+        cgDeltaY: Int?,
+        fallbackDeltaX: Double,
+        fallbackDeltaY: Double
+    ) -> (dx: Int, dy: Int)? {
+        let rawX: Int
+        let rawY: Int
+        if let cgX = cgDeltaX, let cgY = cgDeltaY, (cgX != 0 || cgY != 0) {
+            rawX = cgX
+            rawY = cgY
+        } else {
+            rawX = Self.floorMagnitudeOne(fallbackDeltaX)
+            rawY = Self.floorMagnitudeOne(fallbackDeltaY)
+        }
+        // macOS wheel deltas use +Y = up, +X = left; negate to Web convention (+dy = down, +dx = right).
+        let outX = -rawX
+        let outY = -rawY
+        if outX == 0 && outY == 0 {
+            return nil
+        }
+        return (outX, outY)
+    }
+
+    static func shouldStripShift(
+        scrollUnit: String,
+        dx: Int,
+        dy: Int
+    ) -> Bool {
+        scrollUnit == "line" && dx != 0 && dy == 0
+    }
+
+    private static func floorMagnitudeOne(_ value: Double) -> Int {
+        guard value.isFinite, value != 0 else { return 0 }
+        let rounded = Int(value.rounded())
+        if rounded != 0 { return rounded }
+        return value > 0 ? 1 : -1
+    }
+}
 enum DesktopTrackpadCursorMath {
     static func step(
         nx: Double,

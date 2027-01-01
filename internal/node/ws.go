@@ -607,6 +607,14 @@ func appendDesktopFastInputFrameJSON(dst []byte, f DesktopFastInputFrame) ([]byt
 		dst = append(dst, `,"scrollUnit":`...)
 		dst = appendWSJSONString(dst, ev.ScrollUnit)
 	}
+	if ev.Phase != "" {
+		dst = append(dst, `,"phase":`...)
+		dst = appendWSJSONString(dst, ev.Phase)
+	}
+	if ev.MomentumPhase != "" {
+		dst = append(dst, `,"momentumPhase":`...)
+		dst = appendWSJSONString(dst, ev.MomentumPhase)
+	}
 	if ev.Relative {
 		dst = append(dst, `,"relative":true`...)
 	}
@@ -1480,6 +1488,48 @@ func parseWSDesktopUnifiedInput(data []byte, i int) (desktop.UnifiedInput, int, 
 				ev.ScrollUnit = "line"
 			default:
 				ev.ScrollUnit = string(val)
+			}
+			i = ni
+		case "phase":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			switch string(val) {
+			case "none":
+				ev.Phase = "none"
+			case "may_begin":
+				ev.Phase = "may_begin"
+			case "began":
+				ev.Phase = "began"
+			case "changed":
+				ev.Phase = "changed"
+			case "ended":
+				ev.Phase = "ended"
+			case "cancelled":
+				ev.Phase = "cancelled"
+			default:
+				ev.Phase = string(val)
+			}
+			i = ni
+		case "momentumPhase":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			switch string(val) {
+			case "none":
+				ev.MomentumPhase = "none"
+			case "began":
+				ev.MomentumPhase = "began"
+			case "changed":
+				ev.MomentumPhase = "changed"
+			case "ended":
+				ev.MomentumPhase = "ended"
+			case "cancelled":
+				ev.MomentumPhase = "cancelled"
+			default:
+				ev.MomentumPhase = string(val)
 			}
 			i = ni
 		case "relative":

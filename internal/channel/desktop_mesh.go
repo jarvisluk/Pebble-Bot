@@ -189,7 +189,7 @@ func EncodeMeshHIDBinaryTo(dst []byte, clientID string, ev desktop.UnifiedInput)
 	if ev.Pressure != 0 || ev.TiltX != 0 || ev.TiltY != 0 || ev.PointerType != "" ||
 		ev.App != "" || ev.WindowID != "" || ev.CoordSpace != "" || ev.ImageWidth != 0 || ev.ImageHeight != 0 ||
 		ev.Key != "" || ev.Code != "" ||
-		ev.Text != "" || ev.Gesture != "" || ev.Scale != 0 || ev.Rotation != 0 || ev.Phase != "" ||
+		ev.Text != "" || ev.Gesture != "" || ev.Scale != 0 || ev.Rotation != 0 || ev.Phase != "" || ev.MomentumPhase != "" ||
 		ev.FromX != nil || ev.FromY != nil || ev.FromNX != nil || ev.FromNY != nil ||
 		ev.ToX != nil || ev.ToY != nil || ev.ToNX != nil || ev.ToNY != nil {
 		return 0, false
@@ -259,6 +259,9 @@ func EncodeMeshHIDBinaryTo(dst []byte, clientID string, ev desktop.UnifiedInput)
 	hasDXY := ev.DX != 0 || ev.DY != 0
 	hasDeltaXY := ev.DeltaX != 0 || ev.DeltaY != 0
 	if hasDXY && hasDeltaXY {
+		return 0, false
+	}
+	if hasDeltaXY && strings.EqualFold(ev.ScrollUnit, "pixel") {
 		return 0, false
 	}
 	if hasDXY {

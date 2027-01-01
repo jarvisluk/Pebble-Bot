@@ -897,22 +897,112 @@ final class SampleBufferCanvasNSView: NSView {
             scrollAccumulator.reset()
             return
         }
-        let delta = scrollAccumulator.consume(
-            scrollingDeltaX: Double(event.scrollingDeltaX),
-            scrollingDeltaY: Double(event.scrollingDeltaY),
-            hasPreciseDeltas: event.hasPreciseScrollingDeltas
-        )
-        if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
-            scrollAccumulator.reset()
-        }
-        guard let delta else { return }
-        var payload: [String: Any] = ["kind": "wheel", "dx": delta.dx, "dy": delta.dy]
-        appendModifiers(event.modifierFlags, to: &payload)
         let pt = mapped(event, clamp: true)
         if let pt {
             lastMappedPoint = pt
         }
-        if let targetPt = pt ?? lastMappedPoint {
+        let cgDeltaX = event.cgEvent.map { Int($0.getIntegerValueField(.scrollWheelEventDeltaAxis2)) }
+        let cgDeltaY = event.cgEvent.map { Int($0.getIntegerValueField(.scrollWheelEventDeltaAxis1)) }
+        dispatchScrollWheel(
+            targetPoint: pt ?? lastMappedPoint,
+            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
+            scrollingDeltaX: Double(event.scrollingDeltaX),
+            scrollingDeltaY: Double(event.scrollingDeltaY),
+            fallbackDeltaX: Double(event.deltaX),
+            fallbackDeltaY: Double(event.deltaY),
+            cgDeltaX: cgDeltaX,
+            cgDeltaY: cgDeltaY,
+            phase: event.phase,
+            momentumPhase: event.momentumPhase,
+            modifierFlags: event.modifierFlags
+        )
+    }
+
+    internal func dispatchScrollWheel(
+        targetPoint: DesktopMappedPoint?,
+        hasPreciseScrollingDeltas: Bool,
+        scrollingDeltaX: Double,
+        scrollingDeltaY: Double,
+        fallbackDeltaX: Double = 0,
+        fallbackDeltaY: Double = 0,
+        cgDeltaX: Int? = nil,
+        cgDeltaY: Int? = nil,
+        phase: NSEvent.Phase = [],
+        momentumPhase: NSEvent.Phase = [],
+        modifierFlags flags: NSEvent.ModifierFlags = []
+    ) {
+        guard isInputActive, !isHidden else {
+            scrollAccumulator.reset()
+            return
+        }
+
+        if !hasPreciseScrollingDeltas {
+            guard momentumPhase.isEmpty else { return }
+            guard let delta = DesktopMacScrollHelper.normalizeDiscreteWheel(
+                cgDeltaX: cgDeltaX,
+                cgDeltaY: cgDeltaY,
+                fallbackDeltaX: fallbackDeltaX,
+                fallbackDeltaY: fallbackDeltaY
+            ) else { return }
+            var payload: [String: Any] = [
+                "kind": "wheel",
+                "dx": delta.dx,
+                "dy": delta.dy,
+                "scrollUnit": "line",
+            ]
+            var effectiveFlags = flags
+            if DesktopMacScrollHelper.shouldStripShift(scrollUnit: "line", dx: delta.dx, dy: delta.dy) {
+                effectiveFlags.remove(.shift)
+            }
+            appendModifiers(effectiveFlags, to: &payload)
+            if let targetPt = targetPoint {
+                payload["nx"] = targetPt.nx
+                payload["ny"] = targetPt.ny
+                payload["x"] = targetPt.x
+                payload["y"] = targetPt.y
+            }
+            onInput?(payload)
+            return
+        }
+
+        let phaseStr = DesktopMacScrollHelper.phaseString(
+            mayBegin: phase.contains(.mayBegin),
+            began: phase.contains(.began),
+            changed: phase.contains(.changed),
+            ended: phase.contains(.ended),
+            cancelled: phase.contains(.cancelled)
+        )
+        let momentumStr = DesktopMacScrollHelper.momentumPhaseString(
+            began: momentumPhase.contains(.began),
+            changed: momentumPhase.contains(.changed),
+            ended: momentumPhase.contains(.ended),
+            cancelled: momentumPhase.contains(.cancelled)
+        )
+        let isTerminalPhase = phase.contains(.ended)
+            || phase.contains(.cancelled)
+            || momentumPhase.contains(.ended)
+            || momentumPhase.contains(.cancelled)
+
+        let delta = scrollAccumulator.consume(
+            scrollingDeltaX: scrollingDeltaX,
+            scrollingDeltaY: scrollingDeltaY,
+            hasPreciseDeltas: true
+        )
+        if isTerminalPhase {
+            scrollAccumulator.reset()
+        }
+        guard delta != nil || isTerminalPhase else { return }
+
+        var payload: [String: Any] = [
+            "kind": "wheel",
+            "dx": delta?.dx ?? 0,
+            "dy": delta?.dy ?? 0,
+            "scrollUnit": "pixel",
+        ]
+        if let phaseStr { payload["phase"] = phaseStr }
+        if let momentumStr { payload["momentumPhase"] = momentumStr }
+        appendModifiers(flags, to: &payload)
+        if let targetPt = targetPoint {
             payload["nx"] = targetPt.nx
             payload["ny"] = targetPt.ny
             payload["x"] = targetPt.x
@@ -2476,7 +2566,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         let dxInt = Int(delta.dx.rounded())
         let dyInt = Int(delta.dy.rounded())
         guard dxInt != 0 || dyInt != 0 else { return }
-        var body: [String: Any] = ["kind": "wheel", "dx": dxInt, "dy": dyInt]
+        var body: [String: Any] = ["kind": "wheel", "dx": dxInt, "dy": dyInt, "scrollUnit": "pixel"]
         let anchorMapped: DesktopMappedPoint?
         if pointerMode == .trackpad { anchorMapped = mappedCursorPoint() } else if let anchorScreenPt { anchorMapped = mappedPoint(screenPoint: anchorScreenPt, clamp: true) } else { anchorMapped = nil }; if let pt = anchorMapped { body["nx"] = pt.nx; body["ny"] = pt.ny; body["x"] = pt.x; body["y"] = pt.y }; onInput?(body)
     }

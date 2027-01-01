@@ -291,10 +291,12 @@ export interface DesktopV2InputEvent {
   clickCount?: number;
   dx?: number;
   dy?: number;
+  scrollUnit?: 'pixel' | 'line';
   relative?: boolean;
   gesture?: DesktopGestureKind | string;
   scale?: number;
-  phase?: 'began' | 'changed' | 'ended' | 'cancelled' | string;
+  phase?: 'none' | 'may_begin' | 'began' | 'changed' | 'ended' | 'cancelled' | string;
+  momentumPhase?: 'none' | 'began' | 'changed' | 'ended' | 'cancelled' | string;
   pressure?: number;
   tiltX?: number;
   tiltY?: number;

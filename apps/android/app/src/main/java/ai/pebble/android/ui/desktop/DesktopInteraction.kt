@@ -456,6 +456,8 @@ object DesktopTwoFingerGesture {
 object DesktopMouseWheel {
     const val PIXELS_PER_TICK = 48.0
     const val MAX_WHEEL_DELTA = 240.0
+    const val LINES_PER_TICK = 3.0
+    const val MAX_LINE_DELTA = 30.0
 
     fun wheelDelta(
         scrollDeltaX: Float,
@@ -467,6 +469,28 @@ object DesktopMouseWheel {
         val dy = (scrollDeltaY.toDouble() * pixelsPerTick).coerceIn(-maxAbs, maxAbs)
         return dx to dy
     }
+
+    /**
+     * Converts Compose discrete mouse-wheel ticks (`PointerEventType.Scroll`) into
+     * integer Web-direction line deltas (`+dx` right, `+dy` down) for `scrollUnit = "line"`.
+     */
+    fun lineDelta(
+        scrollDeltaX: Float,
+        scrollDeltaY: Float,
+        linesPerTick: Double = LINES_PER_TICK,
+        maxAbs: Double = MAX_LINE_DELTA,
+    ): Pair<Double, Double> {
+        fun convert(v: Float): Double {
+            if (!v.isFinite() || v == 0f) return 0.0
+            val raw = (v.toDouble() * linesPerTick).coerceIn(-maxAbs, maxAbs)
+            val rounded = kotlin.math.round(raw)
+            return if (rounded != 0.0) rounded else if (v > 0f) 1.0 else -1.0
+        }
+        return convert(scrollDeltaX) to convert(scrollDeltaY)
+    }
+
+    fun shouldStripShift(scrollUnit: String, dx: Double, dy: Double): Boolean =
+        scrollUnit == "line" && dx != 0.0 && dy == 0.0
 }
 
 enum class DesktopSingleFingerMoveAction {

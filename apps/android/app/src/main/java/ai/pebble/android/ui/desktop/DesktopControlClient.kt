@@ -80,6 +80,7 @@ data class DesktopControlInputEvent(
     val clickCount: Int? = null,
     val dx: Double? = null,
     val dy: Double? = null,
+    val scrollUnit: String? = null,
     val key: String? = null,
     val code: String? = null,
     val shift: Boolean = false,
@@ -90,6 +91,8 @@ data class DesktopControlInputEvent(
     val relative: Boolean = false,
     val gesture: String? = null,
     val scale: Double? = null,
+    val phase: String? = null,
+    val momentumPhase: String? = null,
     val pressure: Double? = null,
     val tiltX: Double? = null,
     val tiltY: Double? = null,
@@ -106,6 +109,7 @@ data class DesktopControlInputEvent(
         if (clickCount != null && clickCount > 0) out["clickCount"] = clickCount
         if (dx != null && dx.isFinite()) out["dx"] = dx
         if (dy != null && dy.isFinite()) out["dy"] = dy
+        if (!scrollUnit.isNullOrEmpty()) out["scrollUnit"] = scrollUnit
         if (!key.isNullOrEmpty()) out["key"] = key
         if (!code.isNullOrEmpty()) out["code"] = code
         if (shift) out["shift"] = true
@@ -116,6 +120,8 @@ data class DesktopControlInputEvent(
         if (relative) out["relative"] = true
         if (!gesture.isNullOrEmpty()) out["gesture"] = gesture
         if (scale != null && scale.isFinite()) out["scale"] = scale
+        if (!phase.isNullOrEmpty()) out["phase"] = phase
+        if (!momentumPhase.isNullOrEmpty()) out["momentumPhase"] = momentumPhase
         if (pressure != null && pressure.isFinite()) out["pressure"] = pressure
         if (tiltX != null && tiltX.isFinite()) out["tiltX"] = tiltX
         if (tiltY != null && tiltY.isFinite()) out["tiltY"] = tiltY
@@ -606,6 +612,10 @@ fun buildControlInputJson(id: Long, event: DesktopControlInputEvent): String = b
     if (dx != null && dx.isFinite()) append(",\"dx\":").append(dx)
     val dy = event.dy
     if (dy != null && dy.isFinite()) append(",\"dy\":").append(dy)
+    if (!event.scrollUnit.isNullOrEmpty()) {
+        append(",\"scrollUnit\":")
+        appendJsonQuoted(this, event.scrollUnit)
+    }
     if (!event.key.isNullOrEmpty()) {
         append(",\"key\":")
         appendJsonQuoted(this, event.key)
@@ -629,6 +639,14 @@ fun buildControlInputJson(id: Long, event: DesktopControlInputEvent): String = b
     }
     val scale = event.scale
     if (scale != null && scale.isFinite()) append(",\"scale\":").append(scale)
+    if (!event.phase.isNullOrEmpty()) {
+        append(",\"phase\":")
+        appendJsonQuoted(this, event.phase)
+    }
+    if (!event.momentumPhase.isNullOrEmpty()) {
+        append(",\"momentumPhase\":")
+        appendJsonQuoted(this, event.momentumPhase)
+    }
     val pressure = event.pressure
     if (pressure != null && pressure.isFinite()) append(",\"pressure\":").append(pressure)
     val tiltX = event.tiltX
