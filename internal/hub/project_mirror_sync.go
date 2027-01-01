@@ -28,9 +28,10 @@ import (
 )
 
 const (
-	push413FirstBackoff  = 5 * time.Minute
-	push413SecondBackoff = 30 * time.Minute
-	push413ResetAfter    = 6 * time.Hour
+	push413FirstBackoff             = 5 * time.Minute
+	push413SecondBackoff            = 30 * time.Minute
+	push413ResetAfter               = 6 * time.Hour
+	defaultMirrorTmpCleanupInterval = 5 * time.Minute
 )
 
 type push413BackoffState struct {
@@ -88,42 +89,8 @@ func (h *Hub) push413Tracker() *push413BackoffTracker {
 	}
 }
 
-func containsStandaloneHTTP413(lower string) bool {
-	if strings.Contains(lower, "request entity too large") ||
-		strings.Contains(lower, "payload too large") ||
-		strings.Contains(lower, "returned error: 413") ||
-		strings.Contains(lower, "http 413") ||
-		strings.Contains(lower, "status 413") ||
-		strings.Contains(lower, "status code 413") ||
-		strings.Contains(lower, "error: 413") ||
-		strings.Contains(lower, "exceeds maximum allowed size") {
-		return true
-	}
-	for i := 0; i <= len(lower)-3; i++ {
-		if lower[i:i+3] != "413" {
-			continue
-		}
-		beforeOK := i == 0 || !isHexOrDigit(lower[i-1])
-		afterOK := i+3 == len(lower) || !isHexOrDigit(lower[i+3])
-		if beforeOK && afterOK {
-			return true
-		}
-	}
-	return false
-}
-
-func isHexOrDigit(b byte) bool {
-	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
-}
-
 func isPayloadTooLargeError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, project.ErrPayloadTooLarge) || project.ErrorCode(err) == project.ErrCodePayloadTooLarge {
-		return true
-	}
-	return containsStandaloneHTTP413(strings.ToLower(err.Error()))
+	return project.IsPayloadTooLargeError(err)
 }
 
 func shortDigestForLog(digest string) string {
@@ -620,7 +587,11 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if !shouldPush {
 			continue
 		}
-		if h.shouldSuppressPush413(proj.ID, digest, now) {
+		push413Digest := digest
+		if effectiveWIPDigest != "" {
+			push413Digest = digest + ":" + effectiveWIPDigest
+		}
+		if h.shouldSuppressPush413(proj.ID, push413Digest, now) {
 			continue
 		}
 		if busy, busyOp := project.IsRepoBusy(ws.Path); busy {
@@ -638,7 +609,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if perr != nil {
 			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, perr)
 			if isPayloadTooLargeError(perr) {
-				h.recordPush413Failure(proj.ID, proj.ID, digest, now, perr)
+				h.recordPush413Failure(proj.ID, proj.ID, push413Digest, now, perr)
 			}
 			continue
 		}
@@ -718,6 +689,20 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 				h.queueLocalProjectFetch(proj.ID)
 				h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "upstream", "updatedAt": upRes.UpdatedAt}})
 				h.checkProjectDivergenceAsync(proj)
+			}
+		}
+	}
+	if h.mirrors != nil {
+		dueTmpClean := false
+		h.projectsMu.Lock()
+		if h.projectTmpCleanLastAt.IsZero() || now.Sub(h.projectTmpCleanLastAt) >= defaultMirrorTmpCleanupInterval {
+			h.projectTmpCleanLastAt = now
+			dueTmpClean = true
+		}
+		h.projectsMu.Unlock()
+		if dueTmpClean {
+			if removed, reclaimed := h.mirrors.CleanAllStaleTmpArtifacts(project.DefaultStaleTmpPackThreshold); removed > 0 {
+				log.Printf("[projects] cleaned %d stale mirror temp artifact(s), reclaimed %.1f MiB", removed, float64(reclaimed)/(1<<20))
 			}
 		}
 	}
@@ -1353,6 +1338,7 @@ func runMirrorGitCmd(ctx context.Context, mirrorPath string, env []string, stdin
 	}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	procutil.HideWindowNoConsole(cmd)
+	project.ConfigureGitProcessGroup(cmd)
 	cmd.Env = env
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -1429,12 +1415,14 @@ func syncMirrorRefsSafelyFromPeer(ctx context.Context, mirrorPath, peerGitURL, n
 		_, _, _ = runMirrorGitCmd(cleanupCtx, mirrorPath, baseEnv, sb.String(), "update-ref", "--stdin")
 	}()
 
+	preTmp := project.SnapshotMirrorTmpArtifacts(mirrorPath)
 	_, stderr, err := runMirrorGitCmd(ctx, mirrorPath, baseEnv, "",
 		"fetch", "--no-tags", peerGitURL,
 		fmt.Sprintf("+%s/*:%s/pebble/*", ns, stagePrefix),
 		fmt.Sprintf("+%s/*:%s/upstream/*", project.UpstreamRefsPrefix, stagePrefix),
 	)
 	if err != nil {
+		_, _ = project.CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)
 		msg := stderr
 		if tok != "" && len(tok) >= 4 {
 			msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
@@ -1560,7 +1548,27 @@ func (h *Hub) checkAndAlertGitCrashLocks(ctx context.Context, repoDir, projectID
 	return report
 }
 
+func buildPeerMirrorPushBackoffKey(peerID, baseURL, projectID, sourceNodeID string) string {
+	pid := strings.TrimSpace(peerID)
+	if pid == "" {
+		if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+			host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+			if host != "" && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+				pid = u.Host
+			}
+		}
+	}
+	if pid != "" {
+		return "peer:" + pid + ":" + projectID + ":" + sourceNodeID
+	}
+	return "peer:" + projectID + ":" + sourceNodeID
+}
+
 func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToken, projectID, refNamespace, sourceNodeID string) error {
+	return h.PushProjectMirrorToPeerID(ctx, "", peerBaseURL, peerToken, projectID, refNamespace, sourceNodeID)
+}
+
+func (h *Hub) PushProjectMirrorToPeerID(ctx context.Context, peerID, peerBaseURL, peerToken, projectID, refNamespace, sourceNodeID string) error {
 	if h == nil || h.mirrors == nil {
 		return errors.New("mirror manager unavailable")
 	}
@@ -1595,11 +1603,15 @@ func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToke
 	if err != nil {
 		return err
 	}
-	peerKey := push413PeerKey(base, projectID)
-	mirrorDigest, _ := h.mirrorRefsDigestCached(projectID, ns)
+	sourcePrefix := ns + "/" + sourceNodeID
+	peerKey := buildPeerMirrorPushBackoffKey(peerID, base, projectID, sourceNodeID)
+	sourceDigest, _ := h.mirrors.MirrorPrefixRefsDigest(ctx, projectID, sourcePrefix)
+	if sourceDigest == "" {
+		sourceDigest, _ = h.mirrorRefsDigestCached(projectID, ns)
+	}
 	now := time.Now()
-	if h.shouldSuppressPush413(peerKey, mirrorDigest, now) {
-		return fmt.Errorf("push mirror %q to peer suppressed after HTTP 413 (digest=%s)", projectID, shortDigestForLog(mirrorDigest))
+	if h.shouldSuppressPush413(peerKey, sourceDigest, now) {
+		return fmt.Errorf("push mirror %q to peer suppressed after HTTP 413 (digest=%s)", projectID, shortDigestForLog(sourceDigest))
 	}
 	baseEnv := filterMirrorGitEnv(os.Environ())
 	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
@@ -1607,29 +1619,57 @@ func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToke
 		baseEnv = append(baseEnv, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
 	}
 	peerGitURL := base + "/api/git/" + projectID + ".git"
-	refspec := fmt.Sprintf("+%s/%s/*:%s/%s/*", ns, sourceNodeID, ns, sourceNodeID)
-	args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "push", "--prune", "--no-tags", peerGitURL, refspec}
-	cmd := exec.CommandContext(ctx, "git", args...)
-	procutil.HideWindowNoConsole(cmd)
-	cmd.Env = baseEnv
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if tok != "" && len(tok) >= 4 {
-			msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+	runPush := func(pushCtx context.Context, prune bool, refspecs ...string) error {
+		args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "push"}
+		if prune {
+			args = append(args, "--prune")
 		}
-		if msg == "" {
-			msg = err.Error()
+		args = append(args, "--no-tags", peerGitURL)
+		args = append(args, refspecs...)
+		cmd := exec.CommandContext(pushCtx, "git", args...)
+		procutil.HideWindowNoConsole(cmd)
+		project.ConfigureGitProcessGroup(cmd)
+		cmd.Env = baseEnv
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if tok != "" && len(tok) >= 4 {
+				msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+			}
+			if msg == "" {
+				msg = err.Error()
+			}
+			return fmt.Errorf("push mirror %q to peer: %s", projectID, msg)
 		}
-		pushErr := fmt.Errorf("push mirror %q to peer: %s", projectID, msg)
+		return nil
+	}
+	fullRefspec := fmt.Sprintf("+%s/*:%s/*", sourcePrefix, sourcePrefix)
+	if pushErr := runPush(ctx, true, fullRefspec); pushErr != nil {
 		if isPayloadTooLargeError(pushErr) {
-			h.recordPush413Failure(peerKey, projectID, mirrorDigest, now, pushErr)
+			h.recordPush413Failure(peerKey, projectID, sourceDigest, now, pushErr)
+			// Degraded recovery: if the source node namespace includes wip/ or tasks/
+			// refs (which may contain bloated snapshots), push essential heads/tags
+			// once without --prune so branch sync is not wedged by an oversized WIP ref.
+			if mirrorHasNonEssentialNodeRefs(ctx, mirrorPath, baseEnv, sourcePrefix) {
+				fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				headsRefspec := fmt.Sprintf("+%s/heads/*:%s/heads/*", sourcePrefix, sourcePrefix)
+				tagsRefspec := fmt.Sprintf("+%s/tags/*:%s/tags/*", sourcePrefix, sourcePrefix)
+				if fbErr := runPush(fbCtx, false, headsRefspec, tagsRefspec); fbErr == nil {
+					log.Printf("[projects] degraded fallback pushed essential heads/tags for %q (%s) after HTTP 413 on full mirror push", projectID, sourceNodeID)
+				}
+				fbCancel()
+			}
 		}
 		return pushErr
 	}
 	h.clearPush413Backoff(peerKey)
 	return nil
+}
+
+func mirrorHasNonEssentialNodeRefs(ctx context.Context, mirrorPath string, env []string, sourcePrefix string) bool {
+	out, _, err := runMirrorGitCmd(ctx, mirrorPath, env, "", "for-each-ref", "--count=1", "--format=%(refname)", sourcePrefix+"/wip", sourcePrefix+"/tasks")
+	return err == nil && strings.TrimSpace(out) != ""
 }
 
 func filterMirrorGitEnv(base []string) []string {

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
@@ -60,24 +61,7 @@ func checkMirrorTmpPackHealth(mirrorsDir string) []HealthIssue {
 		if !ent.IsDir() || !strings.HasSuffix(ent.Name(), ".git") {
 			continue
 		}
-		packDir := filepath.Join(mirrorsDir, ent.Name(), "objects", "pack")
-		packEntries, perr := os.ReadDir(packDir)
-		if perr != nil {
-			continue
-		}
-		var (
-			count int
-			bytes int64
-		)
-		for _, pe := range packEntries {
-			if pe.IsDir() || !strings.HasPrefix(pe.Name(), "tmp_pack_") {
-				continue
-			}
-			count++
-			if info, ierr := pe.Info(); ierr == nil {
-				bytes += info.Size()
-			}
-		}
+		count, bytes := project.InspectMirrorTmpArtifacts(filepath.Join(mirrorsDir, ent.Name()))
 		totalCount += count
 		totalBytes += bytes
 		if count > healthTmpPackCountWarn || bytes > healthTmpPackBytesWarn {
@@ -91,7 +75,7 @@ func checkMirrorTmpPackHealth(mirrorsDir string) []HealthIssue {
 				Kind:     "mirror",
 				Code:     "mirror_tmp_pack_backlog",
 				TargetID: ent.Name(),
-				Message:  fmt.Sprintf("mirror %s has %d leftover tmp_pack files (%.1f MiB)", ent.Name(), count, float64(bytes)/(1<<20)),
+				Message:  fmt.Sprintf("mirror %s has %d leftover tmp_pack/tmp_objdir artifacts (%.1f MiB)", ent.Name(), count, float64(bytes)/(1<<20)),
 				Detail:   fmt.Sprintf("count=%d bytes=%d", count, bytes),
 			})
 		}
@@ -106,7 +90,7 @@ func checkMirrorTmpPackHealth(mirrorsDir string) []HealthIssue {
 			Kind:     "mirror",
 			Code:     "mirror_tmp_pack_backlog",
 			TargetID: "mirrors",
-			Message:  fmt.Sprintf("mirrors have %d leftover tmp_pack files (%.1f MiB)", totalCount, float64(totalBytes)/(1<<20)),
+			Message:  fmt.Sprintf("mirrors have %d leftover tmp_pack/tmp_objdir artifacts (%.1f MiB)", totalCount, float64(totalBytes)/(1<<20)),
 			Detail:   fmt.Sprintf("count=%d bytes=%d", totalCount, totalBytes),
 		})
 	}

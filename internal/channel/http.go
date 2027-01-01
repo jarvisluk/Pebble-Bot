@@ -93,6 +93,8 @@ type HTTPServer struct {
 	ensuredProjectMirrors                                                                                                                                                      sync.Map // projectID -> struct{}
 	localGitProxyMu                                                                                                                                                            sync.Mutex
 	localGitProxies                                                                                                                                                            map[localGitProxyKey]*cachedLocalGitProxy
+	standbyMirrorBackoffMu                                                                                                                                                     sync.Mutex
+	standbyMirrorBackoffs                                                                                                                                                      map[string]*standbyMirrorBackoffState
 	fleetOnce                                                                                                                                                                  sync.Once
 	fleetRt                                                                                                                                                                    *cluster.FleetRuntime
 	fleetObsMu                                                                                                                                                                 sync.Mutex

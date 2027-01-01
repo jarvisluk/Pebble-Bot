@@ -2,8 +2,17 @@ package hub
 
 import (
 	"bot-hub/internal/project"
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -96,5 +105,192 @@ func TestPush413BackoffAndDigestReset(t *testing.T) {
 	h.clearPush413Backoff(key)
 	if h.shouldSuppressPush413(key, digestA, t2.Add(push413ResetAfter+2*time.Second)) {
 		t.Fatal("expected clearPush413Backoff to lift suppression")
+	}
+}
+
+func TestPush413ChurnAcrossDigestsEnforcesCooldown(t *testing.T) {
+	h := &Hub{}
+	t0 := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)
+	key := "peer:predator:pebble:mac-mini"
+	d1 := "1111111111111111111111111111111111111111"
+	d2 := "2222222222222222222222222222222222222222"
+	d3 := "3333333333333333333333333333333333333333"
+	d4 := "4444444444444444444444444444444444444444"
+	err413 := errors.New("RPC failed; HTTP 413 Request Entity Too Large")
+
+	// 1st 413 on d1 enforces 5m backoff even if digest churns to d2.
+	h.recordPush413Failure(key, "pebble", d1, t0, err413)
+	if !h.shouldSuppressPush413(key, d2, t0.Add(30*time.Second)) {
+		t.Fatal("expected rapid digest churn d1->d2 to remain suppressed during 5m backoff")
+	}
+	if h.shouldSuppressPush413(key, d2, t0.Add(push413FirstBackoff)) {
+		t.Fatal("expected probe allowed once 5m backoff elapses")
+	}
+	// 2nd 413 on d2 escalates to 30m backoff even when digest churns to d3.
+	t1 := t0.Add(push413FirstBackoff)
+	h.recordPush413Failure(key, "pebble", d2, t1, err413)
+	if !h.shouldSuppressPush413(key, d3, t1.Add(10*time.Minute)) {
+		t.Fatal("expected cross-digest churn to remain suppressed during 30m backoff")
+	}
+	if h.shouldSuppressPush413(key, d3, t1.Add(push413SecondBackoff)) {
+		t.Fatal("expected probe allowed once 30m backoff elapses")
+	}
+	// 3rd 413 on d3 suppresses across further digest churn until reset window elapses.
+	t2 := t1.Add(push413SecondBackoff)
+	h.recordPush413Failure(key, "pebble", d3, t2, err413)
+	if !h.shouldSuppressPush413(key, d4, t2.Add(push413ResetAfter-time.Minute)) {
+		t.Fatal("expected escalated suppression to hold across d3->d4 during reset window")
+	}
+	if h.shouldSuppressPush413(key, d4, t2.Add(push413ResetAfter)) {
+		t.Fatal("expected probe allowed after reset window elapses on changed digest")
+	}
+}
+
+func runTestGitCmdFor413(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Tester",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Tester",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestPushProjectMirrorToPeer413SourceDigestIsolationAndHeadsFallback(t *testing.T) {
+	ctx := context.Background()
+	mirrorsA := project.NewMirrorManager(t.TempDir())
+	mirrorPathA, err := mirrorsA.EnsureMirror(ctx, "pebble")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hA := &Hub{mirrors: mirrorsA}
+
+	mirrorsB := project.NewMirrorManager(t.TempDir())
+	mirrorPathB, err := mirrorsB.EnsureMirror(ctx, "pebble")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var receivePackHits atomic.Int32
+	smartHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors:      mirrorsB,
+		PathPrefix:   "/api/git/",
+		MaxBodyBytes: 64 << 10,
+		AutoEnsure:   false,
+	})
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+			receivePackHits.Add(1)
+		}
+		smartHTTP.ServeHTTP(w, r)
+	}))
+	defer srvB.Close()
+
+	// Seed node-a with a small main branch and a bloated wip ref (>192 KiB random data).
+	workA := t.TempDir()
+	runTestGitCmdFor413(t, workA, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workA, "main.txt"), []byte("hello main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGitCmdFor413(t, workA, "add", "main.txt")
+	runTestGitCmdFor413(t, workA, "commit", "-m", "small main")
+	mainSHA := runTestGitCmdFor413(t, workA, "rev-parse", "HEAD")
+
+	// Push small main to mirrorA under refs/nodes/node-a/heads/main.
+	runTestGitCmdFor413(t, workA, "push", mirrorPathA, "+refs/heads/main:refs/nodes/node-a/heads/main")
+
+	// Create a bloated commit and push it ONLY to refs/nodes/node-a/wip/main.
+	runTestGitCmdFor413(t, workA, "checkout", "-b", "bloated")
+	big := make([]byte, 192<<10)
+	if _, err := rand.Read(big); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workA, "artifact.bin"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGitCmdFor413(t, workA, "add", "artifact.bin")
+	runTestGitCmdFor413(t, workA, "commit", "-m", "bloated wip")
+	runTestGitCmdFor413(t, workA, "push", mirrorPathA, "+refs/heads/bloated:refs/nodes/node-a/wip/main")
+
+	// Push mirror from A to B: full push hits 413, fallback pushes essential heads/main,
+	// and B has zero leftover tmp_objdir/tmp_pack files.
+	pushErr := hA.PushProjectMirrorToPeerID(ctx, "peer-b", srvB.URL, "", "pebble", project.DefaultRefNamespace, "node-a")
+	if pushErr == nil || !isPayloadTooLargeError(pushErr) {
+		t.Fatalf("expected HTTP 413 push error, got %v", pushErr)
+	}
+	gotMainSHA := runTestGitCmdFor413(t, mirrorPathB, "rev-parse", "--verify", "refs/nodes/node-a/heads/main")
+	if gotMainSHA != mainSHA {
+		t.Fatalf("expected degraded fallback to sync heads/main=%s, got %s", mainSHA, gotMainSHA)
+	}
+	if cnt, sz := project.InspectMirrorTmpArtifacts(mirrorPathB); cnt != 0 || sz != 0 {
+		t.Fatalf("expected zero leftover tmp artifacts on mirrorB after 413, got count=%d bytes=%d", cnt, sz)
+	}
+
+	hitsAfterFirst := receivePackHits.Load()
+	// Now mutate an UNRELATED node namespace (node-b) in mirrorA.
+	workB := t.TempDir()
+	runTestGitCmdFor413(t, workB, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workB, "other.txt"), []byte("other node\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGitCmdFor413(t, workB, "add", "other.txt")
+	runTestGitCmdFor413(t, workB, "commit", "-m", "other node commit")
+	runTestGitCmdFor413(t, workB, "push", mirrorPathA, "+refs/heads/main:refs/nodes/node-b/heads/main")
+	hA.InvalidateMirrorDigest("pebble")
+
+	// Retrying node-a push to peer-b MUST remain suppressed because node-a's own prefix digest did not change!
+	pushErr2 := hA.PushProjectMirrorToPeerID(ctx, "peer-b", srvB.URL, "", "pebble", project.DefaultRefNamespace, "node-a")
+	if pushErr2 == nil || !strings.Contains(pushErr2.Error(), "suppressed after HTTP 413") {
+		t.Fatalf("expected node-a push to remain suppressed after unrelated node-b update, got %v", pushErr2)
+	}
+	if receivePackHits.Load() != hitsAfterFirst {
+		t.Fatalf("expected zero additional git-receive-pack requests while suppressed, hits %d -> %d", hitsAfterFirst, receivePackHits.Load())
+	}
+}
+
+func TestSyncMirrorRefsFromPeerAbortedCleansOrphanTmpPack(t *testing.T) {
+	ctx := context.Background()
+	mirrors := project.NewMirrorManager(t.TempDir())
+	mirrorPath, err := mirrors.EnsureMirror(ctx, "abort-fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-existing tmp_pack should be untouched; newly created orphan during a failed fetch must be removed.
+	packDir := filepath.Join(mirrorPath, "objects", "pack")
+	if err := os.MkdirAll(packDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	preExisting := filepath.Join(packDir, "tmp_pack_preexisting")
+	if err := os.WriteFile(preExisting, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve a peer smart-HTTP endpoint that creates a simulated orphan tmp_pack
+	// (mimicking an interrupted git index-pack) and then drops the connection.
+	orphanPath := filepath.Join(packDir, "tmp_pack_created_mid_fetch")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = os.WriteFile(orphanPath, []byte("partial-pack-bytes"), 0o644)
+		http.Error(w, "upstream aborted", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	baseEnv := append(filterMirrorGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
+	_, _, fetchErr := syncMirrorRefsSafelyFromPeer(ctx, mirrorPath, srv.URL+"/api/git/abort-fetch.git", project.DefaultRefNamespace, "self-node", "", baseEnv)
+	if fetchErr == nil {
+		t.Fatal("expected fetch error from failing peer")
+	}
+	if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan tmp_pack created during failed fetch to be cleaned, stat err = %v", err)
+	}
+	if _, err := os.Stat(preExisting); err != nil {
+		t.Fatalf("expected pre-existing tmp_pack preserved, stat err = %v", err)
 	}
 }

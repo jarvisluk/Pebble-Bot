@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -42,6 +43,66 @@ func TestCheckMirrorTmpPackHealth(t *testing.T) {
 	got = checkMirrorTmpPackHealth(mirrorsDir)
 	if len(got) != 1 || got[0].Severity != healthSeverityError {
 		t.Fatalf("expected error severity above 50 files, got %+v", got)
+	}
+}
+
+func TestCheckMirrorTmpPackHealthIncludesTmpObjDirs(t *testing.T) {
+	t.Parallel()
+	mirrorsDir := t.TempDir()
+	objDir := filepath.Join(mirrorsDir, "beta.git", "objects")
+	if err := os.MkdirAll(objDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 11; i++ {
+		packSub := filepath.Join(objDir, fmt.Sprintf("tmp_objdir-incoming-%02d", i), "pack")
+		if err := os.MkdirAll(packSub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(packSub, "tmp_pack_test"), []byte("payload-bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := checkMirrorTmpPackHealth(mirrorsDir)
+	if len(got) != 1 || got[0].Code != "mirror_tmp_pack_backlog" || got[0].Severity != healthSeverityWarn || got[0].TargetID != "beta.git" {
+		t.Fatalf("expected warn issue for 11 tmp_objdir-incoming dirs, got %+v", got)
+	}
+	if !strings.Contains(got[0].Detail, "count=11") || !strings.Contains(got[0].Detail, fmt.Sprintf("bytes=%d", 11*len("payload-bytes"))) {
+		t.Fatalf("expected count=11 and nested bytes in detail, got %q", got[0].Detail)
+	}
+}
+
+func TestStandbyMirrorPeerBackoff(t *testing.T) {
+	t.Parallel()
+	s := &HTTPServer{}
+	t0 := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	peerID := "junrongs-mac-mini-local-5c08"
+
+	if s.shouldSkipStandbyMirrorPeer(peerID, t0) {
+		t.Fatal("expected initial standby mirror sync not skipped")
+	}
+	s.recordStandbyMirrorPeerResult(peerID, t0, context.DeadlineExceeded)
+	if !s.shouldSkipStandbyMirrorPeer(peerID, t0.Add(time.Minute)) {
+		t.Fatal("expected skip during 2m backoff after 1st failure")
+	}
+	if s.shouldSkipStandbyMirrorPeer(peerID, t0.Add(standbyMirrorFirstBackoff)) {
+		t.Fatal("expected retry allowed after 2m backoff")
+	}
+
+	t1 := t0.Add(standbyMirrorFirstBackoff)
+	s.recordStandbyMirrorPeerResult(peerID, t1, context.DeadlineExceeded)
+	if !s.shouldSkipStandbyMirrorPeer(peerID, t1.Add(4*time.Minute)) {
+		t.Fatal("expected skip during 5m backoff after 2nd failure")
+	}
+	t2 := t1.Add(standbyMirrorSecondBackoff)
+	s.recordStandbyMirrorPeerResult(peerID, t2, context.DeadlineExceeded)
+	if !s.shouldSkipStandbyMirrorPeer(peerID, t2.Add(14*time.Minute)) {
+		t.Fatal("expected skip during 15m backoff after 3rd failure")
+	}
+
+	// Success immediately clears backoff.
+	s.recordStandbyMirrorPeerResult(peerID, t2.Add(15*time.Minute), nil)
+	if s.shouldSkipStandbyMirrorPeer(peerID, t2.Add(15*time.Minute+time.Second)) {
+		t.Fatal("expected backoff cleared after success")
 	}
 }
 

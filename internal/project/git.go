@@ -152,6 +152,7 @@ func runGit(ctx context.Context, dir string, extraEnv, secrets []string, args ..
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	cmd := exec.CommandContext(ctx, "git", buildSafeGitArgs(dir, args...)...)
 	procutil.HideWindowNoConsole(cmd)
+	ConfigureGitProcessGroup(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -201,6 +202,7 @@ func runGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int,
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "git", buildSafeGitArgs(dir, args...)...)
 	procutil.HideWindowNoConsole(cmd)
+	ConfigureGitProcessGroup(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
 	out := &boundedGitWriter{limit: maxBytes, onExceed: cancel}
 	var stderr bytes.Buffer
