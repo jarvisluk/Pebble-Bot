@@ -125,6 +125,75 @@ func (p PeerCapability) EffectiveWeight() int {
 	return protocol.EffectivePriorityWeight(p.PriorityTier, p.PriorityWeight)
 }
 func (p PeerCapability) IsClientOnly() bool { return p.EffectiveTier() == PriorityClientOnly }
+func (p PeerCapability) EffectiveSlotCap() int {
+	if p.SlotCap > 0 {
+		return p.SlotCap
+	}
+	switch {
+	case p.MemoryGB >= 40 && p.CPUCores >= 14:
+		return 2
+	case p.MemoryGB >= 24 && p.CPUCores >= 8:
+		return 2
+	case p.MemoryGB > 0 || p.CPUCores > 0:
+		return 1
+	default:
+		return 2
+	}
+}
+func (p PeerCapability) MatchesRequiredCapabilities(reqs []string) bool {
+	if len(reqs) == 0 {
+		return true
+	}
+	osLower := strings.ToLower(strings.TrimSpace(p.OS))
+	archLower := strings.ToLower(strings.TrimSpace(p.Arch))
+	for _, raw := range reqs {
+		req := strings.ToLower(strings.TrimSpace(raw))
+		if req == "" {
+			continue
+		}
+		matched := false
+		switch req {
+		case "darwin", "macos":
+			matched = osLower == "darwin" || osLower == "macos"
+		case "linux":
+			matched = osLower == "linux"
+		case "windows":
+			matched = osLower == "windows"
+		case "arm64":
+			matched = archLower == "arm64" || archLower == "aarch64"
+		case "amd64":
+			matched = archLower == "amd64" || archLower == "x86_64"
+		case "gpu", "discrete_gpu":
+			matched = p.HasDiscreteGPU
+		case "desktop":
+			matched = p.HasDesktop
+		case "shell":
+			matched = p.HasShell
+		case "agent":
+			matched = p.HasAgent
+		}
+		if !matched {
+			for _, capName := range p.Capabilities {
+				if strings.ToLower(strings.TrimSpace(capName)) == req {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			for _, bin := range p.InstalledBins {
+				if strings.ToLower(strings.TrimSpace(bin)) == req {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
 func (p PeerCapability) BinsKnown() bool    { return len(p.InstalledBins) > 0 }
 func (p PeerCapability) HasAllBins(required []string) bool {
 	if len(required) == 0 {

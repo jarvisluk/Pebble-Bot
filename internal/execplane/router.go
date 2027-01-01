@@ -3,13 +3,19 @@ package execplane
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type Router struct {
 	BatteryPenalty int
+	resMu          sync.Mutex
+	reservations   map[string][]time.Time
+	now            func() time.Time
 }
 
 func NewRouter() *Router { return &Router{BatteryPenalty: DefaultBatteryPenalty} }
@@ -305,6 +311,9 @@ func chooseSplitMode(req PlacementRequest, taskKind string, target PeerCapabilit
 }
 func (r *Router) DecidePlacement(peers []PeerCapability, req PlacementRequest) (PlacementDecision, error) {
 	wantHarness, taskKind := strings.TrimSpace(req.RequestedHarness), normalizeTaskKind(req.TaskKind)
+	if req.ScatterMode && strings.TrimSpace(req.ExplicitDeviceID) == "" {
+		return r.decideScatterPlacement(peers, req, wantHarness, taskKind)
+	}
 	target, explicitTarget, targetErr := findTargetPeer(peers, req.ExplicitDeviceID, req.PreferredPeerID, req.TargetWorkspaceID, taskKind)
 	if targetErr != nil {
 		if pe, ok := targetErr.(*PlacementError); ok {
@@ -803,4 +812,258 @@ func (r *Router) RecommendPrimaryModelHost(peers []PeerCapability) (PeerCapabili
 	}
 	slices.SortFunc(cands, compareModelHostCandidates)
 	return cands[0].peer, true
+}
+
+type scatterCandidate struct {
+	peer            *PeerCapability
+	selectedHarness string
+	harnessFallback bool
+	effectiveActive int
+	slotCap         int
+	unfilled        bool
+	headroom        float64
+}
+
+func normalizeAllowedPeers(raw []string) ([]string, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		if trimmed := strings.TrimSpace(entry); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func peerMatchesAllowedList(p *PeerCapability, allowed []string) bool {
+	for _, entry := range allowed {
+		if matchesPreferredPeerTrimmed(p, entry, strings.EqualFold(entry, "local")) {
+			return true
+		}
+	}
+	return false
+}
+
+func scatterHeadroomScore(p *PeerCapability, effectiveActive int) float64 {
+	cores := float64(p.CPUCores)
+	if cores <= 0 {
+		cores = 4.0
+	}
+	loadRatio := 0.0
+	if p.Load1m > 0 {
+		loadRatio = p.Load1m / cores
+	}
+	return cores / (float64(effectiveActive+1) * (1.0 + loadRatio))
+}
+
+func compareScatterCandidates(a, b scatterCandidate) int {
+	if a.unfilled != b.unfilled {
+		if a.unfilled {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.OnBattery != b.peer.OnBattery {
+		if !a.peer.OnBattery {
+			return -1
+		}
+		return 1
+	}
+	const eps = 1e-9
+	if diff := a.headroom - b.headroom; math.Abs(diff) > eps {
+		if diff > 0 {
+			return -1
+		}
+		return 1
+	}
+	if a.effectiveActive != b.effectiveActive {
+		if a.effectiveActive < b.effectiveActive {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.ComputeScore != b.peer.ComputeScore {
+		if a.peer.ComputeScore > b.peer.ComputeScore {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.RTTMs != b.peer.RTTMs {
+		if a.peer.RTTMs < b.peer.RTTMs {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.peer.PeerID, b.peer.PeerID)
+}
+
+func (r *Router) decideScatterPlacement(peers []PeerCapability, req PlacementRequest, wantHarness, taskKind string) (PlacementDecision, error) {
+	allowed, hasAllowed := normalizeAllowedPeers(req.AllowedPeers)
+	tryFallback := req.AllowHarnessFallback && wantHarness != ""
+	decision, diags, err := r.decideScatterPass(peers, req, wantHarness, taskKind, allowed, hasAllowed, false, tryFallback)
+	if err == nil {
+		return decision, nil
+	}
+	if pe, ok := err.(*PlacementError); ok && pe.Code == ErrCodeNoEligibleBrainPeer && tryFallback {
+		fbDecision, _, fbErr := r.decideScatterPass(peers, req, wantHarness, taskKind, allowed, hasAllowed, true, false)
+		if fbErr == nil {
+			return fbDecision, nil
+		}
+		if fbPE, ok := fbErr.(*PlacementError); ok {
+			if len(diags) == 0 {
+				_, diags, _ = r.decideScatterPass(peers, req, wantHarness, taskKind, allowed, hasAllowed, false, false)
+			}
+			if len(diags) > 0 {
+				fbPE.PeerDiagnostics = diags
+				return PlacementDecision{}, fbPE
+			}
+		}
+		return PlacementDecision{}, fbErr
+	}
+	return PlacementDecision{}, err
+}
+
+func (r *Router) decideScatterPass(peers []PeerCapability, req PlacementRequest, wantHarness, taskKind string, allowed []string, hasAllowed, allowFallback, deferDiags bool) (PlacementDecision, []string, error) {
+	var best scatterCandidate
+	found := false
+	for i := range peers {
+		p := &peers[i]
+		if taskKind == TaskKindDesktop && !p.HasDesktop {
+			continue
+		}
+		if taskKind == TaskKindShell && !p.HasShell {
+			continue
+		}
+		if hasAllowed && !peerMatchesAllowedList(p, allowed) {
+			continue
+		}
+		if !p.MatchesRequiredCapabilities(req.RequiredCapabilities) {
+			continue
+		}
+		effTier := p.EffectiveTier()
+		ok, sel, fb, _ := evaluateBrainEligibilityWithTier(p, effTier, wantHarness, allowFallback, false)
+		if !ok {
+			continue
+		}
+		effActive := p.ActiveTasks + r.reservedForPeer(p)
+		if effActive < 0 {
+			effActive = 0
+		}
+		slotCap := p.EffectiveSlotCap()
+		c := scatterCandidate{
+			peer:            p,
+			selectedHarness: sel,
+			harnessFallback: fb,
+			effectiveActive: effActive,
+			slotCap:         slotCap,
+			unfilled:        effActive < slotCap,
+			headroom:        scatterHeadroomScore(p, effActive),
+		}
+		if !found || compareScatterCandidates(c, best) < 0 {
+			best = c
+			found = true
+		}
+	}
+	if !found {
+		if deferDiags {
+			return PlacementDecision{}, nil, &PlacementError{Code: ErrCodeNoEligibleBrainPeer, RequestedHarness: wantHarness}
+		}
+		diags := make([]string, 0, len(peers))
+		for i := range peers {
+			p := &peers[i]
+			label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
+			effTier := p.EffectiveTier()
+			if hasAllowed && !peerMatchesAllowedList(p, allowed) {
+				diags = append(diags, fmt.Sprintf("%s (%s): excluded by allowedPeers filter", label, effTier))
+				continue
+			}
+			if !p.MatchesRequiredCapabilities(req.RequiredCapabilities) {
+				diags = append(diags, fmt.Sprintf("%s (%s): missing required capabilities %v", label, effTier, req.RequiredCapabilities))
+				continue
+			}
+			ok, _, _, d := evaluateBrainEligibilityOpt(*p, wantHarness, allowFallback, true)
+			if !ok {
+				if d != "" {
+					diags = append(diags, d)
+				}
+				continue
+			}
+			if taskKind == TaskKindDesktop && !p.HasDesktop {
+				diags = append(diags, fmt.Sprintf("%s (%s): desktop permission disabled", label, effTier))
+				continue
+			}
+			if taskKind == TaskKindShell && !p.HasShell {
+				diags = append(diags, fmt.Sprintf("%s (%s): shell execution disabled", label, effTier))
+				continue
+			}
+		}
+		return PlacementDecision{}, diags, buildNoScatterEligibleError(wantHarness, req.RequiredCapabilities, hasAllowed, allowed, diags)
+	}
+	mode := ModeRemoteSamePeer
+	if best.peer.IsLocal {
+		mode = ModeLocalSamePeer
+	}
+	reason := formatScatterReason(best, wantHarness)
+	return PlacementDecision{
+		Mode:            mode,
+		BrainPeerID:     best.peer.PeerID,
+		BrainPeerName:   best.peer.DisplayName(),
+		BrainIsLocal:    best.peer.IsLocal,
+		HandsPeerID:     best.peer.PeerID,
+		HandsPeerName:   best.peer.DisplayName(),
+		HandsIsLocal:    best.peer.IsLocal,
+		SelectedHarness: best.selectedHarness,
+		HarnessFallback: best.harnessFallback,
+		EffectiveScore:  int(math.Round(best.headroom * 10)),
+		Reason:          reason,
+	}, nil, nil
+}
+
+func formatScatterReason(best scatterCandidate, wantHarness string) string {
+	var b strings.Builder
+	b.Grow(192 + len(best.peer.PeerID) + len(best.selectedHarness) + len(wantHarness))
+	b.WriteString("scatter_least_loaded selected ")
+	b.WriteString(best.peer.PeerID)
+	fmt.Fprintf(&b, " (active=%d/%d, headroom=%.2f, load1m=%.2f, battery=%t, rtt=%dms) with ready harness ",
+		best.effectiveActive, best.slotCap, best.headroom, best.peer.Load1m, best.peer.OnBattery, best.peer.RTTMs)
+	appendQuotedString(&b, best.selectedHarness)
+	if best.harnessFallback {
+		b.WriteString(" [harness fallback: ")
+		appendQuotedString(&b, wantHarness)
+		b.WriteString(" -> ")
+		appendQuotedString(&b, best.selectedHarness)
+		b.WriteByte(']')
+	}
+	return b.String()
+}
+
+func buildNoScatterEligibleError(wantHarness string, reqCaps []string, hasAllowed bool, allowed, diags []string) *PlacementError {
+	sortedDiags := append([]string(nil), diags...)
+	slices.Sort(sortedDiags)
+	var b strings.Builder
+	b.WriteString("no eligible scatter peer found")
+	if wantHarness != "" {
+		fmt.Fprintf(&b, " for harness %q", wantHarness)
+	}
+	if len(reqCaps) > 0 {
+		fmt.Fprintf(&b, " matching requiredCapabilities=%v", reqCaps)
+	}
+	if hasAllowed {
+		fmt.Fprintf(&b, " within allowedPeers=%v", allowed)
+	}
+	if len(sortedDiags) > 0 {
+		b.WriteString(": ")
+		b.WriteString(strings.Join(sortedDiags, "; "))
+	}
+	return &PlacementError{
+		Code:             ErrCodeNoEligibleBrainPeer,
+		Message:          b.String(),
+		RequestedHarness: wantHarness,
+		PeerDiagnostics:  sortedDiags,
+	}
 }
