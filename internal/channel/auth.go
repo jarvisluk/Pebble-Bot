@@ -387,11 +387,13 @@ func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool)
 					}
 					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, TaskKind: claims.TaskKind, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
 					if !scopedTokenAllowsRequestForHost(p, r.Method, r.URL.Path, s.selfHostID()) {
-						return authPrincipal{}, authDenial{
-							status: http.StatusForbidden,
-							code:   "scoped_forbidden",
-							reason: scopedTokenDenialReasonForHost(p, r.Method, r.URL.Path, s.selfHostID()),
-						}, false
+						if targetBotID, ok := isBotCreateRippleRoute(r.Method, cleanAPIPath(r.URL.Path)); !ok || !s.isCrossBotRippleStarter(p, targetBotID) {
+							return authPrincipal{}, authDenial{
+								status: http.StatusForbidden,
+								code:   "scoped_forbidden",
+								reason: scopedTokenDenialReasonForHost(p, r.Method, r.URL.Path, s.selfHostID()),
+							}, false
+						}
 					}
 					return p, authDenial{}, true
 				}
@@ -560,6 +562,28 @@ func ensureCoordinatorScoped(w http.ResponseWriter, r *http.Request, action stri
 		return false
 	}
 	return true
+}
+func isBotCreateRippleRoute(method, cp string) (string, bool) {
+	if method != http.MethodPost {
+		return "", false
+	}
+	if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "ripples" {
+		return botID, true
+	}
+	return "", false
+}
+func (s *HTTPServer) isCrossBotRippleStarter(p authPrincipal, targetBotID string) bool {
+	if p.Kind != principalScoped || p.TaskID == "" || s == nil || s.hub == nil {
+		return false
+	}
+	role := strings.ToLower(strings.TrimSpace(p.Role))
+	if role == "computer_use" || role == "watch_probe" {
+		return false
+	}
+	if p.BotID == "" || targetBotID == "" || targetBotID != p.BotID {
+		return false
+	}
+	return s.hub.TaskCanStartRipple(p.TaskID, p.BotID)
 }
 func (s *HTTPServer) effectiveCallerBotID(r *http.Request, supplied string) string {
 	p := authPrincipalFromRequest(r)

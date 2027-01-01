@@ -114,10 +114,10 @@ func (s *HTTPServer) handleCreateRipple(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	if !ensureCoordinatorScoped(w, r, "creating ripples") {
+	botID, p := r.PathValue("id"), authPrincipalFromRequest(r)
+	if !s.isCrossBotRippleStarter(p, botID) && !ensureCoordinatorScoped(w, r, "creating ripples") {
 		return
 	}
-	botID, p := r.PathValue("id"), authPrincipalFromRequest(r)
 	if p.Kind == principalScoped {
 		if p.BotID == "" || p.BotID != botID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot create ripples on another bot"})

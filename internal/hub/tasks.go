@@ -1283,6 +1283,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 				Branch:       explicitBranch,
 				DeviceID:     deviceID,
 				IncludeDirty: req.IncludeDirty,
+				RippleID:     req.RippleID,
+				ParentTaskID: req.ParentTaskID,
 			})
 			if projErr != nil {
 				return nil, projErr
@@ -1305,6 +1307,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 				WorkspaceID:  req.WorkspaceID,
 				Workdir:      workdir,
 				IncludeDirty: req.IncludeDirty,
+				RippleID:     req.RippleID,
+				ParentTaskID: req.ParentTaskID,
 			})
 			if projErr != nil {
 				return nil, projErr
@@ -1363,6 +1367,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			WorkspaceID:  req.WorkspaceID,
 			Workdir:      workdir,
 			IncludeDirty: req.IncludeDirty,
+			RippleID:     req.RippleID,
+			ParentTaskID: req.ParentTaskID,
 		}); hErr == nil && handoffRes != nil {
 			if effectiveFromRef == "" && handoffRes.ResolvedFromRef != "" {
 				effectiveFromRef = handoffRes.ResolvedFromRef
@@ -4126,6 +4132,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 		h.recordTaskProgress(task.ID, "")
+		if strings.TrimSpace(task.ProjectID) != "" {
+			if syncWarn := h.syncUpstreamDepsBeforeRun(taskCtx, task); syncWarn != "" {
+				initialPrompt = initialPrompt + "\n\n" + syncWarn
+			}
+		}
 		if task.RippleID != "" {
 			if upstreamCtx := h.buildRippleUpstreamDepsContext(task.RippleID, task.DependsOn); upstreamCtx != "" {
 				initialPrompt = initialPrompt + "\n\n" + upstreamCtx
@@ -6359,7 +6370,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			fmt.Sprintf("- Your ordinary plain-text reply is routed ONLY back to `bot:%s`—the user does NOT see it in chat and receives no notification.", fromBot),
 			fmt.Sprintf("- If this handoff asks you to report to, align with, or get a decision/confirmation from the user, you MUST notify the user directly in this bot's chat via `send_message` (or `send_card(kind='confirm'|'choice', ...)` for structured decisions, `request_secret` for credentials after checking Vault, `request_takeover` only for real screen blockers), then return a brief plain-text confirmation for `bot:%s`.", fromBot),
 			"- If this is purely an internal peer-to-peer lookup or result handback that does not need the user's attention, reply directly in plain text without calling `send_message`.",
-			fmt.Sprintf("- If this handoff delivers approved requirements or actionable work, NEVER stop at writing a memory memo or verbally listing Waves without spawning real tasks: follow the minimum-granularity rule—default 1 normal feature/fix = 1 sub-task (complete routine cross-client edits, tests, and merge in 1 worktree; NEVER mechanically split one normal item by backend/Web/Apple/Android + batch merge). Split into multiple tasks ONLY for multiple independent parallel requirements or truly massive/cross-repo epics, and consolidate >=3 parallel tasks into 1 Ripple board (`ripple_start`) instead of scattering chat tasks. Spawn independent items in parallel this turn via `task_spawn` (`delivery='wake'`) or `ripple_start`, chain sequential dependencies explicitly via `dependsOn` for automatic relay, and include the actual created task list (with real task IDs) in your receipt back to `bot:%s`.", fromBot),
+			fmt.Sprintf("- If this handoff delivers approved requirements or actionable work, NEVER stop at writing a memory memo or verbally listing Waves without spawning real tasks: follow the minimum-granularity rule—default 1 normal feature/fix = 1 sub-task (complete routine cross-client edits, tests, and merge in 1 worktree; NEVER mechanically split one normal item by backend/Web/Apple/Android + batch merge, and for same-repo governance/refactors touching shared core packages/files such as `internal/hub` or `internal/push`, NEVER split 1:1 per PM checklist item into multiple parallel worktrees—default to 1 cohesive serial task, split only on zero-overlap file/package boundaries, and prefer 1-2 cohesive slices over 4+ overlapping slices + Batch Merge). Split into multiple tasks ONLY for multiple independent parallel requirements or truly massive/cross-repo epics, and consolidate >=3 parallel tasks into 1 Ripple board (`ripple_start`) instead of scattering chat tasks. Spawn independent items in parallel this turn via `task_spawn` (`delivery='wake'`) or `ripple_start`, chain sequential dependencies explicitly via `dependsOn` for automatic relay, and include the actual created task list (with real task IDs) in your receipt back to `bot:%s`.", fromBot),
 			"- Stay focused on the assigned request; use `pebble` CLI or available `pebble` MCP tools (`task_spawn`, `ripple_start`, `send_message`, `send_card`, `recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, `request_takeover`, etc.) when needed.",
 		}, "\n")
 	default:

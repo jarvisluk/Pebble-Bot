@@ -270,3 +270,83 @@ func TestHTTPRippleOneStepBatchStartAndPreValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPCrossBotRippleStartPermissions(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	reg := harness.NewRegistry()
+	reg.Register(&taskHTTPHarness{
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "ok"}, nil
+		},
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "opencode"},
+			{ID: "beta", Name: "Beta", Workspace: filepath.Join(tmp, "workspaces", "beta"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret"})
+	defer srv.Shutdown(t.Context())
+	handler := srv.srv.Handler
+	doReq := func(method, path, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create tasks directly in store to test token eligibility boundaries.
+	crossBotWorker := state.BotTask{ID: "tsk_cb_worker", BotID: "alpha", Kind: state.TaskKindWorker, ReplyToBotID: "beta", Status: state.TaskStatusRunning, Prompt: "handle handoff"}
+	plainWorker := state.BotTask{ID: "tsk_plain_worker", BotID: "alpha", Kind: state.TaskKindWorker, Status: state.TaskStatusRunning, Prompt: "plain work"}
+	rippleMember := state.BotTask{ID: "tsk_rpl_member", BotID: "alpha", Kind: state.TaskKindWorker, ReplyToBotID: "beta", RippleID: "rpl_existing", Status: state.TaskStatusRunning, Prompt: "inside ripple"}
+	for _, tk := range []state.BotTask{crossBotWorker, plainWorker, rippleMember} {
+		_, err := store.CreateBotTask(tk)
+		tbMust(t, err)
+	}
+
+	cbTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: crossBotWorker.ID, TaskKind: state.TaskKindWorker})
+	defer h.RevokeScopedToken(cbTok)
+	plainTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: plainWorker.ID, TaskKind: state.TaskKindWorker})
+	defer h.RevokeScopedToken(plainTok)
+	memberTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: rippleMember.ID, TaskKind: state.TaskKindWorker})
+	defer h.RevokeScopedToken(memberTok)
+	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: crossBotWorker.ID, TaskKind: state.TaskKindWorker, Role: "computer_use", DeviceID: "remote-1"})
+	defer h.RevokeScopedToken(cuTok)
+
+	// 1. Cross-bot handoff worker can start a Ripple on its own bot.
+	okRec := doReq(http.MethodPost, "/api/bots/alpha/ripples", cbTok, `{"title":"CB Ripple","goal":"Parallel slices","openStage":false}`)
+	tbFailIf(t, okRec.Code != http.StatusCreated, "cross-bot worker POST /api/bots/alpha/ripples = %d (%s), want 201", okRec.Code, okRec.Body.String())
+
+	// 2. Cross-bot worker cannot start a Ripple on another bot.
+	if rec := doReq(http.MethodPost, "/api/bots/beta/ripples", cbTok, `{"title":"Hijack","goal":"No","openStage":false}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-bot worker POST /api/bots/beta/ripples = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// 3. Ordinary leaf worker is rejected.
+	if rec := doReq(http.MethodPost, "/api/bots/alpha/ripples", plainTok, `{"title":"Nope","goal":"No","openStage":false}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("plain worker POST /api/bots/alpha/ripples = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// 4. Worker already inside a Ripple is rejected (prevents recursion).
+	if rec := doReq(http.MethodPost, "/api/bots/alpha/ripples", memberTok, `{"title":"Nested","goal":"No","openStage":false}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("ripple member POST /api/bots/alpha/ripples = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// 5. computer_use role is rejected even on cross-bot task ID.
+	if rec := doReq(http.MethodPost, "/api/bots/alpha/ripples", cuTok, `{"title":"CU","goal":"No","openStage":false}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("computer_use POST /api/bots/alpha/ripples = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+}

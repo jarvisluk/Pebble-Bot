@@ -1071,7 +1071,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 	if s.client.Policy().IsComputerUse() && !isComputerUseTool(name) {
 		return name + " cannot be called from inside a computer-use worker", true
 	}
-	if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) {
+	if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) && !(name == "ripple_start" && s.client.CanStartRipple()) {
 		return name + " requires coordinator scope and cannot be called from inside a sub-bot task", true
 	}
 	if isExternalToolName(name) {

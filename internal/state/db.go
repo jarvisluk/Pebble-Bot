@@ -392,6 +392,7 @@ CREATE TABLE IF NOT EXISTS ripples (
   project_id           TEXT NOT NULL DEFAULT '',
   workspace_id         TEXT NOT NULL DEFAULT '',
   repo_root            TEXT NOT NULL DEFAULT '',
+  base_ref             TEXT NOT NULL DEFAULT '',
   target_branch        TEXT NOT NULL DEFAULT '',
   target_worktree_path TEXT NOT NULL DEFAULT '',
   land_to_main         INTEGER NOT NULL DEFAULT 0,
@@ -2055,6 +2056,9 @@ var schemaMigrations = []struct {
 		{"manual_unread_at", "TEXT NOT NULL DEFAULT ''"},
 		{"updated_at", "TEXT NOT NULL DEFAULT ''"},
 		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
+	}},
+	{table: "ripples", cols: []schemaColSpec{
+		{"base_ref", "TEXT NOT NULL DEFAULT ''"},
 	}},
 	{table: "bot_pinned_artifacts", cols: []schemaColSpec{
 		{"title", "TEXT NOT NULL DEFAULT ''"},

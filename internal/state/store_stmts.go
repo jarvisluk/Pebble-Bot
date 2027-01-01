@@ -404,7 +404,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtUpdateRipple: {query: `
 		UPDATE ripples
 		SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
-		    repo_root = ?, target_branch = ?, target_worktree_path = ?, land_to_main = ?, setup_cmd = ?,
+		    repo_root = ?, base_ref = ?, target_branch = ?, target_worktree_path = ?, land_to_main = ?, setup_cmd = ?,
 		    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
 		    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
 		WHERE id = ?
@@ -617,7 +617,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		RETURNING recovery_count
 	`, isRead: false},
 	lazyStmtGetInFlightRunRecoveryCount: {query: `SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, isRead: false},
-	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
+	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
 	lazyStmtListRipplesAll:              {query: `SELECT ` + rippleSelectCols + ` FROM ripples ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtListRipplesByBot:            {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtListRipplesByStatus:         {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
