@@ -1916,11 +1916,11 @@ extension View {
         self
         #endif
     }
-    @ViewBuilder func hubDesktopWindowFit(enabled: Bool = true, hostKey: String = "local", videoWidth: Int, videoHeight: Int) -> some View {
+    @ViewBuilder func hubDesktopWindowFit(enabled: Bool = true, hostKey: String = "local", videoWidth: Int, videoHeight: Int, preserveToolbar: Bool = false) -> some View {
         #if os(macOS)
         self.background {
             if enabled {
-                MacDesktopWindowFitBridge(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight)
+                MacDesktopWindowFitBridge(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight, preserveToolbar: preserveToolbar)
                     .frame(width: 0, height: 0)
             }
         }
@@ -1928,6 +1928,13 @@ extension View {
         self
         #endif
     }
+}
+func platformRemoteSpaceTooltip(_ label: String, shortcut: String) -> String {
+    #if os(macOS)
+    return "\(label) (\(shortcut))"
+    #else
+    return label
+    #endif
 }
 var platformPrefersDedicatedDesktopWindow: Bool {
     #if os(macOS)
@@ -2415,6 +2422,7 @@ private final class MacDesktopWindowFitView: NSView {
     private weak var managedWindow: NSWindow?
     private var capturedWindowState: DesktopWindowSizing.WindowFitSnapshot?
     private var didHideToolbar = false
+    private var preserveToolbar = false
     private var currentHostKey: String = "local"
     private var currentResolution: (Int, Int) = (0, 0)
     private var lastAppliedSignature: String?
@@ -2435,10 +2443,12 @@ private final class MacDesktopWindowFitView: NSView {
             detachWindowIfNeeded()
         }
     }
-    func update(hostKey: String, videoWidth: Int, videoHeight: Int) {
+    func update(hostKey: String, videoWidth: Int, videoHeight: Int, preserveToolbar: Bool = false) {
         let normalizedHost = DesktopWindowSizing.normalizeHostKey(hostKey)
         let hostChanged = currentHostKey != normalizedHost
         let resolutionChanged = currentResolution.0 != videoWidth || currentResolution.1 != videoHeight
+        let toolbarModeChanged = self.preserveToolbar != preserveToolbar
+        self.preserveToolbar = preserveToolbar
         if hostChanged {
             currentHostKey = normalizedHost
             hasUserResizedInSession = false
@@ -2452,8 +2462,8 @@ private final class MacDesktopWindowFitView: NSView {
         } else if hostChanged {
             DesktopWindowSizing.registerRemoteDesktopWindow(window, forHost: currentHostKey)
         }
-        guard needsAttach || hostChanged || resolutionChanged else { return }
-        applySizeAsync(force: needsAttach || hostChanged)
+        guard needsAttach || hostChanged || resolutionChanged || toolbarModeChanged else { return }
+        applySizeAsync(force: needsAttach || hostChanged || toolbarModeChanged)
     }
     private func attach(to window: NSWindow) {
         guard managedWindow !== window else { return }
@@ -2519,9 +2529,11 @@ private final class MacDesktopWindowFitView: NSView {
     }
     private func applyWindowedChrome(to window: NSWindow) {
         guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
-        if window.toolbar?.isVisible == true {
+        if !preserveToolbar, window.toolbar?.isVisible == true {
             didHideToolbar = true
             window.toolbar?.isVisible = false
+        } else if preserveToolbar, let toolbar = window.toolbar, !toolbar.isVisible {
+            toolbar.isVisible = true
         }
         if window.titleVisibility != .hidden {
             window.titleVisibility = .hidden
@@ -2613,13 +2625,14 @@ private struct MacDesktopWindowFitBridge: NSViewRepresentable {
     let hostKey: String
     let videoWidth: Int
     let videoHeight: Int
+    let preserveToolbar: Bool
     func makeNSView(context: Context) -> MacDesktopWindowFitView {
         let view = MacDesktopWindowFitView()
-        view.update(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight)
+        view.update(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight, preserveToolbar: preserveToolbar)
         return view
     }
     func updateNSView(_ nsView: MacDesktopWindowFitView, context: Context) {
-        nsView.update(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight)
+        nsView.update(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight, preserveToolbar: preserveToolbar)
     }
     static func dismantleNSView(_ nsView: MacDesktopWindowFitView, coordinator: ()) {
         nsView.detachWindowIfNeeded()

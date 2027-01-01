@@ -164,6 +164,10 @@ func TestMeshHIDBinaryCodecRoundtripAndJSONFallback(t *testing.T) {
 	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "wheel", DX: 0, DY: 0, ScrollUnit: "pixel", MomentumPhase: "ended"}); ok {
 		t.Fatalf("expected momentumPhase wheel to fall back to JSON")
 	}
+	dirInvTrue := true
+	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "wheel", DX: 0.5, DY: -1.5, ScrollUnit: "pixel", DirectionInverted: &dirInvTrue}); ok {
+		t.Fatalf("expected directionInverted wheel to fall back to JSON")
+	}
 	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "wheel", DeltaY: 48, ScrollUnit: "pixel"}); ok {
 		t.Fatalf("expected legacy deltaY with explicit pixel scrollUnit to fall back to JSON")
 	}

@@ -485,6 +485,8 @@ final class SampleBufferCanvasNSView: NSView {
     private var heldButtons: Set<String> = []; private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
     var currentHeldButtonsForTesting: Set<String> { heldButtons }
     private var heldModifiers: NSEvent.ModifierFlags = []; private var lastMappedPoint: DesktopMappedPoint?
+    private var activeTrackpadScroll: Bool = false
+    private var lastTrackpadScrollPoint: DesktopMappedPoint?
     private var scrollAccumulator = DesktopMacScrollAccumulator()
     private var markedTextStorage = NSMutableAttributedString(); private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
     private var windowResignObserver: NSObjectProtocol?
@@ -740,6 +742,8 @@ final class SampleBufferCanvasNSView: NSView {
         cancelPendingMove()
         moveCoalescer.reset()
         lastSentMovePoint = nil
+        activeTrackpadScroll = false
+        lastTrackpadScrollPoint = nil
         scrollAccumulator.reset()
         if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() }
         heldButtons.removeAll()
@@ -754,7 +758,24 @@ final class SampleBufferCanvasNSView: NSView {
         moveCoalescer.reset()
         lastSentMovePoint = nil
         scrollAccumulator.reset()
-        if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() }; let hadButtons = !heldButtons.isEmpty; let hadKeys = !heldKeyCodes.isEmpty; let hadMods = !heldModifiers.isEmpty
+        if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() }; let hadScroll = activeTrackpadScroll; activeTrackpadScroll = false; let scrollPt = lastTrackpadScrollPoint ?? lastMappedPoint; lastTrackpadScrollPoint = nil
+        if hadScroll {
+            var cancelPayload: [String: Any] = [
+                "kind": "wheel",
+                "dx": 0.0,
+                "dy": 0.0,
+                "scrollUnit": "pixel",
+                "phase": "cancelled",
+            ]
+            if let scrollPt {
+                cancelPayload["nx"] = scrollPt.nx
+                cancelPayload["ny"] = scrollPt.ny
+                cancelPayload["x"] = scrollPt.x
+                cancelPayload["y"] = scrollPt.y
+            }
+            onInput?(cancelPayload)
+        }
+        let hadButtons = !heldButtons.isEmpty; let hadKeys = !heldKeyCodes.isEmpty; let hadMods = !heldModifiers.isEmpty
         if hadButtons {
             let buttons = heldButtons.sorted(); heldButtons.removeAll()
             for btn in buttons {
@@ -774,7 +795,7 @@ final class SampleBufferCanvasNSView: NSView {
                 if suppressStandaloneCommand && flag == .command { continue }; onInput?(["kind": "keyup", "key": key, "code": code])
             }
         }
-        if notifyBlur && (hadButtons || hadKeys || hadMods) { onBlur?() }
+        if notifyBlur && (hadScroll || hadButtons || hadKeys || hadMods) { onBlur?() }
     }
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder(); if ok, isInputActive, !isHidden { syncRelativeMouseCapture(); syncSystemShortcutMonitor(); onFocus?() }; return ok
@@ -894,6 +915,8 @@ final class SampleBufferCanvasNSView: NSView {
     }
     override func scrollWheel(with event: NSEvent) {
         guard isInputActive, !isHidden else {
+            activeTrackpadScroll = false
+            lastTrackpadScrollPoint = nil
             scrollAccumulator.reset()
             return
         }
@@ -914,7 +937,8 @@ final class SampleBufferCanvasNSView: NSView {
             cgDeltaY: cgDeltaY,
             phase: event.phase,
             momentumPhase: event.momentumPhase,
-            modifierFlags: event.modifierFlags
+            modifierFlags: event.modifierFlags,
+            isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice
         )
     }
 
@@ -929,9 +953,12 @@ final class SampleBufferCanvasNSView: NSView {
         cgDeltaY: Int? = nil,
         phase: NSEvent.Phase = [],
         momentumPhase: NSEvent.Phase = [],
-        modifierFlags flags: NSEvent.ModifierFlags = []
+        modifierFlags flags: NSEvent.ModifierFlags = [],
+        isDirectionInvertedFromDevice: Bool? = nil
     ) {
         guard isInputActive, !isHidden else {
+            activeTrackpadScroll = false
+            lastTrackpadScrollPoint = nil
             scrollAccumulator.reset()
             return
         }
@@ -978,29 +1005,39 @@ final class SampleBufferCanvasNSView: NSView {
             ended: momentumPhase.contains(.ended),
             cancelled: momentumPhase.contains(.cancelled)
         )
-        let isTerminalPhase = phase.contains(.ended)
-            || phase.contains(.cancelled)
-            || momentumPhase.contains(.ended)
-            || momentumPhase.contains(.cancelled)
-
-        let delta = scrollAccumulator.consume(
-            scrollingDeltaX: scrollingDeltaX,
-            scrollingDeltaY: scrollingDeltaY,
-            hasPreciseDeltas: true
+        let isLifecycleBoundary = DesktopMacScrollHelper.isLifecycleBoundary(
+            phase: phaseStr,
+            momentumPhase: momentumStr
         )
-        if isTerminalPhase {
-            scrollAccumulator.reset()
+
+        // Negate macOS scrollingDelta (+Y up, +X left) to Web convention (+dy down, +dx right)
+        // while preserving exact floating-point sub-pixel deltas for native bounce, deceleration,
+        // and Safari/AppKit two-finger horizontal swipe navigation.
+        let dx = DesktopMacScrollHelper.normalizePreciseDelta(-scrollingDeltaX)
+        let dy = DesktopMacScrollHelper.normalizePreciseDelta(-scrollingDeltaY)
+
+        if phase.contains(.mayBegin) || phase.contains(.began) || phase.contains(.changed)
+            || momentumPhase.contains(.began) || momentumPhase.contains(.changed) {
+            activeTrackpadScroll = true
+            lastTrackpadScrollPoint = targetPoint
+        } else if phase.contains(.cancelled) || momentumPhase.contains(.ended) || momentumPhase.contains(.cancelled) {
+            activeTrackpadScroll = false
+            lastTrackpadScrollPoint = nil
+        } else if phase.contains(.ended) && momentumPhase.isEmpty {
+            lastTrackpadScrollPoint = targetPoint
         }
-        guard delta != nil || isTerminalPhase else { return }
+
+        guard (dx != 0 || dy != 0) || isLifecycleBoundary else { return }
 
         var payload: [String: Any] = [
             "kind": "wheel",
-            "dx": delta?.dx ?? 0,
-            "dy": delta?.dy ?? 0,
+            "dx": dx,
+            "dy": dy,
             "scrollUnit": "pixel",
         ]
         if let phaseStr { payload["phase"] = phaseStr }
         if let momentumStr { payload["momentumPhase"] = momentumStr }
+        if let isDirectionInvertedFromDevice { payload["directionInverted"] = isDirectionInvertedFromDevice }
         appendModifiers(flags, to: &payload)
         if let targetPt = targetPoint {
             payload["nx"] = targetPt.nx
@@ -1010,8 +1047,23 @@ final class SampleBufferCanvasNSView: NSView {
         }
         onInput?(payload)
     }
+    static func remoteSystemAction(forKeyCode keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> DesktopRemoteSystemAction? {
+        let relevant = modifierFlags.intersection([.control, .option, .command, .shift])
+        guard relevant == [.control, .option, .command] else { return nil }
+        switch keyCode {
+        case 123: return .spaceLeft
+        case 124: return .spaceRight
+        case 126: return .missionControl
+        default: return nil
+        }
+    }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard isInputActive, !isHidden, window?.firstResponder === self, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }; let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard isInputActive, !isHidden, window?.firstResponder === self, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+        if let action = Self.remoteSystemAction(forKeyCode: event.keyCode, modifierFlags: event.modifierFlags) {
+            onInput?(DesktopGestureEventBuilder.systemAction(action))
+            return true
+        }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags.contains(.command) {
             if captureSystemShortcuts && Self.systemShortcutKeyCodes.contains(event.keyCode) {
                 if forwardKeyDown(event) { return true }
@@ -1031,6 +1083,10 @@ final class SampleBufferCanvasNSView: NSView {
     }
     override func keyDown(with event: NSEvent) {
         guard isInputActive, !isHidden else { return }
+        if let action = Self.remoteSystemAction(forKeyCode: event.keyCode, modifierFlags: event.modifierFlags) {
+            onInput?(DesktopGestureEventBuilder.systemAction(action))
+            return
+        }
         if relativeMouseMode && event.keyCode == 53 {
             exitRelativeMouseModeIfActive()
             return

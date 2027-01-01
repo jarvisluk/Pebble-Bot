@@ -14,7 +14,9 @@ import {
   WHEEL_FLUSH_INTERVAL_MS,
   applyViewportPan,
   applyViewportZoom,
+  buildRemoteGestureEvent,
   buildRemoteQuickShortcut,
+  resolveRemoteSpaceShortcut,
   classifySingleFingerDirectMove,
   classifyTouchLongPressRelease,
   classifyTwoFingerGesture,
@@ -947,6 +949,14 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
       const isModifierKey = ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key);
       if (e.repeat && isModifierKey) {
+        return;
+      }
+      const spaceAction = resolveRemoteSpaceShortcut(e);
+      if (spaceAction) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressedKeyUpCodesRef.current.add(e.code);
+        sendInput(buildRemoteGestureEvent(spaceAction));
         return;
       }
       if (controlRef.current.connectedRef.current) {

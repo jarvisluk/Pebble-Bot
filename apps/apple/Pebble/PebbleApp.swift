@@ -14,6 +14,27 @@ private struct HubAppCommands: Commands {
         CommandGroup(after: .textEditing) {
             Button(hub.t("chatSearch")) { NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil) }.keyboardShortcut("f", modifiers: .command)
         }
+        CommandMenu(hub.t("deskRemoteSpaces")) {
+            let spaceDisabled = !hub.desktopStream.controlClient.connected
+                || hub.desktopStream.controlClient.selfControl
+                || hub.desktopStream.controlClient.viewOnly
+                || !hub.desktopStream.controlClient.inputEnabled
+            Button(hub.t("deskSpaceLeft")) {
+                _ = hub.desktopStream.controlClient.sendSpaceLeft()
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [.control, .option, .command])
+            .disabled(spaceDisabled)
+            Button(hub.t("deskSpaceRight")) {
+                _ = hub.desktopStream.controlClient.sendSpaceRight()
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [.control, .option, .command])
+            .disabled(spaceDisabled)
+            Button(hub.t("deskMissionControl")) {
+                _ = hub.desktopStream.controlClient.sendMissionControl()
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.control, .option, .command])
+            .disabled(spaceDisabled)
+        }
         #if os(macOS)
         CommandGroup(after: .windowList) {
             Button("Pebble") { NotificationCenter.default.post(name: .hubOpenMainWindow, object: nil) }.keyboardShortcut("0", modifiers: .command)

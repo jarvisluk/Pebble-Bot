@@ -84,9 +84,24 @@ export function computeWheelZoomFactor(deltaY: number): number {
 const TAP_DRAG_MAX_DIST_SQ = TAP_DRAG_MAX_DIST_PX * TAP_DRAG_MAX_DIST_PX;
 export function isTapAndDragStart(prevTap: { at: number; x: number; y: number; } | null, x: number, y: number, nowMs: number): boolean { if (!prevTap) return false; const dt = nowMs - prevTap.at; if (dt < 0 || dt > TAP_DRAG_WINDOW_MS) return false; const dx = x - prevTap.x; const dy = y - prevTap.y; return dx * dx + dy * dy <= TAP_DRAG_MAX_DIST_SQ; }
 export type RemoteQuickShortcutAction = 'esc' | 'tab' | 'spotlight' | 'switch_window' | 'ctrl_alt_del' | 'lock_screen' | 'copy' | 'paste';
-export type DesktopGestureAction = 'mission_control' | 'app_expose' | 'swipe_left' | 'swipe_right';
+export type DesktopGestureAction = 'space_left' | 'space_right' | 'mission_control' | 'app_expose' | 'swipe_left' | 'swipe_right';
 export function buildRemoteGestureEvent(gesture: DesktopGestureAction): DesktopV2InputEvent {
   return { kind: 'gesture', gesture };
+}
+export function resolveRemoteSpaceShortcut(e: {
+  key?: string;
+  code?: string;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+}): DesktopGestureAction | null {
+  if (!e.ctrlKey || !e.altKey || !e.metaKey || e.shiftKey) return null;
+  const code = e.code || e.key || '';
+  if (code === 'ArrowLeft') return 'space_left';
+  if (code === 'ArrowRight') return 'space_right';
+  if (code === 'ArrowUp') return 'mission_control';
+  return null;
 }
 export function extractPointerStylusFields(e: {
   pointerType?: string;

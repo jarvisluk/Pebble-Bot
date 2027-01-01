@@ -144,6 +144,13 @@ final class DesktopControlClient {
         pendingInputSentAt[id] = (CFAbsoluteTimeGetCurrent(), kind)
         sendControlJSON(["type": "input", "id": id, "event": event]); return true
     }
+    @discardableResult func sendSystemAction(_ action: DesktopRemoteSystemAction) -> Bool {
+        sendInput(DesktopGestureEventBuilder.systemAction(action))
+    }
+    @discardableResult func sendSpaceLeft() -> Bool { sendSystemAction(.spaceLeft) }
+    @discardableResult func sendSpaceRight() -> Bool { sendSystemAction(.spaceRight) }
+    @discardableResult func sendMissionControl() -> Bool { sendSystemAction(.missionControl) }
+    @discardableResult func sendAppExpose() -> Bool { sendSystemAction(.appExpose) }
     func sendBlur() {
         moveCoalescer.reset(); moveFlushTask?.cancel(); moveFlushTask = nil; guard canSendControl else { return }; sendControlJSON(["type": "blur"])
     }

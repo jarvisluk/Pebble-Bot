@@ -208,30 +208,44 @@ func TestV2InputEventExtendedFieldsAndConversion(t *testing.T) {
 		t.Fatalf("unexpected unified scroll: %+v", su)
 	}
 
-	// Continuous trackpad pixel scroll with phase + momentumPhase (including 0-delta terminal phase)
-	// must survive V2 -> Unified -> V2 peer mesh conversion and force JSON fallback (not binary HID).
+	// Continuous trackpad pixel scroll with fractional deltas, directionInverted, phase & momentumPhase
+	// (including 0-delta lifecycle boundary frames) must survive V2 -> Unified -> V2 peer mesh conversion
+	// and force JSON fallback (not binary HID).
+	boolTrue, boolFalse := true, false
 	for _, tc := range []struct {
-		raw           string
-		dx, dy        float64
-		unit          string
-		phase         string
-		momentumPhase string
+		raw               string
+		dx, dy            float64
+		unit              string
+		phase             string
+		momentumPhase     string
+		directionInverted *bool
 	}{
 		{
-			raw:           `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":-4,"dy":12,"scrollUnit":"pixel","phase":"changed","momentumPhase":"began"}`,
-			dx:            -4,
-			dy:            12,
-			unit:          "pixel",
-			phase:         "changed",
-			momentumPhase: "began",
+			raw:               `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":-4.25,"dy":12.75,"scrollUnit":"pixel","phase":"changed","momentumPhase":"began","directionInverted":true}`,
+			dx:                -4.25,
+			dy:                12.75,
+			unit:              "pixel",
+			phase:             "changed",
+			momentumPhase:     "began",
+			directionInverted: &boolTrue,
 		},
 		{
-			raw:           `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":0,"dy":0,"scrollUnit":"pixel","phase":"ended","momentumPhase":"none"}`,
-			dx:            0,
-			dy:            0,
-			unit:          "pixel",
-			phase:         "ended",
-			momentumPhase: "none",
+			raw:               `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":0,"dy":0,"scrollUnit":"pixel","phase":"may_begin","directionInverted":false}`,
+			dx:                0,
+			dy:                0,
+			unit:              "pixel",
+			phase:             "may_begin",
+			momentumPhase:     "",
+			directionInverted: &boolFalse,
+		},
+		{
+			raw:               `{"kind":"wheel","nx":0.5,"ny":0.5,"dx":0,"dy":0,"scrollUnit":"pixel","phase":"ended","momentumPhase":"none"}`,
+			dx:                0,
+			dy:                0,
+			unit:              "pixel",
+			phase:             "ended",
+			momentumPhase:     "none",
+			directionInverted: nil,
 		},
 	} {
 		var ev V2InputEvent
@@ -242,13 +256,40 @@ func TestV2InputEventExtendedFieldsAndConversion(t *testing.T) {
 		if uScroll.DX != tc.dx || uScroll.DY != tc.dy || uScroll.ScrollUnit != tc.unit || uScroll.Phase != tc.phase || uScroll.MomentumPhase != tc.momentumPhase {
 			t.Fatalf("unexpected unified trackpad scroll: %+v", uScroll)
 		}
+		if (uScroll.DirectionInverted == nil) != (tc.directionInverted == nil) ||
+			(uScroll.DirectionInverted != nil && *uScroll.DirectionInverted != *tc.directionInverted) {
+			t.Fatalf("unexpected unified directionInverted: got=%v want=%v", uScroll.DirectionInverted, tc.directionInverted)
+		}
+		uRemote := v2EventToRemoteUnified(ev, metrics)
+		if (uRemote.DirectionInverted == nil) != (tc.directionInverted == nil) ||
+			(uRemote.DirectionInverted != nil && *uRemote.DirectionInverted != *tc.directionInverted) {
+			t.Fatalf("v2EventToRemoteUnified dropped directionInverted: got=%v want=%v", uRemote.DirectionInverted, tc.directionInverted)
+		}
 		back := unifiedToV2InputEvent(uScroll)
-		if back == nil || back.ScrollUnit != tc.unit || back.Phase != tc.phase || back.MomentumPhase != tc.momentumPhase {
-			t.Fatalf("unifiedToV2InputEvent dropped scroll phase fields: %+v", back)
+		if back == nil || back.ScrollUnit != tc.unit || back.Phase != tc.phase || back.MomentumPhase != tc.momentumPhase ||
+			(back.DirectionInverted == nil) != (tc.directionInverted == nil) ||
+			(back.DirectionInverted != nil && *back.DirectionInverted != *tc.directionInverted) {
+			t.Fatalf("unifiedToV2InputEvent dropped scroll phase/directionInverted fields: %+v", back)
 		}
 		var binBuf [128]byte
 		if _, ok := EncodeMeshHIDBinaryTo(binBuf[:], "c1", uScroll); ok {
-			t.Fatalf("scroll with phase/momentumPhase (%+v) must fall back to JSON instead of binary HID", uScroll)
+			t.Fatalf("scroll with phase/momentumPhase/directionInverted (%+v) must fall back to JSON instead of binary HID", uScroll)
+		}
+	}
+
+	// Remote Space / Mission Control gesture actions must survive V2 -> Unified -> V2 round-trip.
+	for _, g := range []string{"space_left", "space_right", "mission_control", "app_expose"} {
+		var ev V2InputEvent
+		if err := json.Unmarshal([]byte(`{"kind":"gesture","gesture":"`+g+`"}`), &ev); err != nil {
+			t.Fatalf("unmarshal gesture %s: %v", g, err)
+		}
+		u := v2EventToRemoteUnified(ev, metrics)
+		if u.Kind != "gesture" || u.Gesture != g {
+			t.Fatalf("unexpected remote unified gesture %s: %+v", g, u)
+		}
+		back := unifiedToV2InputEvent(u)
+		if back == nil || back.Kind != "gesture" || back.Gesture != g {
+			t.Fatalf("unifiedToV2InputEvent dropped gesture %s: %+v", g, back)
 		}
 	}
 

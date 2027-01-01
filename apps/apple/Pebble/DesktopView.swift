@@ -160,7 +160,7 @@ struct DesktopView: View {
                 ? (hasBotSwitcher ? 216 : 156)
                 : (hasBotSwitcher ? 184 : 132)
         } else { 16 }
-        let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24; return max(160, baseWidth - leadingReserve - trailingReserve)
+        let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : (activeTab.kind == .desktop ? 140 : 24); return max(160, baseWidth - leadingReserve - trailingReserve)
     }
     private func closeStage() { closeView() }
     private func switchBot(_ nextId: String) { guard !nextId.isEmpty, nextId != resolvedBotId else { return }; chatBotId = nextId; router.desktop?.botId = nextId; router.openBot(nextId) }
@@ -564,6 +564,7 @@ private struct DesktopStandaloneShell: View {
             }
         }
         #else
+        let showDedicatedSpaceToolbar = inDedicatedWindow && !standaloneGridMode && !windowFsCtrl.currentWindowFullscreen
         let standaloneIgnoresSafeArea = DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: desktopFullscreen && windowFsCtrl.currentWindowFullscreen)
         NavigationStack {
             stageBody
@@ -572,15 +573,16 @@ private struct DesktopStandaloneShell: View {
                 .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
                 .navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "")
                 .inlineNavTitle()
-                .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen)
-                .hubDesktopChromeHidden(desktopFullscreen)
+                .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen || showDedicatedSpaceToolbar)
+                .hubDesktopChromeHidden(desktopFullscreen && !showDedicatedSpaceToolbar)
                 .toolbar { standaloneStageToolbar }
                 .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in onApplyFullscreen(.systemFullscreenChanged(isSystemFs)) }
                 .hubDesktopWindowFit(
                     enabled: inDedicatedWindow && !standaloneGridMode,
                     hostKey: target,
                     videoWidth: remoteWindowVideoSize.width,
-                    videoHeight: remoteWindowVideoSize.height
+                    videoHeight: remoteWindowVideoSize.height,
+                    preserveToolbar: showDedicatedSpaceToolbar
                 )
                 .onKeyPress(.escape) {
                     guard !draftFocused else { return .ignored }
@@ -590,6 +592,11 @@ private struct DesktopStandaloneShell: View {
         }
         .hubStageFullscreenEdges(standaloneIgnoresSafeArea)
         #endif
+    }
+
+    private var remoteSpaceActionsDisabled: Bool {
+        let cc = hub.desktopStream.controlClient
+        return !cc.connected || cc.selfControl || cc.viewOnly || !cc.inputEnabled
     }
 
     @ToolbarContentBuilder
@@ -602,6 +609,14 @@ private struct DesktopStandaloneShell: View {
                 .help(hub.t("closeDesktop"))
                 .accessibilityLabel(hub.t("closeDesktop"))
                 .accessibilityIdentifier("standalone.desktop.close")
+            }
+        }
+        if inDedicatedWindow && !standaloneGridMode && !windowFsCtrl.currentWindowFullscreen {
+            ToolbarItemGroup(placement: .hubTrailing) {
+                DesktopRemoteSpaceToolbarItems(
+                    disabled: remoteSpaceActionsDisabled,
+                    onAction: { _ = hub.desktopStream.controlClient.sendSystemAction($0) }
+                )
             }
         }
     }
@@ -680,7 +695,7 @@ private struct DesktopWideShell: View {
                     let bucket = (nextWidth / 48).rounded() * 48
                     let maxStripWidth = CGFloat(max(stageState.tabs.count, 1)) * 216 + 40
                     let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 184 : 132) : 16
-                    let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
+                    let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : (activeTab.kind == .desktop ? 140 : 24)
                     let prevCap = detailPaneWidth > 0 ? max(160, detailPaneWidth - leadingReserve - trailingReserve) : 0
                     let nextCap = max(160, bucket - leadingReserve - trailingReserve)
                     let affectsTabs = detailPaneWidth == 0 || prevCap < maxStripWidth || nextCap < maxStripWidth
@@ -751,7 +766,7 @@ private struct DesktopWideShell: View {
                     let bucket = (nextWidth / 48).rounded() * 48
                     let maxStripWidth = CGFloat(max(stageState.tabs.count, 1)) * 216 + 40
                     let leadingReserve: CGFloat = isSidebarCollapsed ? (platformIsTouch ? (hasBotSwitcher ? 216 : 156) : (hasBotSwitcher ? 184 : 132)) : 16
-                    let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
+                    let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : (activeTab.kind == .desktop ? 140 : 24)
                     let prevCap = detailPaneWidth > 0 ? max(160, detailPaneWidth - leadingReserve - trailingReserve) : 0
                     let nextCap = max(160, bucket - leadingReserve - trailingReserve)
                     let affectsTabs = detailPaneWidth == 0 || prevCap < maxStripWidth || nextCap < maxStripWidth
@@ -837,6 +852,15 @@ private struct DesktopWideShell: View {
             if activeTab.kind == .files && !hideWideDetailNavBar {
                 ToolbarItemGroup(placement: .hubTrailing) {
                     DesktopStageTrailingActions(showHiddenFiles: $showHiddenFiles, filesRefreshSeq: $filesRefreshSeq)
+                }
+            } else if activeTab.kind == .desktop && !hideWideDetailNavBar {
+                let cc = hub.desktopStream.controlClient
+                let disabled = !cc.connected || cc.selfControl || cc.viewOnly || !cc.inputEnabled
+                ToolbarItemGroup(placement: .hubTrailing) {
+                    DesktopRemoteSpaceToolbarItems(
+                        disabled: disabled,
+                        onAction: { _ = hub.desktopStream.controlClient.sendSystemAction($0) }
+                    )
                 }
             }
         }
@@ -928,6 +952,15 @@ private struct DesktopCompactShell: View {
             if activeTab.kind == .files {
                 ToolbarItemGroup(placement: .hubTrailing) {
                     DesktopStageTrailingActions(showHiddenFiles: $showHiddenFiles, filesRefreshSeq: $filesRefreshSeq)
+                }
+            } else if activeTab.kind == .desktop {
+                let cc = hub.desktopStream.controlClient
+                let disabled = !cc.connected || cc.selfControl || cc.viewOnly || !cc.inputEnabled
+                ToolbarItemGroup(placement: .hubTrailing) {
+                    DesktopRemoteSpaceToolbarItems(
+                        disabled: disabled,
+                        onAction: { _ = hub.desktopStream.controlClient.sendSystemAction($0) }
+                    )
                 }
             }
         }
@@ -1418,6 +1451,47 @@ private struct DesktopStageTabBarHost: View {
         } else {
             StageTabBar(tabs: stageState.tabs, activeTabId: activeTab.id, inCard: false, inToolbar: inToolbar, maxToolbarWidth: inToolbar ? toolbarTabMaxWidth : nil, minBarHeight: minBarHeight, onSelect: onSelectTab, onClose: onCloseTab, onNewTab: onNewTab)
         }
+    }
+}
+
+private struct DesktopRemoteSpaceToolbarItems: View {
+    @Environment(HubStore.self) private var hub
+    let disabled: Bool
+    let onAction: (DesktopRemoteSystemAction) -> Void
+
+    var body: some View {
+        Button {
+            onAction(.spaceLeft)
+        } label: {
+            Label(hub.t("deskSpaceLeft"), systemImage: DesktopRemoteSystemAction.spaceLeft.systemImage)
+                .labelStyle(.iconOnly)
+        }
+        .help(platformRemoteSpaceTooltip(hub.t("deskSpaceLeft"), shortcut: DesktopRemoteSystemAction.spaceLeft.macShortcutHint))
+        .accessibilityLabel(hub.t("deskSpaceLeft"))
+        .accessibilityIdentifier("desktop.toolbar.spaceLeft")
+        .disabled(disabled)
+
+        Button {
+            onAction(.missionControl)
+        } label: {
+            Label(hub.t("deskMissionControl"), systemImage: DesktopRemoteSystemAction.missionControl.systemImage)
+                .labelStyle(.iconOnly)
+        }
+        .help(platformRemoteSpaceTooltip(hub.t("deskMissionControl"), shortcut: DesktopRemoteSystemAction.missionControl.macShortcutHint))
+        .accessibilityLabel(hub.t("deskMissionControl"))
+        .accessibilityIdentifier("desktop.toolbar.missionControl")
+        .disabled(disabled)
+
+        Button {
+            onAction(.spaceRight)
+        } label: {
+            Label(hub.t("deskSpaceRight"), systemImage: DesktopRemoteSystemAction.spaceRight.systemImage)
+                .labelStyle(.iconOnly)
+        }
+        .help(platformRemoteSpaceTooltip(hub.t("deskSpaceRight"), shortcut: DesktopRemoteSystemAction.spaceRight.macShortcutHint))
+        .accessibilityLabel(hub.t("deskSpaceRight"))
+        .accessibilityIdentifier("desktop.toolbar.spaceRight")
+        .disabled(disabled)
     }
 }
 

@@ -608,6 +608,13 @@ func appendDesktopFastInputFrameJSON(dst []byte, f DesktopFastInputFrame) ([]byt
 		dst = append(dst, `,"scrollUnit":`...)
 		dst = appendWSJSONString(dst, ev.ScrollUnit)
 	}
+	if ev.DirectionInverted != nil {
+		if *ev.DirectionInverted {
+			dst = append(dst, `,"directionInverted":true`...)
+		} else {
+			dst = append(dst, `,"directionInverted":false`...)
+		}
+	}
 	if ev.Phase != "" {
 		dst = append(dst, `,"phase":`...)
 		dst = appendWSJSONString(dst, ev.Phase)
@@ -1491,6 +1498,13 @@ func parseWSDesktopUnifiedInput(data []byte, i int) (desktop.UnifiedInput, int, 
 				ev.ScrollUnit = string(val)
 			}
 			i = ni
+		case "directionInverted":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			v := b
+			ev.DirectionInverted, i = &v, ni
 		case "phase":
 			val, ni, ok := parseWSJSONSimpleString(data, i)
 			if !ok {

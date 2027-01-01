@@ -519,6 +519,26 @@ enum DesktopMacScrollHelper: Sendable {
         return (outX, outY)
     }
 
+    static func normalizePreciseDelta(_ value: Double) -> Double {
+        guard value.isFinite, value != 0 else { return 0 }
+        return value
+    }
+
+    static func isLifecycleBoundary(phase: String?, momentumPhase: String?) -> Bool {
+        switch phase {
+        case "may_begin", "began", "ended", "cancelled":
+            return true
+        default:
+            break
+        }
+        switch momentumPhase {
+        case "began", "ended":
+            return true
+        default:
+            return false
+        }
+    }
+
     static func shouldStripShift(
         scrollUnit: String,
         dx: Int,
@@ -532,6 +552,39 @@ enum DesktopMacScrollHelper: Sendable {
         let rounded = Int(value.rounded())
         if rounded != 0 { return rounded }
         return value > 0 ? 1 : -1
+    }
+}
+public enum DesktopRemoteSystemAction: String, CaseIterable, Sendable {
+    case spaceLeft = "space_left"
+    case spaceRight = "space_right"
+    case missionControl = "mission_control"
+    case appExpose = "app_expose"
+
+    var i18nKey: String {
+        switch self {
+        case .spaceLeft: return "deskSpaceLeft"
+        case .spaceRight: return "deskSpaceRight"
+        case .missionControl: return "deskMissionControl"
+        case .appExpose: return "deskAppExpose"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .spaceLeft: return "chevron.left.square"
+        case .spaceRight: return "chevron.right.square"
+        case .missionControl: return "rectangle.3.group"
+        case .appExpose: return "macwindow.on.rectangle"
+        }
+    }
+
+    var macShortcutHint: String {
+        switch self {
+        case .spaceLeft: return "⌃⌥⌘←"
+        case .spaceRight: return "⌃⌥⌘→"
+        case .missionControl: return "⌃⌥⌘↑"
+        case .appExpose: return "⌃⌥⌘↓"
+        }
     }
 }
 enum DesktopTrackpadCursorMath {

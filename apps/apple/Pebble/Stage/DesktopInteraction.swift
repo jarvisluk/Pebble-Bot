@@ -420,6 +420,16 @@ enum DesktopGestureMode: String, CaseIterable, Sendable {
     }
 }
 enum DesktopGestureEventBuilder {
+    static func systemAction(_ action: DesktopRemoteSystemAction) -> [String: Any] {
+        [
+            "kind": "gesture",
+            "gesture": action.rawValue,
+        ]
+    }
+    static func spaceLeft() -> [String: Any] { systemAction(.spaceLeft) }
+    static func spaceRight() -> [String: Any] { systemAction(.spaceRight) }
+    static func missionControl() -> [String: Any] { systemAction(.missionControl) }
+    static func appExpose() -> [String: Any] { systemAction(.appExpose) }
     static func pinchFactor(fromMagnification magnification: Double) -> Double {
         guard magnification.isFinite else { return 1.0 }
         return min(max(1.0 + magnification, 0.1), 10.0)

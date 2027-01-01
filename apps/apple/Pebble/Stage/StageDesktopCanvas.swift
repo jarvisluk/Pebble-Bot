@@ -1145,6 +1145,15 @@ struct StageDesktopCanvas: View {
                             }
                         }
 
+                        if !inputReadOnly {
+                            DesktopDrawerRemoteSpacesSection(
+                                onAction: { action in
+                                    feedbackCount += 1
+                                    send(DesktopGestureEventBuilder.systemAction(action))
+                                }
+                            )
+                        }
+
                         Section(hub.t("deskControlCenter")) {
                             if !inputReadOnly {
                                 Toggle(isOn: Binding(
@@ -1523,6 +1532,9 @@ struct StageDesktopCanvas: View {
                         if !inputReadOnly {
                             Divider()
                             Button { send(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true]) } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
+                            Button { send(DesktopGestureEventBuilder.spaceLeft()) } label: { Label(hub.t("deskSpaceLeft"), systemImage: DesktopRemoteSystemAction.spaceLeft.systemImage) }
+                            Button { send(DesktopGestureEventBuilder.spaceRight()) } label: { Label(hub.t("deskSpaceRight"), systemImage: DesktopRemoteSystemAction.spaceRight.systemImage) }
+                            Button { send(DesktopGestureEventBuilder.missionControl()) } label: { Label(hub.t("deskMissionControl"), systemImage: DesktopRemoteSystemAction.missionControl.systemImage) }
                             Button { send(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"]) } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
                             Button { send(["kind": "key", "key": "Delete", "code": "Delete", "ctrl": true, "alt": true]) } label: { Label("Ctrl+Alt+Del", systemImage: "exclamationmark.triangle") }
                             Button { send(isRemoteMac ? ["kind": "key", "key": "q", "code": "KeyQ", "ctrl": true, "meta": true] : ["kind": "key", "key": "l", "code": "KeyL", "meta": true]) } label: { Label(hub.t("deskLockScreen"), systemImage: "lock") }
@@ -2062,6 +2074,31 @@ struct StageDesktopCanvas: View {
             }
             showLocalHint(hub.t("deskScreenshotSaved"))
             desktopPresentShareURL(savedURL)
+        }
+    }
+}
+
+private struct DesktopDrawerRemoteSpacesSection: View {
+    @Environment(HubStore.self) private var hub
+    let onAction: (DesktopRemoteSystemAction) -> Void
+
+    var body: some View {
+        Section(hub.t("deskRemoteSpaces")) {
+            Button {
+                onAction(.spaceLeft)
+            } label: {
+                Label(hub.t("deskSpaceLeft"), systemImage: DesktopRemoteSystemAction.spaceLeft.systemImage)
+            }
+            Button {
+                onAction(.missionControl)
+            } label: {
+                Label(hub.t("deskMissionControl"), systemImage: DesktopRemoteSystemAction.missionControl.systemImage)
+            }
+            Button {
+                onAction(.spaceRight)
+            } label: {
+                Label(hub.t("deskSpaceRight"), systemImage: DesktopRemoteSystemAction.spaceRight.systemImage)
+            }
         }
     }
 }

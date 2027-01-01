@@ -109,9 +109,14 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(intScroll, #"{"type":"scroll","nx":0.5,"ny":0.5,"dx":18,"dy":-27}"#)
 
         let doubleScroll = DesktopHIDPriorityDispatcher.serializeFastJSON([
-            "type": "scroll", "nx": 0.5, "ny": 0.5, "dx": 18.4, "dy": -27.6
+            "type": "scroll", "nx": 0.5, "ny": 0.5, "dx": 18.4, "dy": -27.6, "scrollUnit": "pixel", "phase": "changed", "directionInverted": true
         ])
-        XCTAssertEqual(doubleScroll, #"{"type":"scroll","nx":0.5,"ny":0.5,"dx":18,"dy":-28}"#)
+        XCTAssertEqual(doubleScroll, #"{"type":"scroll","nx":0.5,"ny":0.5,"dx":18.4,"dy":-27.6,"scrollUnit":"pixel","phase":"changed","directionInverted":true}"#)
+
+        let spaceGesture = DesktopHIDPriorityDispatcher.serializeFastJSON([
+            "type": "gesture", "gesture": "space_left"
+        ])
+        XCTAssertEqual(spaceGesture, #"{"type":"gesture","gesture":"space_left"}"#)
 
         let normalized = DesktopControlEventNormalizer.normalizeV2Event([
             "kind": "scroll", "nx": 0.5, "ny": 0.5, "dx": 18, "dy": -27
@@ -1071,21 +1076,40 @@ final class DesktopInteractionTests: XCTestCase {
         )
         XCTAssertEqual(received.count, 2)
 
-        // 4. Continuous trackpad pixel scroll forwards phase + momentumPhase and emits 0-delta terminal ended frame.
+        // 4. Continuous trackpad pixel scroll forwards exact sub-pixel Double deltas, full lifecycle
+        // phases (may_begin / began / changed / ended / momentum), and directionInverted.
         view.dispatchScrollWheel(
             targetPoint: pt,
             hasPreciseScrollingDeltas: true,
-            scrollingDeltaX: -4.0,
-            scrollingDeltaY: 12.0,
-            phase: .changed,
-            momentumPhase: []
+            scrollingDeltaX: 0.0,
+            scrollingDeltaY: 0.0,
+            phase: .mayBegin,
+            momentumPhase: [],
+            isDirectionInvertedFromDevice: true
         )
         XCTAssertEqual(received.count, 3)
-        XCTAssertEqual(received[2]["dx"] as? Int, 4)
-        XCTAssertEqual(received[2]["dy"] as? Int, -12)
+        XCTAssertEqual(received[2]["dx"] as? Double, 0.0)
+        XCTAssertEqual(received[2]["dy"] as? Double, 0.0)
         XCTAssertEqual(received[2]["scrollUnit"] as? String, "pixel")
-        XCTAssertEqual(received[2]["phase"] as? String, "changed")
-        XCTAssertNil(received[2]["momentumPhase"])
+        XCTAssertEqual(received[2]["phase"] as? String, "may_begin")
+        XCTAssertEqual(received[2]["directionInverted"] as? Bool, true)
+
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: true,
+            scrollingDeltaX: -4.25,
+            scrollingDeltaY: 12.75,
+            phase: .changed,
+            momentumPhase: [],
+            isDirectionInvertedFromDevice: true
+        )
+        XCTAssertEqual(received.count, 4)
+        XCTAssertEqual(received[3]["dx"] as? Double ?? 0, 4.25, accuracy: 0.0001)
+        XCTAssertEqual(received[3]["dy"] as? Double ?? 0, -12.75, accuracy: 0.0001)
+        XCTAssertEqual(received[3]["scrollUnit"] as? String, "pixel")
+        XCTAssertEqual(received[3]["phase"] as? String, "changed")
+        XCTAssertEqual(received[3]["directionInverted"] as? Bool, true)
+        XCTAssertNil(received[3]["momentumPhase"])
 
         view.dispatchScrollWheel(
             targetPoint: pt,
@@ -1093,13 +1117,51 @@ final class DesktopInteractionTests: XCTestCase {
             scrollingDeltaX: 0.0,
             scrollingDeltaY: 0.0,
             phase: .ended,
-            momentumPhase: []
+            momentumPhase: [],
+            isDirectionInvertedFromDevice: true
         )
-        XCTAssertEqual(received.count, 4)
-        XCTAssertEqual(received[3]["dx"] as? Int, 0)
-        XCTAssertEqual(received[3]["dy"] as? Int, 0)
-        XCTAssertEqual(received[3]["scrollUnit"] as? String, "pixel")
-        XCTAssertEqual(received[3]["phase"] as? String, "ended")
+        XCTAssertEqual(received.count, 5)
+        XCTAssertEqual(received[4]["dx"] as? Double, 0.0)
+        XCTAssertEqual(received[4]["dy"] as? Double, 0.0)
+        XCTAssertEqual(received[4]["scrollUnit"] as? String, "pixel")
+        XCTAssertEqual(received[4]["phase"] as? String, "ended")
+
+        // 5. Releasing held inputs during an active trackpad scroll emits a clean cancelled boundary.
+        view.dispatchScrollWheel(
+            targetPoint: pt,
+            hasPreciseScrollingDeltas: true,
+            scrollingDeltaX: -0.5,
+            scrollingDeltaY: 0.0,
+            phase: .began,
+            momentumPhase: [],
+            isDirectionInvertedFromDevice: false
+        )
+        XCTAssertEqual(received.count, 6)
+        view.releaseHeldInputs(notifyBlur: false)
+        XCTAssertEqual(received.count, 7)
+        XCTAssertEqual(received[6]["kind"] as? String, "wheel")
+        XCTAssertEqual(received[6]["phase"] as? String, "cancelled")
+
+        // 6. Non-conflicting macOS remote Space / Mission Control keyboard shortcuts (⌃⌥⌘←/→/↑).
+        XCTAssertEqual(
+            SampleBufferCanvasNSView.remoteSystemAction(forKeyCode: 123, modifierFlags: [.control, .option, .command]),
+            .spaceLeft
+        )
+        XCTAssertEqual(
+            SampleBufferCanvasNSView.remoteSystemAction(forKeyCode: 124, modifierFlags: [.control, .option, .command]),
+            .spaceRight
+        )
+        XCTAssertEqual(
+            SampleBufferCanvasNSView.remoteSystemAction(forKeyCode: 126, modifierFlags: [.control, .option, .command]),
+            .missionControl
+        )
+        // Local macOS Ctrl+Arrow must never be hijacked.
+        XCTAssertNil(SampleBufferCanvasNSView.remoteSystemAction(forKeyCode: 123, modifierFlags: [.control]))
+        XCTAssertNil(SampleBufferCanvasNSView.remoteSystemAction(forKeyCode: 126, modifierFlags: [.control]))
+
+        let spacePayload = DesktopGestureEventBuilder.spaceLeft()
+        XCTAssertEqual(spacePayload["kind"] as? String, "gesture")
+        XCTAssertEqual(spacePayload["gesture"] as? String, "space_left")
     }
     #endif
 }

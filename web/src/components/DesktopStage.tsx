@@ -2122,6 +2122,30 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               <button
                 type="button"
                 className="d-key-chip"
+                title={`${t('deskSpaceLeft')} (⌃⌥⌘←)`}
+                onClick={() => sendInput(buildRemoteGestureEvent('space_left'))}
+              >
+                {t('deskSpaceLeft')}
+              </button>
+              <button
+                type="button"
+                className="d-key-chip"
+                title={`${t('deskMissionControl')} (⌃⌥⌘↑)`}
+                onClick={() => sendInput(buildRemoteGestureEvent('mission_control'))}
+              >
+                {t('deskMissionControl')}
+              </button>
+              <button
+                type="button"
+                className="d-key-chip"
+                title={`${t('deskSpaceRight')} (⌃⌥⌘→)`}
+                onClick={() => sendInput(buildRemoteGestureEvent('space_right'))}
+              >
+                {t('deskSpaceRight')}
+              </button>
+              <button
+                type="button"
+                className="d-key-chip"
                 title={t('deskShortcutCtrlAltDel')}
                 onClick={() => sendInput(buildRemoteQuickShortcut('ctrl_alt_del', isRemoteMac))}
               >
@@ -2613,6 +2637,41 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 </button>
               )}
             </div>
+
+            {!inputReadOnly && (
+              <div className="d-more-row">
+                <span className="d-more-lbl">{t('deskRemoteSpaces')}</span>
+                <div className="d-more-btns">
+                  <button
+                    type="button"
+                    id="deskSpaceLeftBtn"
+                    className="d-key-chip"
+                    title={`${t('deskSpaceLeft')} (⌃⌥⌘←)`}
+                    onClick={() => sendInput(buildRemoteGestureEvent('space_left'))}
+                  >
+                    {t('deskSpaceLeft')}
+                  </button>
+                  <button
+                    type="button"
+                    id="deskMissionControlBtn"
+                    className="d-key-chip"
+                    title={`${t('deskMissionControl')} (⌃⌥⌘↑)`}
+                    onClick={() => sendInput(buildRemoteGestureEvent('mission_control'))}
+                  >
+                    {t('deskMissionControl')}
+                  </button>
+                  <button
+                    type="button"
+                    id="deskSpaceRightBtn"
+                    className="d-key-chip"
+                    title={`${t('deskSpaceRight')} (⌃⌥⌘→)`}
+                    onClick={() => sendInput(buildRemoteGestureEvent('space_right'))}
+                  >
+                    {t('deskSpaceRight')}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Target, Display & Window selectors */}
             <div className="d-more-row">

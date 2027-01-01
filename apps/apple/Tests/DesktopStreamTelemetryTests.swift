@@ -61,6 +61,7 @@ enum DesktopGestureEventBuilder {
     static func pinch(scale: Double, phase: String, nx: Double, ny: Double) -> [String: Any] { ["kind": "gesture", "gesture": "pinch", "scale": scale, "phase": phase, "nx": nx, "ny": ny] }
     static func rotate(rotation: Double, phase: String, nx: Double, ny: Double) -> [String: Any] { ["kind": "gesture", "gesture": "rotate", "rotation": rotation, "phase": phase, "nx": nx, "ny": ny] }
     static func swipe(direction: String, fingers: Int) -> [String: Any] { ["kind": "gesture", "gesture": direction, "fingers": fingers] }
+    static func systemAction(_ action: DesktopRemoteSystemAction) -> [String: Any] { ["kind": "gesture", "gesture": action.rawValue] }
 }
 struct DesktopStylusMetadata: Sendable {
     static func fromMacTablet(pressure: Float, tiltX: Double, tiltY: Double) -> DesktopStylusMetadata { DesktopStylusMetadata() }

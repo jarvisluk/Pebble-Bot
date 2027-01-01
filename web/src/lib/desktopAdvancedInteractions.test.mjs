@@ -243,6 +243,8 @@ test('gesture mode routing, quick gestures, and stylus pressure/tilt extraction 
     }),
     'remote_pinch'
   );
+  assert.deepEqual(buildRemoteGestureEvent('space_left'), { kind: 'gesture', gesture: 'space_left' });
+  assert.deepEqual(buildRemoteGestureEvent('space_right'), { kind: 'gesture', gesture: 'space_right' });
   assert.deepEqual(buildRemoteGestureEvent('mission_control'), { kind: 'gesture', gesture: 'mission_control' });
   assert.deepEqual(buildRemoteGestureEvent('app_expose'), { kind: 'gesture', gesture: 'app_expose' });
   assert.deepEqual(buildRemoteGestureEvent('swipe_left'), { kind: 'gesture', gesture: 'swipe_left' });
@@ -284,6 +286,10 @@ test('all new advanced desktop interaction i18n keys exist in EN and ZH without 
     'deskGestureAppExpose',
     'deskGestureLocalZoom',
     'deskGestureMissionControl',
+    'deskMissionControl',
+    'deskRemoteSpaces',
+    'deskSpaceLeft',
+    'deskSpaceRight',
     'deskGestureMode',
     'deskGestureRemote',
     'deskGestureSwipeLeft',

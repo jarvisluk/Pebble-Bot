@@ -2394,6 +2394,28 @@ internal fun StageDesktopCanvas(
                                     )
                                     HorizontalDivider(color = p.s2)
                                     DropdownMenuItem(
+                                        text = { Text(store.t("deskSpaceLeft"), color = p.text, fontSize = PebbleFont.body) },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            emitGesture("space_left")
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("deskMissionControl"), color = p.text, fontSize = PebbleFont.body) },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            emitGesture("mission_control")
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("deskSpaceRight"), color = p.text, fontSize = PebbleFont.body) },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            emitGesture("space_right")
+                                        },
+                                    )
+                                    HorizontalDivider(color = p.s2)
+                                    DropdownMenuItem(
                                         text = {
                                             Text(
                                                 stringResource(

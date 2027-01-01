@@ -197,6 +197,8 @@ export type DesktopCursorCss =
 
 export type DesktopGestureKind =
   | 'pinch'
+  | 'space_left'
+  | 'space_right'
   | 'mission_control'
   | 'app_expose'
   | 'swipe_left'
