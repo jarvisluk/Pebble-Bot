@@ -9,8 +9,70 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// ApplyStats captures lock-free runtime metrics for update apply operations.
+type ApplyStats struct {
+	StartCalls       int64
+	StartSuccess     int64
+	StartErrors      int64
+	ApplySuccess     int64
+	ApplyErrors      int64
+	ApplyCancelled   int64
+	RestartNowCalls  int64
+	RestartNowErrors int64
+	TotalDurationNs  int64
+	LastDurationNs   int64
+}
+
+var (
+	applyStartCalls       atomic.Int64
+	applyStartSuccess     atomic.Int64
+	applyStartErrors      atomic.Int64
+	applySuccess          atomic.Int64
+	applyErrors           atomic.Int64
+	applyCancelled        atomic.Int64
+	applyRestartNowCalls  atomic.Int64
+	applyRestartNowErrors atomic.Int64
+	applyTotalDurationNs  atomic.Int64
+	applyLastDurationNs   atomic.Int64
+)
+
+func GetApplyStats() ApplyStats {
+	return ApplyStats{
+		StartCalls:       applyStartCalls.Load(),
+		StartSuccess:     applyStartSuccess.Load(),
+		StartErrors:      applyStartErrors.Load(),
+		ApplySuccess:     applySuccess.Load(),
+		ApplyErrors:      applyErrors.Load(),
+		ApplyCancelled:   applyCancelled.Load(),
+		RestartNowCalls:  applyRestartNowCalls.Load(),
+		RestartNowErrors: applyRestartNowErrors.Load(),
+		TotalDurationNs:  applyTotalDurationNs.Load(),
+		LastDurationNs:   applyLastDurationNs.Load(),
+	}
+}
+
+func ResetApplyStats() {
+	applyStartCalls.Store(0)
+	applyStartSuccess.Store(0)
+	applyStartErrors.Store(0)
+	applySuccess.Store(0)
+	applyErrors.Store(0)
+	applyCancelled.Store(0)
+	applyRestartNowCalls.Store(0)
+	applyRestartNowErrors.Store(0)
+	applyTotalDurationNs.Store(0)
+	applyLastDurationNs.Store(0)
+}
+
+func recordApplyDuration(start time.Time) {
+	d := time.Since(start).Nanoseconds()
+	applyTotalDurationNs.Add(d)
+	applyLastDurationNs.Store(d)
+}
 
 const StatePendingApproval, StateDownloading, StateVerifying, StateWaitingIdle, StateDraining, StateRestarting, ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeAssetNotFound, ErrCodeChecksumMismatch, ErrCodeVerifyFailed, ErrCodeDrainTimeout, ErrCodeApplyFailed = "pending_approval", "downloading", "verifying", "waiting_idle", "draining", "restarting", "self_update_unsupported", "not_writable", "asset_not_found", "checksum_mismatch", "verify_failed", "drain_timeout", "apply_failed"
 const ErrCodeBusy, ErrCodeLocalUpdateForbidden, ErrCodeInvalidLocalArtifact, restartNotifyGrace = "update_in_progress", "local_update_forbidden", "invalid_local_artifact", 25 * time.Millisecond
@@ -105,7 +167,17 @@ func (m *Manager) lockForApply() (Status, bool) {
 		return Status{}, false
 	}
 }
-func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, error) {
+func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (st Status, err error) {
+	startTime := time.Now()
+	applyStartCalls.Add(1)
+	defer func() {
+		recordApplyDuration(startTime)
+		if err != nil {
+			applyStartErrors.Add(1)
+		} else {
+			applyStartSuccess.Add(1)
+		}
+	}()
 	if ch := strings.ToLower(strings.TrimSpace(opts.Channel)); ch != "" && ch != ChannelStable && ch != ChannelPrerelease {
 		return m.Status(), fmt.Errorf("invalid update channel %q (expected stable or prerelease)", opts.Channel)
 	}
@@ -290,6 +362,7 @@ func (m *Manager) ApplySync(ctx context.Context, opts ApplyOptions) (Status, err
 	return finalSt, applyErr
 }
 func (m *Manager) RestartNow() (Status, error) {
+	applyRestartNowCalls.Add(1)
 	m.mu.Lock()
 	if m.state == StateRestarting {
 		snap := m.snapshotLocked()
@@ -299,6 +372,7 @@ func (m *Manager) RestartNow() (Status, error) {
 	if m.state != StateDraining && m.state != StateWaitingIdle && m.state != StateDownloading && m.state != StateVerifying {
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
+		applyRestartNowErrors.Add(1)
 		return snap, &CheckError{Code: ErrCodeApplyFailed, Message: "no pending update is waiting to restart"}
 	}
 	m.applyMode = ApplyModeImmediate
@@ -362,6 +436,7 @@ func (m *Manager) restoreIdleStateLocked() {
 	}
 }
 func (m *Manager) failApply(id uint64, err error, draining bool) {
+	applyErrors.Add(1)
 	zzIf(draining && m.drainHooks != nil && m.drainHooks.EndDrain != nil, func() { m.drainHooks.EndDrain() })
 	code := ErrorCodeOf(err)
 	if code == "" {
@@ -385,6 +460,7 @@ func (m *Manager) failApply(id uint64, err error, draining bool) {
 	m.emit(snap)
 }
 func (m *Manager) cancelApplyCleanup(id uint64, draining bool) {
+	applyCancelled.Add(1)
 	zzIf(draining && m.drainHooks != nil && m.drainHooks.EndDrain != nil, func() { m.drainHooks.EndDrain() })
 	m.mu.Lock()
 	if m.applyID != id {
@@ -773,6 +849,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 		m.state = StateUpToDate
 		doneSnap := m.snapshotLocked()
 		m.mu.Unlock()
+		applySuccess.Add(1)
 		m.emit(doneSnap)
 		return nil
 	}
@@ -842,6 +919,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 		}
 	}
 	zzIf(m.restartGrace > 0, func() { time.Sleep(m.restartGrace) })
+	applySuccess.Add(1)
 	m.onRestart(req)
 	return nil
 }

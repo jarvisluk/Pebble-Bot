@@ -560,8 +560,10 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.queueMu.Lock()
 		var qJob *queuedBotJob
 		var needsPersist bool
+		var dequeuedGen uint64
 		if len(lane.pendingJobs) > 0 && (!lane.queueHeld.Load() || lane.pendingJobs[0].job.attachRunID != "" || lane.pendingJobs[0].job.recoveryCount > 0) {
 			cand := lane.pendingJobs[0]
+			dequeuedGen = lane.sessionGen.Load()
 			if !cand.msgPersisted && !isSyntheticCompactSource(cand.job.opts) {
 				// Keep qJob visible in pendingJobs (queuedItems) while persisting the durable
 				// user message and broadcasting SSE so concurrent snapshots never see a gap.
@@ -621,6 +623,38 @@ func (h *Hub) runLane(lane *botLane) {
 		h.lanesMu.RLock()
 		bot := lane.bot
 		h.lanesMu.RUnlock()
+		abortStaleJob := func() {
+			if needsPersist {
+				lane.queueMu.Lock()
+				qJob.dequeuing = false
+				lane.removeQueuedLocked(qJob)
+				lane.queueMu.Unlock()
+			}
+			if !isSynthCompact && lane.slots != nil {
+				select {
+				case <-lane.slots:
+				default:
+				}
+			}
+			if qJob.persisted && h.store != nil {
+				_, _, _ = h.store.DeletePendingDelivery(state.DeliveryTargetBot, bot.ID, qJob.id)
+			}
+			if job.respCh != nil {
+				job.respCh <- turnResponse{err: errTurnUserStopped}
+			} else if job.opts.asyncReply && strings.TrimSpace(job.opts.FromBotID) != "" {
+				h.deliverTurnCrossBotErrorReplies(bot.ID, strconv.FormatInt(qJob.id, 10), job.opts, nil, errTurnUserStopped.Error())
+			}
+		}
+		if dequeuedGen != lane.sessionGen.Load() {
+			lane.cancelMu.Lock()
+			if lane.cancel != nil {
+				lane.cancel = nil
+			}
+			lane.cancelMu.Unlock()
+			cancel(errTurnUserStopped)
+			abortStaleJob()
+			continue
+		}
 		if qJob.persisted && h.store != nil {
 			_, _, _ = h.store.ClaimDeliveryByID(state.DeliveryTargetBot, bot.ID, qJob.id, 1)
 		}
@@ -633,6 +667,15 @@ func (h *Hub) runLane(lane *botLane) {
 					}
 				}
 				job.opts.rotateBeforeTurn = false
+				dequeuedGen = lane.sessionGen.Load()
+			}
+			if dequeuedGen != lane.sessionGen.Load() {
+				lane.cancelMu.Lock()
+				lane.cancel = nil
+				lane.cancelMu.Unlock()
+				cancel(errTurnUserStopped)
+				abortStaleJob()
+				continue
 			}
 			userMsg, sessID, prevLastActiveAt, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0, minCreatedAt)
 			if job.queuedSessionID == "" {
@@ -649,6 +692,15 @@ func (h *Hub) runLane(lane *botLane) {
 			qJob.dequeuing = false
 			lane.removeQueuedLocked(qJob)
 			lane.queueMu.Unlock()
+		}
+		if dequeuedGen != lane.sessionGen.Load() {
+			lane.cancelMu.Lock()
+			lane.cancel = nil
+			lane.cancelMu.Unlock()
+			cancel(errTurnUserStopped)
+			needsPersist = false
+			abortStaleJob()
+			continue
 		}
 		lane.stopRequested.Store(false)
 		if isSynthCompact {

@@ -27,20 +27,22 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	}
 	h.cancelIdleCompactTimer(lane, "session_reset")
 	h.ClearComposerPrediction(botID)
+	lane.enqueueMu.Lock()
 	lane.sessionGen.Add(1)
-	lane.compact.clearAllRotateState()
-	lane.clearInjectedProjectContext()
-	lane.clearInFlightSeedContext()
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
 	lane.cancelMu.Unlock()
 	if cancel != nil {
 		cancel(errTurnUserStopped)
-		h.desktop.CancelTakeoversByBot(botID)
 	}
-	lane.enqueueMu.Lock()
 	h.drainQueuedLaneJobsWithErr(lane, errTurnUserStopped)
 	lane.enqueueMu.Unlock()
+	lane.compact.clearAllRotateState()
+	lane.clearInjectedProjectContext()
+	lane.clearInFlightSeedContext()
+	if cancel != nil {
+		h.desktop.CancelTakeoversByBot(botID)
+	}
 	zzIf(h.cancelIsolatedByBot(botID) > 0, func() { h.desktop.CancelTakeoversByBot(botID) })
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
@@ -77,20 +79,22 @@ func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
 	}
 	h.cancelIdleCompactTimer(lane, "session_cleared")
 	h.ClearComposerPrediction(botID)
+	lane.enqueueMu.Lock()
 	lane.sessionGen.Add(1)
-	lane.compact.clearAllRotateState()
-	lane.clearInjectedProjectContext()
-	lane.clearInFlightSeedContext()
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
 	lane.cancelMu.Unlock()
 	if cancel != nil {
 		cancel(errTurnUserStopped)
-		h.desktop.CancelTakeoversByBot(botID)
 	}
-	lane.enqueueMu.Lock()
 	h.drainQueuedLaneJobsWithErr(lane, errTurnUserStopped)
 	lane.enqueueMu.Unlock()
+	lane.compact.clearAllRotateState()
+	lane.clearInjectedProjectContext()
+	lane.clearInFlightSeedContext()
+	if cancel != nil {
+		h.desktop.CancelTakeoversByBot(botID)
+	}
 	zzIf(h.cancelIsolatedByBot(botID) > 0, func() { h.desktop.CancelTakeoversByBot(botID) })
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)

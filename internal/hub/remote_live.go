@@ -9,9 +9,49 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
+
+// RemoteLiveStats captures lock-free isolation and replay metrics for remote live turn sync.
+type RemoteLiveStats struct {
+	StaleDrops            int64
+	SettledDrops          int64
+	TurnSwitchResets      int64
+	ReplayCount           int64
+	TotalReplayDurationNs int64
+	LastReplayDurationNs  int64
+}
+
+var (
+	remoteLiveStaleDrops       atomic.Int64
+	remoteLiveSettledDrops     atomic.Int64
+	remoteLiveTurnSwitchResets atomic.Int64
+	remoteLiveReplayCount      atomic.Int64
+	remoteLiveReplayDurNs      atomic.Int64
+	remoteLiveLastReplayDurNs  atomic.Int64
+)
+
+func GetRemoteLiveStats() RemoteLiveStats {
+	return RemoteLiveStats{
+		StaleDrops:            remoteLiveStaleDrops.Load(),
+		SettledDrops:          remoteLiveSettledDrops.Load(),
+		TurnSwitchResets:      remoteLiveTurnSwitchResets.Load(),
+		ReplayCount:           remoteLiveReplayCount.Load(),
+		TotalReplayDurationNs: remoteLiveReplayDurNs.Load(),
+		LastReplayDurationNs:  remoteLiveLastReplayDurNs.Load(),
+	}
+}
+
+func ResetRemoteLiveStats() {
+	remoteLiveStaleDrops.Store(0)
+	remoteLiveSettledDrops.Store(0)
+	remoteLiveTurnSwitchResets.Store(0)
+	remoteLiveReplayCount.Store(0)
+	remoteLiveReplayDurNs.Store(0)
+	remoteLiveLastReplayDurNs.Store(0)
+}
 
 const (
 	remoteBotLiveTTL    = 15 * time.Second
@@ -1116,6 +1156,7 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 		if cur != nil && strings.EqualFold(cur.state.OriginHost, origin) && cur.state.LiveTurn != nil {
 			if next.LiveTurn != nil {
 				if isStaleRemoteLiveTurnEvent(cur.state.LiveTurn, next.LiveTurn.TurnID, next.LiveTurn.SessionID, next.LiveTurn.Turn) {
+					remoteLiveStaleDrops.Add(1)
 					cur.expiresAt = now.Add(remoteBotLiveTTL)
 					h.remoteLiveMu.Unlock()
 					return
@@ -1508,6 +1549,13 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 	if origin == "" || eventType == "" || strings.EqualFold(origin, h.HostID()) {
 		return
 	}
+	replayStart := time.Now()
+	defer func() {
+		d := time.Since(replayStart).Nanoseconds()
+		remoteLiveReplayCount.Add(1)
+		remoteLiveReplayDurNs.Add(d)
+		remoteLiveLastReplayDurNs.Store(d)
+	}()
 
 	switch eventType {
 	case "bot_status":
@@ -2075,6 +2123,7 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 	}
 	entry := h.remoteLiveBots[botID]
 	if entry != nil && entry.state.LiveTurn != nil && isStaleRemoteLiveTurnEvent(entry.state.LiveTurn, turnID, sessionID, turn) {
+		remoteLiveStaleDrops.Add(1)
 		entry.expiresAt = now.Add(remoteBotLiveTTL)
 		return entry, false, true
 	}
@@ -2098,6 +2147,9 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 	entry.expiresAt = now.Add(remoteBotLiveTTL)
 	lt := entry.state.LiveTurn
 	if isDifferentRemoteLiveTurn(lt, turnID, sessionID, turn, afterMessageID) {
+		if lt != nil {
+			remoteLiveTurnSwitchResets.Add(1)
+		}
 		lt = &LiveTurnStatus{
 			TurnID:         turnID,
 			SessionID:      sessionID,
@@ -2146,6 +2198,7 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		remoteLiveSettledDrops.Add(1)
 		h.remoteLiveMu.Unlock()
 		return
 	}
@@ -2186,6 +2239,7 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		remoteLiveSettledDrops.Add(1)
 		h.remoteLiveMu.Unlock()
 		return
 	}
@@ -2224,6 +2278,7 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		remoteLiveSettledDrops.Add(1)
 		h.remoteLiveMu.Unlock()
 		return
 	}
@@ -2262,6 +2317,7 @@ func (h *Hub) applyRemoteTurnRetry(origin, botID string, rawPayload json.RawMess
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		remoteLiveSettledDrops.Add(1)
 		h.remoteLiveMu.Unlock()
 		return
 	}
@@ -2318,6 +2374,7 @@ func (h *Hub) applyRemoteTurnSteered(origin, botID string, rawPayload json.RawMe
 	}
 	h.remoteLiveMu.Lock()
 	if h.isRemoteTurnSettledLocked(bid, origin, nextTurnID, p.SessionID, p.Turn, now) {
+		remoteLiveSettledDrops.Add(1)
 		h.remoteLiveMu.Unlock()
 		return
 	}

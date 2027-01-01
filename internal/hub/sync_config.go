@@ -1848,7 +1848,6 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		for id, lane := range h.lanes {
 			if _, exists := cfgByID[id]; !exists {
 				delete(h.lanes, id)
-				lane.beginStop(errTurnUserStopped)
 				removed = append(removed, removedLane{botID: id, lane: lane})
 			}
 		}
@@ -2561,7 +2560,6 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 		}
 	}
 	delete(h.lanes, oldID)
-	oldLane.beginStop(errTurnUserStopped)
 	for i := range h.cfg.Bots {
 		if h.cfg.Bots[i].ID == oldID {
 			config.NormalizeBot(&renamed, h.cfg)
@@ -2579,6 +2577,7 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	h.syncBotWorkspaceTokenLocked(&renamed)
 	newSnap := h.snapshotLaneLocked(h.lanes[newID])
 	h.lanesMu.Unlock()
+	oldLane.beginStop(errTurnUserStopped)
 	h.RevokeBotToken(oldID)
 	oldLane.waitStopped()
 	if h.store != nil {

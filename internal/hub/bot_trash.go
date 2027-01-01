@@ -255,8 +255,8 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		}
 	}
 	h.cfg.Bots = nextBots
-	lane.beginStop(errTurnUserStopped)
 	h.lanesMu.Unlock()
+	lane.beginStop(errTurnUserStopped)
 	h.cancelIsolatedByBot(botID)
 	h.cancelTasksByBot(botID)
 	h.cleanupBotRipplesAndWorktrees(botID, deletedWorkspace)

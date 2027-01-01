@@ -2,14 +2,53 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/state"
 	"bot-hub/internal/update"
 	"cmp"
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+const remoteHostSettingsSlowFetchThreshold = time.Second
+
+// CardSettingsHostCacheStats captures lock-free cache metrics for remote host settings snapshots.
+type CardSettingsHostCacheStats struct {
+	CacheHits            int64
+	CacheMisses          int64
+	FetchErrors          int64
+	TotalFetchDurationNs int64
+	LastFetchDurationNs  int64
+}
+
+var (
+	cardSettingsHostCacheHits   atomic.Int64
+	cardSettingsHostCacheMisses atomic.Int64
+	cardSettingsHostFetchErrors atomic.Int64
+	cardSettingsHostFetchDurNs  atomic.Int64
+	cardSettingsHostLastDurNs   atomic.Int64
+)
+
+func GetCardSettingsHostCacheStats() CardSettingsHostCacheStats {
+	return CardSettingsHostCacheStats{
+		CacheHits:            cardSettingsHostCacheHits.Load(),
+		CacheMisses:          cardSettingsHostCacheMisses.Load(),
+		FetchErrors:          cardSettingsHostFetchErrors.Load(),
+		TotalFetchDurationNs: cardSettingsHostFetchDurNs.Load(),
+		LastFetchDurationNs:  cardSettingsHostLastDurNs.Load(),
+	}
+}
+
+func ResetCardSettingsHostCacheStats() {
+	cardSettingsHostCacheHits.Store(0)
+	cardSettingsHostCacheMisses.Store(0)
+	cardSettingsHostFetchErrors.Store(0)
+	cardSettingsHostFetchDurNs.Store(0)
+	cardSettingsHostLastDurNs.Store(0)
+}
 
 type RemoteHostSettingsSnapshot struct {
 	HostID                  string
@@ -214,14 +253,33 @@ func (h *Hub) fetchRemoteHostSnapshotCached(hostID string, cache map[string]*Rem
 		return nil
 	}
 	if snap, ok := cache[key]; ok {
+		cardSettingsHostCacheHits.Add(1)
 		return snap
 	}
+	cardSettingsHostCacheMisses.Add(1)
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	snap, err := h.readRemoteHostSettings(ctx, hostID)
+	dur := time.Since(start)
+	cardSettingsHostFetchDurNs.Add(dur.Nanoseconds())
+	cardSettingsHostLastDurNs.Store(dur.Nanoseconds())
 	if err != nil {
+		cardSettingsHostFetchErrors.Add(1)
+		if h != nil {
+			h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, "remote host settings snapshot fetch failed", map[string]string{
+				"hostId": hostID,
+				"error":  err.Error(),
+			})
+		}
 		cache[key] = nil
 		return nil
+	}
+	if h != nil && dur >= remoteHostSettingsSlowFetchThreshold {
+		h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, "slow remote host settings snapshot fetch", map[string]string{
+			"hostId":     hostID,
+			"durationMs": fmt.Sprintf("%d", dur.Milliseconds()),
+		})
 	}
 	cache[key] = snap
 	return snap

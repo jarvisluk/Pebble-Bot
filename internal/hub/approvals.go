@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"cmp"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -1004,6 +1006,75 @@ var (
 	updateApprovalTimeout       = 24 * time.Hour
 )
 
+const updateApprovalSlowCreateThreshold = 50 * time.Millisecond
+
+// UpdateApprovalStats captures lock-free metrics for update approval flows.
+type UpdateApprovalStats struct {
+	CreateCalls           int64
+	CreateSuccess         int64
+	CreateErrors          int64
+	SupersededCount       int64
+	ResolveCount          int64
+	AllowGraceful         int64
+	AllowImmediate        int64
+	Rejected              int64
+	Expired               int64
+	Cancelled             int64
+	TotalCreateDurationNs int64
+	TotalWaitDurationNs   int64
+	LastWaitDurationNs    int64
+}
+
+var (
+	updateApprovalCreateCalls     atomic.Int64
+	updateApprovalCreateSuccess   atomic.Int64
+	updateApprovalCreateErrors    atomic.Int64
+	updateApprovalSupersededCount atomic.Int64
+	updateApprovalResolveCount    atomic.Int64
+	updateApprovalAllowGraceful   atomic.Int64
+	updateApprovalAllowImmediate  atomic.Int64
+	updateApprovalRejected        atomic.Int64
+	updateApprovalExpired         atomic.Int64
+	updateApprovalCancelled       atomic.Int64
+	updateApprovalCreateDurNs     atomic.Int64
+	updateApprovalWaitDurNs       atomic.Int64
+	updateApprovalLastWaitDurNs   atomic.Int64
+)
+
+func GetUpdateApprovalStats() UpdateApprovalStats {
+	return UpdateApprovalStats{
+		CreateCalls:           updateApprovalCreateCalls.Load(),
+		CreateSuccess:         updateApprovalCreateSuccess.Load(),
+		CreateErrors:          updateApprovalCreateErrors.Load(),
+		SupersededCount:       updateApprovalSupersededCount.Load(),
+		ResolveCount:          updateApprovalResolveCount.Load(),
+		AllowGraceful:         updateApprovalAllowGraceful.Load(),
+		AllowImmediate:        updateApprovalAllowImmediate.Load(),
+		Rejected:              updateApprovalRejected.Load(),
+		Expired:               updateApprovalExpired.Load(),
+		Cancelled:             updateApprovalCancelled.Load(),
+		TotalCreateDurationNs: updateApprovalCreateDurNs.Load(),
+		TotalWaitDurationNs:   updateApprovalWaitDurNs.Load(),
+		LastWaitDurationNs:    updateApprovalLastWaitDurNs.Load(),
+	}
+}
+
+func ResetUpdateApprovalStats() {
+	updateApprovalCreateCalls.Store(0)
+	updateApprovalCreateSuccess.Store(0)
+	updateApprovalCreateErrors.Store(0)
+	updateApprovalSupersededCount.Store(0)
+	updateApprovalResolveCount.Store(0)
+	updateApprovalAllowGraceful.Store(0)
+	updateApprovalAllowImmediate.Store(0)
+	updateApprovalRejected.Store(0)
+	updateApprovalExpired.Store(0)
+	updateApprovalCancelled.Store(0)
+	updateApprovalCreateDurNs.Store(0)
+	updateApprovalWaitDurNs.Store(0)
+	updateApprovalLastWaitDurNs.Store(0)
+}
+
 type UpdateApprovalResult struct {
 	ApprovalID string
 	Mode       string
@@ -1107,7 +1178,34 @@ type PendingUpdateApproval struct {
 	Done       <-chan harness.PermissionResponse
 }
 
-func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateApproval, error) {
+func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (res PendingUpdateApproval, err error) {
+	startTime := time.Now()
+	updateApprovalCreateCalls.Add(1)
+	defer func() {
+		dur := time.Since(startTime)
+		updateApprovalCreateDurNs.Add(dur.Nanoseconds())
+		if err != nil {
+			updateApprovalCreateErrors.Add(1)
+			if h != nil {
+				h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, "update approval creation failed", map[string]string{
+					"botId": strings.TrimSpace(req.CallerBotID),
+					"error": err.Error(),
+				})
+			}
+		} else {
+			updateApprovalCreateSuccess.Add(1)
+			if res.Superseded > 0 {
+				updateApprovalSupersededCount.Add(int64(res.Superseded))
+			}
+			if h != nil && dur >= updateApprovalSlowCreateThreshold {
+				h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, "slow update approval creation", map[string]string{
+					"botId":      strings.TrimSpace(req.CallerBotID),
+					"approvalId": res.ID,
+					"durationMs": fmt.Sprintf("%d", dur.Milliseconds()),
+				})
+			}
+		}
+	}()
 	if h == nil {
 		return PendingUpdateApproval{}, fmt.Errorf("%w: hub unavailable for update approval", ErrForbidden)
 	}
@@ -1284,12 +1382,39 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 		ch:            doneCh,
 		persistent:    true,
 		onResolve: func(resp harness.PermissionResponse) {
+			updateApprovalResolveCount.Add(1)
 			switch resp.Decision {
-			case "allow_once", "allow_always", "reject":
+			case "allow_once", "allow_always":
+				if strings.EqualFold(strings.TrimSpace(resp.OptionID), UpdateApprovalOptionImmediate) {
+					updateApprovalAllowImmediate.Add(1)
+				} else {
+					updateApprovalAllowGraceful.Add(1)
+				}
 				h.auditApproval(callerBot.ID, taskID, permReq, resp)
-			case "superseded", "expired", "cancelled":
+			case "reject":
+				updateApprovalRejected.Add(1)
+				h.auditApproval(callerBot.ID, taskID, permReq, resp)
+			case "superseded":
 				if !h.isClosed() {
 					h.auditUpdateApprovalTerminal(callerBot.ID, taskID, resp.Decision, tgtVer)
+				}
+			case "expired":
+				updateApprovalExpired.Add(1)
+				if !h.isClosed() {
+					h.auditUpdateApprovalTerminal(callerBot.ID, taskID, resp.Decision, tgtVer)
+					h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, "update approval expired", map[string]string{
+						"botId":      callerBot.ID,
+						"approvalId": id,
+					})
+				}
+			case "cancelled":
+				updateApprovalCancelled.Add(1)
+				if !h.isClosed() {
+					h.auditUpdateApprovalTerminal(callerBot.ID, taskID, resp.Decision, tgtVer)
+					h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, "update approval cancelled", map[string]string{
+						"botId":      callerBot.ID,
+						"approvalId": id,
+					})
 				}
 			}
 			if userOnResolve != nil {
@@ -1343,6 +1468,12 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 }
 
 func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalRequest) (UpdateApprovalResult, error) {
+	waitStart := time.Now()
+	defer func() {
+		d := time.Since(waitStart).Nanoseconds()
+		updateApprovalWaitDurNs.Add(d)
+		updateApprovalLastWaitDurNs.Store(d)
+	}()
 	pending, err := h.CreateUpdateApproval(req)
 	if err != nil {
 		return UpdateApprovalResult{}, err
