@@ -1138,6 +1138,16 @@ func (r *activeTaskRun) enterWaitingUser(now time.Time) {
 	r.mu.Unlock()
 }
 
+func (r *activeTaskRun) isWaitingUser() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	waiting := r.phase == taskPhaseWaitingUser
+	r.mu.Unlock()
+	return waiting
+}
+
 func (r *activeTaskRun) exitWaitingUser(now time.Time) string {
 	if r == nil {
 		return ""

@@ -340,6 +340,9 @@ func (h *Hub) FireWakeupNow(_ context.Context, callerBotID, id string) (state.De
 	if h.isClosed() {
 		return state.DeferredWakeup{}, ErrHubClosed
 	}
+	if h.IsDraining() {
+		return state.DeferredWakeup{}, ErrHubDraining
+	}
 	if h.store == nil {
 		return state.DeferredWakeup{}, errors.New("state store unavailable")
 	}

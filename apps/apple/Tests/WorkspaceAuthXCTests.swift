@@ -267,6 +267,39 @@ final class WorkspaceAuthXCTests: XCTestCase {
         XCTAssertEqual(readActions.allowOnceLabel, "Allow once")
         XCTAssertEqual(readActions.rejectLabel, "Deny")
         XCTAssertFalse(readActions.showAllowAlways)
+
+        // Update approval maps to 3 localized actions and extracts technical details.
+        let updateApproval = PendingApproval(
+            id: "apr-upd-1",
+            botId: "chief",
+            toolName: "pebble.update.apply",
+            kind: "update",
+            rawInput: [
+                "hostName": .string("Mac mini"),
+                "hostPlatform": .string("darwin/arm64"),
+                "currentVersion": .string("0.8.9"),
+                "targetVersion": .string("0.8.10"),
+                "source": .string("local"),
+                "localPath": .string("/tmp/Pebble.app"),
+                "sha256": .string("abc123")
+            ],
+            options: [
+                PermissionOption(id: "upgrade_graceful", kind: "allow_once", label: "Graceful upgrade"),
+                PermissionOption(id: "upgrade_immediate", kind: "allow_once", label: "Restart now"),
+                PermissionOption(id: "reject", kind: "reject", label: "Reject"),
+            ],
+            expiresAt: "2027-01-02T00:00:00Z"
+        )
+        XCTAssertTrue(updateApproval.isUpdateApproval)
+        XCTAssertTrue(updateApproval.isHighRiskApproval)
+        XCTAssertEqual(updateApproval.updateApprovalDetails?.hostLabel, "Mac mini")
+        XCTAssertEqual(updateApproval.updateApprovalDetails?.versionChange, "0.8.9 -> 0.8.10")
+        let updateActions = updateApproval.resolvedActions(translate: translate)
+        XCTAssertTrue(updateActions.isUpdate)
+        XCTAssertEqual(updateActions.allowOnceOpt?.id, "upgrade_graceful")
+        XCTAssertEqual(updateActions.immediateOpt?.id, "upgrade_immediate")
+        XCTAssertEqual(updateActions.rejectOpt?.id, "reject")
+        XCTAssertFalse(updateActions.showAllowAlways)
     }
 
     func testPeerWorkspaceEditabilityPolicy() {

@@ -15,6 +15,22 @@ import (
 const StatePendingApproval, StateDownloading, StateVerifying, StateWaitingIdle, StateDraining, StateRestarting, ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeAssetNotFound, ErrCodeChecksumMismatch, ErrCodeVerifyFailed, ErrCodeDrainTimeout, ErrCodeApplyFailed = "pending_approval", "downloading", "verifying", "waiting_idle", "draining", "restarting", "self_update_unsupported", "not_writable", "asset_not_found", "checksum_mismatch", "verify_failed", "drain_timeout", "apply_failed"
 const ErrCodeBusy, ErrCodeLocalUpdateForbidden, ErrCodeInvalidLocalArtifact, restartNotifyGrace = "update_in_progress", "local_update_forbidden", "invalid_local_artifact", 25 * time.Millisecond
 
+const (
+	ApplyModeGraceful  = "graceful"
+	ApplyModeImmediate = "immediate"
+)
+
+func NormalizeApplyMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case ApplyModeGraceful:
+		return ApplyModeGraceful
+	case ApplyModeImmediate:
+		return ApplyModeImmediate
+	default:
+		return ""
+	}
+}
+
 type DrainStatus struct {
 	ActiveTurns   int    `json:"activeTurns"`
 	QueuedTurns   int    `json:"queuedTurns"`
@@ -33,11 +49,14 @@ type DrainHooks struct {
 	WaitIdle    func(ctx context.Context, quiet time.Duration, onChange func(DrainStatus)) error
 }
 type ApplyOptions struct {
-	Version, Channel, Proxy, LocalPath string
-	IdleSeconds                        int
-	IdleWait                           time.Duration
-	DrainTimeoutSec                    int
-	Force, NoRestart                   bool
+	Version, Channel, Proxy, LocalPath        string
+	Mode                                      string
+	ApprovalID, ApprovalBotID, ApprovalTaskID string
+	HostID, HostName                          string
+	IdleSeconds                               int
+	IdleWait                                  time.Duration
+	DrainTimeoutSec                           int
+	Force, NoRestart                          bool
 }
 
 func (o ApplyOptions) effectiveIdleWait() (time.Duration, int) {
@@ -124,14 +143,22 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 			return busySnap, &CheckError{Code: ErrCodeBusy, Message: "an update is already in progress"}
 		}
 		idleWait, idleSec := opts.effectiveIdleWait()
+		mode := NormalizeApplyMode(opts.Mode)
 		applyCtx, applyCancel := context.WithCancel(context.Background())
 		done, startedAt := make(chan struct{}), time.Now().UTC().Format(time.RFC3339)
 		m.applyID++
 		id := m.applyID
 		m.targetVer, m.sourcePeer, m.localSource, m.progress, m.errMsg, m.errCode, m.applyCancel = targetVer, "", true, 100, "", "", applyCancel
+		m.approvalID, m.approvalBotID, m.approvalTaskID = strings.TrimSpace(opts.ApprovalID), strings.TrimSpace(opts.ApprovalBotID), strings.TrimSpace(opts.ApprovalTaskID)
+		m.hostID, m.hostName, m.applyMode = strings.TrimSpace(opts.HostID), strings.TrimSpace(opts.HostName), mode
+		m.forceRestartCh, m.forceRestarted = make(chan struct{}), mode == ApplyModeImmediate
 		m.applyDone, m.applyErr = done, nil
 		alreadyDraining := false
-		if !opts.NoRestart && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
+		if mode == ApplyModeImmediate {
+			m.state, m.drain = StateVerifying, nil
+		} else if mode == ApplyModeGraceful && !opts.NoRestart && m.drainHooks != nil && m.drainHooks.BeginDrain != nil {
+			m.state, m.drain, alreadyDraining = StateDraining, &DrainStatus{StartedAt: startedAt}, true
+		} else if !opts.NoRestart && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
 			m.state, m.drain = StateWaitingIdle, &DrainStatus{StartedAt: startedAt, IdleSeconds: idleSec}
 		} else if !opts.NoRestart && m.drainHooks != nil && m.drainHooks.BeginDrain != nil {
 			m.state, m.drain, alreadyDraining = StateDraining, &DrainStatus{StartedAt: startedAt}, true
@@ -220,9 +247,13 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 	}
 	applyCtx, applyCancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	mode := NormalizeApplyMode(opts.Mode)
 	m.applyID++
 	id := m.applyID
 	m.state, m.targetVer, m.sourcePeer, m.localSource, m.progress, m.drain, m.errMsg = StateDownloading, targetVer, "", false, 0, nil, ""
+	m.approvalID, m.approvalBotID, m.approvalTaskID = strings.TrimSpace(opts.ApprovalID), strings.TrimSpace(opts.ApprovalBotID), strings.TrimSpace(opts.ApprovalTaskID)
+	m.hostID, m.hostName, m.applyMode = strings.TrimSpace(opts.HostID), strings.TrimSpace(opts.HostName), mode
+	m.forceRestartCh, m.forceRestarted = make(chan struct{}), mode == ApplyModeImmediate
 	m.errCode, m.applyCancel, m.applyDone, m.applyErr = "", applyCancel, done, nil
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
@@ -258,6 +289,43 @@ func (m *Manager) ApplySync(ctx context.Context, opts ApplyOptions) (Status, err
 	m.mu.Unlock()
 	return finalSt, applyErr
 }
+func (m *Manager) RestartNow() (Status, error) {
+	m.mu.Lock()
+	if m.state == StateRestarting {
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		return snap, nil
+	}
+	if m.state != StateDraining && m.state != StateWaitingIdle && m.state != StateDownloading && m.state != StateVerifying {
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		return snap, &CheckError{Code: ErrCodeApplyFailed, Message: "no pending update is waiting to restart"}
+	}
+	m.applyMode = ApplyModeImmediate
+	if !m.forceRestarted {
+		m.forceRestarted = true
+		if m.forceRestartCh != nil {
+			close(m.forceRestartCh)
+		}
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.emit(snap)
+	return snap, nil
+}
+func (m *Manager) isForceRestarted(id uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.applyID == id && m.forceRestarted
+}
+func (m *Manager) forceRestartChan(id uint64) <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.applyID != id {
+		return nil
+	}
+	return m.forceRestartCh
+}
 func (m *Manager) CancelApply() (Status, error) {
 	m.mu.Lock()
 	if m.state == StateRestarting {
@@ -283,6 +351,8 @@ func (m *Manager) CancelApply() (Status, error) {
 }
 func (m *Manager) restoreIdleStateLocked() {
 	m.targetVer, m.sourcePeer, m.localSource, m.progress, m.drain, m.errMsg, m.errCode = "", "", false, 0, nil, "", ""
+	m.approvalID, m.approvalBotID, m.approvalTaskID, m.hostID, m.hostName, m.applyMode = "", "", "", "", "", ""
+	m.forceRestartCh, m.forceRestarted = nil, false
 	if m.latest != nil && IsNewer(m.latest.Version, m.currentVersion) {
 		m.state = StateAvailable
 	} else if m.checked != "" || m.latest != nil {
@@ -308,6 +378,8 @@ func (m *Manager) failApply(id uint64, err error, draining bool) {
 	}
 	m.state, m.errMsg = StateError, err.Error()
 	m.errCode, m.targetVer, m.sourcePeer, m.localSource, m.progress, m.drain, m.applyCancel, m.applyErr = code, "", "", false, 0, nil, nil, err
+	m.approvalID, m.approvalBotID, m.approvalTaskID, m.hostID, m.hostName, m.applyMode = "", "", "", "", "", ""
+	m.forceRestartCh, m.forceRestarted = nil, false
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 	m.emit(snap)
@@ -484,14 +556,43 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 	}
 	zzIf(startedAt == "", func() { startedAt = time.Now().UTC().Format(time.RFC3339) })
 	draining := alreadyDraining
-	if idleWait, idleSec := opts.effectiveIdleWait(); !draining && !opts.NoRestart && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
-		waitCtx := ctx
-		var waitCancel context.CancelFunc
-		if opts.DrainTimeoutSec > 0 {
-			waitCtx, waitCancel = context.WithTimeout(ctx, time.Duration(opts.DrainTimeoutSec)*time.Second)
+	mode := NormalizeApplyMode(opts.Mode)
+	skipWaitForImmediate := func() bool {
+		return mode == ApplyModeImmediate || m.isForceRestarted(id)
+	}
+	withForceRestartCancel := func(parent context.Context) (context.Context, context.CancelFunc) {
+		forceCh := m.forceRestartChan(id)
+		if forceCh == nil {
+			return parent, func() {}
 		}
-		defer func() { zzIf(waitCancel != nil, func() { waitCancel() }) }()
+		cctx, cancel := context.WithCancel(parent)
+		doneWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-forceCh:
+				cancel()
+			case <-doneWatch:
+			case <-cctx.Done():
+			}
+		}()
+		return cctx, func() {
+			close(doneWatch)
+			cancel()
+		}
+	}
+	if idleWait, idleSec := opts.effectiveIdleWait(); !draining && !opts.NoRestart && mode != ApplyModeGraceful && !skipWaitForImmediate() && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
+		baseWaitCtx := ctx
+		var timeoutCancel context.CancelFunc
+		if opts.DrainTimeoutSec > 0 {
+			baseWaitCtx, timeoutCancel = context.WithTimeout(ctx, time.Duration(opts.DrainTimeoutSec)*time.Second)
+		}
+		defer func() { zzIf(timeoutCancel != nil, func() { timeoutCancel() }) }()
+		waitCtx, releaseForceWatch := withForceRestartCancel(baseWaitCtx)
+		defer releaseForceWatch()
 		for {
+			if skipWaitForImmediate() {
+				break
+			}
 			m.mu.Lock()
 			if m.applyID != id {
 				m.mu.Unlock()
@@ -517,6 +618,9 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 				m.mu.Unlock()
 				m.emit(snap)
 			}); waitErr != nil {
+				if skipWaitForImmediate() && ctx.Err() == nil {
+					break
+				}
 				cleanupStaged()
 				if ctx.Err() != nil {
 					m.cancelApplyCleanup(id, false)
@@ -532,7 +636,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 			}
 			if m.drainHooks.BeginDrain != nil {
 				act := m.drainHooks.BeginDrain("update")
-				if act.Total() > 0 || act.PendingInputs > 0 {
+				if act.Total() > 0 {
 					zzIf(m.drainHooks.EndDrain != nil, func() { m.drainHooks.EndDrain() })
 					continue
 				}
@@ -552,7 +656,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 			break
 		}
 	}
-	if !opts.NoRestart && beforeRestart != nil {
+	if !opts.NoRestart && beforeRestart != nil && !skipWaitForImmediate() {
 		if err := beforeRestart(ctx); err != nil {
 			cleanupStaged()
 			if ctx.Err() != nil {
@@ -563,7 +667,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 			return err
 		}
 	}
-	if !opts.NoRestart && m.drainHooks != nil && m.drainHooks.BeginDrain != nil {
+	if !opts.NoRestart && !skipWaitForImmediate() && m.drainHooks != nil && m.drainHooks.BeginDrain != nil {
 		if !draining {
 			initDrain := m.drainHooks.BeginDrain("update")
 			initDrain.StartedAt, draining = startedAt, true
@@ -579,12 +683,13 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 			m.mu.Unlock()
 			m.emit(drainSnap)
 		}
-		if m.drainHooks.WaitDrained != nil {
-			drainCtx := ctx
+		if m.drainHooks.WaitDrained != nil && !skipWaitForImmediate() {
+			baseDrainCtx := ctx
 			var drainCancel context.CancelFunc
 			if opts.DrainTimeoutSec > 0 {
-				drainCtx, drainCancel = context.WithTimeout(ctx, time.Duration(opts.DrainTimeoutSec)*time.Second)
+				baseDrainCtx, drainCancel = context.WithTimeout(ctx, time.Duration(opts.DrainTimeoutSec)*time.Second)
 			}
+			drainCtx, releaseForceWatch := withForceRestartCancel(baseDrainCtx)
 			waitErr := m.drainHooks.WaitDrained(drainCtx, func(cur DrainStatus) {
 				cur.StartedAt = startedAt
 				m.mu.Lock()
@@ -596,8 +701,9 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 				m.mu.Unlock()
 				m.emit(snap)
 			})
+			releaseForceWatch()
 			zzIf(drainCancel != nil, func() { drainCancel() })
-			if waitErr != nil {
+			if waitErr != nil && !(skipWaitForImmediate() && ctx.Err() == nil) {
 				cleanupStaged()
 				if ctx.Err() != nil {
 					m.cancelApplyCleanup(id, draining)

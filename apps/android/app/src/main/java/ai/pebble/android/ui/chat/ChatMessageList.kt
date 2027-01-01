@@ -1947,6 +1947,17 @@ private data class StreamSegmentSplit(
                 )
             }
         }
+        val inlineUpgrade = store.updateStatus?.takeIf { it.isApplying && it.approvalBotId == botId }
+        if (inlineUpgrade != null) {
+            item(key = "upgrade_inline_status", contentType = "upgrade_inline") {
+                Box(
+                    modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    UpgradeInlineStatusCardView(store = store, status = inlineUpgrade)
+                }
+            }
+        }
         if (plan.revealedQueue.hasVisible || plan.botWakeups.isNotEmpty()) { item(key = "queued_bubbles", contentType = "queued") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QueuedTray(store = store, items = plan.userQueuedItems, queuedCount = plan.userQueuedCount, queueHeld = plan.queueHeld, running = bot?.isBusy == true || bot?.compacting == true, supportsSteer = bot?.supportsSteer == true, pal = pal, inSidebar = inDesktopSidebar, compact = compact, wakeups = plan.botWakeups, onFireWakeupNow = { id -> store.fireWakeupNow(id, "bot", botId) }, onCancelWakeup = { id -> store.cancelWakeup(id, "bot", botId) }, onResume = { store.resumeBotQueue(botId) }, onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) }, onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) }, onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) }, onError = onQueueError, revealedOverride = plan.revealedQueue) } } }
         if (isLoadingNewer) {
             item(key = "loading_newer", contentType = "loading_newer") {

@@ -5235,6 +5235,10 @@ private let apiErrorCodeI18nMap: [String: String] = [
     "repo_busy": "apiErrRepoBusy",
     "payload_too_large": "apiErrPayloadTooLarge",
     "message_too_large": "messageTooLarge",
+    "update_approval_superseded": "apiErrUpdateApprovalSuperseded",
+    "update_approval_timeout": "apiErrUpdateApprovalExpired",
+    "update_approval_cancelled": "apiErrUpdateApprovalCancelled",
+    "update_human_only": "apiErrUpdateHumanOnly",
 ]
 
 func apiErrorCodeToI18nKey(_ code: String?) -> String? {
@@ -5331,6 +5335,14 @@ func formatLocalizedNotice(_ notice: LocalizedNotice?, fallbackText: String, t: 
             let summary = p["summary"] ?? ""
             if !summary.isEmpty { return t("noticeApprovalRejectedSummary", ["tool": p["tool"] ?? "", "summary": summary]) }
             return t("noticeApprovalRejected", ["tool": p["tool"] ?? ""])
+        case "update_approval_superseded":
+            return t("updateNoticeSuperseded", [:])
+        case "update_approval_expired":
+            return t("updateNoticeExpired", [:])
+        case "update_approval_cancelled":
+            return t("updateNoticeCancelled", [:])
+        case "update_apply_cancelled":
+            return t("updateNoticeApplyCancelled", [:])
         case "background_tasks_completed":
             let count = p["count"] ?? "1"
             if count == "1" || count.isEmpty {

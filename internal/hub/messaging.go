@@ -1865,8 +1865,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if h.isClosed() {
 		return nil, ErrHubClosed
 	}
-	fromActive := fromBotID != "" && h.isBotActiveForDrain(fromBotID)
-	if h.IsDraining() && hop == 0 && !fromActive {
+	if h.IsDraining() {
 		return nil, ErrHubDraining
 	}
 	if clientMsgID != "" {

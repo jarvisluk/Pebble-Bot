@@ -318,6 +318,7 @@ func (s *HTTPServer) SetUpdater(u *update.Manager) {
 	s.updaterMu.Lock()
 	s.updater = u
 	s.updaterMu.Unlock()
+	s.invalidateBootstrapSubCache("update")
 }
 func (s *HTTPServer) apiToken() string {
 	s.cfgMu.RLock()
@@ -754,6 +755,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("POST /api/update/cancel", s.handleUpdateCancel)
+	mux.HandleFunc("POST /api/update/restart-now", s.handleUpdateRestartNow)
 	mux.HandleFunc("PUT /api/update/config", s.handleUpdateConfig)
 	mux.HandleFunc("PATCH /api/update/config", s.handleUpdateConfig)
 	mux.HandleFunc("POST /api/desktop/reset", s.handleDesktopReset)
@@ -2324,7 +2326,8 @@ func writeDecodeMessageBodyErr(w http.ResponseWriter, err error) {
 }
 func writeHubErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, hub.ErrHubDraining) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "hub_draining"})
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "hub_draining", "draining": true})
 		return
 	}
 	var portErr *config.RoutinePortabilityError

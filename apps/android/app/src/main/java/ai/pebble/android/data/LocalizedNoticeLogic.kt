@@ -33,6 +33,10 @@ private val API_ERROR_CODE_I18N: Map<String, String> = mapOf(
     "repo_busy" to "apiErrRepoBusy",
     "payload_too_large" to "apiErrPayloadTooLarge",
     "message_too_large" to "messageTooLarge",
+    "update_approval_superseded" to "apiErrUpdateApprovalSuperseded",
+    "update_approval_timeout" to "apiErrUpdateApprovalExpired",
+    "update_approval_cancelled" to "apiErrUpdateApprovalCancelled",
+    "update_human_only" to "apiErrUpdateHumanOnly",
 )
 
 fun apiErrorCodeToI18nKey(code: String?): String? {
@@ -104,6 +108,10 @@ fun formatLocalizedNotice(
                 if (summary.isNotEmpty()) return t("noticeApprovalRejectedSummary", mapOf("tool" to p["tool"].orEmpty(), "summary" to summary))
                 return t("noticeApprovalRejected", mapOf("tool" to p["tool"].orEmpty()))
             }
+            "update_approval_superseded" -> return t("updateNoticeSuperseded", emptyMap())
+            "update_approval_expired" -> return t("updateNoticeExpired", emptyMap())
+            "update_approval_cancelled" -> return t("updateNoticeCancelled", emptyMap())
+            "update_apply_cancelled" -> return t("updateNoticeApplyCancelled", emptyMap())
             "background_tasks_completed" -> {
                 val count = p["count"].orEmpty()
                 return if (count.isEmpty() || count == "1") {

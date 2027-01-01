@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,7 +19,7 @@ type DrainActivity struct {
 }
 
 func (a DrainActivity) Total() int   { return a.ActiveTurns + a.QueuedTurns + a.ActiveTasks }
-func (a DrainActivity) IsIdle() bool { return a.Total() == 0 && a.PendingInputs == 0 }
+func (a DrainActivity) IsIdle() bool { return a.Total() == 0 }
 func (h *Hub) IsDraining() bool {
 	if h == nil {
 		return false
@@ -51,6 +52,15 @@ func (h *Hub) BeginDrain(reason string) DrainActivity {
 	zzIf(h.drainStartedAt.IsZero(), func() { h.drainStartedAt = h.now() })
 	h.drainMu.Unlock()
 	h.cancelAllCacheProbes()
+	h.lanesMu.RLock()
+	lanes := make([]*botLane, 0, len(h.lanes))
+	for _, lane := range h.lanes {
+		lanes = append(lanes, lane)
+	}
+	h.lanesMu.RUnlock()
+	for _, lane := range lanes {
+		h.cancelIdleCompactTimer(lane, "hub_draining")
+	}
 	h.notifyDrainState()
 	return h.DrainActivity()
 }
@@ -69,9 +79,64 @@ func (h *Hub) DrainActivity() DrainActivity {
 		return DrainActivity{}
 	}
 	var act DrainActivity
+	var waitingMainBots map[string]struct{}
+	var waitingTaskIDs map[string]struct{}
+	markWaiting := func(botID, taskID string) {
+		if tid := strings.TrimSpace(taskID); tid != "" {
+			if waitingTaskIDs == nil {
+				waitingTaskIDs = make(map[string]struct{})
+			}
+			waitingTaskIDs[tid] = struct{}{}
+			return
+		}
+		if bid := strings.TrimSpace(botID); bid != "" {
+			if waitingMainBots == nil {
+				waitingMainBots = make(map[string]struct{})
+			}
+			waitingMainBots[bid] = struct{}{}
+		}
+	}
+	h.approvalsMu.RLock()
+	approvalsCount := 0
+	for _, entry := range h.approvals {
+		if entry == nil || entry.persistent {
+			continue
+		}
+		approvalsCount++
+		markWaiting(entry.item.BotID, entry.item.TaskID)
+	}
+	h.approvalsMu.RUnlock()
+	h.questionsMu.RLock()
+	questionsCount := len(h.questions)
+	for _, entry := range h.questions {
+		markWaiting(entry.item.BotID, entry.item.TaskID)
+	}
+	h.questionsMu.RUnlock()
+	h.secretsMu.Lock()
+	secretsCount := len(h.secrets)
+	for _, entry := range h.secrets {
+		if len(entry.waiters) > 0 {
+			markWaiting(entry.item.BotID, entry.item.TaskID)
+		}
+	}
+	h.secretsMu.Unlock()
+	takeoversCount := 0
+	if h.desktop != nil {
+		takeovers := h.desktop.ListTakeovers()
+		takeoversCount = len(takeovers)
+		for _, to := range takeovers {
+			markWaiting(to.BotID, to.TaskID)
+		}
+	}
+	act.PendingInputs = approvalsCount + questionsCount + secretsCount + takeoversCount
+
 	h.lanesMu.RLock()
-	for _, lane := range h.lanes {
-		zzIf(lane.busy.Load(), func() { act.ActiveTurns++ })
+	for botID, lane := range h.lanes {
+		if lane.busy.Load() {
+			if _, waiting := waitingMainBots[botID]; !waiting {
+				act.ActiveTurns++
+			}
+		}
 		if q := int(lane.queued.Load()); q > 0 {
 			act.QueuedTurns += q
 		}
@@ -79,8 +144,14 @@ func (h *Hub) DrainActivity() DrainActivity {
 	h.lanesMu.RUnlock()
 	h.tasksMu.Lock()
 	nonRoutineTasks, routineTasks := 0, 0
-	for _, st := range h.tasks {
+	for taskID, st := range h.tasks {
 		if st == nil || st.run == nil {
+			continue
+		}
+		if st.run.isWaitingUser() {
+			continue
+		}
+		if _, waiting := waitingTaskIDs[taskID]; waiting {
 			continue
 		}
 		if st.run.kind == state.TaskKindRoutine {
@@ -106,23 +177,6 @@ func (h *Hub) DrainActivity() DrainActivity {
 	extra := isoCount
 	zzIf(dreamCount > extra, func() { extra = dreamCount })
 	act.ActiveTasks = taskCount + extra
-	h.approvalsMu.Lock()
-	approvalsCount := 0
-	for _, entry := range h.approvals {
-		if entry != nil && !entry.persistent {
-			approvalsCount++
-		}
-	}
-	h.approvalsMu.Unlock()
-	h.questionsMu.Lock()
-	questionsCount := len(h.questions)
-	h.questionsMu.Unlock()
-	h.secretsMu.Lock()
-	secretsCount := len(h.secrets)
-	h.secretsMu.Unlock()
-	takeoversCount := 0
-	zzIf(h.desktop != nil, func() { takeoversCount = len(h.desktop.ListTakeovers()) })
-	act.PendingInputs = approvalsCount + questionsCount + secretsCount + takeoversCount
 	return act
 }
 func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) error {

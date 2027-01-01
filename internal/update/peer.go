@@ -19,14 +19,17 @@ type peerFailureRecord struct {
 	NextRetryAt time.Time
 }
 type PeerApplyOptions struct {
-	PeerID, PeerName, Version          string
-	AutoTriggered                      bool
-	IdleSeconds                        int
-	IdleWait                           time.Duration
-	DrainTimeoutSec                    int
-	Force, NoRestart, FallbackToGitHub bool
-	FetchBundle                        func(ctx context.Context, target InstallTarget, destPath string, onProgress func(int)) (BundleMeta, string, error)
-	BeforeRestart                      func(ctx context.Context) error
+	PeerID, PeerName, Version                 string
+	Mode                                      string
+	ApprovalID, ApprovalBotID, ApprovalTaskID string
+	HostID, HostName                          string
+	AutoTriggered                             bool
+	IdleSeconds                               int
+	IdleWait                                  time.Duration
+	DrainTimeoutSec                           int
+	Force, NoRestart, FallbackToGitHub        bool
+	FetchBundle                               func(ctx context.Context, target InstallTarget, destPath string, onProgress func(int)) (BundleMeta, string, error)
+	BeforeRestart                             func(ctx context.Context) error
 }
 
 func isPermanentPeerFailure(code string) bool {
@@ -174,9 +177,13 @@ func (m *Manager) StartApplyFromPeer(ctx context.Context, opts PeerApplyOptions)
 	peerLabel = cmp.Or(peerLabel, "peer")
 	applyCtx, applyCancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	mode := NormalizeApplyMode(opts.Mode)
 	m.applyID++
 	id := m.applyID
 	m.state, m.targetVer, m.sourcePeer, m.localSource, m.progress, m.drain, m.errMsg = StateDownloading, targetVer, peerLabel, false, 0, nil, ""
+	m.approvalID, m.approvalBotID, m.approvalTaskID = strings.TrimSpace(opts.ApprovalID), strings.TrimSpace(opts.ApprovalBotID), strings.TrimSpace(opts.ApprovalTaskID)
+	m.hostID, m.hostName, m.applyMode = strings.TrimSpace(opts.HostID), strings.TrimSpace(opts.HostName), mode
+	m.forceRestartCh, m.forceRestarted = make(chan struct{}), mode == ApplyModeImmediate
 	m.errCode, m.applyCancel, m.applyDone, m.applyErr = "", applyCancel, done, nil
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
@@ -214,7 +221,7 @@ func (m *Manager) ApplyFromPeerSync(ctx context.Context, opts PeerApplyOptions) 
 }
 func (m *Manager) runPeerApply(ctx context.Context, id uint64, done chan struct{}, target InstallTarget, targetVer, targetTag, proxy string, opts PeerApplyOptions) {
 	defer close(done)
-	applyOpts := ApplyOptions{Version: targetVer, IdleSeconds: opts.IdleSeconds, IdleWait: opts.IdleWait, DrainTimeoutSec: opts.DrainTimeoutSec, Force: opts.Force, NoRestart: opts.NoRestart}
+	applyOpts := ApplyOptions{Version: targetVer, Mode: opts.Mode, ApprovalID: opts.ApprovalID, ApprovalBotID: opts.ApprovalBotID, ApprovalTaskID: opts.ApprovalTaskID, HostID: opts.HostID, HostName: opts.HostName, IdleSeconds: opts.IdleSeconds, IdleWait: opts.IdleWait, DrainTimeoutSec: opts.DrainTimeoutSec, Force: opts.Force, NoRestart: opts.NoRestart}
 	handleFallback := func() {
 		m.mu.Lock()
 		zzIf(m.applyID == id, func() { m.sourcePeer, m.progress = "", 0 })

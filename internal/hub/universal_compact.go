@@ -1972,6 +1972,9 @@ func (h *Hub) RunPebbleCompact(ctx context.Context, botID, focus string) (*harne
 	if h == nil || h.store == nil {
 		return nil, errors.New("hub store not initialized")
 	}
+	if h.IsDraining() {
+		return nil, ErrHubDraining
+	}
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	var bot config.BotConfig
@@ -2012,6 +2015,9 @@ func (h *Hub) RunPebbleCompact(ctx context.Context, botID, focus string) (*harne
 func (h *Hub) EnqueuePebbleCompactAsync(botID, focus string) (bool, error) {
 	if h == nil || h.store == nil {
 		return false, errors.New("hub store not initialized")
+	}
+	if h.IsDraining() {
+		return false, ErrHubDraining
 	}
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]

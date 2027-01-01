@@ -723,3 +723,103 @@ func TestInspectLocalArtifactReadOnlyValidation(t *testing.T) {
 		t.Fatalf("expected verify_failed for invalid binary, got %v", err)
 	}
 }
+
+func TestApplyModeGracefulImmediateAndRestartNow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell stub test")
+	}
+	t.Parallel()
+	tmp := t.TempDir()
+	targetBin := filepath.Join(tmp, "pebble")
+	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\",\"commit\":\"old000\"}'\n"), 0o755))
+	stagedA := filepath.Join(tmp, "staged-a")
+	tbMust(t, os.WriteFile(stagedA, []byte("#!/bin/sh\necho '{\"version\":\"0.4.6\",\"commit\":\"aaa111\"}'\n"), 0o755))
+	stagedB := filepath.Join(tmp, "staged-b")
+	tbMust(t, os.WriteFile(stagedB, []byte("#!/bin/sh\necho '{\"version\":\"0.4.7\",\"commit\":\"bbb222\"}'\n"), 0o755))
+
+	// 1. Graceful mode skips WaitIdle, immediately enters StateDraining, and RestartNow cuts straight to restart.
+	var waitIdleCalls, beginDrainCalls atomic.Int32
+	waitDrainedEntered := make(chan struct{}, 1)
+	restartCh := make(chan RestartRequest, 2)
+	mgr := NewManager(Options{
+		StateDir:          filepath.Join(tmp, "state1"),
+		CurrentVersion:    "0.4.5",
+		InstallTargetPath: targetBin,
+		RestartGrace:      time.Millisecond,
+		Drain: &DrainHooks{
+			WaitIdle: func(ctx context.Context, _ time.Duration, _ func(DrainStatus)) error {
+				waitIdleCalls.Add(1)
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			BeginDrain: func(string) DrainStatus {
+				beginDrainCalls.Add(1)
+				return DrainStatus{ActiveTurns: 1}
+			},
+			WaitDrained: func(ctx context.Context, _ func(DrainStatus)) error {
+				select {
+				case waitDrainedEntered <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+		OnRestart: func(req RestartRequest) { restartCh <- req },
+	})
+	st, err := mgr.StartApply(context.Background(), ApplyOptions{
+		LocalPath:     stagedA,
+		Mode:          ApplyModeGraceful,
+		IdleSeconds:   60, // must be ignored in graceful mode (no WaitIdle livelock)
+		ApprovalID:    "apr_test_1",
+		ApprovalBotID: "ops",
+		HostID:        "host-1",
+		HostName:      "Mac mini",
+	})
+	tbFailIf(t, err != nil, "StartApply graceful: %v", err)
+	tbFailIf(t, st.State != StateDraining || st.ApplyMode != ApplyModeGraceful || st.ApprovalID != "apr_test_1" || st.ApprovalBotID != "ops", "unexpected graceful status: %+v", st)
+	tbFailIf(t, waitIdleCalls.Load() != 0 || beginDrainCalls.Load() != 1, "expected WaitIdle=0 BeginDrain=1, got idle=%d drain=%d", waitIdleCalls.Load(), beginDrainCalls.Load())
+	select {
+	case <-waitDrainedEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for WaitDrained")
+	}
+	// Trigger RestartNow mid-drain -> must unblock WaitDrained and fire OnRestart immediately.
+	rnSt, err := mgr.RestartNow()
+	tbFailIf(t, err != nil || rnSt.ApplyMode != ApplyModeImmediate, "RestartNow failed: st=%+v err=%v", rnSt, err)
+	select {
+	case req := <-restartCh:
+		tbFailIf(t, req.NewVersion != "0.4.6+aaa111", "unexpected restart req: %+v", req)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OnRestart after RestartNow")
+	}
+
+	// 2. Immediate mode skips both WaitIdle and BeginDrain/WaitDrained and restarts right away.
+	var drain2Calls atomic.Int32
+	restartCh2 := make(chan RestartRequest, 1)
+	mgr2 := NewManager(Options{
+		StateDir:          filepath.Join(tmp, "state2"),
+		CurrentVersion:    "0.4.6",
+		InstallTargetPath: targetBin,
+		RestartGrace:      time.Millisecond,
+		Drain: &DrainHooks{
+			BeginDrain:  func(string) DrainStatus { drain2Calls.Add(1); return DrainStatus{ActiveTurns: 2} },
+			WaitDrained: func(ctx context.Context, _ func(DrainStatus)) error { <-ctx.Done(); return ctx.Err() },
+		},
+		OnRestart: func(req RestartRequest) { restartCh2 <- req },
+	})
+	st2, err := mgr2.StartApply(context.Background(), ApplyOptions{
+		LocalPath:     stagedB,
+		Mode:          ApplyModeImmediate,
+		ApprovalID:    "apr_test_2",
+		ApprovalBotID: "ops",
+	})
+	tbFailIf(t, err != nil || !IsApplyingState(st2.State) || st2.ApplyMode != ApplyModeImmediate, "unexpected immediate status: st=%+v err=%v", st2, err)
+	select {
+	case req := <-restartCh2:
+		tbFailIf(t, req.NewVersion != "0.4.7+bbb222", "unexpected immediate restart req: %+v", req)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for immediate OnRestart")
+	}
+	tbFailIf(t, drain2Calls.Load() != 0, "immediate mode must skip BeginDrain, got %d calls", drain2Calls.Load())
+}

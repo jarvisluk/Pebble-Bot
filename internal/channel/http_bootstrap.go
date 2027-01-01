@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"bot-hub/internal/update"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -528,7 +529,9 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 			tailscaleRaw = s.captureCachedBootstrapSubHandler("tailscale", s.handleTailscale, r, "/api/tailscale")
 		}()
 	}
-	if v, ok := s.peekCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update"); ok {
+	if s.updater != nil && update.IsApplyingState(s.updater.Status().State) {
+		updateRaw = captureSubHandlerJSON(s.resolveBootstrapSubHandler("update", s.handleUpdateStatus), r, "/api/update")
+	} else if v, ok := s.peekCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update"); ok {
 		updateRaw = v
 	} else {
 		wg.Add(1)

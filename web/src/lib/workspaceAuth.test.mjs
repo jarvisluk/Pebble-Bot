@@ -552,7 +552,7 @@ test('ApprovalCard renders workspace_auth details, localized labels, and fires r
   assert.ok(enCustomShellHtml.includes(translate('en', 'approvalAllowAlways')));
   assert.ok(enCustomShellHtml.includes('Block Command'));
 
-  // Headless interaction test: type reason and click all 3 buttons
+  // Headless interaction test: note input is collapsed by default; expand it, type reason, and click all 3 buttons
   const mod = await loadComponentModule('components/ApprovalCard.tsx', { useShim: true });
   mod.__resetHarness();
   const replies = [];
@@ -560,8 +560,15 @@ test('ApprovalCard renders workspace_auth details, localized labels, and fires r
     replies.push({ id, decision, optionId, reason });
   };
   mod.__beginRender();
-  const tree = mod.ApprovalCard({ approval: wsApproval, lang: 'en', onReply });
-  const inputs = collectNodes(tree, (n) => n.type === 'input');
+  const initialTree = mod.ApprovalCard({ approval: wsApproval, lang: 'en', onReply });
+  assert.equal(collectNodes(initialTree, (n) => n.type === 'input').length, 0);
+  const toggleBtn = collectNodes(initialTree, (n) => n.type === 'button' && n.props.className === 'apr-note-toggle')[0];
+  assert.ok(toggleBtn);
+  toggleBtn.props.onClick();
+
+  mod.__beginRender();
+  const expandedTree = mod.ApprovalCard({ approval: wsApproval, lang: 'en', onReply });
+  const inputs = collectNodes(expandedTree, (n) => n.type === 'input');
   assert.equal(inputs.length, 1);
   inputs[0].props.onChange({ target: { value: 'not needed right now' } });
 
@@ -582,6 +589,93 @@ test('ApprovalCard renders workspace_auth details, localized labels, and fires r
     { id: 'apr-ws-1', decision: 'allow_always', optionId: 'always-1', reason: undefined },
     { id: 'apr-ws-1', decision: 'reject', optionId: 'reject-1', reason: 'not needed right now' },
   ]);
+
+  // Upgrade approval card renders 3 key items in main summary, single details disclosure, no bare toolName, and 3 localized actions
+  const upgApproval = {
+    id: 'apr-upg-1',
+    botId: 'ops',
+    toolName: 'update_apply',
+    kind: 'update',
+    title: 'Apply Pebble runtime update on Mac mini',
+    summary: 'Source: local (/tmp/pebble)\nSHA256: abcdef0123456789',
+    rawInput: {
+      hostName: 'Mac mini',
+      hostId: 'mac-mini',
+      os: 'darwin',
+      arch: 'arm64',
+      currentVersion: '0.3.263',
+      targetVersion: '0.3.264',
+      source: 'local',
+      localPath: '/tmp/staged/pebble-new-binary-very-long-path',
+      installPath: '/Applications/Pebble.app',
+      sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      callerBotName: 'Ops',
+      callerBotId: 'ops',
+    },
+    options: [
+      { id: 'upgrade_graceful', kind: 'allow_once', label: 'Graceful upgrade' },
+      { id: 'upgrade_immediate', kind: 'allow_once', label: 'Restart now' },
+      { id: 'reject', kind: 'reject', label: 'Reject' },
+    ],
+    createdAt: '2026-12-29T00:00:00Z',
+    expiresAt: '2099-01-01T00:00:00Z',
+  };
+  const upgZhHtml = renderToStaticMarkup(
+    React.createElement(ApprovalCard, {
+      approval: upgApproval,
+      lang: 'zh-CN',
+      onReply: async () => {},
+    }),
+  );
+  assert.ok(upgZhHtml.includes('升级 Pebble 运行时'));
+  assert.ok(upgZhHtml.includes('目标主机'));
+  assert.ok(upgZhHtml.includes('版本变化'));
+  assert.ok(upgZhHtml.includes('生效时机'));
+  assert.ok(upgZhHtml.includes('0.3.263 → 0.3.264'));
+  assert.ok(upgZhHtml.includes('查看详情'));
+  assert.ok(upgZhHtml.includes('平滑升级'));
+  assert.ok(upgZhHtml.includes('立即重启'));
+  assert.ok(upgZhHtml.includes('拒绝'));
+  assert.ok(upgZhHtml.includes('data-risk="high"'));
+  assert.ok(!upgZhHtml.includes('apr-tool'));
+
+  // UpgradeInlineStatusCard and GlobalUpgradeBanner render live draining progress & controls
+  const { UpgradeInlineStatusCard, GlobalUpgradeBanner } = await loadComponentModule('components/UpgradeStatusBar.tsx');
+  const drainingStatus = {
+    currentVersion: '0.3.263',
+    targetVersion: '0.3.264',
+    state: 'draining',
+    hasUpdate: false,
+    config: { autoCheck: true, interval: '6h', channel: 'stable' },
+    hostName: 'Mac mini',
+    approvalId: 'apr-upg-1',
+    approvalBotId: 'ops',
+    applyMode: 'graceful',
+    drain: { activeTurns: 1, queuedTurns: 0, activeTasks: 1, pendingInputs: 3 },
+  };
+  const inlineHtml = renderToStaticMarkup(
+    React.createElement(UpgradeInlineStatusCard, {
+      status: drainingStatus,
+      lang: 'zh-CN',
+      onRestartNow: async () => {},
+      onCancel: async () => {},
+    }),
+  );
+  assert.ok(inlineHtml.includes('平滑升级中 · 剩余 2 个活跃任务收尾'));
+  assert.ok(inlineHtml.includes('立即重启'));
+  assert.ok(inlineHtml.includes('取消'));
+
+  const globalHtml = renderToStaticMarkup(
+    React.createElement(GlobalUpgradeBanner, {
+      status: drainingStatus,
+      lang: 'en',
+      onRestartNow: async () => {},
+      onCancel: async () => {},
+    }),
+  );
+  assert.ok(globalHtml.includes('Draining · 2 active task(s) finishing'));
+  assert.ok(globalHtml.includes('Restart now'));
+  assert.ok(globalHtml.includes('Cancel'));
 });
 
 test('PeerDetailDrawer renders offline read-only fallback and online add/remove/409 flows', async (t) => {

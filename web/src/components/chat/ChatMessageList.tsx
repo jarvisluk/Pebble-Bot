@@ -18,6 +18,7 @@ import type {
   SettingsData,
   StageRef,
   TakeoverRequest,
+  UpdateStatus,
 } from '../../types';
 import { ensureI18nNamespaces, translate } from '../../lib/i18n';
 import { bubbleExpandStore, useExpandedLongBubbles } from '../../lib/bubbleExpandStore';
@@ -76,6 +77,8 @@ import { computePrependScrollTop, type BotPaginationState } from '../../lib/chat
 const ApprovalCard = lazy(() =>
   import('../ApprovalCard').then((m) => ({ default: m.ApprovalCard }))
 );
+import { UpgradeInlineStatusCard } from '../UpgradeStatusBar';
+import { isUpgradeApplying } from '../../lib/workspaceAuth';
 import { BotAvatar } from '../BotAvatar';
 const QuestionCard = lazy(() =>
   import('../QuestionCard').then((m) => ({ default: m.QuestionCard }))
@@ -141,6 +144,9 @@ interface ChatMessageListProps {
   approvals: PendingApproval[];
   questions: PendingQuestion[];
   secrets: PendingSecretRequest[];
+  updateStatus?: UpdateStatus | null;
+  onRestartUpdateNow?: () => Promise<void>;
+  onCancelUpdate?: () => Promise<void>;
   resolvedUiMode?: ResolvedUIMode;
   liveTurn?: LiveTurnState;
   canUseTerminal?: boolean;
@@ -319,6 +325,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onDeleteFailedMessage,
   onJumpToMessage,
   onReplyApproval,
+  updateStatus,
+  onRestartUpdateNow,
+  onCancelUpdate,
   onRespondCard,
   onSelectNextStep,
   onReplyQuestion,
@@ -2098,6 +2107,19 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   </div>
                 );
               })}
+            {!isDetachedHistory &&
+              updateStatus &&
+              isUpgradeApplying(updateStatus) &&
+              Boolean(updateStatus.approvalBotId && updateStatus.approvalBotId === activeBot.id) && (
+                <div className="chat-virt-item" data-gap="normal" data-tier="L3">
+                  <UpgradeInlineStatusCard
+                    status={updateStatus}
+                    lang={lang}
+                    onRestartNow={onRestartUpdateNow}
+                    onCancel={onCancelUpdate}
+                  />
+                </div>
+              )}
             {!isDetachedHistory && (userQueuedItems.length > 0 || effectiveQueuedCount > 0 || queueHeld || wakeups.length > 0) && (
               <Suspense fallback={null}>
                 <QueuedTray

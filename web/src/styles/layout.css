@@ -93,6 +93,62 @@ html.win-app .hd-acts { margin-right: 0; }
   color: var(--text-2);
   line-height: 1.4;
 }
+.upgrade-global-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 var(--pad) 8px;
+  padding: 8px 14px;
+  border-radius: var(--r-row);
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--busy) 28%, var(--s2));
+}
+.upgrade-global-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.upgrade-global-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.upgrade-global-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+.upgrade-global-desc {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  line-height: 1.4;
+}
+.upgrade-global-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.upgrade-global-btn {
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+@media (max-width: 820px), (pointer: coarse) {
+  .upgrade-global-btn {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+}
 .host-disconnect-actions {
   display: flex;
   align-items: center;

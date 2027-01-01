@@ -123,6 +123,37 @@ struct QuestionCardView: View {
     private var canSubmit: Bool { question.fields.allSatisfy { f in guard f.required == true else { return true }; if f.type == "multiselect" { let c = (customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return !(multis[f.key] ?? []).isEmpty || (f.custom == true && !c.isEmpty) }; if f.type == "boolean" { return bools[f.key] != nil }; if !(f.options ?? []).isEmpty, customActive[f.key] == true { return !(customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }; return !(singles[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }; private func seedDefaults() { var s: [String: String] = [:]; var m: [String: [String]] = [:]; var b: [String: Bool] = [:]; for f in question.fields { if f.type == "multiselect" { m[f.key] = f.default?.stringArrayValue ?? [] } else if f.type == "boolean" { if let bv = f.default?.boolValue { b[f.key] = bv } } else if let sv = f.default?.stringValue { s[f.key] = sv } }; singles = s; multis = m; bools = b; customText = [:]; customActive = [:]; submitting = false }
     private func submit(cancelled: Bool) { guard !submitting else { return }; submitFeedbackSeq += 1; replyErr = ""; submitting = true; var answers: [String: Any] = [:]; if !cancelled { for f in question.fields { if f.type == "multiselect" { var list = multis[f.key] ?? []; let c = (customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if f.custom == true, !c.isEmpty, !list.contains(c) { list.append(c) }; answers[f.key] = list } else if f.type == "boolean" { answers[f.key] = bools[f.key] ?? false } else if f.type == "integer" { let raw = (singles[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if let n = Int(raw) { answers[f.key] = n } } else if f.type == "number" { let raw = (singles[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if let n = Double(raw) { answers[f.key] = n } } else if !(f.options ?? []).isEmpty, customActive[f.key] == true { answers[f.key] = (customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) } else { answers[f.key] = singles[f.key] ?? "" } } }; Task { do { try await hub.replyQuestion(id: question.id, answers: answers, cancelled: cancelled) } catch { replyErr = errText(error, hub.t("updateFailed")) }; submitting = false } }
 }
+private let approvalExpiryFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+}()
+
+private let approvalExpiryFallbackFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f
+}()
+
+private func parseApprovalDate(_ raw: String?) -> Date? {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+    return approvalExpiryFormatter.date(from: s) ?? approvalExpiryFallbackFormatter.date(from: s)
+}
+
+private func formatApprovalExpiry(expiresAt: String?, now: Date, translate: (String, [String: Any]) -> String) -> (text: String, expired: Bool)? {
+    guard let date = parseApprovalDate(expiresAt) else { return nil }
+    let remaining = date.timeIntervalSince(now)
+    if remaining <= 0 {
+        return (translate("approvalExpired", [:]), true)
+    }
+    let totalSec = Int(ceil(remaining))
+    if totalSec < 60 {
+        return (translate("approvalExpiresInSec", ["sec": max(1, totalSec)]), false)
+    }
+    let mins = Int(ceil(remaining / 60.0))
+    return (translate("approvalExpiresInMin", ["min": mins]), false)
+}
+
 struct ApprovalCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -130,12 +161,16 @@ struct ApprovalCardView: View {
     var pal: BotPalette
     var inSidebar: Bool = false
     @State private var reason = ""
-    @State private var showRaw = false
+    @State private var showNote = false
+    @State private var showDetails = false
     @State private var submitting = false
     @State private var err = ""
     @State private var submitFeedbackSeq = 0
 
     private var isWorkspaceAuth: Bool { approval.isWorkspaceAuth }
+    private var isUpdate: Bool { approval.isUpdateApproval }
+    private var isHighRisk: Bool { approval.isHighRiskApproval }
+
     private var kindLabel: String {
         if isWorkspaceAuth { return hub.t("permKind_workspace_auth") }
         let k = (approval.kind ?? "").isEmpty ? "other" : approval.kind!
@@ -144,28 +179,38 @@ struct ApprovalCardView: View {
         return t == key ? k : t
     }
     private var wsDetails: WorkspaceAuthDetails? { approval.workspaceAuthDetails }
+    private var updateDetails: UpdateApprovalDetails? { approval.updateApprovalDetails }
     private var resolvedActions: ResolvedApprovalActions {
         approval.resolvedActions { hub.t($0) }
     }
-    private var showToolName: Bool {
-        !approval.toolName.isEmpty && (!isWorkspaceAuth || approval.toolName != "workspace_auth")
-    }
-    private var resolvedTitle: String? {
-        guard let raw = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              raw != approval.toolName,
-              raw != kindLabel else { return nil }
-        return raw
+    private var displayTitle: String {
+        if isUpdate { return hub.t("approvalUpdateTitle") }
+        if let raw = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           raw != approval.toolName {
+            return raw
+        }
+        return kindLabel.isEmpty ? hub.t("approvalTitle") : kindLabel
     }
     private var resolvedSummary: String? {
+        if isUpdate { return nil }
         guard let raw = approval.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if let ws = wsDetails, raw == ws.taskSummary || raw == ws.path { return nil }
         return raw
     }
+    private var hasDetailsSection: Bool {
+        if isWorkspaceAuth { return false }
+        if isUpdate {
+            return (updateDetails?.hasTechnicalDetails == true) || !(approval.rawInputPretty ?? "").isEmpty
+        }
+        let hasTool = !approval.toolName.isEmpty
+        let hasRaw = !(approval.rawInputPretty ?? "").isEmpty
+        return hasTool || hasRaw
+    }
 
     var body: some View {
         let actions = resolvedActions
-        let devLabel: String? = (!isWorkspaceAuth || (wsDetails?.deviceName.isEmpty ?? true))
+        let devLabel: String? = (!isWorkspaceAuth && !isUpdate) || (isWorkspaceAuth && (wsDetails?.deviceName.isEmpty ?? true))
             ? taskDeviceLabel(approval.deviceId, nodes: hub.nodes)
             : nil
         let cloneBadge = cloneAttributionBadgeText(taskAlias: approval.taskAlias, taskTitle: approval.taskTitle, taskId: approval.taskId, hub: hub)
@@ -173,84 +218,100 @@ struct ApprovalCardView: View {
             .compactMap { $0 }
             .filter { !$0.isEmpty }
 
-        ChatL4CardContainer(inSidebar: inSidebar, warning: false) {
-            ChatL4Eyebrow(
-                text: eyebrowParts.joined(separator: " · "),
-                dotColor: p.busy,
-                textColor: p.busyInk
-            )
-            if let title = resolvedTitle {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(AppFont.font(.cardTitle, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if showToolName {
-                        Text(approval.toolName)
-                            .font(AppFont.font(.secondary, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                            .lineLimit(2)
+        ChatL4CardContainer(inSidebar: inSidebar, warning: isHighRisk) {
+            if let expiresAt = approval.expiresAt, !expiresAt.isEmpty {
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    let expiry = formatApprovalExpiry(expiresAt: expiresAt, now: context.date) { hub.t($0, $1) }
+                    ChatL4Eyebrow(
+                        text: eyebrowParts.joined(separator: " · "),
+                        dotColor: isHighRisk ? p.danger : p.busy,
+                        textColor: isHighRisk ? p.pinkInk : p.busyInk
+                    ) {
+                        if let expiry {
+                            Text(expiry.text)
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(expiry.expired ? p.pinkInk : p.mute)
+                                .lineLimit(1)
+                        }
                     }
                 }
-            } else if showToolName {
-                Text(approval.toolName)
-                    .font(AppFont.font(.cardTitle, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(p.text)
-                    .lineLimit(2)
             } else {
-                Text(hub.t("approvalTitle"))
-                    .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .fixedSize(horizontal: false, vertical: true)
+                ChatL4Eyebrow(
+                    text: eyebrowParts.joined(separator: " · "),
+                    dotColor: isHighRisk ? p.danger : p.busy,
+                    textColor: isHighRisk ? p.pinkInk : p.busyInk
+                )
             }
-            if let ws = wsDetails, ws.hasDisplayContent {
+
+            Text(displayTitle)
+                .font(AppFont.font(.cardTitle, weight: .semibold))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let upd = updateDetails {
+                updateSummaryGrid(upd)
+            } else if let ws = wsDetails, ws.hasDisplayContent {
                 workspaceAuthDetailsBox(ws)
             }
+
             if let summary = resolvedSummary {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(summary)
-                        .font(AppFont.font(.secondary, design: .monospaced))
-                        .foregroundStyle(p.text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(10)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
-            }
-            if !isWorkspaceAuth, let rawPretty = approval.rawInputPretty, !rawPretty.isEmpty {
-                DisclosureGroup(isExpanded: $showRaw) {
-                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                        Text(rawPretty)
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 240)
+                Text(summary)
+                    .font(AppFont.font(.secondary, design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
                     .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
-                    .padding(.top, 4)
+            }
+
+            if hasDetailsSection {
+                DisclosureGroup(isExpanded: $showDetails) {
+                    detailsBody
+                        .padding(.top, 6)
                 } label: {
-                    Text(hub.t("approvalParams"))
-                        .font(AppFont.font(.secondary))
+                    Text(hub.t("approvalViewDetails"))
+                        .font(AppFont.font(.secondary, weight: .medium))
                         .foregroundStyle(p.text2)
                         .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
                         .contentShape(Rectangle())
                 }
             }
-            TextField(hub.t("approvalReasonPh"), text: $reason, prompt: Text(hub.t("approvalReasonPh")))
-                .font(AppFont.font(.body))
-                .submitLabel(.done)
-                .accessibilityLabel(hub.t("approvalReasonPh"))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    showNote.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: showNote ? "minus.circle" : "plus.circle")
+                            .font(AppFont.font(.secondary))
+                            .accessibilityHidden(true)
+                        Text(showNote ? hub.t("approvalHideNote") : hub.t("approvalAddNote"))
+                            .font(AppFont.font(.secondary))
+                    }
+                    .foregroundStyle(p.text2)
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .disabled(submitting)
-                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
+
+                if showNote {
+                    TextField(hub.t("approvalReasonPh"), text: $reason, prompt: Text(hub.t("approvalReasonPh")))
+                        .textFieldStyle(.plain)
+                        .font(AppFont.font(.body))
+                        .submitLabel(.done)
+                        .accessibilityLabel(hub.t("approvalReasonPh"))
+                        .disabled(submitting)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+
             if !err.isEmpty { StatusText(text: err) }
+
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
@@ -262,7 +323,8 @@ struct ApprovalCardView: View {
         }
         .onChange(of: approval.id) { _, _ in
             reason = ""
-            showRaw = false
+            showNote = false
+            showDetails = false
             submitting = false
             err = ""
         }
@@ -270,30 +332,114 @@ struct ApprovalCardView: View {
     }
 
     @ViewBuilder
+    private func updateSummaryGrid(_ upd: UpdateApprovalDetails) -> some View {
+        let hostVal = [upd.hostLabel, upd.hostPlatform].filter { !$0.isEmpty }.joined(separator: " · ")
+        VStack(alignment: .leading, spacing: 8) {
+            kvRow(label: hub.t("approvalUpdateHostLabel"), value: hostVal.isEmpty ? "—" : hostVal, monospaced: false)
+            kvRow(label: hub.t("approvalUpdateVersionLabel"), value: upd.versionChange.isEmpty ? "—" : upd.versionChange, monospaced: true)
+            kvRow(label: hub.t("approvalUpdateTimingLabel"), value: hub.t("approvalUpdateTimingGraceful"), monospaced: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func kvRow(label: String, value: String, monospaced: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(p.mute)
+                .frame(minWidth: 74, alignment: .leading)
+            Text(value)
+                .font(monospaced ? AppFont.font(.secondary, weight: .medium, design: .monospaced) : AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(p.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func localizedUpdateSource(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "local": return hub.t("approvalUpdateSourceLocal")
+        case "peer": return hub.t("approvalUpdateSourcePeer")
+        case "release": return hub.t("approvalUpdateSourceRelease")
+        default: return raw
+        }
+    }
+
+    @ViewBuilder
+    private var detailsBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let upd = updateDetails {
+                let sourceText = [localizedUpdateSource(upd.source), upd.sourceDetail].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !sourceText.isEmpty {
+                    detailBlock(label: hub.t("approvalUpdateSourceLabel"), value: sourceText, monospaced: false)
+                }
+                if !upd.localPath.isEmpty {
+                    detailBlock(label: hub.t("approvalUpdatePathLabel"), value: upd.localPath, monospaced: true)
+                }
+                if !upd.installPath.isEmpty {
+                    let installText = upd.installKind.isEmpty ? upd.installPath : "\(upd.installPath) (\(upd.installKind))"
+                    detailBlock(label: hub.t("approvalUpdateTargetPathLabel"), value: installText, monospaced: true)
+                }
+                if !upd.sha256.isEmpty {
+                    detailBlock(label: hub.t("approvalUpdateChecksumLabel"), value: upd.sha256, monospaced: true)
+                }
+                if !upd.requester.isEmpty {
+                    detailBlock(label: hub.t("approvalUpdateRequesterLabel"), value: upd.requester, monospaced: true)
+                }
+            } else if !approval.toolName.isEmpty {
+                detailBlock(label: hub.t("approvalToolLabel"), value: approval.toolName, monospaced: true)
+            }
+            if let rawPretty = approval.rawInputPretty, !rawPretty.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(hub.t("approvalUpdateRawParamsLabel"))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        Text(rawPretty)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 200)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func detailBlock(label: String, value: String, monospaced: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(p.mute)
+            Text(value)
+                .font(monospaced ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.secondary))
+                .foregroundStyle(p.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
     private func workspaceAuthDetailsBox(_ ws: WorkspaceAuthDetails) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !ws.deviceName.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(hub.t("approvalWorkspaceDeviceLabel"))
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                    Text(ws.deviceName)
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                detailBlock(label: hub.t("approvalWorkspaceDeviceLabel"), value: ws.deviceName, monospaced: false)
             }
             if !ws.path.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(hub.t("approvalWorkspacePathLabel"))
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                    Text(ws.path)
-                        .font(AppFont.font(.secondary, design: .monospaced))
-                        .foregroundStyle(p.text)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                detailBlock(label: hub.t("approvalWorkspacePathLabel"), value: ws.path, monospaced: true)
             }
             if !ws.taskTitle.isEmpty || !ws.taskSummary.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -316,9 +462,9 @@ struct ApprovalCardView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
     }
 
     @ViewBuilder
@@ -326,19 +472,45 @@ struct ApprovalCardView: View {
         Button(actions.rejectLabel) {
             let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
             submit("reject", optionId: actions.rejectOpt?.id, denyReason: trimmed.isEmpty ? nil : trimmed)
-        }.buttonStyle(.bordered).disabled(submitting)
-        if actions.showAllowAlways {
-            Button(actions.allowAlwaysLabel) {
-                submit("allow_always", optionId: actions.allowAlwaysOpt?.id, denyReason: nil)
-            }.buttonStyle(.bordered).disabled(submitting)
         }
-        Button(actions.allowOnceLabel) {
-            submit("allow_once", optionId: actions.allowOnceOpt?.id, denyReason: nil)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(pal.accent)
-        .hubProminentForeground(disabled: submitting, activeForeground: pal.text)
+        .buttonStyle(.bordered)
         .disabled(submitting)
+
+        if actions.isUpdate {
+            Button(actions.immediateLabel) {
+                let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                submit("allow_once", optionId: actions.immediateOpt?.id ?? "upgrade_immediate", denyReason: trimmed.isEmpty ? nil : trimmed)
+            }
+            .buttonStyle(.bordered)
+            .tint(p.danger)
+            .disabled(submitting)
+
+            Button(actions.allowOnceLabel) {
+                let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                submit("allow_once", optionId: actions.allowOnceOpt?.id ?? "upgrade_graceful", denyReason: trimmed.isEmpty ? nil : trimmed)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(pal.accent)
+            .hubProminentForeground(disabled: submitting, activeForeground: pal.text)
+            .disabled(submitting)
+        } else {
+            if actions.showAllowAlways {
+                Button(actions.allowAlwaysLabel) {
+                    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    submit("allow_always", optionId: actions.allowAlwaysOpt?.id, denyReason: trimmed.isEmpty ? nil : trimmed)
+                }
+                .buttonStyle(.bordered)
+                .disabled(submitting)
+            }
+            Button(actions.allowOnceLabel) {
+                let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                submit("allow_once", optionId: actions.allowOnceOpt?.id, denyReason: trimmed.isEmpty ? nil : trimmed)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(pal.accent)
+            .hubProminentForeground(disabled: submitting, activeForeground: pal.text)
+            .disabled(submitting)
+        }
     }
 
     private func submit(_ decision: String, optionId: String?, denyReason: String?) {
@@ -354,5 +526,188 @@ struct ApprovalCardView: View {
             }
             submitting = false
         }
+    }
+}
+
+struct UpgradeInlineStatusCardView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var status: UpdateStatus
+    var inSidebar: Bool = false
+    @State private var busyAction: String? = nil
+
+    private var canControl: Bool {
+        status.state != "restarting"
+    }
+
+    private var titleText: String {
+        let ver = (status.targetVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = hub.t("updateBarTitle")
+        return ver.isEmpty ? base : "\(base) · \(ver)"
+    }
+
+    private var phaseText: String {
+        status.formattedPhaseText { hub.t($0, $1) }
+    }
+
+    var body: some View {
+        let host = (status.hostName ?? status.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let eyebrowParts = [titleText, host].filter { !$0.isEmpty }
+        let isDraining = status.state == "draining" || status.state == "waiting_idle"
+
+        ChatL4CardContainer(inSidebar: inSidebar, warning: false) {
+            ChatL4Eyebrow(
+                text: eyebrowParts.joined(separator: " · "),
+                dotColor: p.busy,
+                textColor: p.busyInk
+            )
+
+            Text(phaseText)
+                .font(AppFont.font(.body, weight: .semibold))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if isDraining {
+                Text(hub.t("updateBarDrainHint"))
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if canControl {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        controlButtons
+                    }
+                    FlowLayout(spacing: 8) { controlButtons }
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var controlButtons: some View {
+        Button(hub.t("updateBarCancel")) {
+            guard busyAction == nil else { return }
+            busyAction = "cancel"
+            Task {
+                _ = await hub.cancelUpdate()
+                busyAction = nil
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(busyAction != nil)
+
+        Button(hub.t("updateBarRestartNow")) {
+            guard busyAction == nil else { return }
+            busyAction = "restart"
+            Task {
+                _ = await hub.restartUpdateNow()
+                busyAction = nil
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(p.danger)
+        .hubProminentForeground(disabled: busyAction != nil, activeForeground: Color.white)
+        .disabled(busyAction != nil)
+    }
+}
+
+struct GlobalUpgradeBannerView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var status: UpdateStatus
+    @State private var busyAction: String? = nil
+
+    private var canControl: Bool {
+        status.state != "restarting"
+    }
+
+    private var titleText: String {
+        let ver = (status.targetVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = hub.t("updateBarTitle")
+        return ver.isEmpty ? base : "\(base) · \(ver)"
+    }
+
+    private var phaseText: String {
+        status.formattedPhaseText { hub.t($0, $1) }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                bannerSummary
+                Spacer(minLength: 8)
+                if canControl { bannerButtons }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                bannerSummary
+                if canControl {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        bannerButtons
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.busy.opacity(p.dark ? 0.16 : 0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(p.busy.opacity(p.dark ? 0.34 : 0.28)).frame(height: 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private var bannerSummary: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(p.busy)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(titleText)
+                .font(AppFont.font(.secondary, weight: .semibold))
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+            Text("·")
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(p.mute)
+            Text(phaseText)
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(p.text2)
+                .lineLimit(2)
+        }
+    }
+
+    @ViewBuilder
+    private var bannerButtons: some View {
+        Button(hub.t("updateBarCancel")) {
+            guard busyAction == nil else { return }
+            busyAction = "cancel"
+            Task {
+                _ = await hub.cancelUpdate()
+                busyAction = nil
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(platformControlSize)
+        .disabled(busyAction != nil)
+
+        Button(hub.t("updateBarRestartNow")) {
+            guard busyAction == nil else { return }
+            busyAction = "restart"
+            Task {
+                _ = await hub.restartUpdateNow()
+                busyAction = nil
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(platformControlSize)
+        .tint(p.danger)
+        .hubProminentForeground(disabled: busyAction != nil, activeForeground: Color.white)
+        .disabled(busyAction != nil)
     }
 }

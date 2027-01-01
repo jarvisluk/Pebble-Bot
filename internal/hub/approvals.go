@@ -597,6 +597,7 @@ func (h *Hub) CancelPendingUpdateApprovals(reason string) int {
 	for id, entry := range h.approvals {
 		if entry != nil && isUpdateApproval(entry.item) {
 			delete(h.approvals, id)
+			h.recordSettledUpdateApprovalLocked(id, "cancelled")
 			cancelled = append(cancelled, entry)
 		}
 	}
@@ -619,6 +620,9 @@ func (h *Hub) expireApproval(id string) {
 		return
 	}
 	delete(h.approvals, id)
+	if isUpdateApproval(entry.item) {
+		h.recordSettledUpdateApprovalLocked(id, "expired")
+	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
 	h.broadcastApprovals(items)
@@ -699,6 +703,27 @@ func (h *Hub) RequestApproval(ctx context.Context, bot config.BotConfig, mode st
 	return h.RequestApprovalForTask(ctx, bot, "", "", mode, req)
 }
 func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
+	_, resp, err := h.requestApprovalForTaskWithTTL(ctx, bot, taskID, deviceID, mode, req, 0)
+	return resp, err
+}
+func (h *Hub) recordSettledUpdateApprovalLocked(id, outcome string) {
+	if id == "" || outcome == "" {
+		return
+	}
+	if h.settledUpdateApprovals == nil {
+		h.settledUpdateApprovals = make(map[string]string)
+	}
+	if len(h.settledUpdateApprovals) >= 64 {
+		for k := range h.settledUpdateApprovals {
+			delete(h.settledUpdateApprovals, k)
+			if len(h.settledUpdateApprovals) < 48 {
+				break
+			}
+		}
+	}
+	h.settledUpdateApprovals[id] = outcome
+}
+func (h *Hub) requestApprovalForTaskWithTTL(ctx context.Context, bot config.BotConfig, taskID, deviceID, mode string, req harness.PermissionRequest, ttl time.Duration) (string, harness.PermissionResponse, error) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	taskID, deviceID = strings.TrimSpace(taskID), strings.TrimSpace(deviceID)
 	allowKey := scopedApprovalAllowKey(taskID, deviceID, req)
@@ -707,15 +732,15 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		var allowAlwaysID, fallbackID string
 		for _, opt := range req.Options {
 			if opt.Kind == "allow_once" && opt.ID != "session_allow" {
-				return harness.PermissionResponse{Decision: "allow_once", OptionID: opt.ID}, nil
+				return "", harness.PermissionResponse{Decision: "allow_once", OptionID: opt.ID}, nil
 			}
 			zzIf(opt.Kind == "allow_always" && opt.ID != "session_allow" && allowAlwaysID == "", func() { allowAlwaysID = opt.ID })
 			zzIf((opt.Kind == "allow_once" || opt.Kind == "allow_always") && fallbackID == "", func() { fallbackID = opt.ID })
 		}
 		if allowAlwaysID != "" {
-			return harness.PermissionResponse{Decision: "allow_once", OptionID: allowAlwaysID}, nil
+			return "", harness.PermissionResponse{Decision: "allow_once", OptionID: allowAlwaysID}, nil
 		}
-		return harness.PermissionResponse{Decision: "allow_once", OptionID: fallbackID}, nil
+		return "", harness.PermissionResponse{Decision: "allow_once", OptionID: fallbackID}, nil
 	}
 	id := newApprovalID()
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
@@ -726,7 +751,13 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	kind := req.Kind
 	zzIf(kind == "", func() { kind = harness.ClassifyToolKind(req.ToolName) })
 	createdAt := h.now().UTC()
-	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: createdAt.Format(time.RFC3339Nano)}, createdAtTime: createdAt, ch: make(chan harness.PermissionResponse, 1)}
+	var expiresAt time.Time
+	var expiresAtStr string
+	if ttl > 0 {
+		expiresAt = createdAt.Add(ttl)
+		expiresAtStr = expiresAt.Format(time.RFC3339Nano)
+	}
+	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: createdAt.Format(time.RFC3339Nano), ExpiresAt: expiresAtStr}, createdAtTime: createdAt, expiresAt: expiresAt, ch: make(chan harness.PermissionResponse, 1)}
 	var items []PendingApproval
 	h.approvalsMu.Lock()
 	h.approvals[id] = entry
@@ -750,6 +781,13 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		h.approvalsMu.Lock()
 		if _, existed := h.approvals[id]; existed {
 			delete(h.approvals, id)
+			if isUpdateApproval(entry.item) {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					h.recordSettledUpdateApprovalLocked(id, "expired")
+				} else if ctx.Err() != nil {
+					h.recordSettledUpdateApprovalLocked(id, "cancelled")
+				}
+			}
 			items := h.listApprovalsLocked("")
 			h.approvalsMu.Unlock()
 			h.broadcastApprovals(items)
@@ -767,10 +805,10 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	select {
 	case resp := <-entry.ch:
 		zzIf(allowSessionCache && resp.Decision == "allow_always", func() { h.addSessionAllow(bot.ID, allowKey) })
-		zzIf(resp.Decision != "cancelled", func() { h.auditApproval(bot.ID, taskID, req, resp) })
-		return resp, nil
+		zzIf(resp.Decision != "cancelled" && resp.Decision != "superseded" && resp.Decision != "expired", func() { h.auditApproval(bot.ID, taskID, req, resp) })
+		return id, resp, nil
 	case <-ctx.Done():
-		return harness.PermissionResponse{Decision: "cancelled"}, ctx.Err()
+		return id, harness.PermissionResponse{Decision: "cancelled"}, ctx.Err()
 	}
 }
 func (h *Hub) canCoordinatorApprove(botID string) bool {
@@ -840,11 +878,33 @@ func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApp
 	default:
 		return nil, fmt.Errorf("invalid decision %q (expected allow_once, allow_always, or reject)", decision)
 	}
+	now := h.now().UTC()
 	h.approvalsMu.Lock()
 	entry, ok := h.approvals[id]
 	if !ok {
+		settled := h.settledUpdateApprovals[id]
 		h.approvalsMu.Unlock()
-		return nil, ErrApprovalNotFound
+		switch settled {
+		case "superseded":
+			return nil, ErrUpdateApprovalSuperseded
+		case "expired":
+			return nil, ErrUpdateApprovalTimeout
+		case "cancelled":
+			return nil, ErrUpdateApprovalCancelled
+		default:
+			return nil, ErrApprovalNotFound
+		}
+	}
+	if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+		delete(h.approvals, id)
+		if isUpdateApproval(entry.item) {
+			h.recordSettledUpdateApprovalLocked(id, "expired")
+		}
+		items := h.listApprovalsLocked("")
+		h.approvalsMu.Unlock()
+		h.broadcastApprovals(items)
+		entry.resolve(harness.PermissionResponse{Decision: "expired", Reason: "update approval expired"})
+		return nil, ErrUpdateApprovalTimeout
 	}
 	delete(h.approvals, id)
 	items := h.listApprovalsLocked("")
@@ -931,16 +991,77 @@ func (h *Hub) RequestCrossBotApproval(ctx context.Context, req CrossBotApprovalR
 }
 
 const (
-	UpdateApprovalToolName = "update_apply"
-	UpdateApprovalKind     = "update"
+	UpdateApprovalToolName        = "update_apply"
+	UpdateApprovalKind            = "update"
+	UpdateApprovalOptionGraceful  = "upgrade_graceful"
+	UpdateApprovalOptionImmediate = "upgrade_immediate"
 )
 
 var (
 	ErrUpdateApprovalTimeout    = errors.New("update approval timed out")
 	ErrUpdateApprovalCancelled  = errors.New("update approval cancelled")
-	ErrUpdateApprovalSuperseded = errors.New("update approval superseded")
+	ErrUpdateApprovalSuperseded = errors.New("update approval superseded by a newer request")
 	updateApprovalTimeout       = 24 * time.Hour
 )
+
+type UpdateApprovalResult struct {
+	ApprovalID string
+	Mode       string
+}
+
+func (h *Hub) auditUpdateApprovalTerminal(botID, taskID, outcome, targetVersion string) {
+	if h == nil || (h.store == nil && h.messages == nil) || strings.TrimSpace(botID) == "" {
+		return
+	}
+	var text string
+	var notice *state.LocalizedNotice
+	params := map[string]string{}
+	if v := strings.TrimSpace(targetVersion); v != "" {
+		params["version"] = v
+	}
+	switch outcome {
+	case "superseded":
+		text = "Update approval superseded by a newer update request"
+		notice = state.NewLocalizedNotice(state.NoticeUpdateApprovalSuperseded, params)
+	case "expired":
+		text = "Update approval expired"
+		notice = state.NewLocalizedNotice(state.NoticeUpdateApprovalExpired, params)
+	case "cancelled":
+		text = "Update approval cancelled"
+		notice = state.NewLocalizedNotice(state.NoticeUpdateApprovalCancelled, params)
+	case "apply_cancelled":
+		text = "Runtime update cancelled; service resumed"
+		notice = state.NewLocalizedNotice(state.NoticeUpdateApplyCancelled, params)
+	default:
+		return
+	}
+	if taskID != "" {
+		if h.store != nil {
+			_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventApproval, map[string]any{"toolName": UpdateApprovalToolName, "decision": outcome, "text": text})
+		}
+		return
+	}
+	var sessID string
+	var turn int
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane != nil {
+		lane.turnMu.Lock()
+		sessID, turn = lane.activeSessionID, lane.activeTurn
+		lane.turnMu.Unlock()
+	}
+	if sessID == "" && h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessID, turn = rec.ID, rec.TurnCount
+		}
+	}
+	h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: text, Notice: notice})
+}
+
+func (h *Hub) RecordUpdateApplyCancelled(botID, targetVersion string) {
+	h.auditUpdateApprovalTerminal(botID, "", "apply_cancelled", targetVersion)
+}
 
 func isUpdateApproval(item PendingApproval) bool {
 	return strings.EqualFold(strings.TrimSpace(item.ToolName), UpdateApprovalToolName) || strings.EqualFold(strings.TrimSpace(item.Kind), UpdateApprovalKind)
@@ -976,6 +1097,7 @@ type UpdateApprovalRequest struct {
 	InstallPath     string
 	TTL             time.Duration
 	OnResolve       func(resp harness.PermissionResponse)
+	OnResolveWithID func(approvalID string, resp harness.PermissionResponse)
 }
 
 type PendingUpdateApproval struct {
@@ -1049,9 +1171,9 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 	if sha := strings.TrimSpace(req.SHA256); sha != "" {
 		lines = append(lines, fmt.Sprintf("SHA256: %s", sha))
 	}
-	whenIdleText := "immediate (drain now)"
+	whenIdleText := "graceful drain (stop new work, restart when active tasks finish)"
 	if req.IdleSeconds > 0 {
-		whenIdleText = fmt.Sprintf("%ds continuous idle", req.IdleSeconds)
+		whenIdleText = fmt.Sprintf("%ds continuous idle (graceful drain on approval)", req.IdleSeconds)
 	}
 	if req.DrainTimeoutSec > 0 {
 		whenIdleText += fmt.Sprintf(" (timeout %ds)", req.DrainTimeoutSec)
@@ -1088,20 +1210,24 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 	}
 
 	rawInput := map[string]any{
-		"callerBotId": callerID,
-		"source":      source,
-		"idleSeconds": req.IdleSeconds,
-		"whenIdle":    whenIdleText,
-		"force":       req.Force,
-		"hostId":      hostID,
-		"hostName":    hostName,
-		"os":          runtime.GOOS,
-		"arch":        runtime.GOARCH,
+		"callerBotId":   callerID,
+		"callerBotName": callerName,
+		"source":        source,
+		"idleSeconds":   req.IdleSeconds,
+		"whenIdle":      whenIdleText,
+		"force":         req.Force,
+		"hostId":        hostID,
+		"hostName":      hostName,
+		"hostLabel":     hostLabel,
+		"os":            runtime.GOOS,
+		"arch":          runtime.GOARCH,
+		"ttlSeconds":    int(ttl.Seconds()),
 	}
 	zzIf(strings.TrimSpace(req.TaskID) != "", func() { rawInput["taskId"] = strings.TrimSpace(req.TaskID) })
 	zzIf(strings.TrimSpace(req.LocalPath) != "", func() { rawInput["localPath"] = strings.TrimSpace(req.LocalPath) })
 	zzIf(strings.TrimSpace(req.StagedPath) != "", func() { rawInput["stagedPath"] = strings.TrimSpace(req.StagedPath) })
 	zzIf(strings.TrimSpace(req.FromPeer) != "", func() { rawInput["fromPeer"] = strings.TrimSpace(req.FromPeer) })
+	zzIf(strings.TrimSpace(req.FromPeerName) != "", func() { rawInput["fromPeerName"] = strings.TrimSpace(req.FromPeerName) })
 	zzIf(strings.TrimSpace(req.Channel) != "", func() { rawInput["channel"] = strings.TrimSpace(req.Channel) })
 	zzIf(strings.TrimSpace(req.Proxy) != "", func() { rawInput["proxy"] = strings.TrimSpace(req.Proxy) })
 	zzIf(curVer != "", func() { rawInput["currentVersion"] = curVer })
@@ -1118,9 +1244,12 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 		Title:    title,
 		Summary:  strings.Join(lines, "\n"),
 		RawInput: rawInput,
-		Options:  harness.StandardPermissionOptions(false),
+		Options: []harness.PermissionOption{
+			{ID: UpdateApprovalOptionGraceful, Kind: "allow_once", Label: "Graceful upgrade"},
+			{ID: UpdateApprovalOptionImmediate, Kind: "allow_once", Label: "Restart now"},
+			{ID: "reject", Kind: "reject", Label: "Reject"},
+		},
 	}
-
 	taskID := strings.TrimSpace(req.TaskID)
 	deviceID := strings.TrimSpace(req.DeviceID)
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
@@ -1128,6 +1257,7 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 	id := newApprovalID()
 	doneCh := make(chan harness.PermissionResponse, 1)
 	userOnResolve := req.OnResolve
+	userOnResolveWithID := req.OnResolveWithID
 	entry := &pendingApprovalEntry{
 		item: PendingApproval{
 			ID:             id,
@@ -1154,11 +1284,19 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 		ch:            doneCh,
 		persistent:    true,
 		onResolve: func(resp harness.PermissionResponse) {
-			if resp.Decision == "allow_once" || resp.Decision == "allow_always" || resp.Decision == "reject" {
+			switch resp.Decision {
+			case "allow_once", "allow_always", "reject":
 				h.auditApproval(callerBot.ID, taskID, permReq, resp)
+			case "superseded", "expired", "cancelled":
+				if !h.isClosed() {
+					h.auditUpdateApprovalTerminal(callerBot.ID, taskID, resp.Decision, tgtVer)
+				}
 			}
 			if userOnResolve != nil {
 				userOnResolve(resp)
+			}
+			if userOnResolveWithID != nil {
+				userOnResolveWithID(id, resp)
 			}
 		},
 	}
@@ -1170,10 +1308,16 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 	}
 	var superseded []*pendingApprovalEntry
 	for oldID, oldEntry := range h.approvals {
-		if oldEntry != nil && isUpdateApproval(oldEntry.item) {
-			delete(h.approvals, oldID)
-			superseded = append(superseded, oldEntry)
+		if oldEntry == nil || !isUpdateApproval(oldEntry.item) {
+			continue
 		}
+		entryHost, _ := oldEntry.item.RawInput["hostId"].(string)
+		if hostID != "" && strings.TrimSpace(entryHost) != "" && !strings.EqualFold(strings.TrimSpace(entryHost), hostID) {
+			continue
+		}
+		delete(h.approvals, oldID)
+		h.recordSettledUpdateApprovalLocked(oldID, "superseded")
+		superseded = append(superseded, oldEntry)
 	}
 	h.approvals[id] = entry
 	if ttl > 0 {
@@ -1198,10 +1342,10 @@ func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateAppr
 	}, nil
 }
 
-func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalRequest) error {
+func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalRequest) (UpdateApprovalResult, error) {
 	pending, err := h.CreateUpdateApproval(req)
 	if err != nil {
-		return err
+		return UpdateApprovalResult{}, err
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -1212,23 +1356,27 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 	case resp := <-pending.Done:
 		switch resp.Decision {
 		case "allow_once", "allow_always":
-			return nil
+			applyMode := "graceful"
+			if strings.EqualFold(strings.TrimSpace(resp.OptionID), UpdateApprovalOptionImmediate) {
+				applyMode = "immediate"
+			}
+			return UpdateApprovalResult{ApprovalID: pending.ID, Mode: applyMode}, nil
 		case "expired":
-			return fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
+			return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
 		case "superseded":
-			return fmt.Errorf("%w: runtime update approval was superseded by a newer request", ErrUpdateApprovalSuperseded)
+			return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update approval was superseded by a newer request", ErrUpdateApprovalSuperseded)
 		case "cancelled":
-			return fmt.Errorf("%w: runtime update approval was cancelled", ErrUpdateApprovalCancelled)
+			return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update approval was cancelled", ErrUpdateApprovalCancelled)
 		default:
 			if reason := strings.TrimSpace(resp.Reason); reason != "" {
-				return fmt.Errorf("%w: runtime update denied by user: %s", ErrForbidden, reason)
+				return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update denied by user: %s", ErrForbidden, reason)
 			}
-			return fmt.Errorf("%w: runtime update denied by user", ErrForbidden)
+			return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update denied by user", ErrForbidden)
 		}
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
+			return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
 		}
-		return fmt.Errorf("%w: runtime update approval cancelled: %v", ErrUpdateApprovalCancelled, ctx.Err())
+		return UpdateApprovalResult{}, fmt.Errorf("%w: runtime update approval cancelled: %v", ErrUpdateApprovalCancelled, ctx.Err())
 	}
 }

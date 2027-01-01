@@ -164,6 +164,18 @@ func (s *HTTPServer) handleApprovalReply(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
+		if errors.Is(err, hub.ErrUpdateApprovalSuperseded) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_superseded"})
+			return
+		}
+		if errors.Is(err, hub.ErrUpdateApprovalTimeout) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_timeout"})
+			return
+		}
+		if errors.Is(err, hub.ErrUpdateApprovalCancelled) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_cancelled"})
+			return
+		}
 		if errors.Is(err, hub.ErrApprovalNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 			return

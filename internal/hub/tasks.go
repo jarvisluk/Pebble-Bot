@@ -1064,7 +1064,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, errors.New("state store unavailable")
 	}
 	botID := strings.TrimSpace(req.BotID)
-	if h.IsDraining() && strings.TrimSpace(req.ParentTaskID) == "" && req.Hop == 0 && !h.isBotLaneBusy(botID) {
+	if h.IsDraining() {
 		return nil, ErrHubDraining
 	}
 	if botID == "" {
@@ -2300,6 +2300,9 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	if h.isClosed() {
 		return nil, SendReceipt{}, ErrHubClosed
 	}
+	if h.IsDraining() {
+		return nil, SendReceipt{}, ErrHubDraining
+	}
 	if h.store == nil {
 		return nil, SendReceipt{}, errors.New("state store unavailable")
 	}
@@ -3266,6 +3269,7 @@ func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string
 		h.HydrateTaskPlacement(&t)
 	}
 	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
+	h.notifyDrainState()
 }
 func (h *Hub) waitTaskRunStopped(taskID string, timeout time.Duration) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
@@ -3353,6 +3357,7 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 		evPayload["stallCardReason"] = state.CardResolveReasonResumed
 	}
 	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, evPayload)
+	h.notifyDrainState()
 	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
 }
 func (h *Hub) NotifyTaskTakeoverStarted(taskID, target string) {

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,7 +131,11 @@ func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			},
-			BeginDrain: func(string) update.DrainStatus { return update.DrainStatus{} },
+			BeginDrain: func(string) update.DrainStatus { return update.DrainStatus{ActiveTurns: 1} },
+			WaitDrained: func(ctx context.Context, _ func(update.DrainStatus)) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
 		},
 	})
 	s := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", APIToken: "tok-1"})
@@ -297,6 +302,7 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 
 	restartCh := make(chan update.RestartRequest, 4)
 	stateDir := filepath.Join(tmp, "state")
+	var drainHold atomic.Bool
 	mgr := update.NewManager(update.Options{
 		StateDir:          stateDir,
 		CurrentVersion:    "0.4.5",
@@ -307,8 +313,19 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 				<-ctx.Done()
 				return ctx.Err()
 			},
-			BeginDrain:  func(string) update.DrainStatus { return update.DrainStatus{} },
-			WaitDrained: func(context.Context, func(update.DrainStatus)) error { return nil },
+			BeginDrain: func(string) update.DrainStatus {
+				if drainHold.Load() {
+					return update.DrainStatus{ActiveTurns: 1}
+				}
+				return update.DrainStatus{}
+			},
+			WaitDrained: func(ctx context.Context, _ func(update.DrainStatus)) error {
+				if drainHold.Load() {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			},
 		},
 		OnRestart: func(req update.RestartRequest) {
 			restartCh <- req
@@ -364,7 +381,8 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 
 	// 2. Default async flow: HTTP returns 202 pending_approval IMMEDIATELY (no blocking),
 	//    persists staged copy, survives original request ending + caller file deletion,
-	//    and when Hub is BUSY preserves whenIdle safe drain on approval.
+	//    and when Hub is BUSY immediately enters graceful draining on approval (never livelocking WaitIdle).
+	drainHold.Store(true)
 	endRoutine := h.BeginRoutineExecution()
 	applyRec := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 30})
 	tbFailIf(t, applyRec.Code != http.StatusAccepted, "expected immediate 202 pending_approval, got %d %s", applyRec.Code, applyRec.Body.String())
@@ -397,18 +415,19 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 	// Even if caller removes original localPath after 202, Pebble's staged copy stays valid.
 	tbMust(t, os.Remove(stagedBin))
 
-	// Human approves while Hub is BUSY -> callback directly arms update in waiting_idle (does NOT kill work).
+	// Human approves while Hub is BUSY -> callback directly enters graceful drain (never livelocking WaitIdle).
 	humanReply := replyApproval("admin-tok", ap.ID, "allow_once", "")
 	tbFailIf(t, humanReply.Code != http.StatusOK, "human approval failed: %d %s", humanReply.Code, humanReply.Body.String())
-	waitCondition(t, 3*time.Second, "mgr waiting_idle after detached approval", func() bool {
+	waitCondition(t, 3*time.Second, "mgr draining after detached approval", func() bool {
 		st := mgr.Status()
-		return st.State == update.StateWaitingIdle && st.TargetVersion == "0.4.6+new999" && st.Drain != nil && st.Drain.IdleSeconds == 30
+		return st.State == update.StateDraining && st.LocalSource && st.TargetVersion == "0.4.6+new999" && st.ApplyMode == update.ApplyModeGraceful && st.ApprovalID == ap.ID && st.ApprovalBotID == "ops"
 	})
 	waitCondition(t, 3*time.Second, "pending staged copy cleaned up after StartApply", func() bool {
 		_, err := os.Stat(filepath.Dir(stagedCopyPath))
 		return os.IsNotExist(err)
 	})
 	endRoutine()
+	drainHold.Store(false)
 	_, err = mgr.CancelApply()
 	tbMust(t, err)
 	// Restore stagedBin for subsequent sub-cases.
@@ -430,9 +449,9 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 	stagedV2Path := stagedPathOf(apV2)
 	_, statErr = os.Stat(filepath.Dir(stagedV1Path))
 	tbFailIf(t, !os.IsNotExist(statErr), "superseded v1 staging dir must be removed, got err=%v", statErr)
-	// Clicking old v1 card must fail with 404 (cannot accidentally apply older version).
+	// Clicking old v1 card must fail with 409 update_approval_superseded (cannot accidentally apply older version).
 	oldClick := replyApproval("admin-tok", apV1.ID, "allow_once", "")
-	tbFailIf(t, oldClick.Code != http.StatusNotFound, "expected 404 approving superseded card, got %d %s", oldClick.Code, oldClick.Body.String())
+	tbFailIf(t, oldClick.Code != http.StatusConflict || !strings.Contains(oldClick.Body.String(), "update_approval_superseded"), "expected 409 update_approval_superseded approving superseded card, got %d %s", oldClick.Code, oldClick.Body.String())
 
 	// 4. Human rejects v2 -> cleans up staged file and does NOT apply.
 	rejReply := replyApproval("admin-tok", apV2.ID, "reject", "not during trading hours")
@@ -611,4 +630,265 @@ func TestBotUpdateApplyApprovalConcurrentSupersedeAndResolve(t *testing.T) {
 		entries, err := os.ReadDir(pendingBase)
 		return os.IsNotExist(err) || len(entries) == 0
 	})
+}
+
+type channelBlockingHarness struct {
+	started chan string
+	release chan struct{}
+}
+
+func (h *channelBlockingHarness) Kind() string                             { return "opencode" }
+func (h *channelBlockingHarness) Label() string                            { return "OpenCode" }
+func (h *channelBlockingHarness) Close()                                   {}
+func (h *channelBlockingHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (h *channelBlockingHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	select {
+	case h.started <- opts.Prompt:
+	default:
+	}
+	select {
+	case <-h.release:
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "ok: " + opts.Prompt}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestRuntimeUpgrade1A2A3AEndToEnd(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell stub test")
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+
+	runner := &channelBlockingHarness{started: make(chan string, 8), release: make(chan struct{})}
+	reg := harness.NewRegistry()
+	reg.Register(runner)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		MessagesDir:    filepath.Join(tmp, "messages"),
+		DefaultHarness: "opencode",
+		PrimaryBotID:   "chief",
+		Bots: []config.BotConfig{
+			{ID: "chief", Name: "Chief", Workspace: filepath.Join(tmp, "workspaces", "chief"), Harness: "opencode"},
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	msgStore, err := state.NewMessageStore(cfg.MessagesDir)
+	tbMust(t, err)
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	targetBin := filepath.Join(tmp, "pebble")
+	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\",\"commit\":\"old000\"}'\n"), 0o755))
+	stagedV1 := filepath.Join(tmp, "staged-v1")
+	tbMust(t, os.WriteFile(stagedV1, []byte("#!/bin/sh\necho '{\"version\":\"0.4.6\",\"commit\":\"v111\"}'\n"), 0o755))
+	stagedV2 := filepath.Join(tmp, "staged-v2")
+	tbMust(t, os.WriteFile(stagedV2, []byte("#!/bin/sh\necho '{\"version\":\"0.4.7\",\"commit\":\"v222\"}'\n"), 0o755))
+
+	restartCh := make(chan update.RestartRequest, 2)
+	mgr := update.NewManager(update.Options{
+		StateDir:          filepath.Join(tmp, "state"),
+		CurrentVersion:    "0.4.5",
+		InstallTargetPath: targetBin,
+		RestartGrace:      time.Millisecond,
+		Drain: &update.DrainHooks{
+			BeginDrain: func(reason string) update.DrainStatus {
+				a := h.BeginDrain(reason)
+				return update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs}
+			},
+			EndDrain: h.EndDrain,
+			WaitDrained: func(ctx context.Context, onChange func(update.DrainStatus)) error {
+				return h.WaitDrained(ctx, func(a hub.DrainActivity) {
+					if onChange != nil {
+						onChange(update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs})
+					}
+				})
+			},
+		},
+		OnRestart: func(req update.RestartRequest) { restartCh <- req },
+		OnChange:  func(st update.Status) { h.BroadcastUpdateStatus(st) },
+	})
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "admin-tok"})
+	s.SetUpdater(mgr)
+	defer s.Shutdown(t.Context())
+
+	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", CanApprove: true})
+	defer h.RevokeScopedToken(opsTok)
+	chiefTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "chief", IsChief: true})
+	defer h.RevokeScopedToken(chiefTok)
+
+	doReq := func(ctx context.Context, method, path, tok string, body any) *httptest.ResponseRecorder {
+		var rBody io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rBody = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, rBody).WithContext(ctx)
+		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:55200"
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Start a genuinely active turn on "chief" so drain has 1 active job to wait for.
+	turnDone := make(chan error, 1)
+	go func() {
+		_, err := h.Send(context.Background(), "chief", "busy-work", hub.SendOptions{Source: "web"})
+		turnDone <- err
+	}()
+	select {
+	case <-runner.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for busy turn")
+	}
+
+	// 1. 3A Supersede: request V1 (with wait=true) then request V2 before approval -> V1 auto-superseded (409), V2 returns 202 pending_approval immediately.
+	v1Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		v1Ch <- doReq(t.Context(), http.MethodPost, "/api/update/apply", opsTok, map[string]any{"localPath": stagedV1, "wait": true})
+	}()
+	ap1 := waitPendingUpdateApproval(t, h, "ops")
+	tbFailIf(t, ap1.ExpiresAt == "", "expected ExpiresAt on update approval")
+
+	v2Rec := doReq(t.Context(), http.MethodPost, "/api/update/apply", opsTok, map[string]any{"localPath": stagedV2})
+	tbFailIf(t, v2Rec.Code != http.StatusAccepted, "expected immediate 202 pending_approval for V2, got %d %s", v2Rec.Code, v2Rec.Body.String())
+	v1Rec := <-v1Ch
+	tbFailIf(t, v1Rec.Code != http.StatusConflict || !strings.Contains(v1Rec.Body.String(), "update_approval_superseded"), "expected 409 update_approval_superseded for V1, got %d %s", v1Rec.Code, v1Rec.Body.String())
+
+	// Wait for V2 approval card.
+	var ap2 hub.PendingApproval
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, item := range h.ListApprovals("ops") {
+			if item.ToolName == hub.UpdateApprovalToolName && item.ID != ap1.ID {
+				ap2 = item
+			}
+		}
+		if ap2.ID != "" {
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("timed out waiting for V2 update approval")
+		case <-ticker.C:
+		}
+	}
+
+	// 2. 1A Approve V2 with graceful option -> OnResolve enters draining immediately, blocks new HTTP messages with 503 hub_draining.
+	rep := doReq(t.Context(), http.MethodPost, "/api/approvals/"+ap2.ID+"/reply", "admin-tok", map[string]any{
+		"decision": "allow_once",
+		"optionId": hub.UpdateApprovalOptionGraceful,
+	})
+	tbFailIf(t, rep.Code != http.StatusOK, "graceful approve failed: %d %s", rep.Code, rep.Body.String())
+	waitCondition(t, 3*time.Second, "hub enters draining after graceful approval callback", func() bool {
+		return h.IsDraining() && mgr.Status().State == update.StateDraining && mgr.Status().ApprovalID == ap2.ID
+	})
+
+	// New chat message over HTTP must be blocked with 503 hub_draining.
+	blockedMsg := doReq(t.Context(), http.MethodPost, "/api/bots/ops/message", "admin-tok", map[string]any{"message": "blocked during drain"})
+	tbFailIf(t, blockedMsg.Code != http.StatusServiceUnavailable || !strings.Contains(blockedMsg.Body.String(), "hub_draining"), "expected 503 hub_draining during drain, got %d %s", blockedMsg.Code, blockedMsg.Body.String())
+
+	// 2A Bootstrap hydration returns fresh draining state immediately.
+	bootRec := doReq(t.Context(), http.MethodGet, "/api/bootstrap", "admin-tok", nil)
+	tbFailIf(t, bootRec.Code != http.StatusOK, "bootstrap failed: %d", bootRec.Code)
+	var bootPayload struct {
+		Update update.Status `json:"update"`
+	}
+	tbMust(t, json.Unmarshal(bootRec.Body.Bytes(), &bootPayload))
+	tbFailIf(t, bootPayload.Update.State != update.StateDraining || bootPayload.Update.ApprovalBotID != "ops" || bootPayload.Update.ApprovalID != ap2.ID, "bootstrap missing live draining update state: %+v", bootPayload.Update)
+
+	// Security boundary: Bot & Chief tokens are strictly forbidden from calling /api/update/restart-now or /api/update/cancel.
+	for _, tc := range []struct {
+		name, tok, path string
+	}{
+		{"scoped-restart-now", opsTok, "/api/update/restart-now"},
+		{"chief-restart-now", chiefTok, "/api/update/restart-now"},
+		{"scoped-cancel", opsTok, "/api/update/cancel"},
+		{"chief-cancel", chiefTok, "/api/update/cancel"},
+	} {
+		frec := doReq(t.Context(), http.MethodPost, tc.path, tc.tok, map[string]any{})
+		tbFailIf(t, frec.Code != http.StatusForbidden, "%s must be 403, got %d %s", tc.name, frec.Code, frec.Body.String())
+	}
+
+	// 3. Human clicks Cancel mid-drain -> exits drain and restores service.
+	cancelRec := doReq(t.Context(), http.MethodPost, "/api/update/cancel", "admin-tok", map[string]any{})
+	tbFailIf(t, cancelRec.Code != http.StatusOK, "human cancel failed: %d %s", cancelRec.Code, cancelRec.Body.String())
+	tbFailIf(t, h.IsDraining(), "expected drain cleared after cancel")
+
+	// 4. Re-request V2, approve graceful, then human clicks "Restart now" mid-drain -> restarts immediately without waiting for busy turn!
+	v2AgainRec := doReq(t.Context(), http.MethodPost, "/api/update/apply", opsTok, map[string]any{"localPath": stagedV2})
+	tbFailIf(t, v2AgainRec.Code != http.StatusAccepted, "expected immediate 202 for V2 re-request, got %d %s", v2AgainRec.Code, v2AgainRec.Body.String())
+	ap3 := waitPendingUpdateApproval(t, h, "ops")
+	tbFailIf(t, doReq(t.Context(), http.MethodPost, "/api/approvals/"+ap3.ID+"/reply", "admin-tok", map[string]any{
+		"decision": "allow_once",
+		"optionId": hub.UpdateApprovalOptionGraceful,
+	}).Code != http.StatusOK, "re-approve graceful failed")
+	waitCondition(t, 3*time.Second, "hub enters draining after re-approved graceful callback", func() bool {
+		return h.IsDraining() && mgr.Status().State == update.StateDraining
+	})
+
+	rnRec := doReq(t.Context(), http.MethodPost, "/api/update/restart-now", "admin-tok", map[string]any{})
+	tbFailIf(t, rnRec.Code != http.StatusOK, "human restart-now failed: %d %s", rnRec.Code, rnRec.Body.String())
+	select {
+	case req := <-restartCh:
+		tbFailIf(t, req.NewVersion != "0.4.7+v222", "expected V2 restart req, got %+v", req)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OnRestart after human restart-now")
+	}
+
+	// 5. Direct immediate option on approval card skips drain and restarts immediately while busy turn is still active.
+	restartCh2 := make(chan update.RestartRequest, 1)
+	mgr2 := update.NewManager(update.Options{
+		StateDir:          filepath.Join(tmp, "state-imm"),
+		CurrentVersion:    "0.4.5",
+		InstallTargetPath: targetBin,
+		RestartGrace:      time.Millisecond,
+		Drain: &update.DrainHooks{
+			BeginDrain: func(reason string) update.DrainStatus {
+				a := h.BeginDrain(reason)
+				return update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs}
+			},
+			EndDrain: h.EndDrain,
+			WaitDrained: func(ctx context.Context, onChange func(update.DrainStatus)) error {
+				return h.WaitDrained(ctx, func(a hub.DrainActivity) {
+					if onChange != nil {
+						onChange(update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs})
+					}
+				})
+			},
+		},
+		OnRestart: func(req update.RestartRequest) { restartCh2 <- req },
+		OnChange:  func(st update.Status) { h.BroadcastUpdateStatus(st) },
+	})
+	h.EndDrain()
+	s.SetUpdater(mgr2)
+	v2ImmRec := doReq(t.Context(), http.MethodPost, "/api/update/apply", opsTok, map[string]any{"localPath": stagedV2, "force": true})
+	tbFailIf(t, v2ImmRec.Code != http.StatusAccepted, "expected immediate 202 for V2 immediate-mode request, got %d %s", v2ImmRec.Code, v2ImmRec.Body.String())
+	ap4 := waitPendingUpdateApproval(t, h, "ops")
+	tbFailIf(t, doReq(t.Context(), http.MethodPost, "/api/approvals/"+ap4.ID+"/reply", "admin-tok", map[string]any{
+		"decision": "allow_once",
+		"optionId": hub.UpdateApprovalOptionImmediate,
+	}).Code != http.StatusOK, "immediate approve failed")
+	select {
+	case req := <-restartCh2:
+		tbFailIf(t, req.NewVersion != "0.4.7+v222", "expected V2 immediate restart req, got %+v", req)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OnRestart after immediate option approval")
+	}
+
+	close(runner.release)
+	<-turnDone
 }

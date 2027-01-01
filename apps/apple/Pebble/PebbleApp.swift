@@ -1916,30 +1916,37 @@ struct RootView: View {
                         router.detailOpen = hasBot ? next : false
                     }
                 )
-                if compact {
-                    RootCompactWorkspaceView(
-                        inspectorPresented: inspectorPresented,
-                        palette: palette,
-                        compact: compact,
-                        windowVisible: windowVisible,
-                        desktopKeepalive: desktopKeepalive,
-                        desktopBackgroundPaused: desktopBackgroundPaused,
-                        resolvedScheme: resolvedScheme
-                    )
-                } else {
-                    RootWideWorkspaceView(
-                        inspectorPresented: inspectorPresented,
-                        columnVisibility: $columnVisibility,
-                        columnVisibilityBeforeSettings: $columnVisibilityBeforeSettings,
-                        showDelayedConnecting: showDelayedConnecting,
-                        mainSplitMotion: mainSplitMotion,
-                        palette: palette,
-                        compact: compact,
-                        windowVisible: windowVisible,
-                        desktopKeepalive: desktopKeepalive,
-                        desktopBackgroundPaused: desktopBackgroundPaused,
-                        resolvedScheme: resolvedScheme
-                    )
+                Group {
+                    if compact {
+                        RootCompactWorkspaceView(
+                            inspectorPresented: inspectorPresented,
+                            palette: palette,
+                            compact: compact,
+                            windowVisible: windowVisible,
+                            desktopKeepalive: desktopKeepalive,
+                            desktopBackgroundPaused: desktopBackgroundPaused,
+                            resolvedScheme: resolvedScheme
+                        )
+                    } else {
+                        RootWideWorkspaceView(
+                            inspectorPresented: inspectorPresented,
+                            columnVisibility: $columnVisibility,
+                            columnVisibilityBeforeSettings: $columnVisibilityBeforeSettings,
+                            showDelayedConnecting: showDelayedConnecting,
+                            mainSplitMotion: mainSplitMotion,
+                            palette: palette,
+                            compact: compact,
+                            windowVisible: windowVisible,
+                            desktopKeepalive: desktopKeepalive,
+                            desktopBackgroundPaused: desktopBackgroundPaused,
+                            resolvedScheme: resolvedScheme
+                        )
+                    }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let upd = hub.updateStatus, upd.isApplying {
+                        GlobalUpgradeBannerView(status: upd)
+                    }
                 }
             }
         }.task(id: "\(hub.connState == .connecting)-\(hub.bots.isEmpty)") {

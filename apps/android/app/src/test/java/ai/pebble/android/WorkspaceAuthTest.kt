@@ -34,7 +34,10 @@ import ai.pebble.android.data.resolveExplicitBotPermissionModeFor
 import ai.pebble.android.data.resolveGlobalPermissionModeFor
 import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.chat.buildChatSettingsPatch
+import ai.pebble.android.ui.chat.extractUpdateApprovalDetails
 import ai.pebble.android.ui.chat.extractWorkspaceAuthDetails
+import ai.pebble.android.ui.chat.isHighRiskApproval
+import ai.pebble.android.ui.chat.isUpdateApproval
 import ai.pebble.android.ui.chat.formatApprovalRawInput
 import ai.pebble.android.ui.chat.hasApprovalRawInput
 import ai.pebble.android.ui.chat.parseApprovalRawInput
@@ -340,6 +343,44 @@ class WorkspaceAuthTest {
             assertEquals(L.t("approvalAllowAlways"), shellFallbackActions.allowAlwaysLabel)
             assertEquals(L.t("approvalReject"), shellFallbackActions.rejectLabel)
             assertFalse(shellFallbackActions.showAllowAlways)
+
+            val updateApproval = HubJson.decodeFromString<PendingApproval>(
+                """
+                {
+                  "id": "apr-upd-1",
+                  "botId": "chief",
+                  "toolName": "pebble.update.apply",
+                  "kind": "update",
+                  "expiresAt": "2027-01-02T00:00:00Z",
+                  "rawInput": {
+                    "hostName": "Mac mini",
+                    "hostPlatform": "darwin/arm64",
+                    "currentVersion": "0.8.9",
+                    "targetVersion": "0.8.10",
+                    "source": "local",
+                    "localPath": "/tmp/Pebble.app",
+                    "sha256": "deadbeef"
+                  },
+                  "options": [
+                    { "id": "upgrade_graceful", "kind": "allow_once", "label": "Graceful upgrade" },
+                    { "id": "upgrade_immediate", "kind": "allow_once", "label": "Restart now" },
+                    { "id": "reject", "kind": "reject", "label": "Reject" }
+                  ]
+                }
+                """.trimIndent(),
+            )
+            assertTrue(isUpdateApproval(updateApproval))
+            assertTrue(isHighRiskApproval(updateApproval))
+            val updDetails = extractUpdateApprovalDetails(updateApproval)
+            assertEquals("Mac mini", updDetails?.hostLabel)
+            assertEquals("0.8.9 -> 0.8.10", updDetails?.versionChange)
+            assertEquals("deadbeef", updDetails?.sha256)
+            val updActions = resolveApprovalActions(updateApproval) { L.t(it) }
+            assertTrue(updActions.isUpdate)
+            assertEquals("upgrade_graceful", updActions.allowOnceOpt?.id)
+            assertEquals("upgrade_immediate", updActions.immediateOpt?.id)
+            assertEquals("reject", updActions.rejectOpt?.id)
+            assertFalse(updActions.showAllowAlways)
 
             val requiredKeys = listOf(
                 "peerAuthorizedFoldersTitle",

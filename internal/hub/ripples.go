@@ -606,6 +606,9 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	if h.isClosed() {
 		return nil, ErrHubClosed
 	}
+	if h.IsDraining() {
+		return nil, ErrHubDraining
+	}
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -1865,6 +1868,12 @@ func (h *Hub) spawnPlannedRippleMembers(ctx context.Context, r state.Ripple, pla
 }
 
 func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleAddMembersRequest) ([]state.BotTask, error) {
+	if h.isClosed() {
+		return nil, ErrHubClosed
+	}
+	if h.IsDraining() {
+		return nil, ErrHubDraining
+	}
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}

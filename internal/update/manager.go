@@ -49,10 +49,15 @@ type Status struct {
 	LocalSource         bool         `json:"localSource,omitempty"`
 	Progress            int          `json:"progress,omitempty"`
 	Drain               *DrainStatus `json:"drain,omitempty"`
+	ApprovalID          string       `json:"approvalId,omitempty"`
+	ApprovalBotID       string       `json:"approvalBotId,omitempty"`
+	ApprovalTaskID      string       `json:"approvalTaskId,omitempty"`
+	ApprovalExpiresAt   string       `json:"approvalExpiresAt,omitempty"`
+	HostID              string       `json:"hostId,omitempty"`
+	HostName            string       `json:"hostName,omitempty"`
+	ApplyMode           string       `json:"applyMode,omitempty"`
 	RolledBackFrom      string       `json:"rolledBackFrom,omitempty"`
 	RollbackReason      string       `json:"rollbackReason,omitempty"`
-	ApprovalID          string       `json:"approvalId,omitempty"`
-	ApprovalExpiresAt   string       `json:"approvalExpiresAt,omitempty"`
 }
 type Options struct {
 	StateDir, CurrentVersion, Repo, ManifestURL, WebBase, APIBase string
@@ -156,6 +161,10 @@ type Manager struct {
 	localSource                               bool
 	progress                                  int
 	drain                                     *DrainStatus
+	approvalID, approvalBotID, approvalTaskID string
+	hostID, hostName, applyMode               string
+	forceRestartCh                            chan struct{}
+	forceRestarted                            bool
 	applyID                                   uint64
 	applyCancel                               context.CancelFunc
 	applyDone                                 chan struct{}
@@ -326,7 +335,7 @@ func (m *Manager) snapshotLocked() Status {
 	if m.rollbackEvent != nil {
 		rbFrom, rbReason = m.rollbackEvent.FromVersion, m.rollbackEvent.Reason
 	}
-	return Status{CurrentVersion: m.currentVersion, State: st, HasUpdate: hasUpdate, Latest: latestCopy, CheckedAt: m.checked, Error: m.errMsg, ErrorCode: m.errCode, Config: m.cfg, SelfUpdateSupported: m.installTarget.Supported, SelfUpdateReason: m.installTarget.Reason, InstallKind: m.installTarget.Kind, TargetVersion: m.targetVer, SourcePeer: m.sourcePeer, LocalSource: m.localSource, Progress: m.progress, Drain: drainCopy, RolledBackFrom: rbFrom, RollbackReason: rbReason}
+	return Status{CurrentVersion: m.currentVersion, State: st, HasUpdate: hasUpdate, Latest: latestCopy, CheckedAt: m.checked, Error: m.errMsg, ErrorCode: m.errCode, Config: m.cfg, SelfUpdateSupported: m.installTarget.Supported, SelfUpdateReason: m.installTarget.Reason, InstallKind: m.installTarget.Kind, TargetVersion: m.targetVer, SourcePeer: m.sourcePeer, LocalSource: m.localSource, Progress: m.progress, Drain: drainCopy, ApprovalID: m.approvalID, ApprovalBotID: m.approvalBotID, ApprovalTaskID: m.approvalTaskID, HostID: m.hostID, HostName: m.hostName, ApplyMode: m.applyMode, RolledBackFrom: rbFrom, RollbackReason: rbReason}
 }
 func (m *Manager) emit(st Status) {
 	if m.onChange != nil {

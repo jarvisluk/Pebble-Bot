@@ -30,6 +30,10 @@ const API_ERROR_CODE_I18N: Record<string, string> = {
   repo_busy: 'apiErrRepoBusy',
   payload_too_large: 'apiErrPayloadTooLarge',
   message_too_large: 'messageTooLarge',
+  update_approval_superseded: 'apiErrUpdateApprovalSuperseded',
+  update_approval_timeout: 'apiErrUpdateApprovalExpired',
+  update_approval_cancelled: 'apiErrUpdateApprovalCancelled',
+  update_human_only: 'apiErrUpdateHumanOnly',
 };
 
 export function apiErrorCodeToI18nKey(code?: string | null): string | null {
@@ -93,6 +97,14 @@ function formatNoticeCode(code: string, params: Record<string, string> | undefin
         return t('noticeApprovalRejectedSummary', { tool: p.tool || '', summary: p.summary });
       }
       return t('noticeApprovalRejected', { tool: p.tool || '' });
+    case 'update_approval_superseded':
+      return t('updateNoticeSuperseded');
+    case 'update_approval_expired':
+      return t('updateNoticeExpired');
+    case 'update_approval_cancelled':
+      return t('updateNoticeCancelled');
+    case 'update_apply_cancelled':
+      return t('updateNoticeApplyCancelled');
     case 'background_tasks_completed':
       if (p.count === '1' || !p.count) {
         return t('noticeBackgroundTaskCompletedOne', { labels: p.labels || '' });

@@ -56,6 +56,7 @@ func (s *HTTPServer) updateManager() *update.Manager {
 		}
 	}
 	s.updater = update.NewManager(update.Options{StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks, OnChange: func(st update.Status) {
+		s.invalidateBootstrapSubCache("update")
 		zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) })
 		if st.State == update.StateAvailable && st.Latest != nil && strings.TrimSpace(st.Latest.Version) != "" {
 			s.notifyPeersAndNodesOfUpdate(st.Latest.Version)
@@ -260,6 +261,7 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		Proxy           string `json:"proxy"`
 		LocalPath       string `json:"localPath"`
 		FromPeer        string `json:"fromPeer"`
+		Mode            string `json:"mode"`
 		IdleSeconds     int    `json:"idleSeconds"`
 		DrainTimeoutSec int    `json:"drainTimeoutSec"`
 		Force           bool   `json:"force"`
@@ -270,6 +272,10 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 			return
 		}
+	}
+	if m := strings.TrimSpace(body.Mode); m != "" && update.NormalizeApplyMode(m) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid update mode (expected graceful or immediate)"})
+		return
 	}
 	if body.DrainTimeoutSec < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "drainTimeoutSec must be >= 0"})
@@ -316,6 +322,11 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := authPrincipalFromRequest(r)
+	applyMode := update.NormalizeApplyMode(body.Mode)
+	applyIdleSeconds := body.IdleSeconds
+	var approvalID, approvalBotID, approvalTaskID string
+	hostID := strings.TrimSpace(s.selfHostID())
+	hostName := strings.TrimSpace(s.localDeviceDisplayName())
 	if p.Kind == principalScoped || (p.IsChief && p.BotID != "") {
 		if s.hub == nil || strings.TrimSpace(p.BotID) == "" {
 			writeForbidden(w, "update_approval_unavailable", "update apply requires human approval, but hub approval service is unavailable")
@@ -338,8 +349,8 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 			IdleSeconds:     body.IdleSeconds,
 			DrainTimeoutSec: body.DrainTimeoutSec,
 			Force:           body.Force,
-			HostID:          strings.TrimSpace(s.selfHostID()),
-			HostName:        strings.TrimSpace(s.localDeviceDisplayName()),
+			HostID:          hostID,
+			HostName:        hostName,
 			InstallKind:     strings.TrimSpace(curStatus.InstallKind),
 			TTL:             s.updateApprovalTTL,
 		}
@@ -381,7 +392,6 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-
 		type updateApprovalOutcome struct {
 			status update.Status
 			err    error
@@ -393,7 +403,10 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		targetVerCopy := targetVer
 		bodyCopy := body
 		botID := strings.TrimSpace(p.BotID)
-		approvalReq.OnResolve = func(resp harness.PermissionResponse) {
+		taskID := strings.TrimSpace(p.TaskID)
+		hostIDCopy := hostID
+		hostNameCopy := hostName
+		approvalReq.OnResolveWithID = func(resolvedApprovalID string, resp harness.PermissionResponse) {
 			if resp.Decision != "allow_once" && resp.Decision != "allow_always" {
 				update.CleanupPendingLocalArtifact(stagedCopy.StageDir)
 				select {
@@ -401,6 +414,10 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 				default:
 				}
 				return
+			}
+			resolvedMode := update.ApplyModeGraceful
+			if strings.EqualFold(strings.TrimSpace(resp.OptionID), hub.UpdateApprovalOptionImmediate) {
+				resolvedMode = update.ApplyModeImmediate
 			}
 			runApply := func() {
 				defer update.CleanupPendingLocalArtifact(stagedCopy.StageDir)
@@ -415,14 +432,20 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 				}
-				effectiveIdle := bodyCopy.IdleSeconds
-				if effectiveIdle > 0 && s.hub.DrainActivity().IsIdle() {
-					effectiveIdle = 0
-				}
+				// Human-approved upgrades use explicit graceful drain (immediate BeginDrain, never livelocking WaitIdle)
+				// or immediate restart based on the user's selected option.
+				const effectiveIdle = 0
 				var st update.Status
 				var err error
 				if fromPeer != "" {
-					st, err = s.startApplyFromPeerHost(bgCtx, peerCopy, targetVerCopy, effectiveIdle, 0, bodyCopy.DrainTimeoutSec, bodyCopy.Force, false)
+					st, err = s.startApplyFromPeerHostWithMeta(bgCtx, peerCopy, targetVerCopy, effectiveIdle, 0, bodyCopy.DrainTimeoutSec, bodyCopy.Force, false, updateApplyMeta{
+						Mode:           resolvedMode,
+						ApprovalID:     resolvedApprovalID,
+						ApprovalBotID:  botID,
+						ApprovalTaskID: taskID,
+						HostID:         hostIDCopy,
+						HostName:       hostNameCopy,
+					})
 				} else {
 					applyLocalPath := localPath
 					if stagedCopy.StagedPath != "" {
@@ -433,11 +456,18 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 						Channel:         bodyCopy.Channel,
 						Proxy:           bodyCopy.Proxy,
 						LocalPath:       applyLocalPath,
+						Mode:            resolvedMode,
+						ApprovalID:      resolvedApprovalID,
+						ApprovalBotID:   botID,
+						ApprovalTaskID:  taskID,
+						HostID:          hostIDCopy,
+						HostName:        hostNameCopy,
 						IdleSeconds:     effectiveIdle,
 						DrainTimeoutSec: bodyCopy.DrainTimeoutSec,
 						Force:           bodyCopy.Force,
 					})
 				}
+				s.invalidateBootstrapSubCache("update")
 				if err != nil {
 					s.hub.AppendSystemMessage(botID, fmt.Sprintf("Approved update apply failed: %s", err.Error()))
 				}
@@ -459,6 +489,10 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			update.CleanupPendingLocalArtifact(staged.StageDir)
 			switch {
+			case errors.Is(err, hub.ErrUpdateApprovalSuperseded):
+				writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_superseded"})
+			case errors.Is(err, hub.ErrUpdateApprovalTimeout):
+				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error(), "code": "update_approval_timeout"})
 			case errors.Is(err, hub.ErrUpdateApprovalCancelled):
 				writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_cancelled"})
 			default:
@@ -474,6 +508,10 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 			pendingStatus.LocalSource = localPath != ""
 			pendingStatus.SourcePeer = fromPeer
 			pendingStatus.ApprovalID = pending.ID
+			pendingStatus.ApprovalBotID = p.BotID
+			pendingStatus.ApprovalTaskID = p.TaskID
+			pendingStatus.HostID = hostID
+			pendingStatus.HostName = hostName
 			if !pending.ExpiresAt.IsZero() {
 				pendingStatus.ApprovalExpiresAt = pending.ExpiresAt.UTC().Format(time.RFC3339)
 			}
@@ -521,10 +559,32 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	var st update.Status
 	var err error
 	if fromPeer != "" {
-		st, err = s.startApplyFromPeerHost(r.Context(), peer, targetVer, body.IdleSeconds, 0, body.DrainTimeoutSec, body.Force, false)
+		st, err = s.startApplyFromPeerHostWithMeta(r.Context(), peer, targetVer, applyIdleSeconds, 0, body.DrainTimeoutSec, body.Force, false, updateApplyMeta{
+			Mode:           applyMode,
+			ApprovalID:     approvalID,
+			ApprovalBotID:  approvalBotID,
+			ApprovalTaskID: approvalTaskID,
+			HostID:         hostID,
+			HostName:       hostName,
+		})
 	} else {
-		st, err = s.updateManager().StartApply(r.Context(), update.ApplyOptions{Version: body.Version, Channel: body.Channel, Proxy: body.Proxy, LocalPath: localPath, IdleSeconds: body.IdleSeconds, DrainTimeoutSec: body.DrainTimeoutSec, Force: body.Force})
+		st, err = s.updateManager().StartApply(r.Context(), update.ApplyOptions{
+			Version:         body.Version,
+			Channel:         body.Channel,
+			Proxy:           body.Proxy,
+			LocalPath:       localPath,
+			Mode:            applyMode,
+			ApprovalID:      approvalID,
+			ApprovalBotID:   approvalBotID,
+			ApprovalTaskID:  approvalTaskID,
+			HostID:          hostID,
+			HostName:        hostName,
+			IdleSeconds:     applyIdleSeconds,
+			DrainTimeoutSec: body.DrainTimeoutSec,
+			Force:           body.Force,
+		})
 	}
+	s.invalidateBootstrapSubCache("update")
 	if err != nil {
 		writeUpdateApplyError(w, err)
 		return
@@ -538,13 +598,27 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, st)
 }
+type updateApplyMeta struct {
+	Mode           string
+	ApprovalID     string
+	ApprovalBotID  string
+	ApprovalTaskID string
+	HostID         string
+	HostName       string
+}
 func (s *HTTPServer) startApplyFromPeerHost(ctx context.Context, peer config.SyncPeerConfig, targetVer string, idleSeconds int, idleWait time.Duration, drainTimeoutSec int, force, autoTriggered bool) (update.Status, error) {
+	return s.startApplyFromPeerHostWithMeta(ctx, peer, targetVer, idleSeconds, idleWait, drainTimeoutSec, force, autoTriggered, updateApplyMeta{
+		HostID:   strings.TrimSpace(s.selfHostID()),
+		HostName: strings.TrimSpace(s.localDeviceDisplayName()),
+	})
+}
+func (s *HTTPServer) startApplyFromPeerHostWithMeta(ctx context.Context, peer config.SyncPeerConfig, targetVer string, idleSeconds int, idleWait time.Duration, drainTimeoutSec int, force, autoTriggered bool, meta updateApplyMeta) (update.Status, error) {
 	peerLabel := strings.TrimSpace(peer.Label)
 	zzIf(peerLabel == "", func() { peerLabel = strings.TrimSpace(peer.ID) })
 	var beforeRestart func(context.Context) error
 	zzIf(autoTriggered, func() { beforeRestart = s.waitRollingPeerRestartWindow })
 	return s.updateManager().StartApplyFromPeer(ctx, update.PeerApplyOptions{
-		PeerID: peer.ID, PeerName: peerLabel, Version: targetVer, AutoTriggered: autoTriggered, IdleSeconds: idleSeconds, IdleWait: idleWait, DrainTimeoutSec: drainTimeoutSec, Force: force, FallbackToGitHub: true, BeforeRestart: beforeRestart,
+		PeerID: peer.ID, PeerName: peerLabel, Version: targetVer, Mode: meta.Mode, ApprovalID: meta.ApprovalID, ApprovalBotID: meta.ApprovalBotID, ApprovalTaskID: meta.ApprovalTaskID, HostID: meta.HostID, HostName: meta.HostName, AutoTriggered: autoTriggered, IdleSeconds: idleSeconds, IdleWait: idleWait, DrainTimeoutSec: drainTimeoutSec, Force: force, FallbackToGitHub: true, BeforeRestart: beforeRestart,
 		FetchBundle: func(fctx context.Context, target update.InstallTarget, destPath string, onProgress func(int)) (update.BundleMeta, string, error) {
 			cli, base, tok, cleanup, err := s.dialPeerHTTP(fctx, peer, 10*time.Minute)
 			if err != nil {
@@ -603,17 +677,56 @@ func (s *HTTPServer) anyOtherPeerRestarting() bool {
 	}
 	return false
 }
+func (s *HTTPServer) requireHumanUpdateControl(w http.ResponseWriter, r *http.Request) bool {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped || p.IsChief || p.Kind == principalExternalAgent {
+		writeForbidden(w, "update_human_only", "runtime update control actions require human authorization")
+		return false
+	}
+	return true
+}
 func (s *HTTPServer) handleUpdateCancel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHumanUpdateControl(w, r) {
+		return
+	}
 	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
 		return
 	}
+	prev := s.updateManager().Status()
+	cancelledApprovals := 0
 	if s.hub != nil {
-		s.hub.CancelPendingUpdateApprovals("cancelled via update cancel")
+		cancelledApprovals = s.hub.CancelPendingUpdateApprovals("cancelled via update cancel")
 	}
 	st, err := s.updateManager().CancelApply()
+	s.invalidateBootstrapSubCache("update")
 	if err != nil {
+		if cancelledApprovals > 0 && !update.IsApplyingState(prev.State) {
+			writeJSON(w, http.StatusOK, s.updateManager().Status())
+			return
+		}
 		code, httpStatus := update.ErrorCodeOf(err), http.StatusBadRequest
 		zzIf(code == update.ErrCodeBusy, func() { httpStatus = http.StatusConflict })
+		payload := map[string]any{"error": err.Error()}
+		zzIf(code != "", func() { payload["code"] = code })
+		writeJSON(w, httpStatus, payload)
+		return
+	}
+	if s.hub != nil && prev.ApprovalBotID != "" && update.IsApplyingState(prev.State) {
+		s.hub.RecordUpdateApplyCancelled(prev.ApprovalBotID, prev.TargetVersion)
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+func (s *HTTPServer) handleUpdateRestartNow(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHumanUpdateControl(w, r) {
+		return
+	}
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
+	st, err := s.updateManager().RestartNow()
+	s.invalidateBootstrapSubCache("update")
+	if err != nil {
+		code, httpStatus := update.ErrorCodeOf(err), http.StatusConflict
 		payload := map[string]any{"error": err.Error()}
 		zzIf(code != "", func() { payload["code"] = code })
 		writeJSON(w, httpStatus, payload)

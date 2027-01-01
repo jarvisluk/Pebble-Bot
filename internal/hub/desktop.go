@@ -772,6 +772,9 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if h.IsDraining() {
+		return nil, ErrHubDraining
+	}
 	botID := strings.TrimSpace(req.BotID)
 	if botID == "" {
 		return nil, fmt.Errorf("botId is required: %w", ErrBotNotFound)

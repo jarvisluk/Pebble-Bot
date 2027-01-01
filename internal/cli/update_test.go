@@ -282,7 +282,18 @@ func TestCLIUpdateApplyBotApprovalAndStageTerminalAdminEndToEnd(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			},
-			BeginDrain: func(string) update.DrainStatus { return update.DrainStatus{} },
+			BeginDrain: func(reason string) update.DrainStatus {
+				a := h.BeginDrain(reason)
+				return update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs}
+			},
+			EndDrain: h.EndDrain,
+			WaitDrained: func(ctx context.Context, onChange func(update.DrainStatus)) error {
+				return h.WaitDrained(ctx, func(a hub.DrainActivity) {
+					if onChange != nil {
+						onChange(update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs})
+					}
+				})
+			},
 		},
 	})
 	httpSrv := channel.NewHTTPServer(h, cfg.HTTP)
@@ -346,18 +357,18 @@ func TestCLIUpdateApplyBotApprovalAndStageTerminalAdminEndToEnd(t *testing.T) {
 	tbMust(t, err)
 	armDeadline := time.NewTimer(3 * time.Second)
 	armTick := time.NewTicker(10 * time.Millisecond)
-	for mgr.Status().State != update.StateWaitingIdle {
+	for mgr.Status().State != update.StateDraining {
 		select {
 		case <-armDeadline.C:
 			armDeadline.Stop()
 			armTick.Stop()
-			t.Fatalf("timed out waiting for detached approval callback to arm waiting_idle, got %+v", mgr.Status())
+			t.Fatalf("timed out waiting for detached approval callback to arm draining, got %+v", mgr.Status())
 		case <-armTick.C:
 		}
 	}
 	armDeadline.Stop()
 	armTick.Stop()
-	tbFailIf(t, mgr.Status().TargetVersion != "0.4.6+new999", "unexpected armed update status: %+v", mgr.Status())
+	tbFailIf(t, mgr.Status().TargetVersion != "0.4.6+new999" || mgr.Status().ApplyMode != update.ApplyModeGraceful, "unexpected armed update status: %+v", mgr.Status())
 	_, err = mgr.CancelApply()
 	tbMust(t, err)
 
@@ -405,7 +416,7 @@ func TestCLIUpdateApplyBotApprovalAndStageTerminalAdminEndToEnd(t *testing.T) {
 	tbFailIf(t, resApprove.code != 0, "bot update apply --wait after approval failed: code=%d out=%s err=%s", resApprove.code, resApprove.out, resApprove.errOut)
 	var st update.Status
 	tbMust(t, json.Unmarshal([]byte(resApprove.out), &st))
-	tbFailIf(t, st.State != update.StateWaitingIdle || st.TargetVersion != "0.4.6+new999", "unexpected bot --wait apply JSON: %+v", st)
+	tbFailIf(t, st.State != update.StateDraining || st.TargetVersion != "0.4.6+new999" || st.ApplyMode != update.ApplyModeGraceful, "unexpected bot --wait apply JSON: %+v", st)
 	_, err = mgr.CancelApply()
 	tbMust(t, err)
 	endRoutine()

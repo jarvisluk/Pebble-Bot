@@ -534,8 +534,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		default:
 		}
 	}
-	fromActive := opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
-	if h.IsDraining() && opts.Hop == 0 && !fromActive {
+	if h.IsDraining() {
 		return nil, nil, SendReceipt{}, ErrHubDraining
 	}
 	h.lanesMu.RLock()
@@ -683,7 +682,6 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			}
 		}
 	}
-	fromActive = opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
 	lane.enqueueMu.Lock()
 	if lane.stopping {
 		lane.enqueueMu.Unlock()
@@ -695,7 +693,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		releaseSlot()
 		return nil, nil, SendReceipt{}, ctx.Err()
 	}
-	if h.IsDraining() && opts.Hop == 0 && !fromActive {
+	if h.IsDraining() {
 		lane.enqueueMu.Unlock()
 		releaseSlot()
 		return nil, nil, SendReceipt{}, ErrHubDraining

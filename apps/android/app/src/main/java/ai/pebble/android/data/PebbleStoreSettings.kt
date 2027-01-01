@@ -503,10 +503,11 @@ internal suspend fun PebbleStore.saveUpdateConfigImpl(
     }
 }
 
-internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null, peerId: String? = null): UpdateStatus? {
+internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null, mode: String? = null, peerId: String? = null): UpdateStatus? {
     if (baseURL.isEmpty()) return null
     val body = mutableMapOf<String, Any?>()
     if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer
+    if (!mode.isNullOrBlank()) body["mode"] = mode
     val isSelf = peerId.isNullOrBlank() || peerId == effectiveSelfHostId
     return try {
         val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update/apply", peerId), method = "POST", body = body)
@@ -522,6 +523,18 @@ internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null, peerI
             ?: UpdateStatus(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" })
         if (isSelf) updateStatus = errSt
         errSt
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+internal suspend fun PebbleStore.restartUpdateNowImpl(peerId: String? = null): UpdateStatus? {
+    if (baseURL.isEmpty()) return null
+    val isSelf = peerId.isNullOrBlank() || peerId == effectiveSelfHostId
+    return try {
+        val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update/restart-now", peerId), method = "POST", body = emptyMap<String, Any?>())
+        if (isSelf) updateStatus = res
+        res
     } catch (_: Throwable) {
         null
     }

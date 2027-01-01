@@ -3363,6 +3363,13 @@ private struct ChatThreadTrailingSectionView: View {
 
     var body: some View {
         if !messageWindow.isDetachedHistoryWindow {
+            if let upd = hub.updateStatus, upd.isApplying, upd.approvalBotId == botId {
+                HStack {
+                    UpgradeInlineStatusCardView(status: upd, inSidebar: inDesktopSidebar)
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, previousBlock != nil ? ChatSpacingTier.normal.points : 0)
+            }
             QueuedTrayView(
                 items: filteredQueuedItems,
                 queuedCount: filteredQueuedCount,

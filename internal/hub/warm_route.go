@@ -63,7 +63,7 @@ func (h *Hub) tryForwardInternalWarmWake(ctx context.Context, botID, prompt stri
 	if h == nil || h.isClosed() {
 		return nil, SendReceipt{}, false, nil
 	}
-	if h.IsDraining() && opts.Hop == 0 {
+	if h.IsDraining() {
 		return nil, SendReceipt{}, false, nil
 	}
 	h.syncHookMu.RLock()

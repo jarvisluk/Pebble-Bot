@@ -2200,19 +2200,40 @@ struct WorkspaceAuthDetails: Equatable, Hashable {
         !deviceName.isEmpty || !path.isEmpty || !taskTitle.isEmpty || !taskSummary.isEmpty
     }
 }
+struct UpdateApprovalDetails: Equatable, Hashable {
+    var hostLabel: String
+    var hostPlatform: String
+    var currentVersion: String
+    var targetVersion: String
+    var versionChange: String
+    var source: String
+    var sourceDetail: String
+    var localPath: String
+    var installPath: String
+    var installKind: String
+    var sha256: String
+    var requester: String
+
+    var hasTechnicalDetails: Bool {
+        !source.isEmpty || !sourceDetail.isEmpty || !localPath.isEmpty || !installPath.isEmpty || !sha256.isEmpty || !requester.isEmpty
+    }
+}
 struct ResolvedApprovalActions: Equatable {
+    var isUpdate: Bool = false
     var allowOnceLabel: String
     var allowAlwaysLabel: String
     var rejectLabel: String
+    var immediateLabel: String = ""
     var allowOnceOpt: PermissionOption?
     var allowAlwaysOpt: PermissionOption?
+    var immediateOpt: PermissionOption?
     var rejectOpt: PermissionOption?
     var showAllowAlways: Bool
 }
 private let prettySortedEncoderLock = NSLock()
 private let prettySortedEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e }()
 struct PendingApproval: Codable, Identifiable, Hashable {
-    var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var toolName: String; var kind: String?; var title: String?; var summary: String?; var rawInput: [String: JSONValue]?; var rawInputText: String?; var options: [PermissionOption]?; var mode: String?; var createdAt: String?
+    var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var toolName: String; var kind: String?; var title: String?; var summary: String?; var rawInput: [String: JSONValue]?; var rawInputText: String?; var options: [PermissionOption]?; var mode: String?; var createdAt: String?; var expiresAt: String?
 
     init(
         id: String,
@@ -2231,7 +2252,8 @@ struct PendingApproval: Codable, Identifiable, Hashable {
         rawInputText: String? = nil,
         options: [PermissionOption]? = nil,
         mode: String? = nil,
-        createdAt: String? = nil
+        createdAt: String? = nil,
+        expiresAt: String? = nil
     ) {
         self.id = id
         self.botId = botId
@@ -2250,11 +2272,12 @@ struct PendingApproval: Codable, Identifiable, Hashable {
         self.options = options
         self.mode = mode
         self.createdAt = createdAt
+        self.expiresAt = expiresAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, botId, botName, taskId, taskAlias, taskTitle, rippleId, deviceId
-        case toolName, kind, title, summary, rawInput, options, mode, createdAt
+        case toolName, kind, title, summary, rawInput, options, mode, createdAt, expiresAt
     }
 
     private static func parseRawInputJSONObject(_ text: String) -> [String: JSONValue]? {
@@ -2280,6 +2303,7 @@ struct PendingApproval: Codable, Identifiable, Hashable {
         options = try? c.decodeIfPresent([PermissionOption].self, forKey: .options)
         mode = try? c.decodeIfPresent(String.self, forKey: .mode)
         createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+        expiresAt = try? c.decodeIfPresent(String.self, forKey: .expiresAt)
 
         if let dict = try? c.decodeIfPresent([String: JSONValue].self, forKey: .rawInput) {
             rawInput = dict
@@ -2321,10 +2345,23 @@ struct PendingApproval: Codable, Identifiable, Hashable {
         try c.encodeIfPresent(options, forKey: .options)
         try c.encodeIfPresent(mode, forKey: .mode)
         try c.encodeIfPresent(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(expiresAt, forKey: .expiresAt)
     }
 
     var isWorkspaceAuth: Bool {
         kind == "workspace_auth"
+    }
+
+    var isUpdateApproval: Bool {
+        let k = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let t = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return k == "update" || t == "pebble.update.apply"
+    }
+
+    var isHighRiskApproval: Bool {
+        if isUpdateApproval { return true }
+        let k = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return k == "shell"
     }
 
     var parsedRawInputObject: [String: JSONValue]? {
@@ -2361,15 +2398,81 @@ struct PendingApproval: Codable, Identifiable, Hashable {
         )
     }
 
+    var updateApprovalDetails: UpdateApprovalDetails? {
+        guard isUpdateApproval else { return nil }
+        let obj = parsedRawInputObject
+        func readString(_ key: String) -> String {
+            guard case .string(let value)? = obj?[key] else { return "" }
+            return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let hostName = readString("hostName")
+        let hostId = readString("hostId")
+        let fallbackHost = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostLabel = !hostName.isEmpty ? hostName : (!hostId.isEmpty ? hostId : fallbackHost)
+        let hostPlatform = readString("hostPlatform")
+        let currentVersion = readString("currentVersion")
+        let targetVersion = readString("targetVersion")
+        let versionChange: String = {
+            if !currentVersion.isEmpty && !targetVersion.isEmpty {
+                return "\(currentVersion) -> \(targetVersion)"
+            }
+            return !targetVersion.isEmpty ? targetVersion : currentVersion
+        }()
+        let source = readString("source")
+        let sourceDetail = readString("sourceDetail")
+        let localPath = readString("localPath")
+        let installPath = readString("installPath")
+        let installKind = readString("installKind")
+        let sha256 = readString("sha256")
+        let reqBot = readString("requestedByBot")
+        let reqTask = readString("requestedByTask")
+        let requester = [reqBot, reqTask].filter { !$0.isEmpty }.joined(separator: " / ")
+        return UpdateApprovalDetails(
+            hostLabel: hostLabel,
+            hostPlatform: hostPlatform,
+            currentVersion: currentVersion,
+            targetVersion: targetVersion,
+            versionChange: versionChange,
+            source: source,
+            sourceDetail: sourceDetail,
+            localPath: localPath,
+            installPath: installPath,
+            installKind: installKind,
+            sha256: sha256,
+            requester: requester
+        )
+    }
+
     func resolvedActions(translate: (String) -> String) -> ResolvedApprovalActions {
         let opts = options ?? []
+        let rejectOpt = opts.first(where: { $0.kind == "reject" })
+
+        if isUpdateApproval {
+            let gracefulOpt = opts.first(where: { $0.id == "upgrade_graceful" })
+                ?? opts.first(where: { $0.kind == "allow_once" && $0.id != "upgrade_immediate" })
+            let immediateOpt = opts.first(where: { $0.id == "upgrade_immediate" })
+                ?? opts.first(where: { $0.kind == "allow_once" && $0.id != gracefulOpt?.id })
+            return ResolvedApprovalActions(
+                isUpdate: true,
+                allowOnceLabel: translate("approvalUpgradeGraceful"),
+                allowAlwaysLabel: "",
+                rejectLabel: translate("approvalReject"),
+                immediateLabel: translate("approvalUpgradeImmediate"),
+                allowOnceOpt: gracefulOpt,
+                allowAlwaysOpt: nil,
+                immediateOpt: immediateOpt,
+                rejectOpt: rejectOpt,
+                showAllowAlways: false
+            )
+        }
+
         let allowOnceOpt = opts.first(where: { $0.kind == "allow_once" })
         let allowAlwaysOpt = opts.first(where: { $0.kind == "allow_always" })
-        let rejectOpt = opts.first(where: { $0.kind == "reject" })
         let showAllowAlways = allowAlwaysOpt != nil || (isWorkspaceAuth && opts.isEmpty)
 
         if isWorkspaceAuth {
             return ResolvedApprovalActions(
+                isUpdate: false,
                 allowOnceLabel: translate("approvalWorkspaceAllowOnce"),
                 allowAlwaysLabel: translate("approvalWorkspaceAllowAlways"),
                 rejectLabel: translate("approvalReject"),
@@ -2380,16 +2483,25 @@ struct PendingApproval: Codable, Identifiable, Hashable {
             )
         }
 
-        func trimmed(_ raw: String?) -> String {
-            (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        func localizeStandardLabel(_ raw: String?, fallbackKey: String) -> String {
+            let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return translate(fallbackKey) }
+            switch trimmed.lowercased() {
+            case "allow once", "allow", "approve", "approve once", "allow this time":
+                return translate("approvalAllowOnce")
+            case "allow always", "always allow", "always", "allow for session", "allow session":
+                return translate("approvalAllowAlways")
+            case "reject", "deny", "decline", "cancel":
+                return translate("approvalReject")
+            default:
+                return trimmed
+            }
         }
-        let onceLabel = trimmed(allowOnceOpt?.label)
-        let alwaysLabel = trimmed(allowAlwaysOpt?.label)
-        let rejectLabel = trimmed(rejectOpt?.label)
         return ResolvedApprovalActions(
-            allowOnceLabel: onceLabel.isEmpty ? translate("approvalAllowOnce") : onceLabel,
-            allowAlwaysLabel: alwaysLabel.isEmpty ? translate("approvalAllowAlways") : alwaysLabel,
-            rejectLabel: rejectLabel.isEmpty ? translate("approvalReject") : rejectLabel,
+            isUpdate: false,
+            allowOnceLabel: localizeStandardLabel(allowOnceOpt?.label, fallbackKey: "approvalAllowOnce"),
+            allowAlwaysLabel: localizeStandardLabel(allowAlwaysOpt?.label, fallbackKey: "approvalAllowAlways"),
+            rejectLabel: localizeStandardLabel(rejectOpt?.label, fallbackKey: "approvalReject"),
             allowOnceOpt: allowOnceOpt,
             allowAlwaysOpt: allowAlwaysOpt,
             rejectOpt: rejectOpt,
@@ -3365,7 +3477,34 @@ struct UpdateStatus: Codable, Equatable {
     var sourcePeer: String? = nil
     var localSource: Bool?; var progress: Int?; var drain: UpdateDrainStatus?
     var rolledBackFrom: String? = nil; var rollbackReason: String? = nil
+    var approvalId: String? = nil; var approvalBotId: String? = nil; var approvalTaskId: String? = nil
+    var hostId: String? = nil; var hostName: String? = nil; var applyMode: String? = nil
     var isApplying: Bool { state == "downloading" || state == "verifying" || state == "waiting_idle" || state == "draining" || state == "restarting" }
+    var activeJobCount: Int { drain?.total ?? 0 }
+    func formattedPhaseText(translate: (String, [String: Any]) -> String) -> String {
+        let ver = (targetVersion ?? latest?.version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let verLabel = ver.isEmpty ? "Pebble" : ver
+        switch state {
+        case "downloading":
+            return translate("updateBarDownloading", ["version": verLabel, "pct": progress ?? 0])
+        case "verifying":
+            return translate("updateBarVerifying", ["version": verLabel])
+        case "draining":
+            let active = activeJobCount
+            return active > 0
+                ? translate("updateBarDrainingCount", ["count": active])
+                : translate("updateBarDrainingZero", [:])
+        case "waiting_idle":
+            let active = activeJobCount
+            return active > 0
+                ? translate("updateBarDrainingCount", ["count": active])
+                : translate("updateBarWaitingIdle", ["version": verLabel])
+        case "restarting":
+            return translate("updateBarRestarting", ["version": verLabel])
+        default:
+            return translate("updateBarWaitingIdle", ["version": verLabel])
+        }
+    }
 }
 struct CacheWindowProfile: Codable, Identifiable, Hashable {
     var profileKey: String; var harness: String; var provider: String?; var model: String; var status: String?; var lowerBoundSec: Int?; var upperBoundSec: Int?; var estimatedTtlSec: Int?; var confidence: Double?; var sampleCount: Int?; var lastProbedAt: String?; var lastObservedAt: String?; var updatedAt: String?

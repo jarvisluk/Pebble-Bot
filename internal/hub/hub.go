@@ -469,6 +469,7 @@ type Hub struct {
 	questions                                                    map[string]*pendingQuestionEntry
 	approvalsMu                                                  sync.RWMutex
 	approvals                                                    map[string]*pendingApprovalEntry
+	settledUpdateApprovals                                       map[string]string
 	secretsMu                                                    sync.Mutex
 	secrets                                                      map[string]*pendingSecretEntry
 	secretNodes                                                  map[string]string
