@@ -619,34 +619,28 @@ private struct HubIOSAttachmentSheet: View {
         )
     }
 
+    private var needsVerticalScroll: Bool {
+        (measuredContentHeight ?? 0) > HubAttachmentSheetPolicy.maxCompactSheetHeight
+    }
+
     private var tileFill: Color { p.dark ? p.s1 : p.float }
     private var tileStroke: Color { p.s2.opacity(p.dark ? 0.65 : 0.9) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if hasRecentPhotos {
-                    recentPhotosStrip
+        Group {
+            if needsVerticalScroll {
+                ScrollView {
+                    sheetContent
                 }
-                if hasRecentPhotos && !selection.isEmpty {
-                    selectionConfirmBar
-                }
-                if clipboardHasAttachments {
-                    clipboardPasteRow
-                }
-                actionGridRow
-            }
-            .padding(.top, 22)
-            .padding(.bottom, 6)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                guard height.isFinite, height > 0 else { return }
-                if let prev = measuredContentHeight, abs(prev - height) < 1 { return }
-                measuredContentHeight = height
-                reportLayoutMetrics()
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                // Avoid wrapping compact action buttons in a vertical ScrollView so UIKit's
+                // UIScrollView.delaysContentTouches never adds ~150ms tap latency.
+                sheetContent
+                    .frame(maxWidth: .infinity, maxHeight: compact ? .infinity : nil, alignment: .top)
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(idealWidth: compact ? nil : 420)
+        .frame(idealWidth: compact ? nil : 420, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.attach.sheet")
         .onAppear {
@@ -657,6 +651,30 @@ private struct HubIOSAttachmentSheet: View {
             reportLayoutMetrics()
         }
         .onChange(of: photosStore.hasLoadedOnce) { _, _ in
+            reportLayoutMetrics()
+        }
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if hasRecentPhotos {
+                recentPhotosStrip
+            }
+            if hasRecentPhotos && !selection.isEmpty {
+                selectionConfirmBar
+            }
+            if clipboardHasAttachments {
+                clipboardPasteRow
+            }
+            actionGridRow
+        }
+        .padding(.top, 22)
+        .padding(.bottom, 6)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            guard height.isFinite, height > 0 else { return }
+            if let prev = measuredContentHeight, abs(prev - height) < 1 { return }
+            measuredContentHeight = height
             reportLayoutMetrics()
         }
     }
