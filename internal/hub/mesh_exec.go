@@ -53,7 +53,9 @@ func (h *Hub) SetDeviceMeshCapability(deviceID string, cap execplane.PeerCapabil
 	st := h.execPlaneState()
 	st.mu.Lock()
 	zzIf(st.meshDeviceCaps == nil, func() { st.meshDeviceCaps = make(map[string]execplane.PeerCapability) })
+	zzIf(st.meshDeviceCapsLastSeen == nil, func() { st.meshDeviceCapsLastSeen = make(map[string]time.Time) })
 	st.meshDeviceCaps[id] = cap
+	st.meshDeviceCapsLastSeen[id] = time.Now()
 	st.mu.Unlock()
 }
 

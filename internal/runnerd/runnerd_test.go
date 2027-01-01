@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -397,5 +398,70 @@ func TestRunnerdPauseAndResumeTurnTimeout(t *testing.T) {
 		tbFailIf(t, out.err != nil || out.res == nil || out.res.Text != "survived pause", "expected run to complete cleanly after resume, got res=%+v err=%v", out.res, out.err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for runnerd run completion")
+	}
+}
+
+func TestRequestUpgradeDrainMetaErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		reply   Frame
+		wantErr string
+	}{
+		{
+			name:    "FrameErr with code and message",
+			reply:   Frame{Kind: FrameErr, ErrorCode: "drain_refused", Error: "busy"},
+			wantErr: "drain_refused",
+		},
+		{
+			name:    "FrameErr empty message",
+			reply:   Frame{Kind: FrameErr},
+			wantErr: "runnerd upgrade drain error",
+		},
+		{
+			name:    "unexpected non-pong frame",
+			reply:   Frame{Kind: FrameDone},
+			wantErr: "unexpected runnerd upgrade drain response",
+		},
+		{
+			name:    "FramePong with nil Ping",
+			reply:   Frame{Kind: FramePong},
+			wantErr: "unexpected runnerd upgrade drain response",
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			tbMustf(t, err, "listen: %v")
+			defer ln.Close()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn, aerr := ln.Accept()
+				if aerr != nil {
+					return
+				}
+				defer conn.Close()
+				br, fw := newFrameReader(conn), newFrameWriter(conn)
+				_, _ = readFrame(br) // FrameHello
+				_, _ = readFrame(br) // FrameRequestUpgradeDrain
+				_ = fw.Write(tc.reply)
+			}()
+
+			c := NewClient(ClientOptions{Version: "1.0.0", Commit: "abc"})
+			meta := Meta{Network: "tcp", Address: ln.Addr().String(), Token: "tok"}
+			res, rerr := c.requestUpgradeDrainMeta(context.Background(), meta)
+			<-done
+			if res != nil {
+				t.Fatalf("expected nil PingResult on error, got %+v", res)
+			}
+			if rerr == nil || !strings.Contains(rerr.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, rerr)
+			}
+		})
 	}
 }

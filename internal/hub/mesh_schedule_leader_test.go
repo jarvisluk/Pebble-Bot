@@ -88,3 +88,49 @@ func TestMeshScheduleLeaderIsolatedStandbyVsStandaloneReason(t *testing.T) {
 	isLeader, _, reason = h.IsMeshScheduleLeader(context.Background())
 	tbFailIf(t, !isLeader || reason != MeshLeaderReasonIsolatedStandby, "standby with 0 online mesh peers should report %q, got leader=%v reason=%q", MeshLeaderReasonIsolatedStandby, isLeader, reason)
 }
+
+func TestMeshScheduleLeaderStaleCapsCacheNotTrusted(t *testing.T) {
+	t.Parallel()
+	meshEnabled := true
+	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "host-a", Name: "Host A", PriorityTier: config.PeerPriorityStandard}
+		cfg.Mesh = &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	hubA.SetLocalBatteryHook(func() bool { return false })
+
+	hubB, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "host-b", Name: "Host B", PriorityTier: config.PeerPriorityPrimary}
+		cfg.Mesh = &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	mnB := hubB.MeshNode()
+	tbFailIf(t, mnB == nil, "expected hubB mesh node")
+
+	// Register peer without live connection in ConnectedPeers().
+	hubA.RegisterDeviceMeshPeer("host-b", mnB.PeerID(), mnB.LocalAddr().String())
+	hubA.SetDeviceMeshCapability("host-b", execplane.PeerCapability{
+		PeerID:         "host-b",
+		Name:           "Host B",
+		Online:         true,
+		PriorityTier:   execplane.PriorityPrimary,
+		PriorityWeight: 900,
+	})
+
+	// Fresh cache within TTL should be treated as online.
+	tbFailIf(t, !hubA.isFullMeshPeerOnline("host-b"), "expected fresh cached peer cap to be treated as online")
+
+	// Expired cache beyond MeshDeviceCapsOnlineTTL must NOT be trusted as online.
+	st := hubA.execPlaneState()
+	st.mu.Lock()
+	st.meshDeviceCapsLastSeen["host-b"] = time.Now().Add(-(MeshDeviceCapsOnlineTTL + time.Second))
+	st.mu.Unlock()
+	tbFailIf(t, hubA.isFullMeshPeerOnline("host-b"), "expected expired cached peer cap to be treated as offline")
+
+	isLeader, _, reason := hubA.IsMeshScheduleLeader(context.Background())
+	tbFailIf(t, !isLeader, "hubA must NOT yield leadership to stale offline peer (reason=%s)", reason)
+
+	// Missing/zero lastSeen timestamp must NOT be trusted as online either.
+	st.mu.Lock()
+	delete(st.meshDeviceCapsLastSeen, "host-b")
+	st.mu.Unlock()
+	tbFailIf(t, hubA.isFullMeshPeerOnline("host-b"), "expected cached peer cap without lastSeen to be treated as offline")
+}

@@ -21,6 +21,7 @@ const (
 	MeshRoutineLeaseTTL               = 5 * time.Minute
 	LegacyMeshRoutineLeaseTTL         = 30 * time.Minute
 	MeshRoutineLeaseHeartbeatInterval = 90 * time.Second
+	MeshDeviceCapsOnlineTTL           = 2 * time.Minute
 	MeshLeaderReasonIsolatedStandby   = "isolated standby (no online mesh peers)"
 )
 
@@ -123,9 +124,10 @@ func (h *Hub) isFullMeshPeerOnline(peerID string) bool {
 	st := h.execPlaneState()
 	st.mu.Lock()
 	cap, hasCap := st.meshDeviceCaps[key]
+	lastSeen := st.meshDeviceCapsLastSeen[key]
 	st.mu.Unlock()
-	if hasCap {
-		return cap.Online
+	if hasCap && cap.Online && !lastSeen.IsZero() && time.Since(lastSeen) <= MeshDeviceCapsOnlineTTL {
+		return true
 	}
 	return false
 }
