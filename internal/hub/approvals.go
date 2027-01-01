@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,8 +32,9 @@ type PendingQuestion struct {
 	CreatedAt      string                  `json:"createdAt"`
 }
 type pendingQuestionEntry struct {
-	item PendingQuestion
-	ch   chan harness.QuestionResponse
+	item          PendingQuestion
+	createdAtTime time.Time
+	ch            chan harness.QuestionResponse
 }
 type PendingApproval struct {
 	ID             string                     `json:"id"`
@@ -60,9 +61,9 @@ func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID strin
 	if h == nil || taskID == "" {
 		return "", "", ""
 	}
-	h.tasksMu.Lock()
+	h.tasksMu.RLock()
 	run := h.activeTaskRunLocked(taskID)
-	h.tasksMu.Unlock()
+	h.tasksMu.RUnlock()
 	if run != nil {
 		return run.alias, run.title, run.rippleID
 	}
@@ -77,8 +78,9 @@ func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID strin
 }
 
 type pendingApprovalEntry struct {
-	item PendingApproval
-	ch   chan harness.PermissionResponse
+	item          PendingApproval
+	createdAtTime time.Time
+	ch            chan harness.PermissionResponse
 }
 
 func isUserDirectSource(opts SendOptions) bool {
@@ -107,35 +109,39 @@ func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
 			continue
 		}
 		it := entry.item
-		if ts := parseCreatedAtOrZero(it.CreatedAt); !ts.IsZero() {
+		ts := entry.createdAtTime
+		if ts.IsZero() {
+			ts = parseCreatedAtOrZero(it.CreatedAt)
+		}
+		if !ts.IsZero() {
 			it.WaitingSec = max(int64(0), int64(now.Sub(ts).Seconds()))
 		}
 		items = append(items, it)
 	}
 	if len(items) > 1 {
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].CreatedAt != items[j].CreatedAt {
-				return items[i].CreatedAt < items[j].CreatedAt
+		slices.SortFunc(items, func(a, b PendingQuestion) int {
+			if c := cmp.Compare(a.CreatedAt, b.CreatedAt); c != 0 {
+				return c
 			}
-			return items[i].ID < items[j].ID
+			return cmp.Compare(a.ID, b.ID)
 		})
 	}
 	return items
 }
 func (h *Hub) ListQuestions(botID string) []PendingQuestion {
-	h.questionsMu.Lock()
+	h.questionsMu.RLock()
 	localItems := h.listQuestionsLocked(botID)
-	h.questionsMu.Unlock()
+	h.questionsMu.RUnlock()
 	return h.mergeRemoteQuestions(localItems, botID)
 }
 func (h *Hub) countQuestions() int {
 	if !h.hasRemotePendingQuestions() {
-		h.questionsMu.Lock()
+		h.questionsMu.RLock()
 		n := len(h.questions)
-		h.questionsMu.Unlock()
+		h.questionsMu.RUnlock()
 		return n
 	}
-	h.questionsMu.Lock()
+	h.questionsMu.RLock()
 	localCount := len(h.questions)
 	var localIDs map[string]struct{}
 	if localCount > 0 {
@@ -146,7 +152,7 @@ func (h *Hub) countQuestions() int {
 			}
 		}
 	}
-	h.questionsMu.Unlock()
+	h.questionsMu.RUnlock()
 	now := h.now()
 	h.remoteLiveMu.RLock()
 	n := h.remoteLiveQuestions.countLocked(localCount, localIDs, now, questionPendingSpec)
@@ -157,8 +163,8 @@ func (h *Hub) SnapshotActiveLocalQuestions() []PendingQuestion {
 	if h == nil {
 		return nil
 	}
-	h.questionsMu.Lock()
-	defer h.questionsMu.Unlock()
+	h.questionsMu.RLock()
+	defer h.questionsMu.RUnlock()
 	if len(h.questions) == 0 {
 		return nil
 	}
@@ -186,7 +192,8 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 	taskReqSeq := h.nextTaskInteractionSeq(taskID)
 	id, fields := newQuestionID(), make([]harness.QuestionField, len(req.Fields))
 	copy(fields, req.Fields)
-	entry := &pendingQuestionEntry{item: PendingQuestion{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, Title: req.Title, Fields: fields, CreatedAt: h.now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.QuestionResponse, 1)}
+	createdAt := h.now().UTC()
+	entry := &pendingQuestionEntry{item: PendingQuestion{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, Title: req.Title, Fields: fields, CreatedAt: createdAt.Format(time.RFC3339Nano)}, createdAtTime: createdAt, ch: make(chan harness.QuestionResponse, 1)}
 	var items []PendingQuestion
 	h.questionsMu.Lock()
 	h.questions[id] = entry
@@ -319,8 +326,8 @@ func (h *Hub) hasPendingQuestionForTask(taskID string) bool {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return false
 	}
-	h.questionsMu.Lock()
-	defer h.questionsMu.Unlock()
+	h.questionsMu.RLock()
+	defer h.questionsMu.RUnlock()
 	for _, entry := range h.questions {
 		if entry.item.TaskID == taskID {
 			return true
@@ -332,8 +339,8 @@ func (h *Hub) hasPendingApprovalForTask(taskID string) bool {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return false
 	}
-	h.approvalsMu.Lock()
-	defer h.approvalsMu.Unlock()
+	h.approvalsMu.RLock()
+	defer h.approvalsMu.RUnlock()
 	for _, entry := range h.approvals {
 		if entry.item.TaskID == taskID {
 			return true
@@ -354,35 +361,39 @@ func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
 			continue
 		}
 		it := entry.item
-		if ts := parseCreatedAtOrZero(it.CreatedAt); !ts.IsZero() {
+		ts := entry.createdAtTime
+		if ts.IsZero() {
+			ts = parseCreatedAtOrZero(it.CreatedAt)
+		}
+		if !ts.IsZero() {
 			it.WaitingSec = max(int64(0), int64(now.Sub(ts).Seconds()))
 		}
 		items = append(items, it)
 	}
 	if len(items) > 1 {
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].CreatedAt != items[j].CreatedAt {
-				return items[i].CreatedAt < items[j].CreatedAt
+		slices.SortFunc(items, func(a, b PendingApproval) int {
+			if c := cmp.Compare(a.CreatedAt, b.CreatedAt); c != 0 {
+				return c
 			}
-			return items[i].ID < items[j].ID
+			return cmp.Compare(a.ID, b.ID)
 		})
 	}
 	return items
 }
 func (h *Hub) ListApprovals(botID string) []PendingApproval {
-	h.approvalsMu.Lock()
+	h.approvalsMu.RLock()
 	localItems := h.listApprovalsLocked(botID)
-	h.approvalsMu.Unlock()
+	h.approvalsMu.RUnlock()
 	return h.mergeRemoteApprovals(localItems, botID)
 }
 func (h *Hub) countApprovals() int {
 	if !h.hasRemotePendingApprovals() {
-		h.approvalsMu.Lock()
+		h.approvalsMu.RLock()
 		n := len(h.approvals)
-		h.approvalsMu.Unlock()
+		h.approvalsMu.RUnlock()
 		return n
 	}
-	h.approvalsMu.Lock()
+	h.approvalsMu.RLock()
 	localCount := len(h.approvals)
 	var localIDs map[string]struct{}
 	if localCount > 0 {
@@ -393,7 +404,7 @@ func (h *Hub) countApprovals() int {
 			}
 		}
 	}
-	h.approvalsMu.Unlock()
+	h.approvalsMu.RUnlock()
 	now := h.now()
 	h.remoteLiveMu.RLock()
 	n := h.remoteLiveApprovals.countLocked(localCount, localIDs, now, approvalPendingSpec)
@@ -404,8 +415,8 @@ func (h *Hub) SnapshotActiveLocalApprovals() []PendingApproval {
 	if h == nil {
 		return nil
 	}
-	h.approvalsMu.Lock()
-	defer h.approvalsMu.Unlock()
+	h.approvalsMu.RLock()
+	defer h.approvalsMu.RUnlock()
 	if len(h.approvals) == 0 {
 		return nil
 	}
@@ -441,8 +452,8 @@ func (h *Hub) isSessionAllowed(botID, key string) bool {
 	if botID == "" || key == "" {
 		return false
 	}
-	h.allowlistMu.Lock()
-	defer h.allowlistMu.Unlock()
+	h.allowlistMu.RLock()
+	defer h.allowlistMu.RUnlock()
 	return h.sessionAllow[botID][key]
 }
 func (h *Hub) addSessionAllow(botID, key string) {
@@ -635,7 +646,8 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	zzIf(len(opts) == 0, func() { opts = harness.StandardPermissionOptions(true) })
 	kind := req.Kind
 	zzIf(kind == "", func() { kind = harness.ClassifyToolKind(req.ToolName) })
-	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: h.now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.PermissionResponse, 1)}
+	createdAt := h.now().UTC()
+	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: createdAt.Format(time.RFC3339Nano)}, createdAtTime: createdAt, ch: make(chan harness.PermissionResponse, 1)}
 	var items []PendingApproval
 	h.approvalsMu.Lock()
 	h.approvals[id] = entry
@@ -706,11 +718,11 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	if callerBotID == "" {
 		return nil, fmt.Errorf("%w: callerBotId is required for coordinator approval", ErrForbidden)
 	}
-	h.approvalsMu.Lock()
+	h.approvalsMu.RLock()
 	entry, ok := h.approvals[id]
 	var item PendingApproval
 	zzIf(ok, func() { item = entry.item })
-	h.approvalsMu.Unlock()
+	h.approvalsMu.RUnlock()
 	if !ok {
 		return nil, ErrApprovalNotFound
 	}

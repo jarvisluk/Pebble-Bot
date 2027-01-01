@@ -460,9 +460,9 @@ type Hub struct {
 	scopedTokenSweep                                             uint64
 	scopedTokens                                                 map[[32]byte]ScopedTokenClaims
 	botScopedTokens                                              map[string]string
-	questionsMu                                                  sync.Mutex
+	questionsMu                                                  sync.RWMutex
 	questions                                                    map[string]*pendingQuestionEntry
-	approvalsMu                                                  sync.Mutex
+	approvalsMu                                                  sync.RWMutex
 	approvals                                                    map[string]*pendingApprovalEntry
 	secretsMu                                                    sync.Mutex
 	secrets                                                      map[string]*pendingSecretEntry
@@ -490,7 +490,7 @@ type Hub struct {
 	cardHooksMu                                                  sync.RWMutex
 	updateConfigHook                                             func(update.ConfigPatch) error
 	remoteNodePriorityHook                                       func(nodeID string, tier *string, weight *int) error
-	allowlistMu                                                  sync.Mutex
+	allowlistMu                                                  sync.RWMutex
 	sessionAllow                                                 map[string]map[string]bool
 	inboundAttsMu                                                sync.Mutex
 	inboundAtts                                                  map[string]inboundAttEntry
