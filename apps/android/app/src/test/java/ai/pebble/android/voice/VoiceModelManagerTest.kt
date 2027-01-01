@@ -157,26 +157,31 @@ class VoiceModelManagerTest {
     fun cancelDownload_cleansTempDirAndResetsToIdle() {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
 
         val mgr = VoiceModelManager(
             modelsRootDir = tempRoot,
             capabilitiesProvider = { DeviceVoiceCapabilities(apiLevel = 34, totalRamGb = 16.0, freeStorageGb = 10.0, isArm64 = true) },
             fileDownloader = { _, onResponse ->
-                val blockingStream = object : InputStream() {
-                    private var emitted = false
-                    override fun read(): Int = if (emitted) -1 else { emitted = true; 1 }
-                    override fun read(b: ByteArray, off: Int, len: Int): Int {
-                        if (!emitted) {
-                            emitted = true
-                            b[off] = 1
-                            return 1
+                try {
+                    val blockingStream = object : InputStream() {
+                        private var emitted = false
+                        override fun read(): Int = if (emitted) -1 else { emitted = true; 1 }
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (!emitted) {
+                                emitted = true
+                                b[off] = 1
+                                return 1
+                            }
+                            started.countDown()
+                            release.await(5, TimeUnit.SECONDS)
+                            return -1
                         }
-                        started.countDown()
-                        release.await(5, TimeUnit.SECONDS)
-                        return -1
                     }
+                    onResponse(1024L, blockingStream)
+                } finally {
+                    finished.countDown()
                 }
-                onResponse(1024L, blockingStream)
             },
             ioDispatcher = Dispatchers.IO,
             catalog = listOf(testSpec),
@@ -187,13 +192,9 @@ class VoiceModelManagerTest {
 
         mgr.cancelDownload(testSpec.id)
         release.countDown()
+        assertTrue("Downloader should have stopped", finished.await(2, TimeUnit.SECONDS))
 
         val tmpDir = File(tempRoot, ".tmp_${testSpec.id}")
-        val deadline = System.currentTimeMillis() + 2000L
-        while (tmpDir.exists() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10)
-        }
-
         assertEquals(VoiceModelDownloadState.Idle, mgr.states.value[testSpec.id])
         assertFalse(tmpDir.exists())
         assertFalse(mgr.isModelInstalled(testSpec.id))
