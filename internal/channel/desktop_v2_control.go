@@ -869,7 +869,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
-			ev := v2EventToUnified(*msg.Event, metrics)
+			ev := v2EventToRemoteUnified(*msg.Event, metrics)
 			if !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
@@ -918,7 +918,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 					continue
 				}
-				ev := v2EventToUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), metrics)
+				ev := v2EventToRemoteUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), metrics)
 				if !dispatcher.Enqueue(msg.ID, ev) {
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 				}
@@ -1086,7 +1086,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
-			ev := v2EventToUnified(*msg.Event, getMetrics())
+			ev := v2EventToRemoteUnified(*msg.Event, getMetrics())
 			if !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
@@ -1123,7 +1123,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 					continue
 				}
-				ev := v2EventToUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), getMetrics())
+				ev := v2EventToRemoteUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), getMetrics())
 				if !dispatcher.Enqueue(msg.ID, ev) {
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 				}

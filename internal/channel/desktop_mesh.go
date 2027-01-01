@@ -1232,6 +1232,11 @@ func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlo
 		if err := b.srv.desktopCoord().AllowManualInput(coordTarget, sess.currentClientID()); err != nil {
 			return err
 		}
+		if hooks := b.srv.v2LocalHooks; hooks != nil && hooks.sendInput != nil {
+			if !ev.Relative && ((ev.X == nil && ev.NX != nil && ev.NY != nil) || (ev.FromX == nil && ev.FromNX != nil && ev.FromNY != nil) || (ev.ToX == nil && ev.ToNX != nil && ev.ToNY != nil)) {
+				ev = resolveUnifiedInputNormalizedCoords(ev, b.srv.localDisplayMetricsV2(ictx, eng, slot))
+			}
+		}
 		return b.srv.localSendInputV2(ictx, eng, slot, ev)
 	},
 		nil,
@@ -1348,7 +1353,7 @@ func (b *DesktopMeshBridge) handleInboundInputEvent(peer mesh.PeerID, hdr mesh.D
 		return
 	}
 	if needResolveV2 {
-		ev = v2EventToUnified(v2Ev, sess.metrics)
+		ev = v2EventToRemoteUnified(v2Ev, sess.metrics)
 	}
 	if sess.dispatcher.Enqueue(uint64(hdr.FrameID), ev) {
 		b.inputHandled.Add(1)
