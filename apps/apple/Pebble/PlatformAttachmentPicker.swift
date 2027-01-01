@@ -354,7 +354,6 @@ private struct HubIOSAttachmentSheet: View {
             .padding(.bottom, 16)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(p.card.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.attach.sheet")
         .onAppear {
@@ -742,8 +741,6 @@ struct HubAttachmentMenuButton: View {
             .hubSheetFrame(width: 460, height: 320)
             .hubCompactFitDetents(compact, height: targetCompactSheetHeight, selection: $sheetDetent)
             .presentationDragIndicator(.visible)
-            .presentationCornerRadius(24)
-            .presentationBackground(p.card)
         }
         #else
         Group {

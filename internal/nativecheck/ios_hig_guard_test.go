@@ -12,44 +12,46 @@ import (
 )
 
 var (
-	reRawSmallMiniControlSize = regexp.MustCompile(`\.controlSize\s*\(\s*\.(?:small|mini)\b`)
-	reProgressViewContext     = regexp.MustCompile(`\bProgressView\s*\(`)
-	reHandDrawnPrimaryStyle   = regexp.MustCompile(`\bHubPrimaryButtonStyle\b`)
-	rePresentationDetentsCall = regexp.MustCompile(`\.presentationDetents\s*\(`)
-	reMediumDetent            = regexp.MustCompile(`\.medium\b`)
-	reCompactGuard            = regexp.MustCompile(`(?i)compact|platformSheetDetents`)
-	reBorderedProminent       = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.borderedProminent\b`)
-	reBorderedButtonStyle     = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.bordered(?:Prominent)?\b`)
-	reHubTouchTargetCall      = regexp.MustCompile(`\.hubTouchTarget\s*\(`)
-	reSafeProminentContrast   = regexp.MustCompile(`\.hubProminentForeground\s*\(|\.foregroundStyle\s*\(|p\.danger|role:\s*\.destructive`)
-	reSafeProminentTint       = regexp.MustCompile(`\.tint\s*\(`)
-	reSwipeActionsCall        = regexp.MustCompile(`\.swipeActions\s*(?:\([^)]*\))?\s*\{`)
-	reButtonCall              = regexp.MustCompile(`\bButton\s*(?:\(|\{)`)
-	reDestructiveRole         = regexp.MustCompile(`role:\s*\.destructive`)
-	reTintExpr                = regexp.MustCompile(`\.tint\s*\(([^)]*)\)`)
-	reUnsafeSwipeTint         = regexp.MustCompile(`(?:\baccent\b|accentColor|\.white\b|\.clear\b)`)
-	reSafeDestructiveTint     = regexp.MustCompile(`(?:\bdanger\b|\.red\b)`)
-	reInteractiveStarter      = regexp.MustCompile(`(?:^|(?:=|return)\s+)(?:Button|Menu)(?:\s*\(|\s*\{)`)
-	reFixedFrameDims          = regexp.MustCompile(`\.frame\s*\(([^)]*)\)`)
-	reWidthOrHeightNum        = regexp.MustCompile(`\b(?:width|height)\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
-	reHitTargetGuard          = regexp.MustCompile(`platformMinHitTarget|\.hubTouchTarget\s*\(|\.hubCompactPillHitTarget\s*\(|min(?:Width|Height)\s*:\s*4[4-9]|min(?:Width|Height)\s*:\s*[5-9][0-9]`)
-	reBannedPaletteHex        = regexp.MustCompile(`Color\s*\(\s*hex\s*:\s*"#[0-9a-fA-F]{3,8}"\s*\)`)
-	reAndroidIconBtn          = regexp.MustCompile(`\b(?:Filled|Outlined|FilledTonal)?IconButton\s*\(`)
-	reAndroidDPSize           = regexp.MustCompile(`\.(?:size|width|height)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\.dp`)
-	reThemeDarkInit           = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"`)
-	reThemeDarkCardInit       = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*card\b`)
-	reThemeFixedInit          = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=\s*Color\s*\(\s*hex:\s*"(#[0-9a-fA-F]{6})"\s*\)`)
-	reThemePebbleColor        = regexp.MustCompile(`let\s+pebbleColor\s*=\s*"(#[0-9a-fA-F]{6})"`)
-	reThemeBotColors          = regexp.MustCompile(`botColors\s*(?::\s*\[String\])?\s*=\s*\[([^\]]+)\]`)
-	reHexLiteral              = regexp.MustCompile(`"(#[0-9a-fA-F]{6})"`)
-	reHStackStarter           = regexp.MustCompile(`\bHStack(?:\s*\(|\s*\{)`)
-	reSelectedListRowStyle    = regexp.MustCompile(`HubListRowButtonStyle\s*\([^)]*selected\s*:\s*[^,)\s]+`)
-	reOuterSelectionFillBg    = regexp.MustCompile(`\.background\s*\([\s\S]*?RoundedRectangle[\s\S]*?\.fill\s*\(`)
-	reTimerIntervalCall       = regexp.MustCompile(`Text\s*\(\s*timerInterval\s*:`)
-	reTimerDateStyleCall      = regexp.MustCompile(`Text\s*\([^)]*style\s*:\s*\.(?:timer|relative)\b`)
-	reAndroidChronometerTrue  = regexp.MustCompile(`setUsesChronometer\s*\(\s*true\s*\)`)
-	reDistantFuture           = regexp.MustCompile(`\.distantFuture\b`)
-	reFixedSizeCall           = regexp.MustCompile(`\.fixedSize\s*\(`)
+	reRawSmallMiniControlSize      = regexp.MustCompile(`\.controlSize\s*\(\s*\.(?:small|mini)\b`)
+	reProgressViewContext          = regexp.MustCompile(`\bProgressView\s*\(`)
+	reHandDrawnPrimaryStyle        = regexp.MustCompile(`\bHubPrimaryButtonStyle\b`)
+	rePresentationDetentsCall      = regexp.MustCompile(`\.presentationDetents\s*\(`)
+	rePresentationCornerRadiusCall = regexp.MustCompile(`\.presentationCornerRadius\s*\(`)
+	rePresentationBackgroundCall   = regexp.MustCompile(`\.presentationBackground\s*\(`)
+	reMediumDetent                 = regexp.MustCompile(`\.medium\b`)
+	reCompactGuard                 = regexp.MustCompile(`(?i)compact|platformSheetDetents`)
+	reBorderedProminent            = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.borderedProminent\b`)
+	reBorderedButtonStyle          = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.bordered(?:Prominent)?\b`)
+	reHubTouchTargetCall           = regexp.MustCompile(`\.hubTouchTarget\s*\(`)
+	reSafeProminentContrast        = regexp.MustCompile(`\.hubProminentForeground\s*\(|\.foregroundStyle\s*\(|p\.danger|role:\s*\.destructive`)
+	reSafeProminentTint            = regexp.MustCompile(`\.tint\s*\(`)
+	reSwipeActionsCall             = regexp.MustCompile(`\.swipeActions\s*(?:\([^)]*\))?\s*\{`)
+	reButtonCall                   = regexp.MustCompile(`\bButton\s*(?:\(|\{)`)
+	reDestructiveRole              = regexp.MustCompile(`role:\s*\.destructive`)
+	reTintExpr                     = regexp.MustCompile(`\.tint\s*\(([^)]*)\)`)
+	reUnsafeSwipeTint              = regexp.MustCompile(`(?:\baccent\b|accentColor|\.white\b|\.clear\b)`)
+	reSafeDestructiveTint          = regexp.MustCompile(`(?:\bdanger\b|\.red\b)`)
+	reInteractiveStarter           = regexp.MustCompile(`(?:^|(?:=|return)\s+)(?:Button|Menu)(?:\s*\(|\s*\{)`)
+	reFixedFrameDims               = regexp.MustCompile(`\.frame\s*\(([^)]*)\)`)
+	reWidthOrHeightNum             = regexp.MustCompile(`\b(?:width|height)\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	reHitTargetGuard               = regexp.MustCompile(`platformMinHitTarget|\.hubTouchTarget\s*\(|\.hubCompactPillHitTarget\s*\(|min(?:Width|Height)\s*:\s*4[4-9]|min(?:Width|Height)\s*:\s*[5-9][0-9]`)
+	reBannedPaletteHex             = regexp.MustCompile(`Color\s*\(\s*hex\s*:\s*"#[0-9a-fA-F]{3,8}"\s*\)`)
+	reAndroidIconBtn               = regexp.MustCompile(`\b(?:Filled|Outlined|FilledTonal)?IconButton\s*\(`)
+	reAndroidDPSize                = regexp.MustCompile(`\.(?:size|width|height)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\.dp`)
+	reThemeDarkInit                = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"`)
+	reThemeDarkCardInit            = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*card\b`)
+	reThemeFixedInit               = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=\s*Color\s*\(\s*hex:\s*"(#[0-9a-fA-F]{6})"\s*\)`)
+	reThemePebbleColor             = regexp.MustCompile(`let\s+pebbleColor\s*=\s*"(#[0-9a-fA-F]{6})"`)
+	reThemeBotColors               = regexp.MustCompile(`botColors\s*(?::\s*\[String\])?\s*=\s*\[([^\]]+)\]`)
+	reHexLiteral                   = regexp.MustCompile(`"(#[0-9a-fA-F]{6})"`)
+	reHStackStarter                = regexp.MustCompile(`\bHStack(?:\s*\(|\s*\{)`)
+	reSelectedListRowStyle         = regexp.MustCompile(`HubListRowButtonStyle\s*\([^)]*selected\s*:\s*[^,)\s]+`)
+	reOuterSelectionFillBg         = regexp.MustCompile(`\.background\s*\([\s\S]*?RoundedRectangle[\s\S]*?\.fill\s*\(`)
+	reTimerIntervalCall            = regexp.MustCompile(`Text\s*\(\s*timerInterval\s*:`)
+	reTimerDateStyleCall           = regexp.MustCompile(`Text\s*\([^)]*style\s*:\s*\.(?:timer|relative)\b`)
+	reAndroidChronometerTrue       = regexp.MustCompile(`setUsesChronometer\s*\(\s*true\s*\)`)
+	reDistantFuture                = regexp.MustCompile(`\.distantFuture\b`)
+	reFixedSizeCall                = regexp.MustCompile(`\.fixedSize\s*\(`)
 )
 var appleSmallControlExemptFiles = map[string]bool{"apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/Platform.swift": true}
 
@@ -729,6 +731,12 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleNoUnconditionalMediumDetents("apps/apple/Pebble/Settings/Foo.swift", "if compact {\n .presentationDetents([.medium])\n}"); len(got) != 0 {
 		t.Fatalf("expected compact medium detent exemption, got %v", got)
 	}
+	if got := checkAppleNoCustomSheetPresentationOverrides("apps/apple/Pebble/PlatformAttachmentPicker.swift", ".presentationCornerRadius(24)\n.presentationBackground(p.card)"); len(got) != 2 {
+		t.Fatalf("expected custom sheet corner radius & background overrides catch, got %v", got)
+	}
+	if got := checkAppleNoCustomSheetPresentationOverrides("apps/apple/Pebble/PlatformAttachmentPicker.swift", ".presentationDragIndicator(.visible)"); len(got) != 0 {
+		t.Fatalf("expected native sheet drag indicator pass, got %v", got)
+	}
 	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)"); len(got) != 1 {
 		t.Fatalf("expected missing prominent contrast catch, got %v", got)
 	}
@@ -963,5 +971,40 @@ func TestAppleSwipeActionsExplicitSafeTint(t *testing.T) {
 	}
 	if len(all) > 0 {
 		t.Fatalf("Apple .swipeActions explicit safe tint violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func checkAppleNoCustomSheetPresentationOverrides(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	rawLines := strings.Split(src, "\n")
+	var violations []string
+	for i, line := range lines {
+		if i < len(rawLines) && strings.Contains(rawLines[i], "nativecheck:allow") {
+			continue
+		}
+		if rePresentationCornerRadiusCall.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: hardcoded .presentationCornerRadius(...) overrides iOS native concentric sheet corners (remove to use system native .sheet): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+		if rePresentationBackgroundCall.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: .presentationBackground(...) overrides iOS native Liquid Glass sheet surface (remove to use system native .sheet): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func TestAppleNoCustomSheetPresentationOverrides(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := readFileCached(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoCustomSheetPresentationOverrides(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Apple custom sheet presentation override violations:\n%s", strings.Join(all, "\n"))
 	}
 }

@@ -2979,6 +2979,7 @@ private struct LANJoinApprovalSheetView: View {
 }
 private struct LANJoinApprovalAlertModifier: ViewModifier {
     @Environment(HubStore.self) private var hub
+    @Environment(\.hubCompact) private var compact
     private var activeRequest: LANJoinRequestView? { hub.lanJoinRequests.first }
     private var sheetBinding: Binding<LANJoinRequestView?> {
         Binding(
@@ -2998,7 +2999,7 @@ private struct LANJoinApprovalAlertModifier: ViewModifier {
         content.sheet(item: sheetBinding) { req in
             LANJoinApprovalSheetView(request: req)
                 .hubSheetFrame(width: 440, height: 380)
-                .presentationDetents([.medium])
+                .hubCompactMediumDetents(compact)
         }
     }
 }
