@@ -70,6 +70,7 @@ type SQLiteStepStore struct {
 	stmtRenewLease        *sql.Stmt
 	stmtReleaseLease      *sql.Stmt
 	stmtInsertStep        *sql.Stmt
+	stmtListTaskIDs       *sql.Stmt
 	stepsCache            map[string][]StepRecord
 	completedCache        map[string]map[uint64]cachedCompletedStep
 	taskIDsCache          []string
@@ -229,6 +230,9 @@ func (s *SQLiteStepStore) prepareStatements() error {
 	if s.stmtInsertStep, err = s.conn.PrepareContext(ctx, `INSERT INTO durable_steps (task_id, step_seq, event_kind, step_kind, state, status, lease_epoch, owner_peer, idempotency_key, payload_json, error_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`); err != nil {
 		return fmt.Errorf("prepare insert step stmt: %w", err)
 	}
+	if s.stmtListTaskIDs, err = s.conn.PrepareContext(ctx, `SELECT task_id FROM durable_steps GROUP BY task_id ORDER BY MIN(log_seq) ASC`); err != nil {
+		return fmt.Errorf("prepare list task ids stmt: %w", err)
+	}
 	return nil
 }
 func (s *SQLiteStepStore) Close() error {
@@ -251,6 +255,7 @@ func (s *SQLiteStepStore) Close() error {
 		s.stmtRenewLease,
 		s.stmtReleaseLease,
 		s.stmtInsertStep,
+		s.stmtListTaskIDs,
 	} {
 		if st != nil {
 			_ = st.Close()
@@ -269,7 +274,7 @@ func (s *SQLiteStepStore) now() time.Time {
 }
 func buildSQLiteDSN(dbPath string) (string, error) {
 	if dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -277,7 +282,7 @@ func buildSQLiteDSN(dbPath string) (string, error) {
 	}
 	slash := filepath.ToSlash(absPath)
 	zzIf(!strings.HasPrefix(slash, "/"), func() { slash = "/" + slash })
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=wal_autocheckpoint(2000)"}
 	return u.String(), nil
 }
 func isSQLiteBusyErr(err error) bool {
@@ -351,21 +356,7 @@ func (s *SQLiteStepStore) CurrentLease(ctx context.Context, taskID string) (Leas
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var l Lease
-	var activeInt int
-	var acqStr, expStr string
-	var epochInt64 int64
-	err := s.stmtCurrentLease.QueryRowContext(ctx, taskID).Scan(&l.TaskID, &l.OwnerPeer, &epochInt64, &activeInt, &acqStr, &expStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Lease{}, false, nil
-	}
-	if err != nil {
-		return Lease{}, false, err
-	}
-	l.Epoch, l.Active = uint64(epochInt64), activeInt != 0
-	l.AcquiredAt = parseTimeUTC(acqStr)
-	l.ExpiresAt = parseTimeUTC(expStr)
-	return l, true, nil
+	return s.queryLeaseLocked(ctx, taskID)
 }
 func (s *SQLiteStepStore) AcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error) {
 	return s.acquireLease(ctx, taskID, ownerPeer, ttl, false)
@@ -667,7 +658,7 @@ func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 		copy(cp, s.taskIDsCache)
 		return cp, nil
 	}
-	rows, err := s.conn.QueryContext(ctx, `SELECT task_id FROM durable_steps GROUP BY task_id ORDER BY MIN(log_seq) ASC`)
+	rows, err := s.stmtListTaskIDs.QueryContext(ctx)
 	if err != nil {
 		return nil, err
 	}
