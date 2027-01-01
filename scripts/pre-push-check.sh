@@ -90,6 +90,14 @@ elif [[ ! -t 0 ]]; then
       base="$remote_sha"
     fi
     if [[ -n "$base" ]]; then
+      if [[ "$remote_ref" == "refs/heads/main" ]]; then
+        bad_authors="$(git log --format='%h %ae %an' "${base}..${local_sha}" 2>/dev/null | awk '$2 == "test@example.com" {print}' || true)"
+        if [[ -n "$bad_authors" ]]; then
+          echo "[pre-push] ERROR: refusing to push commit(s) authored by test@example.com to main:" >&2
+          echo "$bad_authors" >&2
+          exit 1
+        fi
+      fi
       diff_out="$(git diff --name-only "$base...$local_sha" 2>/dev/null || true)"
       changed_files+=$'\n'"$diff_out"
     fi
@@ -392,15 +400,41 @@ if has_match '(\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$|^go\.mod$|^go\.sum$|^scrip
   else
     go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$' | xargs -r -n1 dirname 2>/dev/null | grep -Ev '^internal/stress(/|$)' | sort -u || true)"
     if [[ -n "$go_dirs" ]]; then
-      go_pkgs_arr=()
+      direct_pkgs_arr=()
       while IFS= read -r dir_line; do
         [[ -z "$dir_line" ]] && continue
         if [[ "$dir_line" == "." ]]; then
-          go_pkgs_arr+=(".")
+          direct_pkgs_arr+=(".")
         else
-          go_pkgs_arr+=("./$dir_line")
+          direct_pkgs_arr+=("./$dir_line")
         fi
       done <<< "$go_dirs"
+      max_go_pkgs="${PRE_PUSH_MAX_GO_PKGS:-20}"
+      go_pkgs_arr=()
+      while IFS= read -r pkg_line; do
+        [[ -z "$pkg_line" ]] && continue
+        go_pkgs_arr+=("$pkg_line")
+      done < <(compute_affected_go_pkgs "$go_dirs" | grep -Ev '^\./internal/stress(/|$)' || true)
+      if [[ "${#go_pkgs_arr[@]}" -eq 0 ]]; then
+        go_pkgs_arr=("${direct_pkgs_arr[@]}")
+      elif [[ "${#go_pkgs_arr[@]}" -gt "$max_go_pkgs" ]]; then
+        echo "[pre-push] -> reverse-dep fanout returned ${#go_pkgs_arr[@]} packages (cap=$max_go_pkgs); keeping direct packages + remaining up to cap"
+        capped_pkgs=("${direct_pkgs_arr[@]}")
+        for pkg_line in "${go_pkgs_arr[@]}"; do
+          [[ "${#capped_pkgs[@]}" -ge "$max_go_pkgs" ]] && break
+          skip=0
+          for existing in "${capped_pkgs[@]}"; do
+            if [[ "$existing" == "$pkg_line" ]]; then
+              skip=1
+              break
+            fi
+          done
+          if [[ "$skip" -eq 0 ]]; then
+            capped_pkgs+=("$pkg_line")
+          fi
+        done
+        go_pkgs_arr=("${capped_pkgs[@]}")
+      fi
       if [[ "${#go_pkgs_arr[@]}" -gt 0 ]]; then
         go_test_covered_pkgs="$(printf '%s\n' "${go_pkgs_arr[@]}")"
         start_job "go-vet" run_heavy "pre-push-go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
