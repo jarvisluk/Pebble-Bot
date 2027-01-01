@@ -6,8 +6,14 @@ import (
 	"bufio"
 	"context"
 	"os"
+	"strconv"
 	"strings"
 )
+
+type linuxProcInfo struct {
+	pid  int
+	comm string
+}
 
 func listOSListeningPorts(_ context.Context) []rawListeningPort {
 	inodes := make(map[string]int)
@@ -67,7 +73,8 @@ func listOSListeningPorts(_ context.Context) []rawListeningPort {
 	}
 	inodeProc, out := resolveLinuxInodeProcesses(inodes), make([]rawListeningPort, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, rawListeningPort{Port: e.port, Process: inodeProc[e.inode]})
+		info := inodeProc[e.inode]
+		out = append(out, rawListeningPort{Port: e.port, Process: info.comm, PID: info.pid})
 	}
 	return out
 }
@@ -263,8 +270,8 @@ func parseProcNetLocalAddr(raw string) (int, bool) {
 	return int(port), true
 }
 
-func resolveLinuxInodeProcesses(wanted map[string]int) map[string]string {
-	out := make(map[string]string, len(wanted))
+func resolveLinuxInodeProcesses(wanted map[string]int) map[string]linuxProcInfo {
+	out := make(map[string]linuxProcInfo, len(wanted))
 	if len(wanted) == 0 {
 		return out
 	}
@@ -319,10 +326,19 @@ func resolveLinuxInodeProcesses(wanted map[string]int) map[string]string {
 				fdDirLen += copy(pathBuf[fdDirLen:], "/fd/")
 				fdPrefixLen = fdDirLen
 			}
-			if out[inode] = comm; len(out) >= len(wanted) {
+			out[inode] = linuxProcInfo{pid: mustParsePID(name), comm: comm}
+			if len(out) >= len(wanted) {
 				return out
 			}
 		}
 	}
 	return out
+}
+
+func mustParsePID(s string) int {
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 0 {
+		return 0
+	}
+	return p
 }

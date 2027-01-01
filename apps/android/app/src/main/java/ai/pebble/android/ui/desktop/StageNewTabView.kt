@@ -56,6 +56,11 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                     if (discoveredServices.isEmpty()) { Text(text = store.t("intranetNoServices"), color = p.mute, fontSize = PebbleFont.secondary) } else {
                         discoveredServices.forEach { svc -> val shape = RoundedCornerShape(16.dp)
                             val titleText = svc.title?.takeIf { it.isNotBlank() } ?: svc.process?.takeIf { it.isNotBlank() } ?: "localhost:${svc.port}"
+                            val subtitleText = listOfNotNull(
+                                svc.deviceName.takeIf { it.isNotBlank() },
+                                ":${svc.port}",
+                                svc.process?.takeIf { it.isNotBlank() && it != titleText },
+                            ).joinToString(" · ")
                             Row(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(shape).background(p.card).border(0.5.dp, p.s2, shape)
                                     .clickable { onOpenBrowser(svc.target, svc.port, svc.deviceName, svc.title, "/") }
@@ -64,7 +69,7 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) { Unit;
                                 Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.Public), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = titleText, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = "${svc.deviceName} · :${svc.port}", color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = titleText, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = subtitleText, color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 if (svc.isSelf == true) {
                                     IconButton(onClick = { scope.launch { runCatching { store.setIntranetPortHidden(svc.port, true) }; reloadIntranet(force = true) } }) { Icon(painter = painterResource(PebbleIcons.VisibilityOff), contentDescription = store.t("intranetHidePort"), tint = p.mute, modifier = Modifier.size(16.dp)) }
                                 } else { Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.padding(end = 10.dp).size(18.dp)) }

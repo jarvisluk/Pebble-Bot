@@ -116,6 +116,11 @@ struct StageNewTabView: View {
                         let titleText = (svc.title?.isEmpty == false)
                             ? svc.title!
                             : ((svc.process?.isEmpty == false) ? svc.process! : "localhost:\(svc.port)")
+                        let subtitleText = [
+                            svc.deviceName,
+                            ":\(svc.port)",
+                            (svc.process?.isEmpty == false && svc.process != titleText) ? svc.process : nil
+                        ].compactMap { $0 }.joined(separator: " · ")
                         HStack(spacing: 6) {
                             Button {
                                 onOpenBrowser?(svc.target, svc.port, svc.deviceName, svc.title, "/")
@@ -124,7 +129,7 @@ struct StageNewTabView: View {
                                     Image(systemName: "globe").font(AppFont.font(.cardTitle, weight: .medium)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.text).frame(width: iconBox, height: iconBox).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(titleText).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                                        Text("\(svc.deviceName) · :\(svc.port)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1)
+                                        Text(subtitleText).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1)
                                     }
                                     Spacer(minLength: 8)
                                     Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)

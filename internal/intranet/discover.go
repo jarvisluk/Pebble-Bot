@@ -3,6 +3,8 @@ package intranet
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"hash/fnv"
 	"html"
 	"sort"
 	"strconv"
@@ -20,10 +22,71 @@ type DiscoveredService struct {
 type rawListeningPort struct {
 	Port    int
 	Process string
+	PID     int
+}
+
+type discoveredCandidate struct {
+	svc         DiscoveredService
+	pid         int
+	fingerprint string
 }
 
 var defaultBlockedSystemPorts = map[int]bool{22: true, 25: true, 53: true, 88: true, 110: true, 111: true, 135: true, 139: true, 143: true, 389: true, 445: true, 631: true, 993: true, 995: true, 1433: true, 1521: true, 2049: true, 3306: true, 3389: true, 5432: true, 5900: true, 6379: true, 11211: true, 27017: true}
-var ignoredProcessNames = map[string]bool{"pebble": true, "bot-hub": true, "bot-hub-desktop": true, "llama-server": true, "rapportd": true, "controlcenter": true, "airplayxpchelper": true, "mdnsresponder": true, "launchd": true, "systemuiserver": true, "sharingd": true, "wifiagent": true, " cupsd": true, "cupsd": true, "sshd": true, "postgres": true, "mysqld": true, "mariadbd": true, "redis-server": true, "mongod": true, " tailscaled": true, "tailscaled": true}
+var ignoredProcessNames = map[string]bool{
+	"pebble":                true,
+	"bot-hub":               true,
+	"bot-hub-desktop":       true,
+	"llama-server":          true,
+	"rapportd":              true,
+	"controlcenter":         true,
+	"airplayxpchelper":      true,
+	"mdnsresponder":         true,
+	"launchd":               true,
+	"systemuiserver":        true,
+	"sharingd":              true,
+	"wifiagent":             true,
+	"cupsd":                 true,
+	"sshd":                  true,
+	"postgres":              true,
+	"mysqld":                true,
+	"mariadbd":              true,
+	"redis-server":          true,
+	"mongod":                true,
+	"tailscaled":            true,
+	"pebbleremotedesktop":   true,
+	"pebblerem":             true,
+	"pebble-remote-desktop": true,
+	"pebble-re":             true,
+	"language_server":       true,
+	"language_":             true,
+	"agy":                   true,
+	"cloudflared":           true,
+	"cloudflar":             true,
+	"clash-verge":           true,
+	"clash-ver":             true,
+	"apfel":                 true,
+	"figma_agent":           true,
+	"figma_age":             true,
+}
+
+var ignoredProcessPrefixes = []string{
+	"pebblerem",
+	"pebble-re",
+	"language_",
+	"cloudflar",
+	"clash-ver",
+	"figma_age",
+}
+
+func normalizeProcessName(proc string) string {
+	clean := strings.TrimSpace(proc)
+	if clean == "" {
+		return ""
+	}
+	clean = strings.ToLower(clean)
+	clean = strings.TrimSuffix(clean, ".exe")
+	return clean
+}
 
 func IsNoisePortOrProcess(port int, proc string) bool {
 	if !IsValidPort(port) {
@@ -32,18 +95,17 @@ func IsNoisePortOrProcess(port int, proc string) bool {
 	if defaultBlockedSystemPorts[port] {
 		return true
 	}
-	clean := strings.TrimSpace(proc)
+	clean := normalizeProcessName(proc)
 	if clean == "" {
 		return false
 	}
-	for i := 0; i < len(clean); i++ {
-		if clean[i] >= 'A' && clean[i] <= 'Z' {
-			clean = strings.ToLower(clean)
-			break
-		}
-	}
 	if ignoredProcessNames[clean] {
 		return true
+	}
+	for _, prefix := range ignoredProcessPrefixes {
+		if strings.HasPrefix(clean, prefix) {
+			return true
+		}
 	}
 	return (port == 5000 || port == 7000) && (clean == "controlcenter" || clean == "airplayxpchelper")
 }
@@ -117,12 +179,60 @@ func (s *Scanner) Scan(ctx context.Context, force bool) []DiscoveredService {
 	return out
 }
 
+func dedupeDiscoveredByPID(candidates []discoveredCandidate) []DiscoveredService {
+	if len(candidates) == 0 {
+		return nil
+	}
+	sorted := make([]discoveredCandidate, len(candidates))
+	copy(sorted, candidates)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].svc.Port < sorted[j].svc.Port
+	})
+
+	pidHasTitle := make(map[int]bool)
+	for _, c := range sorted {
+		if c.pid > 0 && strings.TrimSpace(c.svc.Title) != "" {
+			pidHasTitle[c.pid] = true
+		}
+	}
+
+	seenPIDFP := make(map[int]map[string]bool)
+	out := make([]DiscoveredService, 0, len(sorted))
+	for _, c := range sorted {
+		if c.pid <= 0 {
+			out = append(out, c.svc)
+			continue
+		}
+		trimmedTitle := strings.TrimSpace(c.svc.Title)
+		if trimmedTitle == "" && pidHasTitle[c.pid] {
+			continue
+		}
+		fp := c.fingerprint
+		if fp == "" && trimmedTitle != "" {
+			fp = "title:" + strings.ToLower(trimmedTitle)
+		}
+		if fp != "" {
+			fps := seenPIDFP[c.pid]
+			if fps == nil {
+				fps = make(map[string]bool)
+				seenPIDFP[c.pid] = fps
+			}
+			if fps[fp] {
+				continue
+			}
+			fps[fp] = true
+		}
+		out = append(out, c.svc)
+	}
+	return out
+}
+
 func (s *Scanner) scanOnce(ctx context.Context) []DiscoveredService {
 	raw := listOSListeningPorts(ctx)
 	if len(raw) == 0 {
 		return nil
 	}
-	byPort := make(map[int]string, len(raw))
+	byPort := make(map[int]rawListeningPort, len(raw))
 	for _, item := range raw {
 		if IsNoisePortOrProcess(item.Port, item.Process) {
 			continue
@@ -130,27 +240,38 @@ func (s *Scanner) scanOnce(ctx context.Context) []DiscoveredService {
 		if s.ExcludeFn != nil && s.ExcludeFn(item.Port) {
 			continue
 		}
-		if existing, ok := byPort[item.Port]; !ok || (existing == "" && item.Process != "") {
-			byPort[item.Port] = strings.TrimSpace(item.Process)
+		proc := strings.TrimSpace(item.Process)
+		existing, ok := byPort[item.Port]
+		if !ok {
+			byPort[item.Port] = rawListeningPort{Port: item.Port, Process: proc, PID: item.PID}
+			continue
 		}
+		if existing.Process == "" && proc != "" {
+			existing.Process = proc
+		}
+		if existing.PID <= 0 && item.PID > 0 {
+			existing.PID = item.PID
+		}
+		byPort[item.Port] = existing
 	}
 	ports := make([]int, 0, len(byPort))
 	for p := range byPort {
 		ports = append(ports, p)
 	}
 	sort.Ints(ports)
-	if len(ports) > 32 {
-		ports = ports[:32]
+	if len(ports) > 64 {
+		ports = ports[:64]
 	}
 	type probeRes struct {
-		svc DiscoveredService
-		ok  bool
+		cand discoveredCandidate
+		ok   bool
 	}
 	results, sem := make([]probeRes, len(ports)), make(chan struct{}, 10)
 	var wg sync.WaitGroup
 	for i, p := range ports {
 		wg.Add(1)
-		go func(idx, port int, proc string) {
+		entry := byPort[p]
+		go func(idx int, e rawListeningPort) {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
@@ -158,21 +279,28 @@ func (s *Scanner) scanOnce(ctx context.Context) []DiscoveredService {
 			case <-ctx.Done():
 				return
 			}
-			title, isHTTP := ProbeLocalHTTPPort(ctx, port)
+			title, fp, isHTTP := probeLocalHTTPPort(ctx, e.Port)
 			if !isHTTP {
 				return
 			}
-			results[idx] = probeRes{ok: true, svc: DiscoveredService{Port: port, Title: title, Process: proc, Scheme: "http"}}
-		}(i, p, byPort[p])
+			results[idx] = probeRes{
+				ok: true,
+				cand: discoveredCandidate{
+					svc:         DiscoveredService{Port: e.Port, Title: title, Process: e.Process, Scheme: "http"},
+					pid:         e.PID,
+					fingerprint: fp,
+				},
+			}
+		}(i, entry)
 	}
 	wg.Wait()
-	out := make([]DiscoveredService, 0, len(ports))
+	candidates := make([]discoveredCandidate, 0, len(ports))
 	for _, r := range results {
 		if r.ok {
-			out = append(out, r.svc)
+			candidates = append(candidates, r.cand)
 		}
 	}
-	return out
+	return dedupeDiscoveredByPID(candidates)
 }
 
 var httpProbeBufPool = sync.Pool{
@@ -215,37 +343,185 @@ func containsFoldASCII(haystack []byte, lowerNeedle string) bool {
 	return false
 }
 
+func parseHTTPStatusCode(headers []byte) (int, bool) {
+	if !bytes.HasPrefix(headers, []byte("HTTP/1.")) {
+		return 0, false
+	}
+	line := headers
+	if idx := bytes.IndexByte(headers, '\n'); idx >= 0 {
+		line = headers[:idx]
+	}
+	sp := bytes.IndexByte(line, ' ')
+	if sp < 0 {
+		return 0, false
+	}
+	rest := bytes.TrimLeft(line[sp+1:], " ")
+	if len(rest) < 3 {
+		return 0, false
+	}
+	if rest[0] < '0' || rest[0] > '9' || rest[1] < '0' || rest[1] > '9' || rest[2] < '0' || rest[2] > '9' {
+		return 0, false
+	}
+	code := int(rest[0]-'0')*100 + int(rest[1]-'0')*10 + int(rest[2]-'0')
+	return code, true
+}
+
+func extractHeaderValueFold(headers []byte, lowerName string) (string, bool) {
+	rem := headers
+	// Skip status line.
+	if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+		rem = rem[idx+1:]
+	} else {
+		return "", false
+	}
+	for len(rem) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			line, rem = rem[:idx], rem[idx+1:]
+		} else {
+			line, rem = rem, nil
+		}
+		line = bytes.TrimRight(line, "\r")
+		if len(line) == 0 {
+			break
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon < 0 {
+			continue
+		}
+		name := bytes.TrimSpace(line[:colon])
+		if len(name) != len(lowerName) {
+			continue
+		}
+		match := true
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerName[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return string(bytes.TrimSpace(line[colon+1:])), true
+		}
+	}
+	return "", false
+}
+
+func isRedirectStatus(code int) bool {
+	switch code {
+	case 301, 302, 303, 307, 308:
+		return true
+	default:
+		return false
+	}
+}
+
 func httpProbeHeadersAllowEarlyExit(headers []byte) bool {
 	// Early-exit once headers are complete if response has no HTML title to wait for:
-	// e.g. 204/304/3xx redirects, Content-Length: 0, or non-HTML Content-Type.
-	if idx := bytes.IndexByte(headers, '\n'); idx > 0 {
-		statusLine := headers[:idx]
-		if bytes.Contains(statusLine, []byte(" 204 ")) ||
-			bytes.Contains(statusLine, []byte(" 304 ")) ||
-			bytes.Contains(statusLine, []byte(" 301 ")) ||
-			bytes.Contains(statusLine, []byte(" 302 ")) ||
-			bytes.Contains(statusLine, []byte(" 307 ")) ||
-			bytes.Contains(statusLine, []byte(" 308 ")) {
+	// e.g. 204/304/3xx redirects, 4xx/5xx errors, Content-Length: 0, or non-HTML Content-Type.
+	if code, ok := parseHTTPStatusCode(headers); ok {
+		if code == 204 || code == 304 || isRedirectStatus(code) || code >= 400 || code < 200 {
 			return true
 		}
 	}
-	if containsFoldASCII(headers, "content-length: 0\r\n") || containsFoldASCII(headers, "content-length: 0\n") {
+	if cl, ok := extractHeaderValueFold(headers, "content-length"); ok && cl == "0" {
 		return true
 	}
-	if containsFoldASCII(headers, "content-type:") {
-		if !containsFoldASCII(headers, "text/html") && !containsFoldASCII(headers, "application/xhtml") {
+	if ct, ok := extractHeaderValueFold(headers, "content-type"); ok {
+		lowerCT := strings.ToLower(ct)
+		if !strings.Contains(lowerCT, "text/html") && !strings.Contains(lowerCT, "application/xhtml") {
 			return true
 		}
 	}
 	return false
 }
 
+func evaluateHTTPProbeResponse(raw []byte) (title string, fingerprint string, ok bool) {
+	if len(raw) < 8 || !bytes.HasPrefix(raw, []byte("HTTP/1.")) {
+		return "", "", false
+	}
+	headerEnd := bytes.Index(raw, []byte("\r\n\r\n"))
+	headers := raw
+	var body []byte
+	if headerEnd >= 0 {
+		headers = raw[:headerEnd+4]
+		body = raw[headerEnd+4:]
+	}
+	code, hasCode := parseHTTPStatusCode(headers)
+	if !hasCode {
+		return "", "", false
+	}
+
+	if isRedirectStatus(code) {
+		loc, hasLoc := extractHeaderValueFold(headers, "location")
+		loc = strings.TrimSpace(loc)
+		if !hasLoc || loc == "" {
+			return "", "", false
+		}
+		return "", "redir:" + strings.ToLower(loc), true
+	}
+
+	if code < 200 || code >= 300 || code == 204 {
+		return "", "", false
+	}
+
+	ct, hasCT := extractHeaderValueFold(headers, "content-type")
+	if hasCT {
+		lowerCT := strings.ToLower(ct)
+		if !strings.Contains(lowerCT, "text/html") && !strings.Contains(lowerCT, "application/xhtml") {
+			return "", "", false
+		}
+	} else {
+		if code != 200 {
+			return "", "", false
+		}
+		sniff := body
+		if len(sniff) > 512 {
+			sniff = sniff[:512]
+		}
+		if !containsFoldASCII(sniff, "<!doctype html") && !containsFoldASCII(sniff, "<html") {
+			return "", "", false
+		}
+	}
+
+	if cl, hasCL := extractHeaderValueFold(headers, "content-length"); hasCL && cl == "0" && len(body) == 0 {
+		return "", "", false
+	}
+
+	title = ExtractHTMLTitle(body)
+	if strings.EqualFold(title, "Error") && containsFoldASCII(body, "cannot get /") {
+		return "", "", false
+	}
+
+	if title != "" {
+		fingerprint = "title:" + strings.ToLower(strings.TrimSpace(title))
+	} else if len(body) > 0 {
+		h := fnv.New64a()
+		sample := body
+		if len(sample) > 2048 {
+			sample = sample[:2048]
+		}
+		_, _ = h.Write(sample)
+		fingerprint = fmt.Sprintf("body:%016x", h.Sum64())
+	}
+	return title, fingerprint, true
+}
+
 func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
+	title, _, ok := probeLocalHTTPPort(ctx, port)
+	return title, ok
+}
+
+func probeLocalHTTPPort(ctx context.Context, port int) (string, string, bool) {
 	pctx, cancel := context.WithTimeout(ctx, 220*time.Millisecond)
 	defer cancel()
 	conn, err := DialLocalLoopback(pctx, port)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(220 * time.Millisecond))
@@ -254,7 +530,7 @@ func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 	req = strconv.AppendInt(req, int64(port), 10)
 	req = append(req, "\r\nUser-Agent: Pebble-Intranet/1.0\r\nAccept: text/html,application/xhtml+xml,*/*\r\nConnection: close\r\n\r\n"...)
 	if _, err := conn.Write(req); err != nil {
-		return "", false
+		return "", "", false
 	}
 	bp := httpProbeBufPool.Get().(*[]byte)
 	defer httpProbeBufPool.Put(bp)
@@ -266,7 +542,7 @@ func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 		if n > 0 {
 			total += n
 			if total >= 7 && !bytes.HasPrefix(buf[:total], []byte("HTTP/1.")) {
-				return "", false
+				return "", "", false
 			}
 			if headerEnd < 0 {
 				if idx := bytes.Index(buf[:total], []byte("\r\n\r\n")); idx >= 0 {
@@ -287,11 +563,9 @@ func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 			break
 		}
 	}
-	if total < 8 || !bytes.HasPrefix(buf[:total], []byte("HTTP/1.")) {
-		return "", false
-	}
-	return ExtractHTMLTitle(buf[:total]), true
+	return evaluateHTTPProbeResponse(buf[:total])
 }
+
 func indexFoldASCII(haystack []byte, lowerNeedle string) int {
 	n := len(lowerNeedle)
 	if n == 0 || len(haystack) < n {

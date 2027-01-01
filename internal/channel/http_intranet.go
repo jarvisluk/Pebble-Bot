@@ -272,8 +272,15 @@ func (s *HTTPServer) collectAllIntranetServices(ctx context.Context, force bool,
 		}()
 	}
 	seenHosts := make(map[string]bool)
+	normHostKey := func(raw string) string {
+		_, hid, _ := s.normalizeIntranetTarget(raw)
+		if hid != "" {
+			return strings.ToLower(strings.TrimSpace(hid))
+		}
+		return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "host:"))
+	}
 	if selfID != "" {
-		seenHosts[strings.ToLower(selfID)] = true
+		seenHosts[normHostKey(selfID)] = true
 	}
 	type peerTarget struct {
 		hostID, name string
@@ -281,10 +288,11 @@ func (s *HTTPServer) collectAllIntranetServices(ctx context.Context, force bool,
 	var remotePeers []peerTarget
 	for _, p := range s.configuredPeerHosts() {
 		hid := strings.TrimSpace(p.ID)
-		if hid == "" || seenHosts[strings.ToLower(hid)] {
+		key := normHostKey(hid)
+		if hid == "" || key == "" || seenHosts[key] {
 			continue
 		}
-		seenHosts[strings.ToLower(hid)] = true
+		seenHosts[key] = true
 		name := cmp.Or(strings.TrimSpace(p.Label), hid)
 		remotePeers = append(remotePeers, peerTarget{hostID: hid, name: name})
 	}
@@ -300,10 +308,11 @@ func (s *HTTPServer) collectAllIntranetServices(ctx context.Context, force bool,
 			if strings.EqualFold(c.PriorityTier, "client_only") {
 				continue
 			}
-			if seenHosts[strings.ToLower(hid)] {
+			key := normHostKey(hid)
+			if key == "" || seenHosts[key] {
 				continue
 			}
-			seenHosts[strings.ToLower(hid)] = true
+			seenHosts[key] = true
 			remotePeers = append(remotePeers, peerTarget{hostID: hid, name: c.DisplayName()})
 		}
 	}
@@ -340,7 +349,7 @@ func (s *HTTPServer) collectAllIntranetServices(ctx context.Context, force bool,
 }
 const (
 	intranetServicesFreshTTL       = 10 * time.Second
-	intranetServicesStaleTTL       = 60 * time.Second
+	intranetServicesStaleTTL       = 25 * time.Second
 	intranetServicesRefreshTimeout = 3 * time.Second
 )
 

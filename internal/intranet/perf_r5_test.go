@@ -27,7 +27,7 @@ func TestProbeLocalHTTPPort_EarlyExitKeepAlive(t *testing.T) {
 			name:      "json_keepalive",
 			resp:      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\n\r\n{\"ok\":true}",
 			wantTitle: "",
-			wantHTTP:  true,
+			wantHTTP:  false,
 		},
 		{
 			name:      "non_http_banner",

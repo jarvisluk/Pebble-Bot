@@ -24,6 +24,7 @@ func listOSListeningPorts(ctx context.Context) []rawListeningPort {
 func parseLsofListenOutput(out []byte) []rawListeningPort {
 	res := make([]rawListeningPort, 0, 16)
 	var curProc string
+	var curPID int
 	for len(out) > 0 {
 		var rawLine []byte
 		if idx := bytes.IndexByte(out, '\n'); idx >= 0 {
@@ -38,6 +39,14 @@ func parseLsofListenOutput(out []byte) []rawListeningPort {
 		switch line[0] {
 		case 'p':
 			curProc = ""
+			curPID = 0
+			for _, c := range line[1:] {
+				if c < '0' || c > '9' {
+					curPID = 0
+					break
+				}
+				curPID = curPID*10 + int(c-'0')
+			}
 		case 'c':
 			cmdBytes := line[1:]
 			if bytes.Contains(cmdBytes, []byte("\\x20")) {
@@ -71,7 +80,7 @@ func parseLsofListenOutput(out []byte) []rawListeningPort {
 			if !isLocalReachableBindHostBytes(hostBytes) {
 				continue
 			}
-			res = append(res, rawListeningPort{Port: port, Process: curProc})
+			res = append(res, rawListeningPort{Port: port, Process: curProc, PID: curPID})
 		}
 	}
 	return res
