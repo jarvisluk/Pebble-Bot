@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestHTTPMCPServersAndComputerUseBlock(t *testing.T) {
@@ -257,8 +258,8 @@ func TestHandleMCPToolEventValidationAndAuth(t *testing.T) {
 				if p.Tool != "call_tool" || p.TargetTool != "fs.read" || p.NodeID != "node-1" || p.ServerID != "srv-1" || !p.IsError || p.ErrorCode != "E_TIMEOUT" {
 					t.Fatalf("unexpected telemetry payload: %+v", p)
 				}
-				if len(p.ErrorBrief) == 0 || len(p.ErrorBrief) > 200 {
-					t.Fatalf("errorBrief length = %d, want (0, 200]", len(p.ErrorBrief))
+				if runeCount := utf8.RuneCountInString(p.ErrorBrief); runeCount == 0 || runeCount > 200 {
+					t.Fatalf("errorBrief rune count = %d, want (0, 200]", runeCount)
 				}
 			}
 		}
