@@ -1157,52 +1157,25 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 	})
 }
 
-func sessionContextPatchedFields(patch *config.SessionContextConfig) []string {
-	if patch == nil {
-		return nil
-	}
+func sessionContextChangedFields(prev, merged *config.SessionContextConfig) []string {
+	prevDigests := config.PortableSettingsFieldDigests(&config.HubConfig{SessionContext: prev})
+	mergedDigests := config.PortableSettingsFieldDigests(&config.HubConfig{SessionContext: merged})
 	var fields []string
-	if patch.AutoRotate != nil {
-		fields = append(fields, "sessionContext.autoRotate")
+	for k, cur := range mergedDigests {
+		if !strings.HasPrefix(k, "sessionContext.") {
+			continue
+		}
+		if prevVal, ok := prevDigests[k]; !ok || prevVal != cur {
+			fields = append(fields, k)
+		}
 	}
-	if patch.RecentMessages != nil {
-		fields = append(fields, "sessionContext.recentMessages")
-	}
-	if patch.MinRotateTokens > 0 {
-		fields = append(fields, "sessionContext.minRotateTokens")
-	}
-	if patch.SeedMaxChars > 0 {
-		fields = append(fields, "sessionContext.seedMaxChars")
-	}
-	if patch.FallbackTTLSec > 0 {
-		fields = append(fields, "sessionContext.fallbackTTLSec")
-	}
-	if patch.ShowContextStats != nil {
-		fields = append(fields, "sessionContext.showContextStats")
-	}
-	if patch.ContextWindowTokens > 0 {
-		fields = append(fields, "sessionContext.contextWindowTokens")
-	}
-	if patch.AutoCompactThresholdPct > 0 {
-		fields = append(fields, "sessionContext.autoCompactThresholdPct")
-	}
-	if strings.TrimSpace(patch.CompactionMode) != "" {
-		fields = append(fields, "sessionContext.compactionMode")
-	}
-	if patch.MinCompactGrowthTokens > 0 {
-		fields = append(fields, "sessionContext.minCompactGrowthTokens")
-	}
-	if patch.SoftCompactThresholdPct > 0 {
-		fields = append(fields, "sessionContext.softCompactThresholdPct")
-	}
-	if patch.IdleCompactGraceSec > 0 {
-		fields = append(fields, "sessionContext.idleCompactGraceSec")
-	}
-	for k := range patch.HarnessAutoRotate {
-		fields = append(fields, "sessionContext.harnessAutoRotate."+k)
-	}
-	for k := range patch.HarnessDefaultTTLSec {
-		fields = append(fields, "sessionContext.harnessDefaultTTLSec."+k)
+	for k := range prevDigests {
+		if !strings.HasPrefix(k, "sessionContext.") {
+			continue
+		}
+		if _, ok := mergedDigests[k]; !ok {
+			fields = append(fields, k)
+		}
 	}
 	return fields
 }

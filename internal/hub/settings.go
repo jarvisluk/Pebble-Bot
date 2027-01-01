@@ -1336,17 +1336,18 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 		return err
 	}
 	h.lanesMu.Lock()
+	prevSessionCtx := h.cfg.SessionContext
 	prevAt := ""
-	if h.cfg.SessionContext != nil {
-		prevAt = strings.TrimSpace(h.cfg.SessionContext.UpdatedAt)
+	if prevSessionCtx != nil {
+		prevAt = strings.TrimSpace(prevSessionCtx.UpdatedAt)
 	}
 	patchWithTS := *patch
 	patchWithTS.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
-	merged := h.cfg.SessionContext.Merge(&patchWithTS)
+	merged := prevSessionCtx.Merge(&patchWithTS)
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	mergedSnap := cloneSessionContextConfig(merged)
 	h.cfg.SessionContext = merged
-	h.recordSettingsFieldTSLocked(sessionContextPatchedFields(patch), patchWithTS.UpdatedAt)
+	h.recordSettingsFieldTSLocked(sessionContextChangedFields(prevSessionCtx, merged), patchWithTS.UpdatedAt)
 	hasSubs := h.hasActiveSubscribers()
 	var snaps []botLaneSnapshot
 	if hasSubs {
