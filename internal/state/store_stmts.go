@@ -134,6 +134,14 @@ const (
 	lazyStmtLatestVisibleMessageUIDAndCreatedAt
 	lazyStmtClaimWakeupDelivery
 	lazyStmtMarkWakeupDeliverySucceeded
+	lazyStmtContextRotationsAggAll
+	lazyStmtContextRotationsAggBot
+	lazyStmtContextRotationsRecentAll
+	lazyStmtContextRotationsRecentBot
+	lazyStmtContextRotationsNarrowAll
+	lazyStmtContextRotationsNarrowBot
+	lazyStmtTurnTelemetryStatsAll
+	lazyStmtTurnTelemetryStatsBot
 	lazyStmtCount
 )
 
@@ -809,6 +817,14 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		    updated_at = ?
 		WHERE id = ? AND status = ?
 	`, isRead: false},
+	lazyStmtContextRotationsAggAll:    {query: contextRotationsAggAllSQL, isRead: true},
+	lazyStmtContextRotationsAggBot:    {query: contextRotationsAggBotSQL, isRead: true},
+	lazyStmtContextRotationsRecentAll: {query: contextRotationsRecentAllSQL, isRead: true},
+	lazyStmtContextRotationsRecentBot: {query: contextRotationsRecentBotSQL, isRead: true},
+	lazyStmtContextRotationsNarrowAll: {query: contextRotationsNarrowAllSQL, isRead: true},
+	lazyStmtContextRotationsNarrowBot: {query: contextRotationsNarrowBotSQL, isRead: true},
+	lazyStmtTurnTelemetryStatsAll:     {query: turnTelemetryStatsAllSQL, isRead: true},
+	lazyStmtTurnTelemetryStatsBot:     {query: turnTelemetryStatsBotSQL, isRead: true},
 }
 
 // getCachedLazyStmt returns an already-prepared statement without acquiring

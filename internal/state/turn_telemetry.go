@@ -192,17 +192,27 @@ func normalizeTurnTelemetryRow(row TurnTelemetryRow) (TurnTelemetryRow, bool) {
 func scanTurnTelemetryRow(scanner rowScanner) (TurnTelemetryRow, error) {
 	var r TurnTelemetryRow
 	var coldReason string
-	var hasToolsInt, promptNoisyInt int
+	var turn, inputTok, outputTok, ctxTok, firstStepTok int64
+	var passiveHit, idleSec, effTTL, hasToolsInt, promptVarEst, promptNoisyInt int64
 	if err := scanner.Scan(
-		&r.SessionID, &r.Turn, &r.BotID, &r.Harness, &r.Provider, &r.Model,
-		&r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.CacheWrite1hTokens,
-		&r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate,
-		&r.PassiveHit, &r.IdleSec, &r.EffectiveTTLSec, &r.RotateDecision,
+		&r.SessionID, &turn, &r.BotID, &r.Harness, &r.Provider, &r.Model,
+		&inputTok, &outputTok, &r.CacheReadTokens, &r.CacheWriteTokens, &r.CacheWrite1hTokens,
+		&ctxTok, &firstStepTok, &r.CacheHitRate,
+		&passiveHit, &idleSec, &effTTL, &r.RotateDecision,
 		&coldReason, &hasToolsInt, &r.DurationMs,
-		&r.PromptVarEstTokens, &promptNoisyInt, &r.OriginHost, &r.CreatedAt,
+		&promptVarEst, &promptNoisyInt, &r.OriginHost, &r.CreatedAt,
 	); err != nil {
 		return TurnTelemetryRow{}, err
 	}
+	r.Turn = int(turn)
+	r.InputTokens = int(inputTok)
+	r.OutputTokens = int(outputTok)
+	r.ContextTokens = int(ctxTok)
+	r.FirstStepContextTokens = int(firstStepTok)
+	r.PassiveHit = int(passiveHit)
+	r.IdleSec = int(idleSec)
+	r.EffectiveTTLSec = int(effTTL)
+	r.PromptVarEstTokens = int(promptVarEst)
 	r.ColdReason = ColdReason(strings.TrimSpace(coldReason))
 	r.HasTools = hasToolsInt != 0
 	r.PromptNoisy = promptNoisyInt != 0

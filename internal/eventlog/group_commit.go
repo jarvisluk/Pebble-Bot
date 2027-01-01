@@ -184,11 +184,13 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 	}
 
 	bp := newBatchProjector(tx, false)
-	type insertedRec struct {
-		item *appendGCItem
-		ev   Event
+	var stackInserted [defaultAppendGCMaxBatch]*appendGCItem
+	var newlyInserted []*appendGCItem
+	if len(batch) <= defaultAppendGCMaxBatch {
+		newlyInserted = stackInserted[:0]
+	} else {
+		newlyInserted = make([]*appendGCItem, 0, len(batch))
 	}
-	newlyInserted := make([]insertedRec, 0, len(batch))
 	anyProjected := false
 
 	var stackIDs [defaultAppendGCMaxBatch][32]byte
@@ -278,7 +280,7 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 		if projected {
 			anyProjected = true
 		}
-		newlyInserted = append(newlyInserted, insertedRec{item: it, ev: it.ev})
+		newlyInserted = append(newlyInserted, it)
 	}
 	if err := bp.flush(ctx); err != nil {
 		bp.Close()
@@ -301,15 +303,15 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 		}
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
-		ids := make([][32]byte, len(newlyInserted))
-		for i, rec := range newlyInserted {
-			rec.item.inserted = true
-			ids[i] = rec.ev.ID
+		ids := batchIDs[:len(newlyInserted)]
+		for i, it := range newlyInserted {
+			it.inserted = true
+			ids[i] = it.ev.ID
 		}
 		l.idIdx.addBatch(ids)
 		l.evictSuppressedIDsAllPeers(ids)
-		for _, rec := range newlyInserted {
-			l.notifySubscribers(rec.ev)
+		for _, it := range newlyInserted {
+			l.notifySubscribers(it.ev)
 		}
 	}
 }
