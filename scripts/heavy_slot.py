@@ -28,6 +28,8 @@ DEFAULT_SLOT_DIR = "/tmp/pebble-heavy-build-slots"
 DEFAULT_TIMEOUT_SEC = 1800
 DEFAULT_HEARTBEAT_SEC = 30
 MAX_AUTO_SLOTS = 4
+MAX_DARWIN_AUTO_SLOTS = 2
+LOW_MEM_DARWIN_GIB = 16.0
 PRIORITY_MAP = {"high": 0, "normal": 1}
 
 
@@ -72,19 +74,25 @@ def detect_total_memory_bytes() -> int:
     return 0
 
 
-def compute_default_slots(cpus: Optional[int] = None, ram_bytes: Optional[int] = None) -> int:
+def compute_default_slots(
+    cpus: Optional[int] = None,
+    ram_bytes: Optional[int] = None,
+    system: Optional[str] = None,
+) -> int:
     """Compute conservative default heavy build/test concurrency slots for host hardware.
 
     Target profile examples:
-      - 4c / 8 GiB CI VM      -> 1 slot
-      - 10c / 16 GiB Mac mini -> 2 slots
-      - 8-12c / 31 GiB Linux  -> 2-3 slots
-      - 14-16c / 48 GiB MBP   -> 3-4 slots
+      - 4c / 8 GiB CI VM        -> 1 slot
+      - 10c / 16 GiB Mac mini   -> 1 slot  (Darwin <= 16 GiB capped to avoid OOM/thrashing)
+      - 8-12c / 31 GiB Linux    -> 2-3 slots
+      - 14-18c / 48 GiB MBP     -> 2 slots (Darwin capped at MAX_DARWIN_AUTO_SLOTS=2)
     """
     if cpus is None:
         cpus = os.cpu_count() or 1
     if ram_bytes is None:
         ram_bytes = detect_total_memory_bytes()
+    if system is None:
+        system = platform.system()
 
     effective_cpus = max(1, int(cpus))
     cpu_slots = max(1, effective_cpus // 4)
@@ -94,6 +102,12 @@ def compute_default_slots(cpus: Optional[int] = None, ram_bytes: Optional[int] =
         slots = min(cpu_slots, ram_slots)
     else:
         slots = cpu_slots
+
+    if system == "Darwin":
+        if 0 < ram_gib <= LOW_MEM_DARWIN_GIB:
+            return 1
+        return max(1, min(slots, MAX_DARWIN_AUTO_SLOTS))
+
     return max(1, min(slots, MAX_AUTO_SLOTS))
 
 

@@ -135,12 +135,26 @@ CAS_PATH="${XCODE_CAS_PATH:-$XCODE_SHARED_CACHE/CompilationCache.noindex}"
 CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
 CAS_LIMIT_BYTES=$(( CAS_LIMIT_MB * 1024 * 1024 ))
 ARCH="$(uname -m)"
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+MEM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+MEM_GIB="$(( MEM_BYTES / 1073741824 ))"
+XCODE_JOBS="${PEBBLE_XCODE_JOBS:-}"
+if [ -z "$XCODE_JOBS" ]; then
+  XCODE_JOBS=$(( NCPU / 2 ))
+  if [ "$XCODE_JOBS" -lt 1 ]; then XCODE_JOBS=1; fi
+  if [ "$MEM_GIB" -gt 0 ] && [ "$MEM_GIB" -le 16 ]; then
+    if [ "$XCODE_JOBS" -gt 4 ]; then XCODE_JOBS=4; fi
+  elif [ "$XCODE_JOBS" -gt 6 ]; then
+    XCODE_JOBS=6
+  fi
+fi
 GIT_COMMIT="${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 DERIVED_DATA="${PEBBLE_IOS_UI_TESTS_DERIVED_DATA:-build/apple-ios-ui-tests}"
 
 mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
 
 xcode_args=(
+  -jobs "$XCODE_JOBS"
   -project apps/apple/Pebble.xcodeproj
   -scheme Pebble
   -configuration Debug
@@ -165,6 +179,10 @@ xcode_args=(
   CODE_SIGNING_REQUIRED=NO
   CODE_SIGNING_ALLOWED=NO
 )
+
+if [ "$MEM_GIB" -gt 0 ] && [ "$MEM_GIB" -le 16 ]; then
+  xcode_args+=(-parallel-testing-enabled NO)
+fi
 
 if [ -n "$ONLY_TESTING" ]; then
   xcode_args+=(-only-testing:"$ONLY_TESTING")

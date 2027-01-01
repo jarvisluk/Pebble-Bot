@@ -48,25 +48,41 @@ class HeavySlotTests(unittest.TestCase):
 
     def test_compute_default_slots_profiles(self) -> None:
         gib = 1024 ** 3
-        self.assertEqual(heavy_slot.compute_default_slots(2, 4 * gib), 1)
-        self.assertEqual(heavy_slot.compute_default_slots(4, 8 * gib), 1)
-        self.assertEqual(heavy_slot.compute_default_slots(8, 16 * gib), 2)
-        # Mac mini (10c / 16 GiB)
-        self.assertEqual(heavy_slot.compute_default_slots(10, 16 * gib), 2)
+        # Linux profiles
+        self.assertEqual(heavy_slot.compute_default_slots(2, 4 * gib, system="Linux"), 1)
+        self.assertEqual(heavy_slot.compute_default_slots(4, 8 * gib, system="Linux"), 1)
+        self.assertEqual(heavy_slot.compute_default_slots(8, 16 * gib, system="Linux"), 2)
+        self.assertEqual(heavy_slot.compute_default_slots(10, 16 * gib, system="Linux"), 2)
         # predator (8c-12c / 31 GiB)
-        self.assertEqual(heavy_slot.compute_default_slots(8, 31 * gib), 2)
-        self.assertEqual(heavy_slot.compute_default_slots(12, 31 * gib), 3)
-        # MacBook Pro (14c-16c / 48 GiB)
-        self.assertEqual(heavy_slot.compute_default_slots(14, 48 * gib), 3)
-        self.assertEqual(heavy_slot.compute_default_slots(16, 48 * gib), 4)
-        # Upper clamp on very large hosts
-        self.assertEqual(heavy_slot.compute_default_slots(64, 128 * gib), 4)
+        self.assertEqual(heavy_slot.compute_default_slots(8, 31 * gib, system="Linux"), 2)
+        self.assertEqual(heavy_slot.compute_default_slots(12, 31 * gib, system="Linux"), 3)
+        self.assertEqual(heavy_slot.compute_default_slots(14, 48 * gib, system="Linux"), 3)
+        self.assertEqual(heavy_slot.compute_default_slots(16, 48 * gib, system="Linux"), 4)
+        # Upper clamp on very large Linux hosts
+        self.assertEqual(heavy_slot.compute_default_slots(64, 128 * gib, system="Linux"), 4)
         # Unknown RAM fallback uses CPU only
-        self.assertEqual(heavy_slot.compute_default_slots(8, 0), 2)
+        self.assertEqual(heavy_slot.compute_default_slots(8, 0, system="Linux"), 2)
         # Linux /proc/meminfo parser (e.g. predator 31 GiB)
         linux_meminfo = "MemTotal:       32651264 kB\nMemFree:         1024000 kB\n"
         self.assertEqual(heavy_slot.parse_proc_meminfo_bytes(linux_meminfo), 32651264 * 1024)
-        self.assertEqual(heavy_slot.compute_default_slots(12, heavy_slot.parse_proc_meminfo_bytes(linux_meminfo)), 3)
+        self.assertEqual(
+            heavy_slot.compute_default_slots(12, heavy_slot.parse_proc_meminfo_bytes(linux_meminfo), system="Linux"),
+            3,
+        )
+
+        # Darwin (macOS) profiles: <= 16 GiB capped at 1 slot; larger Macs capped at 2 slots.
+        self.assertEqual(heavy_slot.compute_default_slots(4, 8 * gib, system="Darwin"), 1)
+        self.assertEqual(heavy_slot.compute_default_slots(8, 16 * gib, system="Darwin"), 1)
+        # Mac mini (10c / 16 GiB) -> 1 slot
+        self.assertEqual(heavy_slot.compute_default_slots(10, 16 * gib, system="Darwin"), 1)
+        # MacBook Pro (14c-18c / 48 GiB) -> 2 slots
+        self.assertEqual(heavy_slot.compute_default_slots(14, 48 * gib, system="Darwin"), 2)
+        self.assertEqual(heavy_slot.compute_default_slots(16, 48 * gib, system="Darwin"), 2)
+        self.assertEqual(heavy_slot.compute_default_slots(18, 48 * gib, system="Darwin"), 2)
+        # Upper clamp on very large macOS hosts
+        self.assertEqual(heavy_slot.compute_default_slots(64, 128 * gib, system="Darwin"), 2)
+        # Unknown RAM fallback uses CPU only, still capped at Darwin max
+        self.assertEqual(heavy_slot.compute_default_slots(8, 0, system="Darwin"), 2)
 
     def test_concurrent_slot_limit_enforced_and_wait_logs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pebble-hslot-conc-") as td:
@@ -579,6 +595,69 @@ class HeavySlotTests(unittest.TestCase):
         ):
             text = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("heavy-slot.sh", text, f"{rel} missing heavy-slot.sh integration")
+
+    def test_xcode_build_scripts_syntax_and_default_jobs_bounds(self) -> None:
+        build_macos = REPO_ROOT / "scripts/build-macos-app.sh"
+        run_ios_ui = REPO_ROOT / "scripts/run-ios-ui-tests.sh"
+
+        for script in (HEAVY_SLOT_SH, build_macos, run_ios_ui):
+            res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, msg=f"bash -n failed for {script}: {res.stderr}")
+
+        build_macos_text = build_macos.read_text(encoding="utf-8")
+        run_ios_ui_text = run_ios_ui.read_text(encoding="utf-8")
+        self.assertIn('local -a xcode_jobs_args=(-jobs "$xcode_jobs")', build_macos_text)
+        self.assertIn('MEM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"', build_macos_text)
+        self.assertIn('-jobs "$XCODE_JOBS"', run_ios_ui_text)
+        self.assertIn('xcode_args+=(-parallel-testing-enabled NO)', run_ios_ui_text)
+
+        # Exercise the exact bash block for default -jobs calculation and parallel testing flag.
+        gib = 1024 ** 3
+        cases = [
+            # (ncpu, mem_bytes, env_jobs, expected_jobs, expected_no_parallel)
+            (1, 8 * gib, "", 1, True),
+            (4, 8 * gib, "", 2, True),
+            (10, 16 * gib, "", 4, True),
+            (14, 48 * gib, "", 6, False),
+            (18, 48 * gib, "", 6, False),
+            (10, 16 * gib, "3", 3, True),
+            (18, 48 * gib, "8", 8, False),
+        ]
+        probe_sh = (
+            'set -euo pipefail\n'
+            'NCPU="$1"\n'
+            'MEM_BYTES="$2"\n'
+            'MEM_GIB="$(( MEM_BYTES / 1073741824 ))"\n'
+            'XCODE_JOBS="${PEBBLE_XCODE_JOBS:-}"\n'
+            'if [ -z "$XCODE_JOBS" ]; then\n'
+            '  XCODE_JOBS=$(( NCPU / 2 ))\n'
+            '  if [ "$XCODE_JOBS" -lt 1 ]; then XCODE_JOBS=1; fi\n'
+            '  if [ "$MEM_GIB" -gt 0 ] && [ "$MEM_GIB" -le 16 ]; then\n'
+            '    if [ "$XCODE_JOBS" -gt 4 ]; then XCODE_JOBS=4; fi\n'
+            '  elif [ "$XCODE_JOBS" -gt 6 ]; then\n'
+            '    XCODE_JOBS=6\n'
+            '  fi\n'
+            'fi\n'
+            'NO_PAR=0\n'
+            'if [ "$MEM_GIB" -gt 0 ] && [ "$MEM_GIB" -le 16 ]; then\n'
+            '  NO_PAR=1\n'
+            'fi\n'
+            'printf "%s %s\\n" "$XCODE_JOBS" "$NO_PAR"\n'
+        )
+        for ncpu, mem_bytes, env_jobs, want_jobs, want_no_par in cases:
+            env = self._clean_env({"PEBBLE_XCODE_JOBS": env_jobs} if env_jobs else None)
+            if not env_jobs:
+                env.pop("PEBBLE_XCODE_JOBS", None)
+            res = subprocess.run(
+                ["bash", "-c", probe_sh, "_", str(ncpu), str(mem_bytes)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            got_jobs, got_no_par = map(int, res.stdout.strip().split())
+            self.assertEqual(got_jobs, want_jobs, msg=f"ncpu={ncpu} mem={mem_bytes} env={env_jobs!r}")
+            self.assertEqual(bool(got_no_par), want_no_par, msg=f"ncpu={ncpu} mem={mem_bytes} env={env_jobs!r}")
 
 
 if __name__ == "__main__":
