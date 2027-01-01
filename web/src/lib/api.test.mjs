@@ -590,3 +590,77 @@ test('classifyConnectionErrorKey and formatConnectionError sanitize tunnel codes
   assert.equal(formatSendError(new TypeError('Failed to fetch'), tZh), tZh('netTunnelUnavailable'));
   assert.equal(formatSendError(new APIError('custom server message', 400), tZh), 'custom server message');
 });
+
+test('Wails desktop shell 401 on loopback triggers desktop auth refresh bridge and retries without LoginModal', async (t) => {
+  const hadWindow = 'window' in globalThis;
+  const originalWindow = globalThis.window;
+  const emitted = [];
+  let shellAuthResult = true;
+  globalThis.window = {
+    location: { hostname: '127.0.0.1' },
+    __pebbleWinShell: true,
+    _wails: {
+      invoke(msg) {
+        emitted.push(msg);
+        if (msg === 'wails:event:emit:pebble:desktop:auth-refresh') {
+          queueMicrotask(() => {
+            globalThis.window.__pebbleDesktopAuthDone?.(shellAuthResult);
+          });
+        }
+      },
+    },
+  };
+  t.after(() => {
+    if (hadWindow) {
+      globalThis.window = originalWindow;
+    } else {
+      delete globalThis.window;
+    }
+  });
+
+  let unauthorized = 0;
+  setUnauthorizedHandler(() => { unauthorized += 1; });
+
+  // 1. api() recovers transparently on 401 via desktop shell auth refresh without opening login modal.
+  let botCalls = 0;
+  mockFetch(t, async (path) => {
+    assert.notEqual(path, '/', 'Wails desktop shell should use desktop auth bridge instead of GET /');
+    if (path === '/api/bots') {
+      botCalls += 1;
+      if (botCalls === 1) return jsonResponse({ error: 'unauthorized', code: 'auth_revoked' }, 401);
+      return jsonResponse({ bots: [{ id: 'alpha' }] }, 200);
+    }
+    return jsonResponse({ error: 'unexpected ' + path }, 500);
+  });
+  const res = await api('/api/bots');
+  assert.equal(res.bots[0].id, 'alpha');
+  assert.equal(botCalls, 2);
+  assert.equal(unauthorized, 0);
+  assert.ok(emitted.includes('wails:runtime:ready'));
+  assert.ok(emitted.includes('wails:event:emit:pebble:desktop:auth-refresh'));
+
+  // 2. checkAuthStatus() also recovers transparently on 401 via desktop shell bridge.
+  let checkCalls = 0;
+  mockFetch(t, async () => {
+    checkCalls += 1;
+    if (checkCalls === 1) return jsonResponse({ error: 'unauthorized', code: 'auth_revoked' }, 401);
+    return jsonResponse({ bots: [] }, 200);
+  });
+  assert.equal(await checkAuthStatus(), 'ok');
+  assert.equal(checkCalls, 2);
+  assert.equal(unauthorized, 0);
+
+  // 3. When desktop shell reports refresh failure, unauthorizedHandler is invoked once.
+  shellAuthResult = false;
+  mockFetch(t, async () => jsonResponse({ error: 'unauthorized', code: 'auth_revoked' }, 401));
+  await assert.rejects(() => api('/api/bots'), (err) => err instanceof APIError && err.status === 401);
+  assert.equal(unauthorized, 1);
+
+  // 4. Non-loopback origin NEVER invokes desktop auth refresh bridge even if _wails exists.
+  shellAuthResult = true;
+  const beforeLen = emitted.length;
+  globalThis.window.location.hostname = 'pebble.example.com';
+  await assert.rejects(() => api('/api/bots'), (err) => err instanceof APIError && err.status === 401);
+  assert.equal(emitted.length, beforeLen, 'non-loopback origin must never emit desktop auth refresh');
+  assert.equal(unauthorized, 2);
+});

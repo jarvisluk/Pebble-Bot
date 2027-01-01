@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -39,8 +40,9 @@ var trayColorIcon []byte
 var appIcon []byte
 
 const (
-	macShellInitJS = "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}"
-	winShellInitJS = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');}"
+	desktopShellInitJS = "window.__pebbleDesktopShell=true;"
+	macShellInitJS     = "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}"
+	winShellInitJS     = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');}"
 )
 
 func winStateSyncJS(maximized, fullscreen bool) string {
@@ -60,10 +62,10 @@ func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
 		MinWidth:             desktopWindowMinWidth,
 		MinHeight:            desktopWindowMinHeight,
 		Frameless:            isWin,
-		AllowSimpleEventEmit: isWin,
+		AllowSimpleEventEmit: true,
 		BackgroundColour:     bg,
 		URL:                  "/desktop-setup",
-		JS:                   macShellInitJS + winShellInitJS,
+		JS:                   desktopShellInitJS + macShellInitJS + winShellInitJS,
 		Mac: application.MacWindow{
 			TitleBar:           application.MacTitleBarHiddenInset,
 			WebviewPreferences: application.MacWebviewPreferences{FullscreenEnabled: application.Enabled},
@@ -125,6 +127,11 @@ type desktop struct {
 	warmupCaches     func()
 	startLocalFn     func(desktophost.Prefs)
 	startJoinMesh    func(desktophost.JoinMeshRequest)
+	execJSFn         func(string)
+	authSyncMu       sync.Mutex
+	lastSyncedOrigin string
+	lastSyncedToken  string
+	hasSyncedAuth    bool
 	restartMu        sync.Mutex
 	pendingRestart   *update.RestartRequest
 }
@@ -171,7 +178,7 @@ func newDesktop(dir string) *desktop {
 }
 func (d *desktop) hostHooks() desktophost.Hooks {
 	return desktophost.Hooks{
-		ServeLocal: d.serveLocal, OnUpdateRestart: d.requestUpdateRestart, OnModeURL: func(u string) { d.setWindowURL(u) }, OnReset: func() { d.setWindowURL("/desktop-setup") },
+		ServeLocal: d.serveLocal, OnUpdateRestart: d.requestUpdateRestart, OnChange: d.handleHostSnapshotChange, OnModeURL: func(u string) { d.setWindowURL(u) }, OnReset: func() { d.setWindowURL("/desktop-setup") },
 		OnOpenURL: func(u string) {
 			d.restartMu.Lock()
 			app := d.app
@@ -179,6 +186,107 @@ func (d *desktop) hostHooks() desktophost.Hooks {
 			zzIf(app != nil, func() { _ = app.Browser.OpenURL(u) })
 		},
 	}
+}
+
+func isLoopbackHostnameForAuth(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func loopbackOriginFromURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return ""
+	}
+	if !isLoopbackHostnameForAuth(u.Hostname()) {
+		return ""
+	}
+	return scheme + "://" + u.Host
+}
+
+func desktopAuthSyncJS(rawURL, token string) string {
+	origin := loopbackOriginFromURL(rawURL)
+	if origin == "" {
+		return ""
+	}
+	originJSON, err1 := json.Marshal(origin)
+	tokenJSON, err2 := json.Marshal(token)
+	if err1 != nil || err2 != nil {
+		return ""
+	}
+	return "(function(){var cb=window.__pebbleDesktopAuthDone;try{if(window.location.origin!==" + string(originJSON) + "){if(typeof cb==='function')cb(false);return;}fetch('/api/login',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:" + string(tokenJSON) + "})}).then(function(r){var ok=Boolean(r&&r.ok);if(typeof cb==='function')cb(ok);if(ok){window.dispatchEvent(new Event('pebble:desktop-auth-synced'));}}).catch(function(){if(typeof cb==='function')cb(false);});}catch(e){if(typeof cb==='function')cb(false);}})();"
+}
+
+const desktopAuthDoneFalseJS = "(function(){if(typeof window.__pebbleDesktopAuthDone==='function'){window.__pebbleDesktopAuthDone(false);}})();"
+
+func (d *desktop) execWebviewJS(js string) {
+	if js == "" {
+		return
+	}
+	if d.execJSFn != nil {
+		d.execJSFn(js)
+		return
+	}
+	if win := d.currentWindow(); win != nil {
+		win.ExecJS(js)
+	}
+}
+
+func (d *desktop) handleHostSnapshotChange(snap desktophost.Snapshot) {
+	origin := loopbackOriginFromURL(snap.ActiveURL)
+	if snap.Mode != "local" || origin == "" {
+		d.authSyncMu.Lock()
+		d.hasSyncedAuth = false
+		d.lastSyncedOrigin = ""
+		d.lastSyncedToken = ""
+		d.authSyncMu.Unlock()
+		return
+	}
+	d.authSyncMu.Lock()
+	unchanged := d.hasSyncedAuth && d.lastSyncedOrigin == origin && d.lastSyncedToken == snap.ActiveToken
+	needInject := snap.ActiveToken != "" || (d.hasSyncedAuth && d.lastSyncedToken != "")
+	d.lastSyncedOrigin = origin
+	d.lastSyncedToken = snap.ActiveToken
+	d.hasSyncedAuth = true
+	d.authSyncMu.Unlock()
+	if unchanged || !needInject {
+		return
+	}
+	d.execWebviewJS(desktopAuthSyncJS(snap.ActiveURL, snap.ActiveToken))
+}
+
+func (d *desktop) syncWebviewAuth(forceRefresh bool) {
+	if d.host == nil {
+		if forceRefresh {
+			d.execWebviewJS(desktopAuthDoneFalseJS)
+		}
+		return
+	}
+	if forceRefresh {
+		d.host.RefreshLocalToken(true)
+	}
+	snap := d.host.Snapshot()
+	origin := loopbackOriginFromURL(snap.ActiveURL)
+	if snap.Mode != "local" || origin == "" {
+		if forceRefresh {
+			d.execWebviewJS(desktopAuthDoneFalseJS)
+		}
+		return
+	}
+	d.authSyncMu.Lock()
+	hadNonEmpty := d.hasSyncedAuth && d.lastSyncedToken != ""
+	d.lastSyncedOrigin = origin
+	d.lastSyncedToken = snap.ActiveToken
+	d.hasSyncedAuth = true
+	d.authSyncMu.Unlock()
+	if !forceRefresh && snap.ActiveToken == "" && !hadNonEmpty {
+		return
+	}
+	d.execWebviewJS(desktopAuthSyncJS(snap.ActiveURL, snap.ActiveToken))
 }
 func (d *desktop) serveLocal(ctx context.Context, dir string) error {
 	fn := d.serveWithRestart
@@ -349,19 +457,25 @@ func (d *desktop) captureWindowState(win *application.WebviewWindow, flushNow bo
 
 func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 	isWin := runtime.GOOS == "windows"
+	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		win.ExecJS(desktopShellInitJS)
+		go d.syncWebviewAuth(false)
+	})
 	win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(win.NativeWindow()) })
 	win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
 		configureMacWindow(win.NativeWindow())
 		if runtime.GOOS == "darwin" {
-			win.ExecJS(macShellInitJS)
+			win.ExecJS(desktopShellInitJS + macShellInitJS)
 		}
+		go d.syncWebviewAuth(false)
 	})
 	if isWin {
 		syncWinState := func(max, fs bool) {
 			win.ExecJS(winStateSyncJS(max, fs))
 		}
 		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
-			win.ExecJS(winShellInitJS + winStateSyncJS(win.IsMaximised(), win.IsFullscreen()))
+			win.ExecJS(desktopShellInitJS + winShellInitJS + winStateSyncJS(win.IsMaximised(), win.IsFullscreen()))
+			go d.syncWebviewAuth(false)
 		})
 		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinState(true, win.IsFullscreen()) })
 		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinState(false, win.IsFullscreen()) })
@@ -560,6 +674,9 @@ func (d *desktop) run() {
 		d.attachWindowHooks(win)
 	})
 	d.appReadyOnce.Do(func() { close(d.appReady) })
+	d.app.Event.On("pebble:desktop:auth-refresh", func(*application.CustomEvent) {
+		go d.syncWebviewAuth(true)
+	})
 	if isWin {
 		d.app.Event.On("pebble:win:minimize", func(*application.CustomEvent) {
 			if win := d.currentWindow(); win != nil {

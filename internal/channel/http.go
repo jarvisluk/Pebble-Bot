@@ -1876,7 +1876,9 @@ func (s *HTTPServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token := s.apiToken()
 	if token == "" {
-		if !s.hasAuthConfigured() {
+		tunneled := viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r)
+		if !s.hasAuthConfigured() || (!tunneled && s.isTrustedDirectLoopbackRequest(r)) {
+			http.SetCookie(w, &http.Cookie{Name: authCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: -1})
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}

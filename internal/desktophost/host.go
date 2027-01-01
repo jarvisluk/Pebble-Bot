@@ -1,6 +1,7 @@
 package desktophost
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/protocol"
@@ -264,6 +265,31 @@ func (h *Host) SetLocalToken(tok string) {
 	zzIf(changed, func() { h.activeToken = tok })
 	h.mu.Unlock()
 	zzIf(changed, func() { h.notify() })
+}
+
+// RefreshLocalToken re-reads http.apiToken from config/bots.json in local mode
+// (covering out-of-process token rotations when reusing an external Pebble
+// service or manual config edits). If the token changed, it updates activeToken
+// and broadcasts a snapshot update.
+func (h *Host) RefreshLocalToken(force bool) string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	isLocal := h.prefs.Mode == "local"
+	cur := h.activeToken
+	h.mu.Unlock()
+	if !isLocal {
+		return cur
+	}
+	cfgPath := filepath.Join(h.dir, "config", "bots.json")
+	if tok, ok := config.ReadAPITokenChecked(cfgPath, force); ok {
+		h.SetLocalToken(tok)
+	}
+	h.mu.Lock()
+	cur = h.activeToken
+	h.mu.Unlock()
+	return cur
 }
 func isLoopbackHost(hostport string) bool {
 	host := strings.TrimSpace(hostport)

@@ -122,6 +122,10 @@ func (s *controlServer) handler() http.Handler {
 			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 			return
 		}
+		if s.host.Prefs().Mode == "local" {
+			force := r.URL.Query().Get("refreshToken") == "1" || r.URL.Query().Get("force") == "1"
+			s.host.RefreshLocalToken(force)
+		}
 		WriteJSON(w, s.host.Snapshot())
 	})
 	mux.HandleFunc("/control/events", func(w http.ResponseWriter, r *http.Request) {

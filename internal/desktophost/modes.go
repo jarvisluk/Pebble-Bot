@@ -231,6 +231,15 @@ func (h *Host) watchReusedLocalService(ctx context.Context, p Prefs, base, token
 		if ctx.Err() != nil {
 			return
 		}
+		if probe.status == http.StatusUnauthorized {
+			if fresh := h.RefreshLocalToken(true); fresh != token {
+				token = fresh
+				probe = probeLocalMeta(ctx, client, base, token)
+				if ctx.Err() != nil {
+					return
+				}
+			}
+		}
 		if probe.err != nil || probe.status != http.StatusOK {
 			consecutiveFails++
 			if consecutiveFails >= 2 {

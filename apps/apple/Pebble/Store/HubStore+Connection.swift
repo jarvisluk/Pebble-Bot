@@ -1347,7 +1347,29 @@ extension HubStore {
             if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: cleanURL, token: token) }
             persistBotSnapshotImmediate()
             scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
-        } catch { guard seq == connSeq else { return }; handleConnectError(error) }
+        } catch {
+            guard seq == connSeq else { return }
+            #if os(macOS)
+            if !isRemote && !ephemeralPrefs,
+               let hubErr = error as? HubError,
+               hubErr.unauthorized {
+                if !DesktopHostManager.shared.ready && DesktopHostManager.shared.isStarting {
+                    _ = await DesktopHostManager.shared.waitUntilReady(maxWaitMs: 3000)
+                }
+                if DesktopHostManager.shared.ready {
+                    await DesktopHostManager.shared.refreshStatus(forceTokenRefresh: true)
+                    guard seq == connSeq else { return }
+                    let snap = DesktopHostManager.shared.snapshot
+                    let snapURL = normalizeEndpointURL(snap.activeUrl)
+                    if !snapURL.isEmpty, snapURL == cleanURL, snap.activeToken != token {
+                        await connectManagedEndpoint(url: snapURL, token: snap.activeToken, isRemote: false)
+                        return
+                    }
+                }
+            }
+            #endif
+            handleConnectError(error)
+        }
     }
     func disconnectManagedEndpoint() {
         stopPresenceHeartbeat(sendIdleIfFocused: true); resetAllTelegramP0State()
@@ -1358,6 +1380,17 @@ extension HubStore {
         if silent { beginSilentReconnectGate() }
         defer { if silent { endSilentReconnectGate() } }
         if managedMode {
+            #if os(macOS)
+            if !managedIsRemote && !ephemeralPrefs && DesktopHostManager.shared.ready {
+                await DesktopHostManager.shared.refreshStatus(forceTokenRefresh: true)
+                let snap = DesktopHostManager.shared.snapshot
+                let snapURL = normalizeEndpointURL(snap.activeUrl)
+                if !snapURL.isEmpty {
+                    await connectManagedEndpoint(url: snapURL, token: snap.activeToken, isRemote: false)
+                    return
+                }
+            }
+            #endif
             if !baseURL.isEmpty {
                 await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote)
             } else {

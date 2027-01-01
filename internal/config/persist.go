@@ -550,7 +550,7 @@ var (
 	rawTokenDocCache   = make(map[string]cachedRawTokenDoc, 8)
 )
 
-func readCachedRawTokenDoc(configPath string) (rawTokenDoc, bool) {
+func readCachedRawTokenDocWithForce(configPath string, force bool) (rawTokenDoc, bool) {
 	if configPath == "" {
 		return rawTokenDoc{}, false
 	}
@@ -559,11 +559,13 @@ func readCachedRawTokenDoc(configPath string) (rawTokenDoc, bool) {
 		return rawTokenDoc{}, false
 	}
 	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
-	rawTokenDocCacheMu.RLock()
-	ent, ok := rawTokenDocCache[configPath]
-	rawTokenDocCacheMu.RUnlock()
-	if ok && ent.mtimeNano == mtimeNano && ent.size == size {
-		return ent.doc, ent.valid
+	if !force {
+		rawTokenDocCacheMu.RLock()
+		ent, ok := rawTokenDocCache[configPath]
+		rawTokenDocCacheMu.RUnlock()
+		if ok && ent.mtimeNano == mtimeNano && ent.size == size {
+			return ent.doc, ent.valid
+		}
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
@@ -578,6 +580,10 @@ func readCachedRawTokenDoc(configPath string) (rawTokenDoc, bool) {
 	rawTokenDocCache[configPath] = cachedRawTokenDoc{mtimeNano: mtimeNano, size: size, doc: doc, valid: valid}
 	rawTokenDocCacheMu.Unlock()
 	return doc, valid
+}
+
+func readCachedRawTokenDoc(configPath string) (rawTokenDoc, bool) {
+	return readCachedRawTokenDocWithForce(configPath, false)
 }
 
 func readRawAPIToken(configPath string) string {
@@ -663,17 +669,29 @@ func RawHostLocalEmbedAPIKeyEnvRef(configPath string) string {
 	}
 	return ""
 }
-func ReadAPIToken(configPath string) string {
-	tok := readRawAPIToken(configPath)
+func ReadAPITokenChecked(configPath string, force bool) (string, bool) {
+	doc, ok := readCachedRawTokenDocWithForce(configPath, force)
+	if !ok {
+		return "", false
+	}
+	tok := strings.TrimSpace(doc.HTTP.APIToken)
 	if tok == "" {
-		return ""
+		return "", true
 	}
 	if ContainsEnvRef(tok) {
 		if !allEnvRefsSet(tok) {
 			loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
 		}
-		return strings.TrimSpace(expandEnv(tok))
+		return strings.TrimSpace(expandEnv(tok)), true
 	}
+	return tok, true
+}
+func ReadAPIToken(configPath string) string {
+	tok, _ := ReadAPITokenChecked(configPath, false)
+	return tok
+}
+func ReadAPITokenForce(configPath string) string {
+	tok, _ := ReadAPITokenChecked(configPath, true)
 	return tok
 }
 func SaveLocal(cfg *HubConfig) (string, error) {

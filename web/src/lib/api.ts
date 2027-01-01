@@ -316,25 +316,115 @@ function reportApiFailure(method: string, path: string, status?: number, err?: u
 import { isLoopbackHostname } from '../components/desktop/desktopTarget.ts';
 
 let inFlightLoopbackCookieRefresh: Promise<boolean> | null = null;
+const DESKTOP_AUTH_REFRESH_TIMEOUT_MS = 4_000;
+
+interface WailsDesktopAuthWindow {
+  __pebbleDesktopShell?: boolean;
+  __pebbleWinShell?: boolean;
+  __bothubMacShell?: boolean;
+  __pebbleWailsReadySent?: boolean;
+  __pebbleDesktopAuthDone?: (ok: boolean) => void;
+  _wails?: { invoke?: (msg: string) => void };
+  chrome?: { webview?: { postMessage?: (msg: string) => void } };
+  webkit?: { messageHandlers?: { external?: { postMessage?: (msg: string) => void } } };
+  wails?: { Events?: { Emit?: (name: string) => void } };
+}
 
 function isLoopbackWindowOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
   return isLoopbackHostname(window.location.hostname);
 }
 
+function hasWailsDesktopAuthBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as WailsDesktopAuthWindow;
+  const hasEmitter =
+    typeof w._wails?.invoke === 'function' ||
+    typeof w.chrome?.webview?.postMessage === 'function' ||
+    typeof w.webkit?.messageHandlers?.external?.postMessage === 'function' ||
+    typeof w.wails?.Events?.Emit === 'function';
+  return hasEmitter && Boolean(w.__pebbleDesktopShell || w.__pebbleWinShell || w.__bothubMacShell || w._wails || w.chrome?.webview);
+}
+
+function emitWailsDesktopMessage(msg: string, eventName?: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as WailsDesktopAuthWindow;
+  try {
+    if (typeof w._wails?.invoke === 'function') {
+      w._wails.invoke(msg);
+      return true;
+    }
+    if (typeof w.chrome?.webview?.postMessage === 'function') {
+      w.chrome.webview.postMessage(msg);
+      return true;
+    }
+    if (typeof w.webkit?.messageHandlers?.external?.postMessage === 'function') {
+      w.webkit.messageHandlers.external.postMessage(msg);
+      return true;
+    }
+    if (eventName && typeof w.wails?.Events?.Emit === 'function') {
+      w.wails.Events.Emit(eventName);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function requestDesktopShellAuthRefresh(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  const w = window as unknown as WailsDesktopAuthWindow;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const prevCb = w.__pebbleDesktopAuthDone;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (w.__pebbleDesktopAuthDone === onDone) {
+        if (prevCb) {
+          w.__pebbleDesktopAuthDone = prevCb;
+        } else {
+          delete w.__pebbleDesktopAuthDone;
+        }
+      }
+      resolve(ok);
+    };
+    const onDone = (ok: boolean) => {
+      finish(Boolean(ok));
+    };
+    const timer = setTimeout(() => finish(false), DESKTOP_AUTH_REFRESH_TIMEOUT_MS);
+    w.__pebbleDesktopAuthDone = onDone;
+    if (!w.__pebbleWailsReadySent) {
+      w.__pebbleWailsReadySent = true;
+      emitWailsDesktopMessage('wails:runtime:ready');
+    }
+    if (!emitWailsDesktopMessage('wails:event:emit:pebble:desktop:auth-refresh', 'pebble:desktop:auth-refresh')) {
+      finish(false);
+    }
+  });
+}
+
 async function refreshLoopbackSessionCookie(): Promise<boolean> {
   if (!isLoopbackWindowOrigin()) return false;
   if (!inFlightLoopbackCookieRefresh) {
-    inFlightLoopbackCookieRefresh = fetch('/', {
-      method: 'GET',
-      cache: 'no-store',
-      credentials: 'same-origin',
-    })
-      .then((res) => res.ok)
-      .catch(() => false)
-      .finally(() => {
-        inFlightLoopbackCookieRefresh = null;
-      });
+    if (hasWailsDesktopAuthBridge()) {
+      inFlightLoopbackCookieRefresh = requestDesktopShellAuthRefresh()
+        .catch(() => false)
+        .finally(() => {
+          inFlightLoopbackCookieRefresh = null;
+        });
+    } else {
+      inFlightLoopbackCookieRefresh = fetch('/', {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+      })
+        .then((res) => res.ok)
+        .catch(() => false)
+        .finally(() => {
+          inFlightLoopbackCookieRefresh = null;
+        });
+    }
   }
   return inFlightLoopbackCookieRefresh;
 }

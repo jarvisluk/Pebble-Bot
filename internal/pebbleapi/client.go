@@ -708,8 +708,8 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 					return nil, err
 				}
 			}
-		} else if c.configPath != "" && tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
-			if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
+		} else if c.configPath != "" && (tok != "" || (c.selfBotID == "" && !c.policy.ScopedToken)) && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
+			if fresh := config.ReadAPITokenForce(c.configPath); fresh != "" && fresh != tok {
 				freshHdr := "Bearer " + fresh
 				freshSlice := []string{freshHdr}
 				c.mu.Lock()

@@ -516,7 +516,7 @@ final class HubStore {
             return try await op(usedClient)
         } catch let err as HubError where err.unauthorized || err.isPeerTokenMismatch || err.isTunnelTransient {
             if err.isAuthRevoked {
-                if !authToken.isEmpty && usedClient.token != authToken {
+                if (managedMode || !authToken.isEmpty) && usedClient.token != authToken {
                     do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
                         handleRuntimeUnauthorized(seq: connSeq, usedToken: authToken, error: retryErr)
                         throw retryErr
@@ -528,14 +528,15 @@ final class HubStore {
                         _ = await DesktopHostManager.shared.waitUntilReady(maxWaitMs: 3000)
                     }
                     if DesktopHostManager.shared.ready {
-                        await DesktopHostManager.shared.refreshStatus()
+                        await DesktopHostManager.shared.refreshStatus(forceTokenRefresh: true)
                         let snap = DesktopHostManager.shared.snapshot
                         let snapURL = normalizeEndpointURL(snap.activeUrl)
-                        if !snapURL.isEmpty, snapURL == baseURL, snap.activeToken != usedClient.token {
+                        let curURL = normalizeEndpointURL(baseURL)
+                        if !snapURL.isEmpty, snapURL == curURL, snap.activeToken != usedClient.token {
                             if authToken != snap.activeToken {
                                 authToken = snap.activeToken
-                                PushManager.shared.configureConnection(base: baseURL, token: snap.activeToken)
-                                startStream(baseURL, snap.activeToken)
+                                PushManager.shared.configureConnection(base: curURL, token: snap.activeToken)
+                                startStream(curURL, snap.activeToken)
                             }
                             do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
                                 online = false; connState = .unauthorized; connError = L.t("needsToken"); stream.stop(); throw retryErr

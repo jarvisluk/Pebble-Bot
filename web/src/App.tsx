@@ -661,6 +661,40 @@ export default function App() {
       }),
     [activeBotId, activeBot?.session?.id, activeBot?.session?.sessionId, activeBot?.lastMessage, activeMessages, lastMap, approvals, questions, secrets, takeovers],
   );
+  const handleLoginSuccess = useCallback(async () => {
+    loginOpenRef.current = false;
+    setLoginPendingBots(true);
+    setLoginOpen(false);
+    setUnsupportedCaps(new Set());
+    setCompatDismissedProto(0);
+    connectEvents();
+    const boot = await loadBots().catch(() => null).finally(() => setLoginPendingBots(false));
+    if (!boot?.nodes) void refreshNodes();
+    if (!boot?.takeovers) void refreshTakeovers();
+    if (!boot?.desktopTargets) void refreshActiveDesktopTarget();
+    if (!boot?.approvals) void refreshApprovals();
+    if (!boot?.questions) void refreshQuestions();
+    if (!boot?.secrets) void refreshSecrets();
+    void refreshUpdateStatus();
+    if (boot?.settings) {
+      maybeAutoOpenUnbox(boot.settings);
+    } else {
+      loadSettings()
+        .then((s) => maybeAutoOpenUnbox(s))
+        .catch(() => {});
+    }
+  }, [connectEvents, loadBots, loadSettings, maybeAutoOpenUnbox, refreshActiveDesktopTarget, refreshApprovals, refreshNodes, refreshQuestions, refreshSecrets, refreshTakeovers, refreshUpdateStatus]);
+  useEffect(() => {
+    const onDesktopAuthSynced = () => {
+      if (loginOpenRef.current) {
+        void handleLoginSuccess();
+      }
+    };
+    window.addEventListener('pebble:desktop-auth-synced', onDesktopAuthSynced);
+    return () => {
+      window.removeEventListener('pebble:desktop-auth-synced', onDesktopAuthSynced);
+    };
+  }, [handleLoginSuccess]);
   return (
     <>
       <ComposerPredictionTriggerBridge
@@ -753,7 +787,7 @@ export default function App() {
 
       <AppOverlays
         shadeOpen={shadeOpen} panelOpen={panelOpen} panelDetail={panelDetail} bots={bots} nodes={effectiveNodes} tasksMap={tasksMap} pinnedArtifactsMap={pinnedArtifactsMap} settings={settings} resolvedUiMode={resolvedUiMode} modelsMap={modelsMap} modelNames={modelNamesMap} routineRefreshSeq={routineRefreshSeq} lang={lang} activeBot={activeBot} activeBotId={activeBotId} msgsMap={msgsMap} collabPeerId={collabPeerId} createOpen={createOpen} confirmOpts={confirmOpts} loginOpen={loginOpen} toastMsg={toastMsg} toastAction={toastAction} onClearToast={clearToast} closeAllOverlays={closeAllOverlays} setPanelOpen={setPanelOpen} onOpenBotInfo={handleOpenBotInfoFresh} onOpenDesktopTarget={handleChatOpenDesktopTarget} setTasksMap={setTasksMap} onArtifactsLoaded={handlePinnedArtifactsLoaded} onOpenArtifact={handleOpenPinnedArtifact} onUnpinArtifact={handleUnpinArtifact} showToast={showToast} setConfirmOpts={setConfirmOpts} setBots={setBots} loadModels={loadModels} selectBot={selectBot} onInspectTask={(botId, taskId) => { if (botId !== activeBotId) void selectBot(botId); openTaskInStage(botId, taskId); }}
-        setCollabPeerId={setCollabPeerId} onOpenCollabMedia={(media) => { const bid = activeBotIdRef.current; if (!bid) return; setCollabPeerId(null); const tab = createMediaFileTab(media, bid); if (shouldOpenHtmlPreviewModal(window.innerWidth)) { setHtmlPreview({ title: tab.title, url: tab.url || '' }); return; } openStageWithTab(bid, tab, false); }} setCreateOpen={setCreateOpen} onLoginSuccess={async () => { loginOpenRef.current = false; setLoginPendingBots(true); setLoginOpen(false); setUnsupportedCaps(new Set()); setCompatDismissedProto(0); connectEvents(); const boot = await loadBots().catch(() => null).finally(() => setLoginPendingBots(false)); if (!boot?.nodes) void refreshNodes(); if (!boot?.takeovers) void refreshTakeovers(); if (!boot?.desktopTargets) void refreshActiveDesktopTarget(); if (!boot?.approvals) void refreshApprovals(); if (!boot?.questions) void refreshQuestions(); if (!boot?.secrets) void refreshSecrets(); void refreshUpdateStatus(); if (boot?.settings) { maybeAutoOpenUnbox(boot.settings); } else { loadSettings() .then((s) => maybeAutoOpenUnbox(s)) .catch(() => {}); } }}
+        setCollabPeerId={setCollabPeerId} onOpenCollabMedia={(media) => { const bid = activeBotIdRef.current; if (!bid) return; setCollabPeerId(null); const tab = createMediaFileTab(media, bid); if (shouldOpenHtmlPreviewModal(window.innerWidth)) { setHtmlPreview({ title: tab.title, url: tab.url || '' }); return; } openStageWithTab(bid, tab, false); }} setCreateOpen={setCreateOpen} onLoginSuccess={handleLoginSuccess}
       />
       {htmlPreview && (<Suspense fallback={null}><HtmlPreviewModal target={htmlPreview} lang={lang} onClose={() => setHtmlPreview(null)} onToast={showToast} /></Suspense>)}
       {lanJoinRequests.length > 0 && (<Suspense fallback={null}><LanJoinApprovalModal request={lanJoinRequests[0]} clientSameHost={serverInfo?.clientSameHost} lang={lang} onResolved={(id) => setLanJoinRequests((prev) => prev.filter((r) => r.id !== id))} onToast={showToast} /></Suspense>)}

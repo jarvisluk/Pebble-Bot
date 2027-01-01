@@ -722,18 +722,19 @@ extension HubStore {
                          if self.managedMode && DesktopHostManager.shared.ready {
                              Task { @MainActor [weak self] in
                                  guard let self, self.connSeq == seq, self.managedMode, self.baseURL == url else { return }
-                                 await DesktopHostManager.shared.refreshStatus()
+                                 await DesktopHostManager.shared.refreshStatus(forceTokenRefresh: true)
                                  guard self.connSeq == seq, self.managedMode, self.baseURL == url else { return }
                                  let snap = DesktopHostManager.shared.snapshot
                                  let snapURL = self.normalizeEndpointURL(snap.activeUrl)
-                                 if !snapURL.isEmpty, snapURL == self.baseURL, snap.activeToken != tok {
+                                 let curURL = self.normalizeEndpointURL(self.baseURL)
+                                 if !snapURL.isEmpty, snapURL == curURL, snap.activeToken != tok {
                                      if self.authToken != snap.activeToken {
                                          self.authToken = snap.activeToken
-                                         PushManager.shared.configureConnection(base: self.baseURL, token: snap.activeToken)
+                                         PushManager.shared.configureConnection(base: curURL, token: snap.activeToken)
                                      }
                                      self.connState = .connected
                                      self.connError = ""
-                                     self.startStream(self.baseURL, snap.activeToken)
+                                     self.startStream(curURL, snap.activeToken)
                                      return
                                  }
                                  self.online = false

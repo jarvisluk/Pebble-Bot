@@ -230,8 +230,9 @@ final class DesktopHostManager {
     private func controlRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
         guard !controlURL.isEmpty, let url = URL(string: controlURL + path) else { throw HubError(message: L.t("macDaemonNotReady")) }; var req = URLRequest(url: url); req.httpMethod = method; req.timeoutInterval = 30; req.setValue("Bearer \(controlToken)", forHTTPHeaderField: "Authorization"); if let body { req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONSerialization.data(withJSONObject: body) }; let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; guard (200..<300).contains(code) else { throw HubError.fromHTTPResponse(status: code, data: data) }; return data
     }
-    func refreshStatus() async {
-        guard let data = try? await controlRequest("/control/status"), let snap = try? SharedJSONCodec.decode(DesktopHostSnapshot.self, from: data) else { return }; applySnapshot(snap)
+    func refreshStatus(forceTokenRefresh: Bool = false) async {
+        let path = forceTokenRefresh ? "/control/status?refreshToken=1" : "/control/status"
+        guard let data = try? await controlRequest(path), let snap = try? SharedJSONCodec.decode(DesktopHostSnapshot.self, from: data) else { return }; applySnapshot(snap)
     }
     func retryCurrentMode() async {
         await performRetryCurrentMode(resetBackoff: true)

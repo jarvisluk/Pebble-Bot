@@ -18,9 +18,13 @@
       (window.chrome && window.chrome.webview) ||
       /wails\.io/i.test(navigator.userAgent)
   );
-  if (isNativeWinShell && !isMobileUA && (/Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))) {
-    window.__pebbleWinShell = true;
-    document.documentElement.classList.add('win-app');
+  var hasWailsBridge = Boolean(
+    window._wails ||
+      (window.chrome && window.chrome.webview) ||
+      (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.external)
+  );
+  if (hasWailsBridge && !isMobileUA) {
+    window.__pebbleDesktopShell = true;
     try {
       if (!window.__pebbleWailsReadySent) {
         window.__pebbleWailsReadySent = true;
@@ -28,9 +32,15 @@
           window._wails.invoke('wails:runtime:ready');
         } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
           window.chrome.webview.postMessage('wails:runtime:ready');
+        } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.external && typeof window.webkit.messageHandlers.external.postMessage === 'function') {
+          window.webkit.messageHandlers.external.postMessage('wails:runtime:ready');
         }
       }
     } catch {}
+  }
+  if (isNativeWinShell && !isMobileUA && (/Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))) {
+    window.__pebbleWinShell = true;
+    document.documentElement.classList.add('win-app');
   }
   try {
     var t = localStorage.getItem('bothub.theme');

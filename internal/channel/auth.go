@@ -8,6 +8,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
+	"bot-hub/internal/tunnel"
 	"bot-hub/internal/vault"
 	"context"
 	"crypto/sha256"
@@ -332,6 +333,30 @@ func writeForbidden(w http.ResponseWriter, code, reason string) {
 	})
 }
 
+func (s *HTTPServer) isTrustedDirectLoopbackRequest(r *http.Request) bool {
+	if s == nil || r == nil || !isLoopbackHost(s.cfg.Host) {
+		return false
+	}
+	if viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r) || isPeerForwardedRequest(r) {
+		return false
+	}
+	if !isLoopbackDirectRequest(r) || strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {
+		return false
+	}
+	if !isLoopbackRequestHost(r.Host) {
+		return false
+	}
+	if origins := r.Header["Origin"]; len(origins) > 0 && origins[0] != "" {
+		if !originHostMatches(origins[0], r.Host) {
+			return false
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	return true
+}
+
 func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPrincipal, int, bool) {
 	p, d, ok := s.authenticateRequestDetailed(r, tunneled)
 	if !ok {
@@ -458,6 +483,15 @@ func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool)
 		return authPrincipal{Kind: principalAdmin}, authDenial{}, true
 	}
 	if hasAuth || tunneled {
+		// When no local admin http.apiToken is configured and auth is only active
+		// because paired/cluster-synced DeviceTokens exist, direct same-origin
+		// loopback requests to a loopback-bound Hub remain authorized as local
+		// admin so Mesh device-token sync never deadlocks the local desktop/CLI.
+		// Tunneled, remote, proxied, non-loopback-Host, and cross-site requests
+		// remain strictly fail-closed with 401.
+		if !tunneled && idx.apiToken == "" && s.isTrustedDirectLoopbackRequest(r) {
+			return authPrincipal{Kind: principalAdmin}, authDenial{}, true
+		}
 		return authPrincipal{}, authDenial{
 			status:    http.StatusUnauthorized,
 			code:      ErrCodeAuthRevoked,

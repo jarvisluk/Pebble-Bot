@@ -172,6 +172,7 @@ CONTRACT_TESTS=(
   "ChatSearchTests|apps/apple/Tests/ChatSearchTests.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
   "ClientUpdatePolicyTests|apps/apple/Tests/ClientUpdatePolicyTests.swift apps/apple/Pebble/Store/ClientUpdatePolicy.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "ConnectionHintResilienceTests|apps/apple/Tests/ConnectionHintResilienceTests.swift"
+  "DesktopLocalAuthResilienceTests|apps/apple/Tests/DesktopLocalAuthResilienceTests.swift"
   "ProfileRouteHintsTests|apps/apple/Tests/ProfileRouteHintsTests.swift apps/apple/Pebble/Store/StreamSyncHelpers.swift apps/apple/Pebble/PebbleEndpointRacer.swift"
   "DeepLinkRouteTests|apps/apple/Tests/DeepLinkRouteTests.swift apps/apple/Pebble/DeepLinkRoute.swift"
   "DesktopFullscreenTests|apps/apple/Tests/DesktopFullscreenTests.swift apps/apple/Pebble/Stage/StageState.swift apps/apple/Pebble/Models.swift @LAN @ISO @L"

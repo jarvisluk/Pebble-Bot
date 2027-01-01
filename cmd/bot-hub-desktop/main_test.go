@@ -81,6 +81,7 @@ func TestDesktopWindowOptions(t *testing.T) {
 	tbFailIf(t, winOpts.Windows.Theme != application.SystemDefault, "expected Windows Theme=SystemDefault, got %v", winOpts.Windows.Theme)
 	tbFailIf(t, winOpts.BackgroundColour != application.NewRGB(23, 23, 23), "expected dark Windows background, got %+v", winOpts.BackgroundColour)
 	tbFailIf(t, !strings.Contains(winOpts.JS, "win-app"), "expected win-app init JS, got %q", winOpts.JS)
+	tbFailIf(t, !strings.Contains(winOpts.JS, "__pebbleDesktopShell"), "expected desktop shell init JS, got %q", winOpts.JS)
 	tbFailIf(t, len(appIcon) == 0, "expected embedded appIcon PNG")
 
 	syncJS := winStateSyncJS(true, false)
@@ -92,8 +93,56 @@ func TestDesktopWindowOptions(t *testing.T) {
 
 	macOpts := desktopWindowOptions(false)
 	tbFailIf(t, macOpts.Frameless, "expected non-Windows Frameless=false")
-	tbFailIf(t, macOpts.AllowSimpleEventEmit, "expected non-Windows AllowSimpleEventEmit=false")
+	tbFailIf(t, !macOpts.AllowSimpleEventEmit, "expected AllowSimpleEventEmit=true across desktop shells for auth refresh bridge")
 	tbFailIf(t, macOpts.BackgroundColour != application.NewRGB(255, 255, 255), "expected white non-Windows background, got %+v", macOpts.BackgroundColour)
+}
+
+func TestDesktopAuthSyncJSAndHostSnapshotRefresh(t *testing.T) {
+	// 1. Only loopback origins are accepted for desktop auth injection.
+	tbFailIf(t, loopbackOriginFromURL("http://127.0.0.1:3789/") != "http://127.0.0.1:3789", "expected loopback 127.0.0.1 origin")
+	tbFailIf(t, loopbackOriginFromURL("http://localhost:3789/foo") != "http://localhost:3789", "expected loopback localhost origin")
+	tbFailIf(t, loopbackOriginFromURL("http://[::1]:3789/") != "http://[::1]:3789", "expected loopback ipv6 origin")
+	for _, bad := range []string{"", "/desktop-setup", "https://evil.example/", "http://192.168.1.5:3789/", "javascript:alert(1)"} {
+		tbFailIf(t, loopbackOriginFromURL(bad) != "", "expected non-loopback URL %q to be rejected", bad)
+		tbFailIf(t, desktopAuthSyncJS(bad, "secret") != "", "expected desktopAuthSyncJS to refuse non-loopback URL %q", bad)
+	}
+
+	// 2. Generated JS enforces window.location.origin match and posts JSON token to /api/login.
+	js := desktopAuthSyncJS("http://127.0.0.1:3789/", `tok"'\`)
+	tbFailIf(t, !strings.Contains(js, `window.location.origin!=="http://127.0.0.1:3789"`), "missing origin check in auth sync JS: %s", js)
+	tbFailIf(t, !strings.Contains(js, `fetch('/api/login'`), "missing /api/login fetch in auth sync JS: %s", js)
+	tbFailIf(t, !strings.Contains(js, `credentials:'same-origin'`), "missing credentials:'same-origin' in auth sync JS: %s", js)
+	tbFailIf(t, !strings.Contains(js, `pebble:desktop-auth-synced`), "missing synced event in auth sync JS: %s", js)
+
+	// 3. Snapshot transitions inject only when needed (token set, rotated, or cleared after non-empty).
+	dir := t.TempDir()
+	d := newDesktop(dir)
+	var scripts []string
+	d.execJSFn = func(s string) { scripts = append(scripts, s) }
+
+	// Clean startup with empty token does not fire redundant /api/login.
+	d.handleHostSnapshotChange(desktophost.Snapshot{Mode: "local", ActiveURL: "http://127.0.0.1:3789", ActiveToken: ""})
+	tbFailIf(t, len(scripts) != 0, "expected no auth injection on clean empty-token startup, got %d", len(scripts))
+
+	// Token configured -> injects login JS.
+	d.handleHostSnapshotChange(desktophost.Snapshot{Mode: "local", ActiveURL: "http://127.0.0.1:3789", ActiveToken: "tok-1"})
+	tbFailIf(t, len(scripts) != 1 || !strings.Contains(scripts[0], `"tok-1"`), "expected tok-1 injection, got %v", scripts)
+
+	// Duplicate snapshot -> deduplicated.
+	d.handleHostSnapshotChange(desktophost.Snapshot{Mode: "local", ActiveURL: "http://127.0.0.1:3789", ActiveToken: "tok-1"})
+	tbFailIf(t, len(scripts) != 1, "expected duplicate snapshot to be deduplicated, got %d", len(scripts))
+
+	// Token rotated -> injects new token.
+	d.handleHostSnapshotChange(desktophost.Snapshot{Mode: "local", ActiveURL: "http://127.0.0.1:3789", ActiveToken: "tok-2"})
+	tbFailIf(t, len(scripts) != 2 || !strings.Contains(scripts[1], `"tok-2"`), "expected tok-2 injection, got %v", scripts)
+
+	// Token cleared -> injects empty token to clear stale cookie.
+	d.handleHostSnapshotChange(desktophost.Snapshot{Mode: "local", ActiveURL: "http://127.0.0.1:3789", ActiveToken: ""})
+	tbFailIf(t, len(scripts) != 3 || !strings.Contains(scripts[2], `token:""`), "expected empty-token clear injection, got %v", scripts)
+
+	// 4. Force refresh when not in local mode still settles waiting JS callback with false.
+	d.syncWebviewAuth(true)
+	tbFailIf(t, len(scripts) != 4 || !strings.Contains(scripts[3], "__pebbleDesktopAuthDone(false)"), "expected done(false) when host not active, got %v", scripts)
 }
 
 func TestDesktopWindowsOptionsForwardWebView2Env(t *testing.T) {

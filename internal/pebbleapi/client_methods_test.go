@@ -100,6 +100,15 @@ func TestClientDoJSON401RefreshAndHelpers(t *testing.T) {
 	body, err := c.DoJSON(context.Background(), http.MethodGet, "/retry", nil)
 	tbFailIf(t, err != nil || !strings.Contains(string(body), `"ok":true`), "expected 401 retry with fresh config token to succeed, body=%s err=%v", body, err)
 	tbFailIf(t, len(authSeen) != 2 || authSeen[0] != "Bearer old-secret" || authSeen[1] != "Bearer fresh-secret", "unexpected auth sequence: %v", authSeen)
+	// Also verify a local admin CLI that started with an empty token reloads config/bots.json on 401.
+	emptyCfgPath := filepath.Join(dir, "config-empty.json")
+	tbMust(t, os.WriteFile(emptyCfgPath, []byte(`{"http":{"apiToken":""}}`), 0o600))
+	cEmpty := NewClient(Options{HubURL: srv.URL, ConfigPath: emptyCfgPath})
+	authSeen = nil
+	tbMust(t, os.WriteFile(emptyCfgPath, []byte(`{"http":{"apiToken":"fresh-secret"}}`), 0o600))
+	bodyEmpty, err := cEmpty.DoJSON(context.Background(), http.MethodGet, "/retry", nil)
+	tbFailIf(t, err != nil || !strings.Contains(string(bodyEmpty), `"ok":true`), "expected empty-token CLI 401 refresh to succeed, body=%s err=%v", bodyEmpty, err)
+	tbFailIf(t, len(authSeen) == 0 || authSeen[len(authSeen)-1] != "Bearer fresh-secret", "unexpected empty-token auth sequence: %v", authSeen)
 	_, err = c.DoJSON(context.Background(), http.MethodGet, "/plain-err", nil)
 	var httpErr *HTTPStatusError
 	tbFailIf(t, !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadGateway || !strings.Contains(httpErr.Error(), "upstream down"), "unexpected plain-err: %v", err)
