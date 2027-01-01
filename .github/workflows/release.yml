@@ -117,6 +117,22 @@ jobs:
             --to "$RELEASE_TAG" \
             --version "$RELEASE_VERSION" \
             --no-header > release-notes.md
+          cat <<'EOF' >> release-notes.md
+
+          ### Downloads
+
+          **Recommended (Desktop & Mobile)**
+          - **macOS (Apple Silicon)**: `Pebble_*_macos_arm64.dmg` (Developer ID notarized native app)
+          - **Windows (x64 / ARM64)**: `Pebble_*_windows_desktop_{amd64,arm64}.zip` (portable `Pebble.exe` — desktop tray + full CLI subcommands)
+          - **Android**: `Pebble_*_android.apk`
+          - **iOS & iPadOS**: [App Store](https://apps.apple.com/app/id6847233705) (174 regions) · [TestFlight](https://testflight.apple.com/join/kdArxvms) (incl. Mainland China)
+
+          **CLI, Auto-Update & Sideload**
+          - **Linux (x64 / ARM64)**: `pebble_*_linux_{amd64,arm64}.tar.gz` (single headless binary + embedded Web UI + `pebble ssh`)
+          - **macOS CLI / Intel Mac**: `pebble_*_darwin_{amd64,arm64}.tar.gz`
+          - **macOS Auto-Update Archive**: `Pebble_*_macos_arm64.zip` (used by in-app updater)
+          - **iOS Unsigned IPA**: `Pebble_*_ios_unsigned.ipa` (for AltStore / SideStore / TrollStore)
+          EOF
           cat release-notes.md
 
       - uses: actions/upload-artifact@v7
@@ -241,9 +257,9 @@ jobs:
           cache: true
           cache-dependency-path: bot-hub/go.sum
 
-      - name: Build Linux and Windows CLI archives
+      - name: Build Linux CLI archives
         env:
-          PLATFORMS: linux/amd64 linux/arm64 windows/amd64 windows/arm64
+          PLATFORMS: linux/amd64 linux/arm64
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./scripts/release/build-cli.sh --skip-web --version "$RELEASE_VERSION"
 

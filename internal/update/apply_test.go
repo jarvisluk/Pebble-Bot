@@ -57,6 +57,9 @@ badline
 	tbFailIf(t, !ok || legacyWinName != "Pebble_0.3.0_windows_amd64.zip" || legacyWinSHA != "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff", "unexpected legacy Windows desktop fallback match: name=%q sha=%q ok=%v", legacyWinName, legacyWinSHA, ok)
 	winBinName, winBinSHA, ok := SelectAssetForTarget(sums, "0.3.0", InstallKindBinary, "windows", "amd64")
 	tbFailIf(t, !ok || winBinName != "pebble_0.3.0_windows_amd64.zip" || winBinSHA != "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999", "unexpected Windows CLI match: name=%q sha=%q ok=%v", winBinName, winBinSHA, ok)
+	unifiedWinSums := map[string]string{"Pebble_0.3.0_windows_desktop_amd64.zip": "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"}
+	unifiedWinName, unifiedWinSHA, ok := SelectAssetForTarget(unifiedWinSums, "0.3.0", InstallKindBinary, "windows", "amd64")
+	tbFailIf(t, !ok || unifiedWinName != "Pebble_0.3.0_windows_desktop_amd64.zip" || unifiedWinSHA != "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff", "unexpected unified Windows CLI fallback match: name=%q sha=%q ok=%v", unifiedWinName, unifiedWinSHA, ok)
 }
 func TestDetectInstallTarget(t *testing.T) {
 	t.Setenv("PEBBLE_SELF_UPDATE_TARGET", "")

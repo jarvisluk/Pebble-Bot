@@ -598,10 +598,13 @@ macOS、Windows 原生桌面版 Pebble.exe、iPad、iPhone（App Store 与 TestF
 Apple Silicon（M 系列）为 Apple 公证直装原生 .dmg（非沙盒支持本地 Agent 与 4K60 控屏）；Intel Mac 提供 CLI + 内嵌 Web 压缩包（darwin_amd64）。
 </p>
 <div class="platform-foot">
-<code data-i18n="client.macos.meta">Apple Silicon .dmg · Intel darwin_amd64</code>
+<div class="platform-meta-row">
+<span>Apple Silicon .dmg</span>
+<span aria-hidden="true">·</span>
+<a class="platform-meta-link" data-download-platform="macos-intel" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="client.cta.macosIntel" data-track-event="download_click" data-track-platform="macos_intel_cli" data-track-placement="platform_card">Intel CLI (.tar.gz) ↓</a>
+</div>
 <div class="platform-actions">
-<a class="platform-dl-link" data-download-platform="macos" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="client.cta.macosArm" data-track-event="download_click" data-track-platform="macos_arm64_dmg" data-track-placement="platform_card">Apple Silicon (.dmg) ↓</a>
-<a class="platform-dl-link platform-dl-sub" data-download-platform="macos-intel" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="client.cta.macosIntel" data-track-event="download_click" data-track-platform="macos_intel_cli" data-track-placement="platform_card">Intel CLI (.tar.gz) ↓</a>
+<a class="platform-dl-link" data-download-platform="macos" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="client.cta.macosArm" data-track-event="download_click" data-track-platform="macos_arm64_dmg" data-track-placement="platform_card">下载 macOS (.dmg) ↓</a>
 </div>
 </div>
 </article>
@@ -611,7 +614,7 @@ Apple Silicon（M 系列）为 Apple 公证直装原生 .dmg（非沙盒支持�
 <span class="platform-badge" hidden data-i18n="client.current">当前设备</span>
 </div>
 <p data-i18n="client.windows.desc">
-免安装单文件原生桌面版 Pebble.exe（x64 / ARM64），自带系统托盘、内嵌完整工作台与本地私有内网。
+免安装单文件原生桌面版 Pebble.exe（x64 / ARM64），自带系统托盘、内嵌完整工作台、本地私有内网，并内置完整 CLI 子命令。
 </p>
 <div class="platform-foot">
 <code id="win-platform-ext">Pebble.exe · Windows x64 / ARM64</code>

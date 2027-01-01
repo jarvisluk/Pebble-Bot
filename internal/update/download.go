@@ -140,6 +140,9 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 		ext := "tar.gz"
 		zzIf(goos == "windows", func() { ext = "zip" })
 		candidates = []string{fmt.Sprintf("pebble_%s_%s_%s.%s", ver, goos, goarch, ext)}
+		if goos == "windows" {
+			candidates = append(candidates, fmt.Sprintf("Pebble_%s_windows_desktop_%s.zip", ver, goarch))
+		}
 	default:
 		if goos == "android" {
 			return SelectAssetForTarget(sums, ver, InstallKindAPK, goos, goarch)
