@@ -76,11 +76,12 @@ func TestDesktopWindowOptions(t *testing.T) {
 	winOpts := desktopWindowOptions(true)
 	tbFailIf(t, !winOpts.Frameless, "expected Windows Frameless=true")
 	tbFailIf(t, !winOpts.AllowSimpleEventEmit, "expected Windows AllowSimpleEventEmit=true")
-	tbFailIf(t, !winOpts.Windows.NonClientRegionSupport, "expected Windows NonClientRegionSupport=true")
+	tbFailIf(t, winOpts.Windows.NonClientRegionSupport, "expected Windows NonClientRegionSupport=false so HiDPI titlebar drag/resize runs through DPI-independent shell bridge")
 	tbFailIf(t, winOpts.Windows.DisableFramelessWindowDecorations, "expected Windows DisableFramelessWindowDecorations=false")
 	tbFailIf(t, winOpts.Windows.Theme != application.SystemDefault, "expected Windows Theme=SystemDefault, got %v", winOpts.Windows.Theme)
 	tbFailIf(t, winOpts.BackgroundColour != application.NewRGB(23, 23, 23), "expected dark Windows background, got %+v", winOpts.BackgroundColour)
 	tbFailIf(t, !strings.Contains(winOpts.JS, "win-app"), "expected win-app init JS, got %q", winOpts.JS)
+	tbFailIf(t, !strings.Contains(winOpts.JS, "__pebbleWinNativeDrag"), "expected __pebbleWinNativeDrag in init JS, got %q", winOpts.JS)
 	tbFailIf(t, !strings.Contains(winOpts.JS, "__pebbleDesktopShell"), "expected desktop shell init JS, got %q", winOpts.JS)
 	tbFailIf(t, len(appIcon) == 0, "expected embedded appIcon PNG")
 

@@ -12,7 +12,11 @@
 .win-titlebar { position: fixed; top: 0; left: 0; right: 0; height: var(--win-titlebar-h); display: flex; align-items: stretch; justify-content: space-between; background: var(--page); color: var(--text); z-index: 9999; user-select: none; -webkit-user-select: none; }
 html:not(.win-app) .win-titlebar { display: none; }
 html.win-app { --win-titlebar-h: 32px; --edge-t: calc(var(--win-titlebar-h) + 4px + env(safe-area-inset-top)); }
-.win-titlebar-drag { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 12px; app-region: drag; -webkit-app-region: drag; --wails-draggable: drag; }
+.win-titlebar-drag { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 12px; cursor: default; app-region: drag; -webkit-app-region: drag; --wails-draggable: drag; }
+html.win-app[data-win-resize-edge="ns-resize"], html.win-app[data-win-resize-edge="ns-resize"] * { cursor: ns-resize !important; }
+html.win-app[data-win-resize-edge="ew-resize"], html.win-app[data-win-resize-edge="ew-resize"] * { cursor: ew-resize !important; }
+html.win-app[data-win-resize-edge="nwse-resize"], html.win-app[data-win-resize-edge="nwse-resize"] * { cursor: nwse-resize !important; }
+html.win-app[data-win-resize-edge="nesw-resize"], html.win-app[data-win-resize-edge="nesw-resize"] * { cursor: nesw-resize !important; }
 .win-titlebar-brand { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-2); pointer-events: none; }
 .win-titlebar-logo { width: 13px; height: 13px; flex: none; opacity: 0.78; }
 .win-titlebar-name { font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.01em; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
