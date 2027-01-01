@@ -1085,7 +1085,23 @@ export function applyTurnChunkState(
     if (!hasInterim && chunk && !Array.isArray(p.segments) && nonNegNum(p.interimOffset) === undefined) {
       const nextInterimKind = existing.interimKind || 'prose';
       const nextSegmentSeq = existing.segmentSeq > 0 ? existing.segmentSeq : 1;
-      const nextInterimText = nextInterimKind === 'prose' ? text.trim() : existing.interimText;
+      const appended = mergedText.appended;
+      let nextInterimText = existing.interimText;
+      if (nextInterimKind === 'prose') {
+        if (
+          appended.length > 0 &&
+          existing.interimKind === 'prose' &&
+          existing.interimText.length > 0 &&
+          existing.interimText.length === existing.text.length &&
+          text.length === existing.text.length + appended.length &&
+          appended.charCodeAt(appended.length - 1) > 32 &&
+          appended.charCodeAt(appended.length - 1) < 127
+        ) {
+          nextInterimText = existing.interimText + appended;
+        } else {
+          nextInterimText = text.trim();
+        }
+      }
       if (
         text === existing.text &&
         textOffset === existing.textOffset &&
