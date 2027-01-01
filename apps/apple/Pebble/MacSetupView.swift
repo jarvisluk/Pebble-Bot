@@ -8,7 +8,7 @@ struct MacSetupView: View {
                 VStack(spacing: 24) {
                     Spacer(minLength: 16)
                     VStack(spacing: 12) {
-                        BotAvatar(id: "assistant", size: 96, color: pebbleColor, busy: isStarting || snap.pendingLanJoin != nil, interactive: true)
+                        BotAvatar(id: "assistant", size: 96, color: pebbleColor, busy: isStarting || snap.pendingLanJoin != nil, interactive: true, isFocused: true)
                         Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text)
                         Text(hub.t("meshOnboardSub")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
                     }

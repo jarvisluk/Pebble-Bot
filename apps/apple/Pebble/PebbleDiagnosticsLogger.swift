@@ -227,6 +227,25 @@ internal final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscribe
                     }
                 }
             }
+            if let cpuExceptions = payload.cpuExceptionDiagnostics {
+                for cpu in cpuExceptions {
+                    var fields: [String: String] = ["kind": "mx_cpu_exception"]
+                    let totalCPUSec = cpu.totalCPUTime.converted(to: .seconds).value
+                    let totalSampledSec = cpu.totalSampledTime.converted(to: .seconds).value
+                    fields["totalCPUTimeSec"] = String(format: "%.2f", totalCPUSec)
+                    fields["totalSampledTimeSec"] = String(format: "%.2f", totalSampledSec)
+                    if totalSampledSec > 0 {
+                        fields["avgCPUPercent"] = String(format: "%.1f", (totalCPUSec / totalSampledSec) * 100.0)
+                    }
+                    let frames = Self.extractTopFrames(from: cpu.callStackTree.jsonRepresentation())
+                    if !frames.isEmpty { fields["topFrames"] = frames }
+                    let msg = String(format: "MetricKit cpu_exception: %.1fs/%.1fs", totalCPUSec, totalSampledSec)
+                    let capturedFields = fields
+                    Task { @MainActor in
+                        ClientDiagnosticsLogger.shared.log("warn", category: "energy", msg, fields: capturedFields)
+                    }
+                }
+            }
         }
     }
 

@@ -23,8 +23,9 @@ private func drawWaitDot(in ctx: inout GraphicsContext, size: CGSize, busyColor:
     ctx.fill(dot, with: .color(busyColor))
 }
 struct BotAvatar: View {
-    @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopStageOccluded) private var desktopStageOccluded; var id: String; var size: CGFloat; var index: Int = -1; var avatar: String? = nil; var color: String? = nil; var busy = false; var showBusyDot = true; var subBot = false; var mood: PebbleMood? = nil; var subBotBusyCount: Int = 0; var subBotWaiting = false; var interactive = false; var bounceTrigger: Int = 0; @State private var startTime = Date(); @State private var pressDown = false; @State private var pressT0: TimeInterval = 0; @State private var pressT1: TimeInterval = 0; @State private var pressActive = false
+    @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopStageOccluded) private var desktopStageOccluded; @Environment(\.pebbleEnergyBudget) private var energyBudget; var id: String; var size: CGFloat; var index: Int = -1; var avatar: String? = nil; var color: String? = nil; var busy = false; var showBusyDot = true; var subBot = false; var mood: PebbleMood? = nil; var subBotBusyCount: Int = 0; var subBotWaiting = false; var interactive = false; var bounceTrigger: Int = 0; var isFocused: Bool = false; @State private var startTime = Date(); @State private var pressDown = false; @State private var pressT0: TimeInterval = 0; @State private var pressT1: TimeInterval = 0; @State private var pressActive = false
     @State private var clearTask: Task<Void, Never>?
+    @State private var clockToken: UUID? = nil
     private func scheduleStopPress() { clearTask?.cancel(); clearTask = Task { try? await Task.sleep(for: .seconds(1.5)); if !Task.isCancelled && !pressDown { pressActive = false } } }
     private func pressEffect(at now: TimeInterval) -> PebblePressFX? { guard pressActive else { return nil }; let d = pressDown ? min(1.0, max(0.0, (now - pressT0) / 0.08)) : 0.0; let r = pressDown ? 0.0 : max(0.0, now - pressT1); if !pressDown && r > 1.4 { return nil }; let b = pressDown ? 0.0 : exp(-5.0 * r) * sin(r * 22.0); let hop = (!pressDown && r < 0.32) ? sin((r / 0.32) * .pi) : 0.0; let eye = pressDown ? 0.0 : (r < 0.14 ? r / 0.14 : 1.0); return PebblePressFX(sx: 1.0 + 0.08 * d - 0.07 * b, sy: 1.0 - 0.10 * d + 0.09 * b, dy: -5.0 * hop, eye: eye) }
     @ViewBuilder private func subBotSatellite(color: Color, t: Double) -> some View {
@@ -67,28 +68,68 @@ struct BotAvatar: View {
         }
     }
     var body: some View {
-        let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let visible = windowVisible && appActive && !desktopStageOccluded; let animating = visible && ((pressActive && !reduceMotion) || (moving && !reduceMotion))
+        let colorHex = botColorHex(id, index, custom: color)
+        let blob = Color(hex: colorHex)
+        let kind = normalizePebbleAvatar(avatar)
+        let seed = resolvePebbleSeed(id: id, avatar: avatar)
+        let params = pebbleParams(seed)
+        let moving = busy || mood != nil || subBotBusyCount > 0
+        let visible = windowVisible && appActive && !desktopStageOccluded
+        let energyAllows = energyBudget.allowsPrimaryAnimation
+        let canAnimate = size > 28 && isFocused && visible && !reduceMotion && energyAllows && (pressActive || moving)
         Group {
-            if animating {
-                let cadence = size <= 24 ? (1.0 / 15.0) : (1.0 / 30.0)
-                TimelineView(.animation(minimumInterval: cadence, paused: false)) { timeline in
-                    let t = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(startTime)); let fx = pressEffect(at: timeline.date.timeIntervalSinceReferenceDate)
-                    Canvas { ctx, sz in
-                        drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: t, busy: busy, fx: fx, subBot: subBot, mood: mood)
-                        if showBusyDot { drawWaitDot(in: &ctx, size: sz, busyColor: p.busy, bgColor: p.page, t: t, mood: mood, subBot: subBot, subBotBusyCount: subBotBusyCount, reduceMotion: reduceMotion) }
-                    }.overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: t) }
+            if canAnimate {
+                let clockTime = energyBudget.clock.currentTime
+                let t = max(0.0, clockTime - startTime.timeIntervalSinceReferenceDate)
+                let fx = pressEffect(at: clockTime)
+                Canvas { ctx, sz in
+                    drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: t, busy: busy, fx: fx, subBot: subBot, mood: mood)
+                    if showBusyDot { drawWaitDot(in: &ctx, size: sz, busyColor: p.busy, bgColor: p.page, t: t, mood: mood, subBot: subBot, subBotBusyCount: subBotBusyCount, reduceMotion: reduceMotion) }
                 }
-            } else {
+                .overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: t) }
+                .frame(width: size, height: size)
+                .drawingGroup()
+            } else if showBusyDot && !subBot && mood == .wait && subBotBusyCount == 0 || (!subBot && subBotBusyCount > 0) || subBot || busy || mood != nil {
                 Canvas { ctx, sz in
                     drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: 0, busy: busy, fx: nil, subBot: subBot, mood: mood)
                     if showBusyDot { drawWaitDot(in: &ctx, size: sz, busyColor: p.busy, bgColor: p.page, t: 0, mood: mood, subBot: subBot, subBotBusyCount: subBotBusyCount, reduceMotion: true) }
-                }.overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: 0) }
+                }
+                .overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: 0) }
+                .frame(width: size, height: size)
+            } else {
+                StaticPebbleAvatarView(id: id, size: size, index: index, avatar: kind, colorHex: colorHex, eyeColor: p.eye)
+                    .equatable()
             }
-        }.frame(width: size, height: size).modifier(PebbleInteractivePressModifier(enabled: interactive) { triggerBounce() }).onChange(of: bounceTrigger) { _, _ in triggerBounce() }.onChange(of: windowVisible) { _, vis in
-            if !vis { clearTask?.cancel(); pressDown = false; pressActive = false }
-        }.accessibilityHidden(true)
+        }
+        .frame(width: size, height: size)
+        .modifier(PebbleInteractivePressModifier(enabled: interactive) { triggerBounce() })
+        .onChange(of: bounceTrigger) { _, _ in triggerBounce() }
+        .onChange(of: canAnimate, initial: true) { _, active in
+            syncClockSubscription(active: active)
+        }
+        .onChange(of: windowVisible) { _, vis in
+            if !vis {
+                clearTask?.cancel(); pressDown = false; pressActive = false
+                syncClockSubscription(active: false)
+            }
+        }
+        .onDisappear {
+            syncClockSubscription(active: false)
+        }
+        .accessibilityHidden(true)
     }
-    private func triggerBounce() { guard windowVisible, !reduceMotion else { return }; clearTask?.cancel(); pressDown = false; pressT1 = Date().timeIntervalSinceReferenceDate; pressActive = true; scheduleStopPress() }
+    private func syncClockSubscription(active: Bool) {
+        if active {
+            if clockToken == nil {
+                clockToken = energyBudget.clock.subscribe()
+                SyncPerfSignposts.event(SyncPerfSignposts.avatarAnimationActive)
+            }
+        } else if let token = clockToken {
+            energyBudget.clock.unsubscribe(token)
+            clockToken = nil
+        }
+    }
+    private func triggerBounce() { guard windowVisible, !reduceMotion, energyBudget.allowsPrimaryAnimation else { return }; clearTask?.cancel(); pressDown = false; pressT1 = Date().timeIntervalSinceReferenceDate; pressActive = true; scheduleStopPress() }
 }
 private struct PebbleInteractivePressModifier: ViewModifier {
     var enabled: Bool; var onTap: () -> Void

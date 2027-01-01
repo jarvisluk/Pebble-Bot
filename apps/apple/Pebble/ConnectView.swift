@@ -122,7 +122,7 @@ struct ConnectView: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 0) {
-                    Spacer(minLength: 24); VStack(spacing: 24) { VStack(spacing: 14) { BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false, interactive: true); Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text); Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center) }; VStack(spacing: 10) { ProgressView(); Text(hub.t("connectingHost")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center) }.padding(.vertical, 12) }; Spacer(minLength: 24)
+                    Spacer(minLength: 24); VStack(spacing: 24) { VStack(spacing: 14) { BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false, interactive: true, isFocused: true); Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text); Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center) }; VStack(spacing: 10) { ProgressView(); Text(hub.t("connectingHost")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center) }.padding(.vertical, 12) }; Spacer(minLength: 24)
                     HStack(spacing: 10) {
                         Button(hub.t("switchHost")) { showFormWhileConnecting = true }.buttonStyle(.bordered)
                             .controlSize(platformControlSize)
@@ -145,7 +145,7 @@ struct ConnectView: View {
     }
     private var freshHeroHeader: some View {
         VStack(spacing: 16) {
-            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting || lanPending != nil, interactive: true)
+            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting || lanPending != nil, interactive: true, isFocused: true)
             Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text)
             Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center)
         }

@@ -1572,6 +1572,7 @@ internal struct PebbleHealthMascotView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pebbleStageAnimationsActive) private var animationsActive
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
     #if os(macOS)
     @State private var isMacAppActive: Bool = {
         guard let app = NSApp else { return true }
@@ -1597,11 +1598,13 @@ internal struct PebbleHealthMascotView: View {
     }
 
     var body: some View {
+        let energyInterval = energyBudget.animationInterval
+        let paused = isAnimationPaused || energyInterval == nil
         ZStack(alignment: .topTrailing) {
-            if mood == .idle || reduceMotion {
+            if mood == .idle || reduceMotion || paused {
                 mascotCanvas(t: 0)
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: isAnimationPaused)) { context in
+            } else if let interval = energyInterval {
+                TimelineView(.animation(minimumInterval: interval, paused: paused)) { context in
                     mascotCanvas(t: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 600))
                 }
             }
@@ -1889,6 +1892,7 @@ public struct PebbleDesktopHealthDock: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pebbleStageAnimationsActive) private var animationsActive
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
     #if os(macOS)
     @State private var isMacAppActive: Bool = {
         guard let app = NSApp else { return true }
@@ -1998,7 +2002,7 @@ public struct PebbleDesktopHealthDock: View {
 
     private var isSamplingActive: Bool {
         #if os(macOS)
-        return !PebbleStageActivityPolicy.shouldPauseAnimation(
+        return energyBudget.allowsPrimaryAnimation && !PebbleStageActivityPolicy.shouldPauseAnimation(
             scenePhase: scenePhase,
             animationsActive: animationsActive,
             isAppActive: isMacAppActive,

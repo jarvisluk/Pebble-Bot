@@ -670,7 +670,7 @@ struct BotRow: View {
             return (bot.description ?? bot.harness ?? "", p.mute)
         }()
         HStack(spacing: 12) {
-            BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: parentWorking, mood: avatarMood, subBotBusyCount: subBotBusyCount, subBotWaiting: subBotWaiting, bounceTrigger: selectBounce)
+            BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: parentWorking, mood: avatarMood, subBotBusyCount: subBotBusyCount, subBotWaiting: subBotWaiting, bounceTrigger: selectBounce, isFocused: selected)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(bot.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)

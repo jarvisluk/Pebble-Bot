@@ -5,11 +5,12 @@ private struct InterimShimmerFooter: View {
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.hubAppActive) private var appActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
     var text: String
     @State private var pulse = false
 
     var body: some View {
-        let active = windowVisible && appActive && !reduceMotion
+        let active = windowVisible && appActive && !reduceMotion && energyBudget.allowsPrimaryAnimation
         Text(text)
             .font(AppFont.font(.caption))
             .lineLimit(1)
@@ -50,10 +51,11 @@ private struct LiveProseTailDot: View {
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.hubAppActive) private var appActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
     @State private var pulse = false
 
     var body: some View {
-        let active = windowVisible && appActive && !reduceMotion
+        let active = windowVisible && appActive && !reduceMotion && energyBudget.allowsPrimaryAnimation
         Color.clear
             .frame(width: 6, height: 6)
             .overlay {

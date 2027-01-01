@@ -13,6 +13,11 @@ enum SyncPerfSignposts {
     static let jsonDecode: StaticString = "JSON_Decode"
     static let chatViewRender: StaticString = "ChatView_Render"
     static let scrollToBottom: StaticString = "ChatView_ScrollToBottom"
+    static let energyClockTick: StaticString = "Energy_ClockTick"
+    static let energyTierChange: StaticString = "Energy_TierChange"
+    static let energyWindowSample: StaticString = "Energy_WindowSample"
+    static let avatarAnimationActive: StaticString = "Avatar_AnimationActive"
+    static let composerLayout: StaticString = "Composer_Layout"
 
     @inline(__always)
     static func begin(_ name: StaticString) -> OSSignpostIntervalState {

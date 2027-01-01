@@ -58,7 +58,16 @@ struct PebbleApp: App {
         _router = State(initialValue: r)
     }
     var body: some Scene {
-        WindowGroup { RootView(regressionConfig: regressionConfig).dynamicTypeSize(...DynamicTypeSize.accessibility3).hubTrackWindowVisibility().hubApplyTheme(hub.themePref).environment(hub).environment(router) }
+        WindowGroup {
+            RootView(regressionConfig: regressionConfig)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                .hubTrackWindowVisibility()
+                .hubApplyTheme(hub.themePref)
+                .environment(hub)
+                .environment(router)
+                .environment(\.pebbleEnergyBudget, PebbleEnergyBudget.shared)
+                .environment(\.pebbleEnergyTier, PebbleEnergyBudget.shared.tier)
+        }
         .commands { HubAppCommands(hub: hub) }
     }
     #elseif os(macOS)
@@ -238,6 +247,11 @@ final class MacAppRuntime {
     private func startIfNeeded() {
         guard !started else { return }
         started = true
+        PebbleEnergyBudget.shared.startSystemObservers()
+        PebbleEnergyBudget.shared.update(
+            appActive: visibility.isAppActive,
+            windowVisible: visibility.snapshot.isMainContentVisible
+        )
         hub.isMainWindowOpen = false
         hub.setAppActive(false)
         visibility.onVisibilityTransition = { [weak self] prev, next in
@@ -734,6 +748,10 @@ final class MacAppRuntime {
 
     private func handleVisibilityTransition(from prev: PebbleVisibilitySnapshot, to next: PebbleVisibilitySnapshot) {
         hub.isMainWindowOpen = next.isMainWindowOpen
+        PebbleEnergyBudget.shared.update(
+            appActive: visibility.isAppActive,
+            windowVisible: next.isMainContentVisible
+        )
         switch PebbleVisibilityPolicy.trimAction(from: prev, to: next) {
         case .cancelPendingTrim:
             backgroundTrimTask?.cancel()
@@ -924,6 +942,8 @@ private struct MacWindowRootView: View {
         .hubApplyTheme(hub.themePref)
         .environment(\.hubWindowVisible, snap.isMainContentVisible)
         .environment(\.hubAppActive, runtime.visibility.isAppActive)
+        .environment(\.pebbleEnergyBudget, PebbleEnergyBudget.shared)
+        .environment(\.pebbleEnergyTier, PebbleEnergyBudget.shared.tier)
         .environment(\.hubDesktopKeepalive, snap.isMainContentVisible)
         .environment(\.hubDesktopBackgroundPaused, false)
         .environment(\.pebbleStageAnimationsActive, snap.isAnimationsActive)

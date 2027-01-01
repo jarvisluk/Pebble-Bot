@@ -7,7 +7,7 @@ struct UnboxPermissionsView: View {
             let mainScroll = ScrollView {
                 VStack(spacing: 18) {
                     VStack(spacing: 8) {
-                        BotAvatar(id: "assistant", size: compact ? 72 : 64, color: pebbleColor, busy: perms.requesting || perms.guidedAutoChain, interactive: true)
+                        BotAvatar(id: "assistant", size: compact ? 72 : 64, color: pebbleColor, busy: perms.requesting || perms.guidedAutoChain, interactive: true, isFocused: true)
                         Text(hub.t("ubPermTitle")).font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text).multilineTextAlignment(.center)
                         Text(hub.t(perms.subtitleKey)).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
                     }.padding(.top, (onBack == nil || footerInWizard) ? 20 : 8)
