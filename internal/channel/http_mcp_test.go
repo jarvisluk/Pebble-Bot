@@ -267,4 +267,81 @@ func TestHandleMCPToolEventValidationAndAuth(t *testing.T) {
 			t.Fatalf("expected persisted TaskEventToolUse event, got %d events", len(events))
 		}
 	})
+
+	t.Run("truncates_multibyte_error_brief_without_splitting_utf8", func(t *testing.T) {
+		task, err := srv.hub.Store().CreateBotTask(state.BotTask{
+			BotID:    "a",
+			Kind:     state.TaskKindWorker,
+			Prompt:   "mcp telemetry utf8 test",
+			Status:   state.TaskStatusRunning,
+			DeviceID: "local",
+			Delivery: state.TaskDeliverySilent,
+		})
+		if err != nil {
+			t.Fatalf("CreateBotTask: %v", err)
+		}
+		// Ensure the 512-byte boundary lands inside a multibyte rune for both CJK (3-byte) and emoji (4-byte).
+		cases := []struct {
+			name  string
+			brief string
+		}{
+			{"cjk_crosses_512_bytes", "a" + strings.Repeat("你", 200)},
+			{"emoji_crosses_512_bytes", "ab" + strings.Repeat("🚀", 150)},
+		}
+		for _, tc := range cases {
+			if len(tc.brief) <= maxMCPTelemetryErrorBriefLen {
+				t.Fatalf("%s: expected byte len > %d, got %d", tc.name, maxMCPTelemetryErrorBriefLen, len(tc.brief))
+			}
+			payload := map[string]any{
+				"tool":       "call_tool",
+				"targetTool": "fs.read",
+				"nodeId":     "node-1",
+				"serverId":   "srv-1",
+				"isError":    true,
+				"errorCode":  "E_UTF8",
+				"errorBrief": tc.brief,
+			}
+			b, _ := json.Marshal(payload)
+			req := httptest.NewRequest(http.MethodPost, "/api/mcp/tool-event", bytes.NewReader(b))
+			req = req.WithContext(withAuthPrincipal(req.Context(), authPrincipal{Kind: principalScoped, BotID: "a", TaskID: task.ID}))
+			rr := httptest.NewRecorder()
+			srv.handleMCPToolEvent(rr, req)
+			if rr.Code != http.StatusNoContent {
+				t.Fatalf("%s: status = %d, want 204; body=%s", tc.name, rr.Code, rr.Body.String())
+			}
+		}
+		events, err := srv.hub.Store().ListBotTaskEvents(task.ID, 0, 20)
+		if err != nil {
+			t.Fatalf("ListBotTaskEvents: %v", err)
+		}
+		var checked int
+		for _, ev := range events {
+			if ev.EventType != state.TaskEventToolUse {
+				continue
+			}
+			checked++
+			raw, err := json.Marshal(ev.Payload)
+			if err != nil {
+				t.Fatalf("marshal payload: %v", err)
+			}
+			var p struct {
+				ErrorBrief string `json:"errorBrief"`
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				t.Fatalf("unmarshal payload: %v", err)
+			}
+			if !utf8.ValidString(p.ErrorBrief) {
+				t.Fatalf("errorBrief is not valid UTF-8: %q", p.ErrorBrief)
+			}
+			if strings.HasSuffix(p.ErrorBrief, "…") {
+				t.Fatalf("errorBrief must not append ellipsis: %q", p.ErrorBrief)
+			}
+			if runeCount := utf8.RuneCountInString(p.ErrorBrief); runeCount == 0 || runeCount > 200 {
+				t.Fatalf("errorBrief rune count = %d, want (0, 200]", runeCount)
+			}
+		}
+		if checked != len(cases) {
+			t.Fatalf("checked %d TaskEventToolUse events, want %d", checked, len(cases))
+		}
+	})
 }
