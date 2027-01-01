@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.253] - 2027-01-01
+
+### Features
+- **desktop**: integrate discrete line scroll and trackpad phase mapping across Go, Web, Apple, and Android (`72d34252e`)
+- **live-activity**: unify bots and takeover into single Live Activity card and fix cancel cleanup (`aedf5e845`)
+- **android**: support composer image copy/cut and drag-and-drop (`a12913586`)
+- **android**: fold contiguous background activity into single-line summary bar (`7110dcaa5`)
+- **apple**: support composer image copy/cut and desktop drag-and-drop (`15ad7a48b`)
+- **web**: support composer image copy/cut and desktop drag-and-drop (`fac7cf1d7`)
+- **apple**: bundle contiguous background activity between prose bubbles into single-line summary bar (`d7744502a`)
+- **web**: fold consecutive background activity items into single-line summary bar (`adfdf9e97`)
+
+### Bug Fixes
+- **watchdog**: guard remote-origin tasks and sync keep-waiting state across nodes (`44b8f1060`)
+- **apple**: clamp composer ghost prediction height without greedy safeAreaInset expansion (`426fb3d3c`)
+- **config**: preserve remote settings field timestamps on initial apply and portable export (`946feac33`)
+- **syncer**: prevent racy-second hash cache poisoning across sync_files and fileHashCache (`c7ed17ae8`)
+- **hub**: record SessionContext field LWW timestamps only for changed fields (`da63096e5`)
+- **ci**: eliminate settings field LWW race and Robolectric FileProvider cache pollution (`53aff519e`)
+- **ui**: align Workspace Panel leading/trailing baselines across Web, Apple, and Android (`e564e28eb`)
+- **hub**: prevent duplicate remote wakeup recovery race and fix ChatMessageList prop (`9fa400472`)
+- **apple**: slice detectPastedTextFormat lines on UTF-8 bytes to preserve CRLF (20270101c) (`b236d45ee`)
+- **web**: restore taskLocalizedNotice import in StageTaskPane after merge (`89330ff3f`)
+
+### Performance
+- **apple**: optimize streaming markdown cache, prose fold memo, and live turn keys (`aabe6709f`)
+- **android**: key markdown details/list blocks, coalesce settings refresh, and switch fast-path tests to runTest (`5e82c4db8`)
+- **web**: split entry chunks, ref-drive PebbleAvatarSvg, memoize MessageRow fence scan (`ab33e1480`)
+- **syncer**: eliminate reflection fallback in VectorClock.appendJSON (`15cc808e4`)
+- **eventlog**: batch idIndex lookup in group commit and optimize idIndex.addBatch (`8c0b609c7`)
+- **hub**: use RLock for approval/question/allowlist read paths and avoid repeated timestamp parsing (`1b00ab015`)
+- **web**: isolate task streaming state into taskStreamStore (20270101c) (`cb422364a`)
+- **apple**: precompute TableBlockView metadata and add UTF-8 fast-path line slicing to PastedTextAttachment (20270101c) (`513a3586e`)
+- **android**: add O(1) prefix dispatch for LocalizedNotice and fast char scanners for PastedTextAttachment (20270101c) (`ec372ffb4`)
+- **network**: fix fleet wake drop race and batch manifest ETag hashing (`613ea06f6`)
+- **storage**: avoid redundant stepsCache copies and pool embedding buffers (`1d818d14a`)
+- **hub**: optimize liveText snapshot updates, event payload allocs, and SSE frame locking (`dcc540192`)
+
+### Documentation
+- **appstore**: align App Store metadata and site positioning to AI Agent Orchestrator (`c5c90af2f`)
+
+### Maintenance
+- bump version to 0.3.253 (build 646) (`f91a2c8a7`)
+- bump version to 0.3.252 (build 645) (`bb59c964f`)
+- **web**: drop DesktopHealthDock generated mirror assertion from webPerf20270101d (`c2ee76aa5`)
+- **deps**: bump pebble-kit to d3897c26234f (`e8962a85f`)
+- **web**: sync DesktopHealthDock.tsx mirror from pebble-kit cd2f36d33f3c (`6c7ceaff5`)
+- **hub**: replace time.Sleep with runtime.Gosched in perf 20270101d polling (`26bdd33f8`)
+- **deps**: bump pebble-kit to cd2f36d33f3c (`d5564b75c`)
+- **perf**: eliminate serial wait in slow API and cross-bot pause tests (`33d38696d`)
+- **apple**: harden macOS synthetic clicks and gesture teardown in BubbleFoldLayoutXCTests (`ff4e02755`)
+- bump version to 0.3.250 (build 643) (`3d7d94caa`)
+- bump version to 0.3.249 (build 642) (`702b3cb5a`)
+- **deps**: upgrade pebble-kit to 59493f6b485e (`5a2ff6d46`)
+- **perf**: eliminate 8s sync waits in scheduler failover tests and real CLI probe in quota alert test (`4d6576c10`)
+
 ## [v0.3.248] - 2026-12-31
 
 ### Features
