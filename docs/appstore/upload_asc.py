@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-One-shot App Store Connect metadata + screenshot uploader for Pebble Remote Desktop.
+One-shot App Store Connect metadata + screenshot uploader for Pebble.
 Requires an App Store Connect API Key with App Manager or Admin role.
 
 Usage:

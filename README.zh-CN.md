@@ -24,10 +24,10 @@
 </p>
 
 > **身份、许可与同名消歧说明**
-> - **产品定位**：**Pebble**（`jarvisluk/Pebble-Bot`，官网 [jarvisluk.github.io/Pebble-Bot/zh/](https://jarvisluk.github.io/Pebble-Bot/zh/)）是由独立开发者 **Jarvis Luk** 打造的本地优先、多协议私有内网多 Agent 编程编排器，统一编排 14+ 本地编程引擎（14 款内置 + Custom ACP），纯自托管、无云端账号、无第三方中继。
+> - **产品定位**：**Pebble**（`jarvisluk/Pebble-Bot`，官网 [jarvisluk.github.io/Pebble-Bot/zh/](https://jarvisluk.github.io/Pebble-Bot/zh/)）是由独立开发者 **Jarvis Luk** 打造的本地优先、多协议私有内网多 AI Agent 编排中枢，支持编程、调研、增长、运维与定时巡检等专职智能体协作，并统一编排 14+ 本地编程引擎（14 款内置 + Custom ACP），纯自托管、无云端账号、无第三方中继。
 > - **非商用许可（无云端付费版）**：采用 [**MIT-NC + No Claude**](LICENSE) 协议——个人与非商业用途免费使用、修改与分发；任何商业用途须先获得作者 Jarvis Luk 书面授权；明确排除 Anthropic/Claude 相关系统与抓取（含 EU TDM 保留声明）。Pebble **不存在任何云端托管套餐（如 Pebble Cloud）或绑定云服务的商用授权**。
 > - **与同名产品无关**：本项目与美国 Tomek Group LLC 运营的 **`pebble.bot` / `pebble.chat` / Pebble Cloud**（面向 Hermes 的商业云托管代理及 Microsoft Store 应用）**无任何关联**。
-> - **与 Pebble Desktop 的区分**：**Pebble**（`Pebble-Bot`）是多 Agent 编程编排主应用（内置面向 Agent 协作与 2FA/CAPTCHA 人工接管的非侵入式 4K60 远程桌面）；**Pebble Desktop**（[`jarvisluk/pebble-remote-desktop`](https://github.com/jarvisluk/pebble-remote-desktop)，官网 [jarvisluk.github.io/pebble-remote-desktop/zh/](https://jarvisluk.github.io/pebble-remote-desktop/zh/)）是共享同一私有内网与流媒体引擎的**独立 120Hz 超低延迟远程桌面姐妹应用**。
+> - **与 Pebble Desktop 的区分**：**Pebble**（`Pebble-Bot`）是多 AI Agent 编排主应用（内置面向 Agent 协作与 2FA/CAPTCHA 人工接管的非侵入式 4K60 远程桌面）；**Pebble Desktop**（[`jarvisluk/pebble-remote-desktop`](https://github.com/jarvisluk/pebble-remote-desktop)，官网 [jarvisluk.github.io/pebble-remote-desktop/zh/](https://jarvisluk.github.io/pebble-remote-desktop/zh/)）是共享同一私有内网与流媒体引擎的**独立 120Hz 超低延迟远程桌面姐妹应用**。
 
 ## <img src="docs/assets/bots/jade.svg" height="24" align="absmiddle" alt=""> 认识你的 Bot 阵容
 
