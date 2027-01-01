@@ -517,7 +517,7 @@ func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
 		tkTool, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "with-tool", Delivery: state.TaskDeliverySilent})
 		tbMust(t, err)
 		doneTool, err := h.WaitTask(ctx, tkTool.ID)
-		tbFailIf(t, err != nil || doneTool.Status != state.TaskStatusFailed, "expected failed task after tool+429, got %+v err=%v", doneTool, err)
+		tbFailIf(t, err != nil || doneTool.Status != state.TaskStatusPausedQuota, "expected paused_quota task after tool+429, got %+v err=%v", doneTool, err)
 		tbGotEq(t, toolAttempts.Load(), 1, "tool task must not retry after tool invocation; attempts = %d, want 1")
 		tkTO, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "will-timeout", Delivery: state.TaskDeliverySilent})
 		tbMust(t, err)

@@ -122,7 +122,7 @@ func TestHTTPSystemAlertsAndPushStatusLastError(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &pushResp); err != nil {
 		t.Fatalf("decode push status: %v", err)
 	}
-	if pushResp.LastPushError == nil || pushResp.LastPushError.Code != "apns_invalid_provider_token" || pushResp.LastPushError.Provider != "apns" {
+	if pushResp.LastPushError == nil || pushResp.LastPushError.Code != "apns_auth_invalid" || pushResp.LastPushError.Provider != "apns" {
 		t.Fatalf("unexpected lastPushError: %+v", pushResp.LastPushError)
 	}
 

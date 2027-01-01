@@ -665,8 +665,11 @@ func (h *Hub) SyncSystemAlerts() []SystemAlert {
 		}
 	}
 	if digest != h.systemAlertsLastDigest {
+		prevDigest := h.systemAlertsLastDigest
 		h.systemAlertsLastDigest = digest
-		shouldBroadcast = true
+		if prevDigest != "" || len(alerts) > 0 {
+			shouldBroadcast = true
+		}
 	}
 	h.systemAlertsMu.Unlock()
 
