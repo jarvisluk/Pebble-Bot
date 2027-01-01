@@ -1075,6 +1075,11 @@ func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup, pendingTaskW
 		}
 		if w.FireAt != "" {
 			if t, err := parseWakeupTime(w.FireAt); err == nil && !t.After(now) {
+				selfHost := h.selfCanonicalScheduleID()
+				origin := strings.TrimSpace(w.OriginHost)
+				if origin != "" && !strings.EqualFold(origin, selfHost) && now.Before(t.Add(h.effectiveWakeupRemoteGrace())) {
+					continue
+				}
 				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusFired, "timer")
 				continue
 			}

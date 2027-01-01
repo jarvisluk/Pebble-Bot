@@ -631,10 +631,19 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 	for _, tk := range settledTasks {
 		h.onTaskSettled(tk)
 	}
+	stoppedWakeupSet := make(map[string]struct{}, len(stoppedWakeupIDs))
 	for _, wid := range stoppedWakeupIDs {
+		stoppedWakeupSet[wid] = struct{}{}
 		h.stopWakeupTimer(wid)
 	}
 	for _, w := range pendingWakeups {
+		if _, stopped := stoppedWakeupSet[w.ID]; stopped {
+			continue
+		}
+		if cur, ok, gErr := h.store.GetDeferredWakeup(w.ID); gErr == nil && ok && cur.Status != state.WakeupStatusPending {
+			h.stopWakeupTimer(w.ID)
+			continue
+		}
 		h.armWakeupTimer(w)
 	}
 	for _, pair := range touchedWakeupTargets {
