@@ -523,6 +523,7 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 			if h.lookupTaskRun(tk.ID) != nil && !state.IsTaskTerminalStatus(tk.Status) {
 				continue
 			}
+			prev, hadPrev, _ := h.store.GetBotTask(tk.ID)
 			changed, err := h.store.UpsertSyncedBotTask(tk)
 			if err != nil {
 				log.Printf("[mesh-ledger] upsert task=%s failed: %v", tk.ID, err)
@@ -532,6 +533,7 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 				if fresh, ok, gErr := h.store.GetBotTask(tk.ID); gErr == nil && ok {
 					tk = fresh
 				}
+				h.reconcileSyncedTaskStallCards(prev, hadPrev, tk)
 				h.InvalidateTaskPlacementCache(tk.ID)
 				h.InvalidateBotStatusCache(tk.BotID)
 				evtType := "task_updated"

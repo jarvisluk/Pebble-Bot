@@ -554,3 +554,175 @@ func TestHTTPKeepWaitingTaskOptionsAndScopedAccess(t *testing.T) {
 	}
 	tbFailIf(t, !sawCoordKeep, "expected keep_waiting event with coordinator source & reason, got %+v", evs)
 }
+
+func TestHandleKeepWaitingAndStallCardForwardToRemoteOriginAndSyncLocal(t *testing.T) {
+	// 1. Remote origin host ("predator-a0c1") running the task and exposing real HTTP API.
+	originDir := t.TempDir()
+	originStore, err := state.NewStore(filepath.Join(originDir, "sessions.json"))
+	tbMust(t, err)
+	defer originStore.Close()
+	originHostID := originStore.GetOrCreateHostID("predator")
+	originMsgStore, err := state.NewMessageStore(filepath.Join(originDir, "messages"))
+	tbMust(t, err)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	originReg := harness.NewRegistry()
+	originReg.Register(&taskHTTPHarness{
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-release:
+				return &harness.TurnResult{Text: "ok"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	originCfg := &config.HubConfig{
+		ProjectRoot: originDir,
+		SharedDir:   filepath.Join(originDir, "workspaces", "_shared"),
+		StateFile:   filepath.Join(originDir, "sessions.json"),
+		MessagesDir: filepath.Join(originDir, "messages"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(originDir, "ops"), Harness: "opencode"}},
+	}
+	tbMust(t, os.MkdirAll(originCfg.Bots[0].Workspace, 0o755))
+	originHub := hub.New(originCfg, originStore, originMsgStore, originReg)
+	defer func() {
+		close(release)
+		originHub.Close()
+	}()
+	originSrv := NewHTTPServer(originHub, config.HTTPConfig{Host: "127.0.0.1", APIToken: "peer-tok"})
+	defer originSrv.Shutdown(t.Context())
+	originTS := httptest.NewServer(originSrv.srv.Handler)
+	defer originTS.Close()
+
+	tk, err := originHub.SpawnTask(context.Background(), hub.TaskSpawnRequest{
+		BotID:    "ops",
+		Kind:     state.TaskKindRoutine,
+		Title:    "CI Run Watch",
+		Prompt:   "gh run watch",
+		Delivery: state.TaskDeliverySilent,
+	})
+	tbMust(t, err)
+	<-started
+
+	// 2. Local non-owner host ("mbp") with synced task and 2 pending stall cards.
+	localDir := t.TempDir()
+	localStore, err := state.NewStore(filepath.Join(localDir, "sessions.json"))
+	tbMust(t, err)
+	defer localStore.Close()
+	localMsgStore, err := state.NewMessageStore(filepath.Join(localDir, "messages"))
+	tbMust(t, err)
+	localReg := harness.NewRegistry()
+	localReg.Register(noopHarness{kind: "opencode"})
+	localCfg := &config.HubConfig{
+		ProjectRoot: localDir,
+		SharedDir:   filepath.Join(localDir, "workspaces", "_shared"),
+		StateFile:   filepath.Join(localDir, "sessions.json"),
+		MessagesDir: filepath.Join(localDir, "messages"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(localDir, "ops"), Harness: "opencode"}},
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{{ID: originHostID, URL: originTS.URL, Token: "peer-tok"}},
+		},
+	}
+	tbMust(t, os.MkdirAll(localCfg.Bots[0].Workspace, 0o755))
+	localHub := hub.New(localCfg, localStore, localMsgStore, localReg)
+	defer localHub.Close()
+	localSrv := NewHTTPServer(localHub, config.HTTPConfig{Host: "127.0.0.1", APIToken: "local-admin"})
+	defer localSrv.Shutdown(t.Context())
+	localMux := localSrv.srv.Handler
+
+	syncedTask := *tk
+	syncedTask.Status = state.TaskStatusRunning
+	syncedTask.OriginHost = originHostID
+	syncedTask.StalledAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	_, err = localStore.UpsertSyncedBotTask(syncedTask)
+	tbMust(t, err)
+
+	wakeFalse := false
+	card1, err := localHub.CreateChatCard("ops", hub.ChatCardCreateRequest{
+		Kind:          "confirm",
+		Code:          hub.CardCodeTaskStalled,
+		Title:         "Sub-bot has no new progress",
+		TaskID:        tk.ID,
+		WakeOnResolve: &wakeFalse,
+		Actions: []state.ChatCardAction{
+			{ID: "keep_waiting", Label: "Keep waiting", Kind: "task_keep_waiting", Payload: map[string]any{"taskId": tk.ID}},
+		},
+	})
+	tbMust(t, err)
+	card2, err := localHub.CreateChatCard("ops", hub.ChatCardCreateRequest{
+		Kind:          "confirm",
+		Code:          hub.CardCodeTaskStalled,
+		Title:         "Sub-bot has no new progress (dup)",
+		TaskID:        tk.ID,
+		WakeOnResolve: &wakeFalse,
+		Actions: []state.ChatCardAction{
+			{ID: "keep_waiting", Label: "Keep waiting", Kind: "task_keep_waiting", Payload: map[string]any{"taskId": tk.ID}},
+		},
+	})
+	tbMust(t, err)
+
+	// Coordinator calls POST /api/tasks/{id}/keep-waiting on local host -> forwarded to predator-a0c1!
+	coordTok := localHub.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer localHub.RevokeScopedToken(coordTok)
+	req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+tk.ID+"/keep-waiting", strings.NewReader(`{"extendMinutes":15,"reason":"verified gh run watch job running"}`))
+	req.Host = "127.0.0.1:3789"
+	req.Header.Set("Authorization", "Bearer "+coordTok)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	tbLazyF(t, rec.Code != http.StatusOK, "forwarded keep-waiting = %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	tbFailIf(t, rec.Header().Get(headerWarmRoutedHost) != originHostID, "expected routed host %s, got %q", originHostID, rec.Header().Get(headerWarmRoutedHost))
+
+	// Both origin AND local store must immediately reflect KeepWaitingCount == 1 and cleared stalledAt!
+	originAfter, err := originHub.GetTask(tk.ID)
+	tbMust(t, err)
+	tbFailIf(t, originAfter.StallMeta == nil || originAfter.StallMeta.KeepWaitingCount != 1, "origin KeepWaitingCount=%+v, want 1", originAfter.StallMeta)
+	localAfter, ok, err := localStore.GetBotTaskFresh(tk.ID)
+	tbMust(t, err)
+	tbFailIf(t, !ok || localAfter.StallMeta == nil || localAfter.StallMeta.KeepWaitingCount != 1, "local KeepWaitingCount=%+v, want 1", localAfter.StallMeta)
+	tbFailIf(t, localAfter.StalledAt != "", "expected local StalledAt cleared, got %q", localAfter.StalledAt)
+
+	// Both local pending stall cards must be immediately resolved!
+	for _, cid := range []string{card1.Card.ID, card2.Card.ID} {
+		msg, found, gErr := localStore.GetMessageByUID(cid)
+		tbMust(t, gErr)
+		tbFailIf(t, !found || msg.Card == nil || msg.Card.Status != state.ChatCardStatusConfirmed, "expected card %s confirmed, got %+v", cid, msg.Card)
+	}
+
+	// Also verify clicking Keep waiting on a stall card synced from origin forwards to originHost!
+	originCard, err := originHub.CreateChatCard("ops", hub.ChatCardCreateRequest{
+		Kind:          "confirm",
+		Code:          hub.CardCodeTaskStalled,
+		Title:         "Sub-bot has no new progress",
+		TaskID:        tk.ID,
+		WakeOnResolve: &wakeFalse,
+		Actions: []state.ChatCardAction{
+			{ID: "keep_waiting", Label: "Keep waiting", Kind: "task_keep_waiting", Payload: map[string]any{"taskId": tk.ID}},
+		},
+	})
+	tbMust(t, err)
+	_, err = localStore.AppendMessage(originCard)
+	tbMust(t, err)
+
+	cardReq := httptest.NewRequest(http.MethodPost, "/api/cards/"+originCard.Card.ID+"/respond", strings.NewReader(`{"actionId":"keep_waiting"}`))
+	cardReq.Host = "127.0.0.1:3789"
+	cardReq.Header.Set("Authorization", "Bearer local-admin")
+	cardReq.Header.Set("Content-Type", "application/json")
+	cardRec := httptest.NewRecorder()
+	localMux.ServeHTTP(cardRec, cardReq)
+	tbLazyF(t, cardRec.Code != http.StatusOK, "forwarded card respond = %d %s", func() []any { return []any{cardRec.Code, cardRec.Body.String()} })
+	tbFailIf(t, cardRec.Header().Get(headerWarmRoutedHost) != originHostID, "expected card respond routed to %s, got %q", originHostID, cardRec.Header().Get(headerWarmRoutedHost))
+
+	originAfter2, err := originHub.GetTask(tk.ID)
+	tbMust(t, err)
+	tbFailIf(t, originAfter2.StallMeta == nil || originAfter2.StallMeta.KeepWaitingCount != 2, "origin KeepWaitingCount after card click = %+v, want 2", originAfter2.StallMeta)
+	localCardAfter, found, err := localStore.GetMessageByUID(originCard.Card.ID)
+	tbMust(t, err)
+	tbFailIf(t, !found || localCardAfter.Card == nil || localCardAfter.Card.Status != state.ChatCardStatusConfirmed, "expected local copy of origin card confirmed, got %+v", localCardAfter.Card)
+}

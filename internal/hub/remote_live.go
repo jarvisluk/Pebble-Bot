@@ -1210,7 +1210,13 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 
 	if h.store != nil {
 		for _, tk := range tasksToPersist {
-			_, _ = h.store.UpsertSyncedBotTask(tk)
+			prev, hadPrev, _ := h.store.GetBotTask(tk.ID)
+			if changed, uErr := h.store.UpsertSyncedBotTask(tk); uErr == nil && changed {
+				if fresh, ok, gErr := h.store.GetBotTask(tk.ID); gErr == nil && ok {
+					tk = fresh
+				}
+				h.reconcileSyncedTaskStallCards(prev, hadPrev, tk)
+			}
 		}
 	}
 
@@ -1591,12 +1597,18 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 			}
 			h.remoteLiveMu.Unlock()
 			if h.store != nil && strings.TrimSpace(task.BotID) != "" {
+				prev, hadPrev, _ := h.store.GetBotTask(task.ID)
 				if changed, uErr := h.store.UpsertSyncedBotTask(task); uErr == nil && changed {
-					if state.IsTaskTerminalStatus(task.Status) || task.Status == state.TaskStatusPausedOffline {
-						h.notifyTaskWaiters(task.ID)
+					freshTask := task
+					if fresh, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok {
+						freshTask = fresh
 					}
-					if state.IsTaskTerminalStatus(task.Status) {
-						h.onTaskSettled(task)
+					h.reconcileSyncedTaskStallCards(prev, hadPrev, freshTask)
+					if state.IsTaskTerminalStatus(freshTask.Status) || freshTask.Status == state.TaskStatusPausedOffline {
+						h.notifyTaskWaiters(freshTask.ID)
+					}
+					if state.IsTaskTerminalStatus(freshTask.Status) {
+						h.onTaskSettled(freshTask)
 					}
 				}
 			}
@@ -2198,19 +2210,34 @@ func (h *Hub) LookupRemoteTaskOrigin(taskID string) (string, bool) {
 	if taskID == "" {
 		return "", false
 	}
+	if h.lookupTaskRun(taskID) != nil {
+		return "", false
+	}
 	now := h.now()
 	h.remoteLiveMu.RLock()
 	entry := h.remoteLiveTasks[taskID]
-	if entry == nil || now.After(entry.expiresAt) {
+	if entry != nil && !now.After(entry.expiresAt) {
+		origin := strings.TrimSpace(entry.originHost)
 		h.remoteLiveMu.RUnlock()
-		return "", false
+		if origin == "" || h.isSelfOriginHost(origin) {
+			return "", false
+		}
+		return origin, true
 	}
-	origin := strings.TrimSpace(entry.originHost)
 	h.remoteLiveMu.RUnlock()
-	if origin == "" || (h.HostID() != "" && strings.EqualFold(origin, h.HostID())) {
-		return "", false
+	// Fallback to persisted ledger OriginHost when the in-memory live TTL cache
+	// has expired (e.g. long silent commands > remoteTaskLiveTTL) so controls
+	// such as task_keep_waiting / task_cancel still route to the owning host.
+	if h.store != nil {
+		if tk, ok, err := h.store.GetBotTask(taskID); err == nil && ok {
+			if !state.IsTaskTerminalStatus(tk.Status) && tk.Status != state.TaskStatusPausedOffline {
+				if origin := strings.TrimSpace(tk.OriginHost); origin != "" && !h.isSelfOriginHost(origin) {
+					return origin, true
+				}
+			}
+		}
 	}
-	return origin, true
+	return "", false
 }
 
 func (h *Hub) mergeRemoteLiveTasks(tasks []state.BotTask, botID string, filter state.TaskListFilter) []state.BotTask {

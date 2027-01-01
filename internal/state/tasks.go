@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,8 @@ type TaskStallMeta struct {
 	KeepWaitingHistory []TaskKeepWaitingRecord `json:"keepWaitingHistory,omitempty"`
 }
 
+const maxTaskKeepWaitingHistoryEntries = 8
+
 func CloneTaskStallMeta(m *TaskStallMeta) *TaskStallMeta {
 	if m == nil {
 		return nil
@@ -74,6 +77,107 @@ func CloneTaskStallMeta(m *TaskStallMeta) *TaskStallMeta {
 		cp.KeepWaitingHistory = append([]TaskKeepWaitingRecord(nil), m.KeepWaitingHistory...)
 	}
 	return &cp
+}
+
+func isEmptyTaskStallMeta(m *TaskStallMeta) bool {
+	return m == nil || (m.CheckCount == 0 && m.KeepWaitingCount == 0 && m.ActionStartedAt == "" && m.LastKeepWaitingAt == "" && len(m.KeepWaitingHistory) == 0)
+}
+
+// TaskStallMetaEqual reports whether two TaskStallMeta pointers represent the
+// same logical stall/keep-waiting state (treating nil and empty structs equally).
+func TaskStallMetaEqual(a, b *TaskStallMeta) bool {
+	if isEmptyTaskStallMeta(a) && isEmptyTaskStallMeta(b) {
+		return true
+	}
+	if isEmptyTaskStallMeta(a) || isEmptyTaskStallMeta(b) {
+		return false
+	}
+	if a.CheckCount != b.CheckCount ||
+		a.KeepWaitingCount != b.KeepWaitingCount ||
+		a.ActionStartedAt != b.ActionStartedAt ||
+		a.LastKeepWaitingAt != b.LastKeepWaitingAt {
+		return false
+	}
+	return slices.Equal(a.KeepWaitingHistory, b.KeepWaitingHistory)
+}
+
+// MergeTaskStallMeta deterministically merges two TaskStallMeta snapshots as a
+// commutative, idempotent monotonic lattice so cross-node sync converges in a
+// single round without losing keep-waiting counts or history.
+func MergeTaskStallMeta(a, b *TaskStallMeta) *TaskStallMeta {
+	if isEmptyTaskStallMeta(a) && isEmptyTaskStallMeta(b) {
+		return nil
+	}
+	if isEmptyTaskStallMeta(a) {
+		return CloneTaskStallMeta(b)
+	}
+	if isEmptyTaskStallMeta(b) {
+		return CloneTaskStallMeta(a)
+	}
+	out := CloneTaskStallMeta(a)
+	if b.CheckCount > out.CheckCount {
+		out.CheckCount = b.CheckCount
+	}
+	if b.KeepWaitingCount > out.KeepWaitingCount {
+		out.KeepWaitingCount = b.KeepWaitingCount
+	}
+	if b.ActionStartedAt != "" && (out.ActionStartedAt == "" || b.ActionStartedAt > out.ActionStartedAt) {
+		out.ActionStartedAt = b.ActionStartedAt
+	}
+	if b.LastKeepWaitingAt != "" && (out.LastKeepWaitingAt == "" || b.LastKeepWaitingAt > out.LastKeepWaitingAt) {
+		out.LastKeepWaitingAt = b.LastKeepWaitingAt
+	}
+	if len(a.KeepWaitingHistory) > 0 || len(b.KeepWaitingHistory) > 0 {
+		type histKey struct {
+			at            string
+			source        string
+			extendMinutes int
+			reason        string
+		}
+		seen := make(map[histKey]int, len(a.KeepWaitingHistory)+len(b.KeepWaitingHistory))
+		merged := make([]TaskKeepWaitingRecord, 0, len(a.KeepWaitingHistory)+len(b.KeepWaitingHistory))
+		addRec := func(rec TaskKeepWaitingRecord) {
+			k := histKey{
+				at:            strings.TrimSpace(rec.At),
+				source:        strings.TrimSpace(rec.Source),
+				extendMinutes: rec.ExtendMinutes,
+				reason:        strings.TrimSpace(rec.Reason),
+			}
+			if idx, exists := seen[k]; exists {
+				// Prefer the richer record deterministically.
+				cur := merged[idx]
+				if (cur.Action == "" && rec.Action != "") || rec.SilentSec > cur.SilentSec || rec.CommandDurationSec > cur.CommandDurationSec || rec.TaskDurationSec > cur.TaskDurationSec {
+					merged[idx] = rec
+				}
+				return
+			}
+			seen[k] = len(merged)
+			merged = append(merged, rec)
+		}
+		for _, rec := range a.KeepWaitingHistory {
+			addRec(rec)
+		}
+		for _, rec := range b.KeepWaitingHistory {
+			addRec(rec)
+		}
+		slices.SortFunc(merged, func(x, y TaskKeepWaitingRecord) int {
+			if c := strings.Compare(x.At, y.At); c != 0 {
+				return c
+			}
+			if c := strings.Compare(x.Source, y.Source); c != 0 {
+				return c
+			}
+			if c := strings.Compare(x.Reason, y.Reason); c != 0 {
+				return c
+			}
+			return cmp.Compare(x.ExtendMinutes, y.ExtendMinutes)
+		})
+		if len(merged) > maxTaskKeepWaitingHistoryEntries {
+			merged = append([]TaskKeepWaitingRecord(nil), merged[len(merged)-maxTaskKeepWaitingHistoryEntries:]...)
+		}
+		out.KeepWaitingHistory = merged
+	}
+	return out
 }
 type BotTask struct {
 	ID                      string               `json:"id"`
@@ -737,13 +841,20 @@ func (s *Store) UpdateBotTaskProgress(taskID, lastProgressAt, currentAction, sta
 	if id == "" {
 		return ErrTaskNotFound
 	}
+	updAt := formatFixedUTC(time.Now())
+	for _, cand := range []string{lastProgressAt, stalledAt} {
+		if n := NormalizeTimestampUTC(strings.TrimSpace(cand)); n != "" && n > updAt {
+			updAt = n
+		}
+	}
 	res, err := s.db.Exec(
 		`
 		UPDATE bot_tasks
-		SET last_progress_at = ?, current_action = ?, stalled_at = ?, stall_alert_card_id = ?
+		SET last_progress_at = ?, current_action = ?, stalled_at = ?, stall_alert_card_id = ?,
+		    updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
 		WHERE id = ?
 	`,
-		lastProgressAt, currentAction, stalledAt, stallAlertCardID, id,
+		lastProgressAt, currentAction, stalledAt, stallAlertCardID, updAt, updAt, id,
 	)
 	if err != nil {
 		return err
@@ -762,13 +873,22 @@ func (s *Store) UpdateBotTaskStallMeta(taskID string, meta *TaskStallMeta) error
 	if id == "" {
 		return ErrTaskNotFound
 	}
+	updAt := formatFixedUTC(time.Now())
+	if meta != nil {
+		for _, cand := range []string{meta.LastKeepWaitingAt, meta.ActionStartedAt} {
+			if n := NormalizeTimestampUTC(strings.TrimSpace(cand)); n != "" && n > updAt {
+				updAt = n
+			}
+		}
+	}
 	res, err := s.db.Exec(
 		`
 		UPDATE bot_tasks
-		SET stall_meta_json = ?
+		SET stall_meta_json = ?,
+		    updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
 		WHERE id = ?
 	`,
-		encodeTaskStallMetaJSON(meta), id,
+		encodeTaskStallMetaJSON(meta), updAt, updAt, id,
 	)
 	if err != nil {
 		return err

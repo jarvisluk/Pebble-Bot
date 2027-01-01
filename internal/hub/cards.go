@@ -1895,6 +1895,16 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		if run := h.lookupTaskRun(updated.Card.TaskID); run != nil {
 			run.recordLastStallAlert(buildTaskStallAlertView(updated))
 		}
+		h.resolveAllPendingTaskStallCards(
+			updated.BotID,
+			updated.Card.TaskID,
+			"",
+			updated.Card.ID,
+			updated.Card.Status,
+			firstNonEmptyTrimmed(updated.Card.ResolvedReason, updated.Card.ResolvedActionID),
+			updated.Card.ResolvedLabel,
+			updated.Card.ResultSummary,
+		)
 	}
 	wokeBot, wokeTask := false, false
 	cardTaskID := strings.TrimSpace(card.TaskID)

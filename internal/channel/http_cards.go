@@ -93,6 +93,23 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	if taskID, actionKind, ok := s.hub.LookupCardTaskActionTarget(cardID, req.ActionID); ok {
+		endpointPath := "/api/cards/" + url.PathEscape(cardID) + "/respond"
+		if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, endpointPath, req, remoteTaskForwardOptions{
+			idempotent:                 actionKind == "task_keep_waiting" || actionKind == "task_cancel",
+			idempotencyKey:             requestIdempotencyKey(r),
+			fallbackLocalOnUnavailable: actionKind == "task_cancel" || actionKind == "task_resume",
+			fallbackLocalOn404:         true,
+			onSuccess: func(_ int, raw []byte) {
+				var resp hub.ChatCardRespondResult
+				if json.Unmarshal(raw, &resp) == nil && resp.Message.Card != nil {
+					s.hub.ApplyForwardedCardResolution(resp.Message)
+				}
+			},
+		}) {
+			return
+		}
+	}
 	if botID, ok := s.hub.MessageBotID(cardID); ok {
 		endpointPath := "/api/cards/" + url.PathEscape(cardID) + "/respond"
 		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, endpointPath, req) {

@@ -823,6 +823,12 @@ func applyRemoteTaskLiveSnapshot(t *state.BotTask, remote state.BotTask) {
 	if remote.StartedAt > t.StartedAt {
 		t.StartedAt = remote.StartedAt
 	}
+	if remote.LastProgressAt > t.LastProgressAt {
+		t.LastProgressAt = remote.LastProgressAt
+	}
+	if remote.StallMeta != nil {
+		t.StallMeta = mergeTaskStallMeta(t.StallMeta, remote.StallMeta)
+	}
 }
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	if t == nil {
@@ -2876,24 +2882,26 @@ func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*sta
 	_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, taskID)
 	h.tasksMu.Unlock()
 	var resolvedCardStatus, resolvedCardReason string
+	cardSummary := strings.TrimSpace(opts.cardSummary)
+	if cardSummary == "" {
+		if reason != "" {
+			cardSummary = reason
+		} else {
+			cardSummary = "Task stopped"
+		}
+	}
+	cardStatus := state.ChatCardStatusConfirmed
+	cardActionID, cardActionLabel := state.CardResolveReasonStop, "Stopped"
+	if opts.autoStopped {
+		cardStatus = state.ChatCardStatusDismissed
+		cardActionID, cardActionLabel = state.CardResolveReasonAutoAborted, "Auto-aborted"
+	}
 	if oldAlertCardID != "" {
-		cardSummary := strings.TrimSpace(opts.cardSummary)
-		if cardSummary == "" {
-			if reason != "" {
-				cardSummary = reason
-			} else {
-				cardSummary = "Task stopped"
-			}
-		}
-		cardStatus := state.ChatCardStatusConfirmed
-		cardActionID, cardActionLabel := state.CardResolveReasonStop, "Stopped"
-		if opts.autoStopped {
-			cardStatus = state.ChatCardStatusDismissed
-			cardActionID, cardActionLabel = state.CardResolveReasonAutoAborted, "Auto-aborted"
-		}
 		resolvedCardStatus, resolvedCardReason = cardStatus, cardActionID
-		if !opts.skipCardResolve {
-			h.resolveTaskSystemCard(oldAlertCardID, cardStatus, cardActionID, cardActionLabel, cardSummary)
+	}
+	if !opts.skipCardResolve {
+		if n := h.resolveAllPendingTaskStallCards(task.BotID, task.ID, oldAlertCardID, "", cardStatus, cardActionID, cardActionLabel, cardSummary); n > 0 && resolvedCardStatus == "" {
+			resolvedCardStatus, resolvedCardReason = cardStatus, cardActionID
 		}
 	}
 	if cancelFn != nil {

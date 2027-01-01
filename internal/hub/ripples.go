@@ -3217,6 +3217,11 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 	}
 	now = now.UTC()
 	for _, r := range active {
+		if origin := strings.TrimSpace(r.OriginHost); origin != "" && !h.isSelfOriginHost(origin) {
+			// Non-owner node must not cancel or emit duplicate watchdog notices
+			// for a Ripple actively owned by another cluster host.
+			continue
+		}
 		if _, botExists := h.GetBot(r.BotID); !botExists {
 			cancelled := state.RippleStatusCancelled
 			_, _ = h.UpdateRipple(context.Background(), r.ID, RippleUpdateRequest{Status: &cancelled, Summary: "Ripple cancelled automatically because owning bot no longer exists.", CleanupWorktrees: true})

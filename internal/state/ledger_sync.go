@@ -21,9 +21,14 @@ func isWakeupTerminalStatus(status string) bool {
 
 func taskEffectiveUpdatedAt(t BotTask) string {
 	best := NormalizeTimestampUTC(strings.TrimSpace(t.UpdatedAt))
-	for _, cand := range []string{t.FinishedAt, t.LastProgressAt, t.StartedAt, t.CreatedAt} {
+	for _, cand := range []string{t.FinishedAt, t.LastProgressAt, t.StalledAt, t.StartedAt, t.CreatedAt} {
 		n := NormalizeTimestampUTC(strings.TrimSpace(cand))
 		if n != "" && n > best {
+			best = n
+		}
+	}
+	if t.StallMeta != nil {
+		if n := NormalizeTimestampUTC(strings.TrimSpace(t.StallMeta.LastKeepWaitingAt)); n != "" && n > best {
 			best = n
 		}
 	}
@@ -67,6 +72,7 @@ func botTasksLedgerEquivalent(a, b BotTask) bool {
 		a.CurrentAction == b.CurrentAction &&
 		a.StalledAt == b.StalledAt &&
 		a.StallAlertCardID == b.StallAlertCardID &&
+		TaskStallMetaEqual(a.StallMeta, b.StallMeta) &&
 		a.RecoveryState == b.RecoveryState &&
 		a.RecoverySummary == b.RecoverySummary &&
 		LocalizedNoticesEqual(a.StatusReason, b.StatusReason) &&
@@ -144,8 +150,13 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 	inTakenOverActive := cur.Status == TaskStatusPausedOffline && in.Status != TaskStatusPausedOffline &&
 		((strings.TrimSpace(in.OriginHost) != "" && !strings.EqualFold(strings.TrimSpace(in.OriginHost), strings.TrimSpace(cur.OriginHost))) ||
 			(strings.TrimSpace(in.DeviceID) != "" && !strings.EqualFold(strings.TrimSpace(in.DeviceID), strings.TrimSpace(cur.DeviceID))))
+	// Allow a keep-waiting count advance (e.g. from originHost under minor clock
+	// skew or heterogeneous old/new nodes) to clear stale stall flags and sync
+	// keepWaitingCount monotonically.
+	inKeepWaitingAdvance := in.StallMeta != nil && in.StallMeta.KeepWaitingCount > 0 &&
+		(cur.StallMeta == nil || in.StallMeta.KeepWaitingCount > cur.StallMeta.KeepWaitingCount)
 	// If local snapshot is strictly newer and incoming isn't moving a non-terminal task to terminal, skip.
-	if curUpd != "" && inUpd != "" && inUpd < curUpd && !(inTerm && !curTerm) && !inTakenOverActive {
+	if curUpd != "" && inUpd != "" && inUpd < curUpd && !(inTerm && !curTerm) && !inTakenOverActive && !inKeepWaitingAdvance {
 		return false, nil
 	}
 
@@ -203,6 +214,7 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 	if len(merged.Tools) == 0 && len(cur.Tools) > 0 {
 		merged.Tools = append([]string(nil), cur.Tools...)
 	}
+	merged.StallMeta = MergeTaskStallMeta(cur.StallMeta, in.StallMeta)
 	if inUpd >= curUpd {
 		merged.UpdatedAt = inUpd
 	} else {
@@ -226,7 +238,7 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 			started_at = ?, finished_at = ?, injected_at = ?,
 			last_progress_at = ?, current_action = ?, stalled_at = ?, stall_alert_card_id = ?,
 			recovery_state = ?, recovery_summary = ?, permission_clamp_json = ?, status_reason_json = ?, timeout_sec = ?,
-			origin_host = ?, updated_at = ?
+			origin_host = ?, updated_at = ?, stall_meta_json = ?
 		WHERE id = ?`,
 		merged.Title, merged.Prompt, merged.Status, merged.DeviceID, merged.Harness, merged.Model,
 		merged.PermissionMode, merged.Workdir, merged.WorkspaceID, merged.ProjectID, merged.Isolation,
@@ -239,7 +251,7 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 		merged.StartedAt, merged.FinishedAt, merged.InjectedAt,
 		merged.LastProgressAt, merged.CurrentAction, merged.StalledAt, merged.StallAlertCardID,
 		merged.RecoveryState, merged.RecoverySummary, encodePermissionClampJSON(merged.PermissionClamp), encodeLocalizedNoticeJSON(merged.StatusReason), merged.TimeoutSec,
-		merged.OriginHost, merged.UpdatedAt, merged.ID,
+		merged.OriginHost, merged.UpdatedAt, encodeTaskStallMetaJSON(merged.StallMeta), merged.ID,
 	)
 	if err != nil {
 		return false, err

@@ -100,32 +100,354 @@ func ValidateKeepWaitingReason(reason string) error {
 }
 
 func mergeTaskStallMeta(a, b *state.TaskStallMeta) *state.TaskStallMeta {
-	if a == nil && b == nil {
+	return state.MergeTaskStallMeta(a, b)
+}
+
+func stripRandomHostIDSuffix(id string) (string, bool) {
+	if len(id) <= 5 || id[len(id)-5] != '-' {
+		return "", false
+	}
+	suf := id[len(id)-4:]
+	for i := 0; i < 4; i++ {
+		c := suf[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return "", false
+		}
+	}
+	return id[:len(id)-5], true
+}
+
+func (h *Hub) isConfiguredSyncPeerID(id string) bool {
+	if h == nil || strings.TrimSpace(id) == "" {
+		return false
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil || h.cfg.Sync == nil {
+		return false
+	}
+	for _, p := range h.cfg.Sync.Peers {
+		if strings.EqualFold(strings.TrimSpace(p.ID), strings.TrimSpace(id)) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSelfOriginHost reports whether originHost refers to this Hub instance
+// (empty, "local", HostID, selfCanonicalScheduleID, or local project node ID).
+func (h *Hub) isSelfOriginHost(originHost string) bool {
+	origin := strings.TrimSpace(originHost)
+	if origin == "" || strings.EqualFold(origin, "local") {
+		return true
+	}
+	if h == nil {
+		return false
+	}
+	if hid := strings.TrimSpace(h.HostID()); hid != "" {
+		if strings.EqualFold(origin, hid) {
+			return true
+		}
+		if base, ok := stripRandomHostIDSuffix(hid); ok && strings.EqualFold(origin, base) && !h.isConfiguredSyncPeerID(origin) {
+			return true
+		}
+	}
+	if sid := strings.TrimSpace(h.selfCanonicalScheduleID()); sid != "" {
+		if strings.EqualFold(origin, sid) {
+			return true
+		}
+		if base, ok := stripRandomHostIDSuffix(sid); ok && strings.EqualFold(origin, base) && !h.isConfiguredSyncPeerID(origin) {
+			return true
+		}
+	}
+	if h.isLocalNodeTarget(origin) {
+		return true
+	}
+	return false
+}
+
+// isTaskHostedRemotely reports whether tk is owned/hosted by a different cluster
+// node (no local activeTaskRun and a non-local OriginHost or live remote owner).
+// Non-owner nodes must never run local stall checks, self-check wakes, stall
+// cards, or auto stop-loss on remotely hosted tasks unless explicit failover
+// transfers ownership and launches a local run.
+func (h *Hub) isTaskHostedRemotely(tk state.BotTask) bool {
+	if h == nil {
+		return false
+	}
+	if h.lookupTaskRun(tk.ID) != nil {
+		return false
+	}
+	if origin := strings.TrimSpace(tk.OriginHost); origin != "" && !h.isSelfOriginHost(origin) {
+		return true
+	}
+	if origin, ok := h.LookupRemoteTaskOrigin(tk.ID); ok && !h.isSelfOriginHost(origin) {
+		return true
+	}
+	return false
+}
+
+func (h *Hub) claimStallEscalateInFlight(taskID string) bool {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return false
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	if h.stallEscalateInFlight == nil {
+		h.stallEscalateInFlight = make(map[string]struct{})
+	}
+	if _, busy := h.stallEscalateInFlight[taskID]; busy {
+		return false
+	}
+	h.stallEscalateInFlight[taskID] = struct{}{}
+	return true
+}
+
+func (h *Hub) releaseStallEscalateInFlight(taskID string) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	h.tasksMu.Lock()
+	delete(h.stallEscalateInFlight, taskID)
+	h.tasksMu.Unlock()
+}
+
+func (h *Hub) findPendingTaskStallCards(botID, taskID string) []state.ChatMessage {
+	if h == nil || h.store == nil {
 		return nil
 	}
-	if a == nil {
-		return state.CloneTaskStallMeta(b)
+	botID = strings.TrimSpace(botID)
+	taskID = strings.TrimSpace(taskID)
+	if botID == "" || taskID == "" {
+		return nil
 	}
-	if b == nil {
-		return state.CloneTaskStallMeta(a)
+	cards, err := h.store.ListRecentBotCards(botID, 50)
+	if err != nil || len(cards) == 0 {
+		return nil
 	}
-	out := state.CloneTaskStallMeta(a)
-	if b.CheckCount > out.CheckCount {
-		out.CheckCount = b.CheckCount
-	}
-	if b.KeepWaitingCount > out.KeepWaitingCount {
-		out.KeepWaitingCount = b.KeepWaitingCount
-	}
-	if b.ActionStartedAt != "" && (out.ActionStartedAt == "" || b.ActionStartedAt > out.ActionStartedAt) {
-		out.ActionStartedAt = b.ActionStartedAt
-	}
-	if b.LastKeepWaitingAt != "" && (out.LastKeepWaitingAt == "" || b.LastKeepWaitingAt > out.LastKeepWaitingAt) {
-		out.LastKeepWaitingAt = b.LastKeepWaitingAt
-	}
-	if len(b.KeepWaitingHistory) > len(out.KeepWaitingHistory) || (len(b.KeepWaitingHistory) > 0 && b.KeepWaitingCount >= out.KeepWaitingCount) {
-		out.KeepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), b.KeepWaitingHistory...)
+	var out []state.ChatMessage
+	for _, msg := range cards {
+		if msg.Card == nil || msg.Card.Code != CardCodeTaskStalled {
+			continue
+		}
+		if msg.Card.Status != state.ChatCardStatusPending {
+			continue
+		}
+		if strings.TrimSpace(msg.Card.TaskID) != taskID {
+			continue
+		}
+		out = append(out, msg)
 	}
 	return out
+}
+
+func (h *Hub) resolveAllPendingTaskStallCards(botID, taskID, knownCardID, excludeCardID, nextStatus, reason, resolvedLabel, summary string) int {
+	if h == nil || h.store == nil {
+		return 0
+	}
+	excludeCardID = strings.TrimSpace(excludeCardID)
+	seen := make(map[string]struct{})
+	resolved := 0
+	resolveOne := func(cid string) {
+		cid = strings.TrimSpace(cid)
+		if cid == "" || cid == excludeCardID {
+			return
+		}
+		if _, dup := seen[cid]; dup {
+			return
+		}
+		seen[cid] = struct{}{}
+		h.resolveTaskSystemCard(cid, nextStatus, reason, resolvedLabel, summary)
+		resolved++
+	}
+	if knownCardID != "" {
+		resolveOne(knownCardID)
+	}
+	for _, msg := range h.findPendingTaskStallCards(botID, taskID) {
+		if msg.Card != nil {
+			resolveOne(msg.Card.ID)
+		}
+	}
+	return resolved
+}
+
+// reconcileSyncedTaskStallCards resolves any local pending stall alert cards
+// when a peer-replicated task update proves the task has terminated, been
+// extended via keep-waiting, or resumed real progress after the card was created.
+func (h *Hub) reconcileSyncedTaskStallCards(prev state.BotTask, hadPrev bool, next state.BotTask) {
+	if h == nil || h.store == nil || strings.TrimSpace(next.ID) == "" || strings.TrimSpace(next.BotID) == "" {
+		return
+	}
+	pending := h.findPendingTaskStallCards(next.BotID, next.ID)
+	if len(pending) == 0 {
+		return
+	}
+	if state.IsTaskTerminalStatus(next.Status) {
+		status := state.ChatCardStatusDismissed
+		reason := state.CardResolveReasonCompleted
+		label := "Completed"
+		summary := "Task completed"
+		switch next.Status {
+		case state.TaskStatusCancelled:
+			status = state.ChatCardStatusConfirmed
+			reason = state.CardResolveReasonStop
+			label = "Stopped"
+			summary = firstNonEmptyTrimmed(next.Error, "Task stopped")
+		case state.TaskStatusFailed:
+			status = state.ChatCardStatusDismissed
+			reason = state.CardResolveReasonFailed
+			label = "Failed"
+			summary = firstNonEmptyTrimmed(next.Error, "Task failed")
+		}
+		for _, msg := range pending {
+			if msg.Card != nil {
+				h.resolveTaskSystemCard(msg.Card.ID, status, reason, label, summary)
+			}
+		}
+		return
+	}
+	if strings.TrimSpace(next.StalledAt) != "" || strings.TrimSpace(next.StallAlertCardID) != "" {
+		return
+	}
+	prevKeepCount := 0
+	prevLastKeep := ""
+	if hadPrev && prev.StallMeta != nil {
+		prevKeepCount = prev.StallMeta.KeepWaitingCount
+		prevLastKeep = state.NormalizeTimestampUTC(strings.TrimSpace(prev.StallMeta.LastKeepWaitingAt))
+	}
+	nextKeepCount := 0
+	nextLastKeep := ""
+	var latestKeepReason string
+	var latestKeepExtend int
+	if next.StallMeta != nil {
+		nextKeepCount = next.StallMeta.KeepWaitingCount
+		nextLastKeep = state.NormalizeTimestampUTC(strings.TrimSpace(next.StallMeta.LastKeepWaitingAt))
+		if n := len(next.StallMeta.KeepWaitingHistory); n > 0 {
+			lastRec := next.StallMeta.KeepWaitingHistory[n-1]
+			latestKeepReason = strings.TrimSpace(lastRec.Reason)
+			latestKeepExtend = lastRec.ExtendMinutes
+		}
+	}
+	keepWaitingAdvanced := nextKeepCount > prevKeepCount || (nextLastKeep != "" && nextLastKeep > prevLastKeep)
+	wasStalled := hadPrev && (strings.TrimSpace(prev.StalledAt) != "" || strings.TrimSpace(prev.StallAlertCardID) != "")
+	nextProgressNorm := state.NormalizeTimestampUTC(strings.TrimSpace(next.LastProgressAt))
+	for _, msg := range pending {
+		if msg.Card == nil {
+			continue
+		}
+		cardCreatedNorm := state.NormalizeTimestampUTC(strings.TrimSpace(msg.CreatedAt))
+		if keepWaitingAdvanced || (nextLastKeep != "" && cardCreatedNorm != "" && nextLastKeep >= cardCreatedNorm) {
+			cardSummary := "Continuing to wait"
+			if latestKeepReason != "" {
+				cardSummary = "Continuing to wait: " + truncateRunesSummary(latestKeepReason, 160)
+			} else if latestKeepExtend > 0 {
+				cardSummary = fmt.Sprintf("Continuing to wait (+%dm)", latestKeepExtend)
+			}
+			h.resolveTaskSystemCard(msg.Card.ID, state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Keep waiting", cardSummary)
+			continue
+		}
+		if wasStalled || (nextProgressNorm != "" && cardCreatedNorm != "" && nextProgressNorm > cardCreatedNorm) {
+			resumeSummary := "Task resumed producing progress"
+			if displayAct := sanitizeUserFacingAction(next.CurrentAction); displayAct != "" && !strings.EqualFold(displayAct, "working") {
+				resumeSummary = fmt.Sprintf("Task resumed progress (%s)", displayAct)
+			}
+			h.resolveTaskSystemCard(msg.Card.ID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", resumeSummary)
+		}
+	}
+}
+
+// ApplyForwardedKeepWaitingResult synchronizes a remote origin host's
+// keep-waiting response into local SQLite, remote live cache, and local pending
+// stall alert cards immediately so there is no drift or lingering pending card
+// while waiting for background EventLog convergence.
+func (h *Hub) ApplyForwardedKeepWaitingResult(updated state.BotTask, opts KeepWaitingOptions) {
+	if h == nil || strings.TrimSpace(updated.ID) == "" {
+		return
+	}
+	if h.store != nil && strings.TrimSpace(updated.BotID) != "" {
+		_, _ = h.store.UpsertSyncedBotTask(updated)
+		if fresh, ok, err := h.store.GetBotTask(updated.ID); err == nil && ok {
+			updated = fresh
+		}
+	}
+	h.remoteLiveMu.Lock()
+	if entry := h.remoteLiveTasks[updated.ID]; entry != nil {
+		entry.task = updated
+		entry.expiresAt = h.now().Add(remoteTaskLiveTTL)
+	}
+	h.remoteLiveMu.Unlock()
+	if !opts.SkipCardResolve && strings.TrimSpace(updated.BotID) != "" {
+		cardSummary := "Continuing to wait"
+		if reason := strings.Join(strings.Fields(strings.TrimSpace(opts.Reason)), " "); reason != "" {
+			cardSummary = "Continuing to wait: " + truncateRunesSummary(reason, 160)
+		} else if opts.ExtendMinutes > 0 {
+			cardSummary = fmt.Sprintf("Continuing to wait (+%dm)", opts.ExtendMinutes)
+		}
+		h.resolveAllPendingTaskStallCards(updated.BotID, updated.ID, "", "", state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Keep waiting", cardSummary)
+	}
+	if strings.TrimSpace(updated.BotID) != "" {
+		h.hydrateTaskLiveState(&updated)
+		h.BroadcastLocalSSE("task_updated", updated.BotID, updated)
+		if updated.RippleID != "" {
+			h.broadcastRippleUpdated(updated.RippleID)
+		}
+	}
+}
+
+// ApplyForwardedCardResolution mirrors a remote origin host's resolved card
+// state into local SQLite immediately so local UI/context sees the resolution
+// without waiting for background EventLog sync.
+func (h *Hub) ApplyForwardedCardResolution(resolved state.ChatMessage) {
+	if h == nil || h.store == nil || resolved.Card == nil || strings.TrimSpace(resolved.Card.ID) == "" {
+		return
+	}
+	card := *resolved.Card
+	if card.Status != state.ChatCardStatusConfirmed && card.Status != state.ChatCardStatusDismissed {
+		return
+	}
+	reason := firstNonEmptyTrimmed(card.ResolvedReason, card.ResolvedActionID)
+	h.resolveTaskSystemCard(card.ID, card.Status, reason, card.ResolvedLabel, card.ResultSummary)
+	if card.Code == CardCodeTaskStalled && strings.TrimSpace(card.TaskID) != "" {
+		botID := firstNonEmptyTrimmed(resolved.BotID, "")
+		if botID == "" {
+			if tk, ok, err := h.store.GetBotTask(card.TaskID); err == nil && ok {
+				botID = tk.BotID
+			}
+		}
+		if botID != "" {
+			h.resolveAllPendingTaskStallCards(botID, card.TaskID, "", card.ID, card.Status, reason, card.ResolvedLabel, card.ResultSummary)
+		}
+	}
+}
+
+// LookupCardTaskActionTarget inspects a pending interactive card and returns
+// (taskID, actionKind, true) when the chosen action directly controls a task
+// (task_keep_waiting, task_cancel, task_redispatch, task_resume).
+func (h *Hub) LookupCardTaskActionTarget(cardID, actionID string) (taskID string, actionKind string, ok bool) {
+	if h == nil || h.store == nil || strings.TrimSpace(cardID) == "" {
+		return "", "", false
+	}
+	msg, found, err := h.store.GetMessageByUID(strings.TrimSpace(cardID))
+	if err != nil || !found || msg.Role != "card" || msg.Card == nil {
+		return "", "", false
+	}
+	actID := strings.TrimSpace(actionID)
+	for _, act := range msg.Card.Actions {
+		if strings.TrimSpace(act.ID) != actID {
+			continue
+		}
+		switch act.Kind {
+		case "task_keep_waiting", "task_cancel", "task_redispatch", "task_resume":
+			tid, _ := cardPayloadString(act.Payload, "taskId", "task_id")
+			if tid == "" {
+				tid = strings.TrimSpace(msg.Card.TaskID)
+			}
+			if tid != "" {
+				return tid, act.Kind, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 type fencedTaskRecord struct {
@@ -927,10 +1249,8 @@ func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardI
 		if displayAct := sanitizeUserFacingAction(curAction); displayAct != "" && !strings.EqualFold(displayAct, "working") {
 			resumeSummary = fmt.Sprintf("Task resumed progress (%s)", displayAct)
 		}
-		if oldCardID != "" {
-			h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", resumeSummary)
-		}
 		if tk, ok, err := h.store.GetBotTask(taskID); err == nil && ok {
+			h.resolveAllPendingTaskStallCards(tk.BotID, tk.ID, oldCardID, "", state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", resumeSummary)
 			evPayload := map[string]any{
 				"status":    tk.Status,
 				"stalled":   false,
@@ -948,6 +1268,8 @@ func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardI
 			if tk.RippleID != "" {
 				h.broadcastRippleUpdated(tk.RippleID)
 			}
+		} else if oldCardID != "" {
+			h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", resumeSummary)
 		}
 	}
 }
@@ -1341,6 +1663,11 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 	for _, tk := range activeTasks {
 		if h.isClosed() || h.IsDraining() {
 			return
+		}
+		if h.isTaskHostedRemotely(tk) {
+			// Non-owner cluster nodes never run local stall checks, self-check
+			// wakes, stall cards, or stop-loss on synced remote tasks.
+			continue
 		}
 		run := h.lookupTaskRun(tk.ID)
 		if run == nil && h.maybeSettleFencedOrphanTask(tk, now) {
@@ -1841,7 +2168,11 @@ func (h *Hub) canonicalTaskHostKey(tk state.BotTask) string {
 	if tk.Placement != nil && strings.TrimSpace(tk.Placement.AgentHostID) != "" {
 		return h.canonicalHostKeyForDevice(tk.Placement.AgentHostID)
 	}
-	return h.canonicalHostKeyForDevice(tk.DeviceID)
+	dev := strings.TrimSpace(tk.DeviceID)
+	if (dev == "" || strings.EqualFold(dev, "local")) && strings.TrimSpace(tk.OriginHost) != "" && !h.isSelfOriginHost(tk.OriginHost) {
+		return h.canonicalHostKeyForDevice(tk.OriginHost)
+	}
+	return h.canonicalHostKeyForDevice(dev)
 }
 
 func (h *Hub) resolveTaskHostDisplayName(tk state.BotTask) string {
@@ -1866,7 +2197,11 @@ func (h *Hub) resolveTaskHostDisplayName(tk state.BotTask) string {
 			return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(aid), aid)
 		}
 	}
-	return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(tk.DeviceID), "local")
+	dev := strings.TrimSpace(tk.DeviceID)
+	if (dev == "" || strings.EqualFold(dev, "local")) && strings.TrimSpace(tk.OriginHost) != "" && !h.isSelfOriginHost(tk.OriginHost) {
+		return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(tk.OriginHost), tk.OriginHost)
+	}
+	return firstNonEmptyTrimmed(h.resolveDeviceDisplayName(dev), "local")
 }
 
 func (h *Hub) computeSameHostCongestion(activeTasks []state.BotTask, target state.BotTask, now time.Time, descendantActivity func(string) (bool, bool, time.Time)) hostCongestionSummary {
@@ -2136,6 +2471,9 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 	if err != nil || !ok || latest.Status != state.TaskStatusRunning || strings.TrimSpace(latest.StalledAt) != "" {
 		return
 	}
+	if h.isTaskHostedRemotely(latest) {
+		return
+	}
 	var (
 		episodeSeq   uint64
 		triggerCount int
@@ -2259,11 +2597,38 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
 		return
 	}
+	if !h.claimStallEscalateInFlight(taskID) {
+		return
+	}
+	defer h.releaseStallEscalateInFlight(taskID)
 	latest, ok, err := h.store.GetBotTask(taskID)
 	if err != nil || !ok || latest.Status != state.TaskStatusRunning || strings.TrimSpace(latest.StalledAt) == "" || strings.TrimSpace(latest.StallAlertCardID) != "" {
 		return
 	}
+	if h.isTaskHostedRemotely(latest) {
+		return
+	}
 	run := h.lookupTaskRun(taskID)
+	// Deduplicate: never create a second pending stall card for the same task
+	// in the same silent window. If one already exists in the store, re-attach
+	// it (and dismiss any stray duplicates) instead of creating another.
+	if existingPending := h.findPendingTaskStallCards(latest.BotID, latest.ID); len(existingPending) > 0 && existingPending[0].Card != nil {
+		keepMsg := existingPending[0]
+		keepCardID := keepMsg.Card.ID
+		for _, dup := range existingPending[1:] {
+			if dup.Card != nil {
+				h.resolveTaskSystemCard(dup.Card.ID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Superseded", "Superseded by active stall alert card")
+			}
+		}
+		if run != nil {
+			if run.markStallEscalatedCard(now, expectedEpisode, keepCardID) {
+				run.recordLastStallAlert(buildTaskStallAlertView(keepMsg))
+			}
+		}
+		lastProgStr := firstNonEmptyTrimmed(latest.LastProgressAt, firstNonEmptyTrimmed(latest.StartedAt, latest.CreatedAt))
+		_ = h.store.UpdateBotTaskProgress(latest.ID, lastProgStr, strings.TrimSpace(latest.CurrentAction), strings.TrimSpace(latest.StalledAt), keepCardID)
+		return
+	}
 	var (
 		snap         taskStallSnapshot
 		lastActivity time.Time
@@ -2396,6 +2761,9 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 	}
 	latest, ok, err := h.store.GetBotTask(tk.ID)
 	if err != nil || !ok || latest.Status != state.TaskStatusRunning {
+		return
+	}
+	if h.isTaskHostedRemotely(latest) {
 		return
 	}
 	if run != nil {
@@ -2808,8 +3176,8 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 	} else if extendMinutes > 0 {
 		cardSummary = fmt.Sprintf("Continuing to wait (+%dm)", extendMinutes)
 	}
-	if oldCardID != "" && !opts.SkipCardResolve {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Keep waiting", cardSummary)
+	if !opts.SkipCardResolve {
+		h.resolveAllPendingTaskStallCards(task.BotID, task.ID, oldCardID, "", state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Keep waiting", cardSummary)
 	}
 	evPayload := map[string]any{
 		"status":             task.Status,
@@ -2980,13 +3348,13 @@ func (h *Hub) redispatchTaskWithOptions(ctx context.Context, taskID string, skip
 	}
 	newTask, err := h.SpawnTask(ctx, req)
 	if err != nil {
-		if oldCardID != "" && !skipCardResolve {
-			h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonStop, "Stopped", "Task stopped (re-dispatch failed)")
+		if !skipCardResolve {
+			h.resolveAllPendingTaskStallCards(orig.BotID, orig.ID, oldCardID, "", state.ChatCardStatusConfirmed, state.CardResolveReasonStop, "Stopped", "Task stopped (re-dispatch failed)")
 		}
 		return nil, err
 	}
-	if oldCardID != "" && !skipCardResolve {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonRedispatch, "Re-dispatched", "Re-dispatched ("+newTask.ID+")")
+	if !skipCardResolve {
+		h.resolveAllPendingTaskStallCards(orig.BotID, orig.ID, oldCardID, "", state.ChatCardStatusConfirmed, state.CardResolveReasonRedispatch, "Re-dispatched", "Re-dispatched ("+newTask.ID+")")
 	}
 	evPayload := map[string]any{
 		"status":            state.TaskStatusCancelled,
@@ -3085,6 +3453,9 @@ func (h *Hub) resumeInterruptedTaskWithOptions(ctx context.Context, taskID strin
 	task.RecoveryState = state.TaskRecoveryAutoResumed
 	task.LastProgressAt = nowStr
 	task.CurrentAction = "resuming"
+	if selfHost := strings.TrimSpace(h.selfCanonicalScheduleID()); selfHost != "" {
+		task.OriginHost = selfHost
+	}
 	if err := h.store.UpdateBotTask(task); err != nil {
 		h.tasksMu.Unlock()
 		h.taskWg.Done()
@@ -3107,8 +3478,8 @@ func (h *Hub) resumeInterruptedTaskWithOptions(ctx context.Context, taskID strin
 	run.currentAction = "resuming"
 	run.mu.Unlock()
 	h.tasksMu.Unlock()
-	if oldCardID != "" && !skipCardResolve {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonResume, "Resumed", "Resumed after user confirmation")
+	if !skipCardResolve {
+		h.resolveAllPendingTaskStallCards(task.BotID, task.ID, oldCardID, "", state.ChatCardStatusConfirmed, state.CardResolveReasonResume, "Resumed", "Resumed after user confirmation")
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status":        state.TaskStatusQueued,

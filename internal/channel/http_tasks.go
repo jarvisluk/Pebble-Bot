@@ -29,6 +29,8 @@ type remoteTaskForwardOptions struct {
 	idempotencyKey             string
 	fallbackLocalOnUnavailable bool
 	fallbackLocalIfUnsent      bool
+	fallbackLocalOn404         bool
+	onSuccess                  func(status int, raw []byte)
 }
 
 func isIdempotentRemoteTaskEndpoint(method, endpointPath string, r *http.Request) bool {
@@ -157,6 +159,12 @@ func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWrite
 	}
 
 	writeSuccess := func(status int, raw []byte) bool {
+		if opts.fallbackLocalOn404 && status == http.StatusNotFound {
+			return false
+		}
+		if opts.onSuccess != nil && status >= 200 && status < 300 {
+			opts.onSuccess(status, raw)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(headerWarmRoutedHost, peer.ID)
 		w.WriteHeader(mapUpstreamStatusForClient(status))
@@ -712,7 +720,16 @@ func (s *HTTPServer) handleKeepWaitingTask(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", body) {
+	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", body, remoteTaskForwardOptions{
+		idempotent:     true,
+		idempotencyKey: requestIdempotencyKey(r),
+		onSuccess: func(_ int, raw []byte) {
+			var updated state.BotTask
+			if json.Unmarshal(raw, &updated) == nil && strings.TrimSpace(updated.ID) != "" {
+				s.hub.ApplyForwardedKeepWaitingResult(updated, body)
+			}
+		},
+	}) {
 		return
 	}
 	task, err := s.hub.KeepWaitingTaskWithOptions(taskID, body)

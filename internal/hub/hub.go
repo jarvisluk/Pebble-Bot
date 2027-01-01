@@ -422,6 +422,7 @@ type Hub struct {
 	fencedOrphanGrace                                            time.Duration
 	remoteRecoveryGrace                                          time.Duration
 	fencedTasks                                                  map[string]fencedTaskRecord
+	stallEscalateInFlight                                        map[string]struct{}
 	frozenSysPromptCount                                         int
 	inFlightWorktreeDirs                                         map[string]int
 	startupGCDone                                                chan struct{}

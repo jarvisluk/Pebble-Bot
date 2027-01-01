@@ -475,6 +475,27 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			actions = append(actions, inFlightRecoveryAction{row: row, attachMode: false})
 		}
 	}
+	// Protect non-terminal tasks owned by remote cluster hosts: restarting THIS
+	// node did not interrupt tasks running on another host, so startup recovery
+	// must neither fail them nor mark them paused_offline.
+	if remoteActive, rErr := h.store.ListBotTasks("", state.TaskListFilter{
+		Statuses: []string{
+			state.TaskStatusQueued,
+			state.TaskStatusRunning,
+			state.TaskStatusWaitingApproval,
+			state.TaskStatusWaitingQuestion,
+			state.TaskStatusWaitingSecret,
+			state.TaskStatusWaitingTakeover,
+		},
+		Limit:       500,
+		BypassCache: true,
+	}); rErr == nil {
+		for _, tk := range remoteActive {
+			if origin := strings.TrimSpace(tk.OriginHost); origin != "" && !h.isSelfOriginHost(origin) {
+				protectedTaskIDs[tk.ID] = true
+			}
+		}
+	}
 	var queuedTasks []state.BotTask
 	if !h.disableAutoRecovery {
 		if queued, qErr := h.store.ListBotTasks("", state.TaskListFilter{Status: state.TaskStatusQueued, Limit: 200}); qErr == nil {
