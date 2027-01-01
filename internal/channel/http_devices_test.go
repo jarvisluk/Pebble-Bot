@@ -84,3 +84,35 @@ func TestHandleListDevicesIncludesHardwareAndActiveTaskCount(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleListDevicesRecordsObservabilityMetrics(t *testing.T) {
+	before := DevicesListStats()
+	s := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1"})
+	req := httptest.NewRequest(http.MethodGet, "/api/devices", nil)
+	rec := httptest.NewRecorder()
+	s.handleListDevices(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/devices status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	after := DevicesListStats()
+	if after.Calls <= before.Calls {
+		t.Fatalf("expected DevicesListStats.Calls to increment: before=%d after=%d", before.Calls, after.Calls)
+	}
+	if after.LastCount < 1 {
+		t.Fatalf("expected DevicesListStats.LastCount >= 1, got %d", after.LastCount)
+	}
+}
+
+func BenchmarkHandleListDevices(b *testing.B) {
+	s := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1"})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/devices", nil)
+		rec := httptest.NewRecorder()
+		s.handleListDevices(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d", rec.Code)
+		}
+	}
+}

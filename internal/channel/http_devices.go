@@ -6,8 +6,41 @@ import (
 	"bot-hub/internal/node"
 	"cmp"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
+
+const devicesListSlowThreshold = 50 * time.Millisecond
+
+// DevicesListMetrics captures lock-free observability counters for GET /api/devices.
+type DevicesListMetrics struct {
+	Calls      uint64
+	EmptyCalls uint64
+	SlowCalls  uint64
+	TotalNs    uint64
+	LastCount  int64
+}
+
+var (
+	devicesListCalls      atomic.Uint64
+	devicesListEmptyCalls atomic.Uint64
+	devicesListSlowCalls  atomic.Uint64
+	devicesListTotalNs    atomic.Uint64
+	devicesListLastCount  atomic.Int64
+)
+
+// DevicesListStats returns a snapshot of GET /api/devices telemetry counters.
+func DevicesListStats() DevicesListMetrics {
+	return DevicesListMetrics{
+		Calls:      devicesListCalls.Load(),
+		EmptyCalls: devicesListEmptyCalls.Load(),
+		SlowCalls:  devicesListSlowCalls.Load(),
+		TotalNs:    devicesListTotalNs.Load(),
+		LastCount:  devicesListLastCount.Load(),
+	}
+}
 
 type DeviceWorkspaceDTO struct {
 	ID        string `json:"id"`
@@ -77,6 +110,7 @@ func projectDeviceWorkspaces(raw []any) []DeviceWorkspaceDTO {
 }
 
 func (s *HTTPServer) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	peers := s.currentMeshPeersSnapshot(r.Context())
 	devices := make([]DeviceViewDTO, 0, len(peers))
 	for _, p := range peers {
@@ -111,6 +145,22 @@ func (s *HTTPServer) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			Harnesses:          harnesses,
 			RestrictWorkspaces: p.RestrictWorkspaces,
 			Workspaces:         projectDeviceWorkspaces(p.Workspaces),
+		})
+	}
+	elapsed := time.Since(start)
+	devicesListCalls.Add(1)
+	devicesListTotalNs.Add(uint64(elapsed))
+	devicesListLastCount.Store(int64(len(devices)))
+	if len(devices) == 0 {
+		devicesListEmptyCalls.Add(1)
+		s.logDiag("warn", "cluster", "devices_list_empty", map[string]string{
+			"latencyMs": strconv.FormatInt(elapsed.Milliseconds(), 10),
+		})
+	} else if elapsed >= devicesListSlowThreshold {
+		devicesListSlowCalls.Add(1)
+		s.logDiag("warn", "cluster", "devices_list_slow", map[string]string{
+			"latencyMs": strconv.FormatInt(elapsed.Milliseconds(), 10),
+			"count":     strconv.Itoa(len(devices)),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})

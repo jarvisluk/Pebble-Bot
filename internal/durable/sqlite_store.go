@@ -857,16 +857,33 @@ func (s *SQLiteStepStore) PruneTerminalRecords(ctx context.Context, cutoff time.
 	}
 	_ = rows.Close()
 
-	for _, tid := range prunedTaskIDs {
-		res, err := s.conn.ExecContext(ctx, `DELETE FROM durable_steps WHERE task_id = ?`, tid)
+	const pruneDeleteChunkSize = 64
+	for start := 0; start < len(prunedTaskIDs); start += pruneDeleteChunkSize {
+		end := start + pruneDeleteChunkSize
+		if end > len(prunedTaskIDs) {
+			end = len(prunedTaskIDs)
+		}
+		chunk := prunedTaskIDs[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+
+		stepArgs := make([]any, len(chunk))
+		leaseArgs := make([]any, len(chunk)+1)
+		for i, tid := range chunk {
+			stepArgs[i] = tid
+			leaseArgs[i] = tid
+		}
+		leaseArgs[len(chunk)] = nowStr
+
+		res, err := s.conn.ExecContext(ctx, `DELETE FROM durable_steps WHERE task_id IN (`+placeholders+`)`, stepArgs...)
 		if err != nil {
-			return 0, fmt.Errorf("delete durable_steps for task %s: %w", tid, err)
+			return 0, fmt.Errorf("delete durable_steps batch: %w", err)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			totalDeleted += n
 		}
-		if res, err := s.conn.ExecContext(ctx, `DELETE FROM durable_leases WHERE task_id = ? AND (active = 0 OR expires_at < ?)`, tid, nowStr); err != nil {
-			return 0, fmt.Errorf("delete durable_lease for task %s: %w", tid, err)
+		if res, err := s.conn.ExecContext(ctx, `DELETE FROM durable_leases WHERE task_id IN (`+placeholders+`) AND (active = 0 OR expires_at < ?)`, leaseArgs...); err != nil {
+			return 0, fmt.Errorf("delete durable_leases batch: %w", err)
 		} else if n, _ := res.RowsAffected(); n > 0 {
 			totalDeleted += n
 		}
