@@ -312,6 +312,8 @@ public final class PebbleLANRouteCache: @unchecked Sendable {
     public static let defaultDefaultsKey = "pebble.lanRouteWinners.v1"
 
     private let lock = NSLock()
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
     private let defaultsKey: String
     private let userDefaults: UserDefaults
     private let ttl: TimeInterval
@@ -335,7 +337,7 @@ public final class PebbleLANRouteCache: @unchecked Sendable {
         guard !loaded else { return }
         loaded = true
         guard let data = userDefaults.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([String: PebbleCachedEndpointRoute].self, from: data) else {
+              let decoded = try? decoder.decode([String: PebbleCachedEndpointRoute].self, from: data) else {
             entries = [:]
             return
         }
@@ -347,7 +349,7 @@ public final class PebbleLANRouteCache: @unchecked Sendable {
             userDefaults.removeObject(forKey: defaultsKey)
             return
         }
-        if let data = try? JSONEncoder().encode(entries) {
+        if let data = try? encoder.encode(entries) {
             userDefaults.set(data, forKey: defaultsKey)
         }
     }
