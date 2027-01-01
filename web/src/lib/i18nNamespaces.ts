@@ -92,6 +92,7 @@ const CORE_KEY_OVERRIDES: ReadonlySet<string> = new Set([
   'updateErrUnsupported',
   'voiceBtnAccessibility',
   'voiceStopDictation',
+  'wakeupConfirm',
   'wakeupMenuDesc',
   'wakeupMenuLabel',
   'wakeupModeDep',
