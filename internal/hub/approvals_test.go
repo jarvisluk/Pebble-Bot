@@ -587,3 +587,97 @@ func TestRequestCrossBotApprovalPausesSubTaskTurnTimeout(t *testing.T) {
 	tbMustf(t, tbDrop1(h.ReplyApproval(aprID, "allow_once", "", "")), "ReplyApproval failed: %v")
 	tbMustf(t, <-errCh, "RequestCrossBotApproval failed: %v")
 }
+
+func TestHubPersistentUpdateApprovalSupersedeExpiryAndInterruptSafety(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, harness.NewRegistry())
+
+	resolvedV1 := make(chan harness.PermissionResponse, 1)
+	p1, err := h.CreateUpdateApproval(UpdateApprovalRequest{
+		CallerBotID:    "ops",
+		Source:         "local",
+		CurrentVersion: "0.4.5",
+		TargetVersion:  "0.4.6+aaa",
+		TTL:            24 * time.Hour,
+		OnResolve: func(resp harness.PermissionResponse) {
+			resolvedV1 <- resp
+		},
+	})
+	tbMust(t, err)
+	tbFailIf(t, p1.ID == "" || p1.Superseded != 0, "unexpected p1: %+v", p1)
+
+	// Persistent update approval must NOT count as DrainActivity().PendingInputs or trigger wait watchdog escalation.
+	tbFailIf(t, h.DrainActivity().PendingInputs != 0, "persistent update approval must not block DrainActivity PendingInputs")
+	if items := h.collectWaitingInteractions(h.now().UTC().Add(2 * time.Hour)); len(items) != 0 {
+		t.Fatalf("persistent update approval must not trigger wait escalation watchdog, got %+v", items)
+	}
+
+	// Interrupt / CancelApprovalsByBot("ops") must NOT destroy persistent update approval.
+	tbFailIf(t, h.cancelMainSessionApprovalsByBot("ops") != 0, "interrupt must not cancel persistent update approval")
+	tbFailIf(t, h.CancelApprovalsByBot("ops") != 0, "session cancel must not cancel persistent update approval")
+	tbFailIf(t, len(h.ListApprovals("ops")) != 1, "expected persistent update approval to remain active")
+
+	// Creating a newer update approval supersedes the older one and invokes OnResolve("superseded").
+	resolvedV2 := make(chan harness.PermissionResponse, 1)
+	p2, err := h.CreateUpdateApproval(UpdateApprovalRequest{
+		CallerBotID:    "ops",
+		Source:         "local",
+		CurrentVersion: "0.4.5",
+		TargetVersion:  "0.4.7+bbb",
+		TTL:            150 * time.Millisecond,
+		OnResolve: func(resp harness.PermissionResponse) {
+			resolvedV2 <- resp
+		},
+	})
+	tbMust(t, err)
+	tbFailIf(t, p2.Superseded != 1, "expected p2 to supersede 1 older approval, got %+v", p2)
+	select {
+	case resp := <-resolvedV1:
+		tbFailIf(t, resp.Decision != "superseded", "expected v1 decision=superseded, got %+v", resp)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for v1 supersede callback")
+	}
+
+	// Expiry fires OnResolve("expired") and removes card.
+	select {
+	case resp := <-resolvedV2:
+		tbFailIf(t, resp.Decision != "expired", "expected v2 decision=expired, got %+v", resp)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for v2 expiry callback")
+	}
+	tbFailIf(t, len(h.ListApprovals("ops")) != 0, "expected 0 approvals after expiry")
+
+	// Hub.Close() cancels surviving persistent update approval and invokes OnResolve("cancelled").
+	resolvedV3 := make(chan harness.PermissionResponse, 1)
+	_, err = h.CreateUpdateApproval(UpdateApprovalRequest{
+		CallerBotID:    "ops",
+		Source:         "local",
+		CurrentVersion: "0.4.5",
+		TargetVersion:  "0.4.8+ccc",
+		TTL:            24 * time.Hour,
+		OnResolve: func(resp harness.PermissionResponse) {
+			resolvedV3 <- resp
+		},
+	})
+	tbMust(t, err)
+	h.Close()
+	select {
+	case resp := <-resolvedV3:
+		tbFailIf(t, resp.Decision != "cancelled", "expected v3 decision=cancelled on Hub.Close, got %+v", resp)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for v3 cancel callback on Hub.Close")
+	}
+}

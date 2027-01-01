@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const StateDownloading, StateVerifying, StateWaitingIdle, StateDraining, StateRestarting, ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeAssetNotFound, ErrCodeChecksumMismatch, ErrCodeVerifyFailed, ErrCodeDrainTimeout, ErrCodeApplyFailed = "downloading", "verifying", "waiting_idle", "draining", "restarting", "self_update_unsupported", "not_writable", "asset_not_found", "checksum_mismatch", "verify_failed", "drain_timeout", "apply_failed"
+const StatePendingApproval, StateDownloading, StateVerifying, StateWaitingIdle, StateDraining, StateRestarting, ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeAssetNotFound, ErrCodeChecksumMismatch, ErrCodeVerifyFailed, ErrCodeDrainTimeout, ErrCodeApplyFailed = "pending_approval", "downloading", "verifying", "waiting_idle", "draining", "restarting", "self_update_unsupported", "not_writable", "asset_not_found", "checksum_mismatch", "verify_failed", "drain_timeout", "apply_failed"
 const ErrCodeBusy, ErrCodeLocalUpdateForbidden, ErrCodeInvalidLocalArtifact, restartNotifyGrace = "update_in_progress", "local_update_forbidden", "invalid_local_artifact", 25 * time.Millisecond
 
 type DrainStatus struct {

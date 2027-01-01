@@ -773,6 +773,251 @@ type LocalArtifactInfo struct {
 	Size        int64  `json:"size,omitempty"`
 }
 
+type StagedLocalArtifact struct {
+	StageDir     string `json:"stageDir"`
+	StagedPath   string `json:"stagedPath"`
+	OriginalPath string `json:"originalPath"`
+	TargetPath   string `json:"targetPath"`
+	InstallKind  string `json:"installKind"`
+	Version      string `json:"version"`
+	SHA256       string `json:"sha256"`
+	Size         int64  `json:"size,omitempty"`
+}
+
+const pendingApprovalStagesSubdir = "pending-update-approvals"
+
+func (m *Manager) pendingApprovalBaseDir() string {
+	if m != nil && strings.TrimSpace(m.statePath) != "" {
+		return filepath.Join(filepath.Dir(m.statePath), pendingApprovalStagesSubdir)
+	}
+	return filepath.Join(os.TempDir(), "pebble-"+pendingApprovalStagesSubdir)
+}
+
+func (m *Manager) CleanupStalePendingArtifacts() {
+	if m == nil || strings.TrimSpace(m.statePath) == "" {
+		return
+	}
+	_ = os.RemoveAll(m.pendingApprovalBaseDir())
+}
+
+func CleanupPendingLocalArtifact(stageDir string) {
+	if dir := strings.TrimSpace(stageDir); dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+func (m *Manager) StagePendingLocalArtifact(ctx context.Context, localPath string) (StagedLocalArtifact, error) {
+	target := DetectInstallTarget(m.installTargetPath)
+	if !target.Supported {
+		code, msg := ErrCodeSelfUpdateUnsupported, fmt.Sprintf("in-place self-update is not supported for this installation (%s)", target.Reason)
+		if target.Reason == ReasonNotWritable {
+			code, msg = ErrCodeNotWritable, fmt.Sprintf("installation path %s is not writable", target.Path)
+		}
+		return StagedLocalArtifact{}, &CheckError{Code: code, Message: msg}
+	}
+	cleaned := strings.TrimSpace(localPath)
+	if cleaned == "" || !filepath.IsAbs(cleaned) {
+		return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local artifact path must be an absolute path"}
+	}
+	cleaned = filepath.Clean(cleaned)
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local update artifact not found: %v", err), Err: err}
+	}
+	if samePathOrFile(cleaned, target.Path) {
+		return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local update artifact path must differ from the running installation; build to a separate staging path first"}
+	}
+	baseDir := m.pendingApprovalBaseDir()
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("cannot create pending update staging dir: %v", err), Err: err}
+	}
+	stageDir := filepath.Join(baseDir, "stage-"+randomHexToken(8))
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("cannot create pending update staging dir: %v", err), Err: err}
+	}
+	cleanup := func() { _ = os.RemoveAll(stageDir) }
+
+	m.mu.Lock()
+	skipCodesign, policy := m.skipCodesignVerify, m.codesignPolicy
+	m.mu.Unlock()
+
+	res := StagedLocalArtifact{
+		StageDir:     stageDir,
+		OriginalPath: cleaned,
+		TargetPath:   target.Path,
+		InstallKind:  target.Kind,
+	}
+	switch target.Kind {
+	case InstallKindBinary:
+		if info.IsDir() || !info.Mode().IsRegular() {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local binary %s must be a regular file", cleaned)}
+		}
+		if info.Size() <= 0 || info.Size() > maxBinaryExtractBytes {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("invalid local binary size %d", info.Size())}
+		}
+		stagedPath := filepath.Join(stageDir, "pebble")
+		if cloneErr := cloneFileOrDir(cleaned, stagedPath); cloneErr == nil {
+			if err := os.Chmod(stagedPath, 0o755); err != nil {
+				cleanup()
+				return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+		} else {
+			in, oerr := os.Open(cleaned)
+			if oerr != nil {
+				cleanup()
+				return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("cannot open local binary: %v", oerr), Err: oerr}
+			}
+			_, werr := fetchutil.WriteFileLimited(stagedPath, in, maxBinaryExtractBytes, 0o755, true, false)
+			_ = in.Close()
+			if werr != nil {
+				cleanup()
+				if errors.Is(werr, fetchutil.ErrSizeExceeded) {
+					return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local binary exceeds maximum size"}
+				}
+				return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: werr.Error(), Err: werr}
+			}
+		}
+		sha, err := hashFileSHA256(stagedPath)
+		if err != nil {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash staged binary: %v", err), Err: err}
+		}
+		ver, err := verifyPebbleBinary(ctx, stagedPath, "")
+		if err != nil {
+			cleanup()
+			return StagedLocalArtifact{}, err
+		}
+		res.StagedPath, res.Version, res.SHA256, res.Size = stagedPath, ver, sha, info.Size()
+		return res, nil
+	case InstallKindMacOSApp:
+		if !info.IsDir() || !strings.HasSuffix(cleaned, ".app") {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local artifact %s must be a .app bundle directory", cleaned)}
+		}
+		if binfo, berr := os.Stat(filepath.Join(cleaned, "Contents", "Resources", "bin", "pebble")); berr != nil || binfo.IsDir() {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local app bundle is missing Contents/Resources/bin/pebble"}
+		}
+		stagedApp := filepath.Join(stageDir, "Pebble.app")
+		if cloneErr := cloneFileOrDir(cleaned, stagedApp); cloneErr != nil {
+			if _, lookErr := os.Stat("/usr/bin/ditto"); lookErr == nil {
+				cmd := exec.CommandContext(ctx, "/usr/bin/ditto", cleaned, stagedApp)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					cleanup()
+					return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("ditto stage copy failed: %s", strings.TrimSpace(string(out))), Err: err}
+				}
+			} else if err := copyDirRecursive(cleaned, stagedApp); err != nil {
+				cleanup()
+				return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("stage copy failed: %v", err), Err: err}
+			}
+		}
+		stagedBin := filepath.Join(stagedApp, "Contents", "Resources", "bin", "pebble")
+		binfo, berr := os.Stat(stagedBin)
+		if berr != nil || binfo.IsDir() {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "staged app bundle is missing Contents/Resources/bin/pebble"}
+		}
+		sha, err := hashFileSHA256(stagedBin)
+		if err != nil {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash staged bundled binary: %v", err), Err: err}
+		}
+		policy.TargetApp = target.Path
+		ver, err := verifyStagedMacOSApp(ctx, stagedApp, "", skipCodesign, policy)
+		if err != nil {
+			cleanup()
+			return StagedLocalArtifact{}, err
+		}
+		res.StagedPath, res.Version, res.SHA256, res.Size = stagedApp, ver, sha, binfo.Size()
+		return res, nil
+	case InstallKindWindowsApp:
+		var stagedApp string
+		if info.IsDir() {
+			if findWindowsAppBinary(cleaned) == "" {
+				cleanup()
+				return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local Windows app directory is missing Pebble.exe"}
+			}
+			appName := filepath.Base(filepath.Clean(target.Path))
+			if appName == "" || appName == "." || appName == string(filepath.Separator) {
+				appName = "Pebble"
+			}
+			stagedApp = filepath.Join(stageDir, appName)
+			if cloneErr := cloneFileOrDir(cleaned, stagedApp); cloneErr != nil {
+				if err := copyDirRecursive(cleaned, stagedApp); err != nil {
+					cleanup()
+					return StagedLocalArtifact{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("stage copy failed: %v", err), Err: err}
+				}
+			}
+		} else if info.Mode().IsRegular() && isZipFile(cleaned) {
+			extractedDir, extractedApp, err := extractWindowsAppFromZip(ctx, cleaned, stageDir)
+			if err != nil {
+				cleanup()
+				return StagedLocalArtifact{}, err
+			}
+			_ = extractedDir
+			stagedApp = extractedApp
+		} else {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local artifact %s must be a Windows app directory or .zip archive", cleaned)}
+		}
+		binPath := findWindowsAppBinary(stagedApp)
+		if binPath == "" {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "staged Windows app is missing Pebble.exe"}
+		}
+		binfo, berr := os.Stat(binPath)
+		if berr != nil || binfo.IsDir() {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("stat staged Windows app binary: %v", berr), Err: berr}
+		}
+		sha, err := hashFileSHA256(binPath)
+		if err != nil {
+			cleanup()
+			return StagedLocalArtifact{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash staged Windows app binary: %v", err), Err: err}
+		}
+		ver, err := verifyPebbleBinary(ctx, binPath, "")
+		if err != nil {
+			cleanup()
+			return StagedLocalArtifact{}, err
+		}
+		res.StagedPath, res.Version, res.SHA256, res.Size = stagedApp, ver, sha, binfo.Size()
+		return res, nil
+	default:
+		cleanup()
+		return StagedLocalArtifact{}, &CheckError{Code: ErrCodeSelfUpdateUnsupported, Message: "unsupported install target kind"}
+	}
+}
+
+func VerifyStagedLocalArtifact(art StagedLocalArtifact) error {
+	if strings.TrimSpace(art.StagedPath) == "" || strings.TrimSpace(art.SHA256) == "" {
+		return nil
+	}
+	var hashTarget string
+	switch art.InstallKind {
+	case InstallKindBinary:
+		hashTarget = art.StagedPath
+	case InstallKindMacOSApp:
+		hashTarget = filepath.Join(art.StagedPath, "Contents", "Resources", "bin", "pebble")
+	case InstallKindWindowsApp:
+		hashTarget = findWindowsAppBinary(art.StagedPath)
+	default:
+		hashTarget = art.StagedPath
+	}
+	if strings.TrimSpace(hashTarget) == "" {
+		return &CheckError{Code: ErrCodeChecksumMismatch, Message: "staged update artifact is missing; please request approval again"}
+	}
+	actualSHA, err := hashFileSHA256(hashTarget)
+	if err != nil {
+		return &CheckError{Code: ErrCodeChecksumMismatch, Message: fmt.Sprintf("staged update artifact unreadable while awaiting approval: %v", err), Err: err}
+	}
+	if !strings.EqualFold(actualSHA, strings.TrimSpace(art.SHA256)) {
+		return &CheckError{Code: ErrCodeChecksumMismatch, Message: "staged update artifact changed while awaiting approval; please request approval again"}
+	}
+	return nil
+}
+
 func (m *Manager) InspectLocalArtifact(ctx context.Context, localPath string) (LocalArtifactInfo, error) {
 	target := DetectInstallTarget(m.installTargetPath)
 	if !target.Supported {

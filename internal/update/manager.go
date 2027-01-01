@@ -51,6 +51,8 @@ type Status struct {
 	Drain               *DrainStatus `json:"drain,omitempty"`
 	RolledBackFrom      string       `json:"rolledBackFrom,omitempty"`
 	RollbackReason      string       `json:"rollbackReason,omitempty"`
+	ApprovalID          string       `json:"approvalId,omitempty"`
+	ApprovalExpiresAt   string       `json:"approvalExpiresAt,omitempty"`
 }
 type Options struct {
 	StateDir, CurrentVersion, Repo, ManifestURL, WebBase, APIBase string

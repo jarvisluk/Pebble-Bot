@@ -225,7 +225,7 @@ func (h *Hub) collectWaitingInteractions(now time.Time) []waitingInteractionItem
 	// 2. Pending permission approvals
 	h.approvalsMu.Lock()
 	for _, entry := range h.approvals {
-		if entry == nil {
+		if entry == nil || entry.persistent {
 			continue
 		}
 		it := entry.item

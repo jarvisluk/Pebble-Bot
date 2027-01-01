@@ -19,6 +19,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -234,6 +236,28 @@ func waitPendingUpdateApproval(t *testing.T, h *hub.Hub, botID string) hub.Pendi
 	}
 }
 
+func waitCondition(t *testing.T, timeout time.Duration, desc string, fn func() bool) {
+	t.Helper()
+	if fn() {
+		return
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s", desc)
+			return
+		case <-ticker.C:
+			if fn() {
+				return
+			}
+		}
+	}
+}
+
 func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -246,9 +270,9 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 
 	coordApprove := true
 	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
+		ProjectRoot:  tmp,
+		SharedDir:    filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:    filepath.Join(tmp, "sessions.json"),
 		PrimaryBotID: "chief",
 		Bots: []config.BotConfig{
 			{ID: "chief", Name: "Chief", Workspace: filepath.Join(tmp, "workspaces", "chief"), Harness: "fake"},
@@ -267,16 +291,27 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 	wantSHA := sha256.Sum256(stagedBody)
 	wantSHAHex := hex.EncodeToString(wantSHA[:])
 
+	stagedBinV2 := filepath.Join(tmp, "staged-pebble-v2")
+	stagedBodyV2 := []byte("#!/bin/sh\necho '{\"version\":\"0.4.7\",\"commit\":\"v22222\"}'\n")
+	tbMust(t, os.WriteFile(stagedBinV2, stagedBodyV2, 0o755))
+
+	restartCh := make(chan update.RestartRequest, 4)
+	stateDir := filepath.Join(tmp, "state")
 	mgr := update.NewManager(update.Options{
-		StateDir:          filepath.Join(tmp, "state"),
+		StateDir:          stateDir,
 		CurrentVersion:    "0.4.5",
 		InstallTargetPath: targetBin,
+		RestartGrace:      time.Millisecond,
 		Drain: &update.DrainHooks{
 			WaitIdle: func(ctx context.Context, _ time.Duration, _ func(update.DrainStatus)) error {
 				<-ctx.Done()
 				return ctx.Err()
 			},
-			BeginDrain: func(string) update.DrainStatus { return update.DrainStatus{} },
+			BeginDrain:  func(string) update.DrainStatus { return update.DrainStatus{} },
+			WaitDrained: func(context.Context, func(update.DrainStatus)) error { return nil },
+		},
+		OnRestart: func(req update.RestartRequest) {
+			restartCh <- req
 		},
 	})
 	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "admin-tok"})
@@ -312,26 +347,40 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 		s.srv.Handler.ServeHTTP(rec, req)
 		return rec
 	}
+	stagedPathOf := func(ap hub.PendingApproval) string {
+		p, _ := ap.RawInput["stagedPath"].(string)
+		return p
+	}
 
-	// 1. computer_use and watch_probe tokens remain strictly forbidden without emitting any approval card.
+	// 1. computer_use, watch_probe, and sub-task tokens remain strictly forbidden without emitting any approval card.
 	for _, tc := range []struct {
 		name string
 		tok  string
-	}{{"computer_use", cuTok}, {"watch_probe", watchTok}} {
+	}{{"computer_use", cuTok}, {"watch_probe", watchTok}, {"sub_task", taskTok}} {
 		rec := doApply(t.Context(), tc.tok, map[string]any{"localPath": stagedBin, "idleSeconds": 30})
 		tbFailIf(t, rec.Code != http.StatusForbidden, "%s expected 403, got %d %s", tc.name, rec.Code, rec.Body.String())
 		tbFailIf(t, len(h.ListApprovals("")) != 0, "%s must not create approval card", tc.name)
 	}
 
-	// 2. Scoped bot triggers approval card -> coordinator cannot approve -> human approves -> update arms safely.
-	resCh := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		resCh <- doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 30})
-	}()
+	// 2. Default async flow: HTTP returns 202 pending_approval IMMEDIATELY (no blocking),
+	//    persists staged copy, survives original request ending + caller file deletion,
+	//    and when Hub is BUSY preserves whenIdle safe drain on approval.
+	endRoutine := h.BeginRoutineExecution()
+	applyRec := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 30})
+	tbFailIf(t, applyRec.Code != http.StatusAccepted, "expected immediate 202 pending_approval, got %d %s", applyRec.Code, applyRec.Body.String())
+	var pendingSt update.Status
+	tbMust(t, json.Unmarshal(applyRec.Body.Bytes(), &pendingSt))
+	tbFailIf(t, pendingSt.State != update.StatePendingApproval || !pendingSt.LocalSource || pendingSt.TargetVersion != "0.4.6+new999" || pendingSt.ApprovalID == "" || pendingSt.ApprovalExpiresAt == "", "unexpected pending_approval status: %+v", pendingSt)
+
 	ap := waitPendingUpdateApproval(t, h, "ops")
-	tbFailIf(t, ap.Kind != hub.UpdateApprovalKind || ap.ToolName != hub.UpdateApprovalToolName, "unexpected approval kind/tool: %+v", ap)
+	tbFailIf(t, ap.ID != pendingSt.ApprovalID || ap.Kind != hub.UpdateApprovalKind || ap.ToolName != hub.UpdateApprovalToolName, "unexpected approval kind/tool/id: %+v", ap)
+	tbFailIf(t, !strings.Contains(ap.Title, "0.4.6+new999"), "approval title should include target version: %q", ap.Title)
 	tbFailIf(t, !strings.Contains(ap.Summary, stagedBin) || !strings.Contains(ap.Summary, wantSHAHex) || !strings.Contains(ap.Summary, "0.4.6+new999") || !strings.Contains(ap.Summary, "30s"), "approval summary missing key details:\n%s", ap.Summary)
 	tbFailIf(t, ap.RawInput["sha256"] != wantSHAHex || ap.RawInput["localPath"] != stagedBin, "unexpected rawInput: %#v", ap.RawInput)
+	stagedCopyPath := stagedPathOf(ap)
+	tbFailIf(t, stagedCopyPath == "" || stagedCopyPath == stagedBin, "expected dedicated Pebble staged copy path, got %q", stagedCopyPath)
+	_, statErr := os.Stat(stagedCopyPath)
+	tbMust(t, statErr)
 	for _, opt := range ap.Options {
 		tbFailIf(t, opt.Kind == "allow_always", "update approval must never expose allow_always option: %+v", ap.Options)
 	}
@@ -340,70 +389,226 @@ func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing
 	coordReply := replyApproval(opsTok, ap.ID, "allow_once", "")
 	tbFailIf(t, coordReply.Code != http.StatusForbidden, "coordinator must be forbidden from approving update card, got %d %s", coordReply.Code, coordReply.Body.String())
 
-	// Human approves.
+	// Interrupt / session approval cancel must NOT discard persistent update approval card.
+	_, _ = h.Interrupt("ops")
+	h.CancelApprovalsByBot("ops")
+	tbFailIf(t, len(h.ListApprovals("ops")) != 1, "persistent update approval must survive interrupt/session cancel")
+
+	// Even if caller removes original localPath after 202, Pebble's staged copy stays valid.
+	tbMust(t, os.Remove(stagedBin))
+
+	// Human approves while Hub is BUSY -> callback directly arms update in waiting_idle (does NOT kill work).
 	humanReply := replyApproval("admin-tok", ap.ID, "allow_once", "")
 	tbFailIf(t, humanReply.Code != http.StatusOK, "human approval failed: %d %s", humanReply.Code, humanReply.Body.String())
-	applyRec := <-resCh
-	tbFailIf(t, applyRec.Code != http.StatusAccepted, "expected 202 after human approval, got %d %s", applyRec.Code, applyRec.Body.String())
-	var st update.Status
-	tbMust(t, json.Unmarshal(applyRec.Body.Bytes(), &st))
-	tbFailIf(t, st.State != update.StateWaitingIdle || !st.LocalSource || st.TargetVersion != "0.4.6+new999" || st.Drain == nil || st.Drain.IdleSeconds != 30, "unexpected armed update status: %+v", st)
-
-	// Cancel armed update before next sub-case.
+	waitCondition(t, 3*time.Second, "mgr waiting_idle after detached approval", func() bool {
+		st := mgr.Status()
+		return st.State == update.StateWaitingIdle && st.TargetVersion == "0.4.6+new999" && st.Drain != nil && st.Drain.IdleSeconds == 30
+	})
+	waitCondition(t, 3*time.Second, "pending staged copy cleaned up after StartApply", func() bool {
+		_, err := os.Stat(filepath.Dir(stagedCopyPath))
+		return os.IsNotExist(err)
+	})
+	endRoutine()
 	_, err = mgr.CancelApply()
 	tbMust(t, err)
-
-	// 3. Human rejects -> returns 403 update_approval_denied and does NOT apply.
-	resCh2 := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		resCh2 <- doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 15})
-	}()
-	ap2 := waitPendingUpdateApproval(t, h, "ops")
-	rejReply := replyApproval("admin-tok", ap2.ID, "reject", "not during trading hours")
-	tbFailIf(t, rejReply.Code != http.StatusOK, "human reject failed: %d %s", rejReply.Code, rejReply.Body.String())
-	rejRec := <-resCh2
-	tbFailIf(t, rejRec.Code != http.StatusForbidden || !strings.Contains(rejRec.Body.String(), "not during trading hours") || !strings.Contains(rejRec.Body.String(), "update_approval_denied"), "expected 403 update_approval_denied, got %d %s", rejRec.Code, rejRec.Body.String())
-	tbFailIf(t, update.IsApplyingState(mgr.Status().State), "update must remain idle after rejection: %+v", mgr.Status())
-
-	// 4. TOCTOU protection: modifying staged binary while waiting for approval aborts with 409 checksum_mismatch.
-	resCh3 := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		resCh3 <- doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 15})
-	}()
-	ap3 := waitPendingUpdateApproval(t, h, "ops")
-	tamperedBody := []byte("#!/bin/sh\necho '{\"version\":\"0.4.6\",\"commit\":\"evil666\"}'\n")
-	tbMust(t, os.WriteFile(stagedBin, tamperedBody, 0o755))
-	tbFailIf(t, replyApproval("admin-tok", ap3.ID, "allow_once", "").Code != http.StatusOK, "human approve for TOCTOU test failed")
-	toctouRec := <-resCh3
-	tbFailIf(t, toctouRec.Code != http.StatusConflict || !strings.Contains(toctouRec.Body.String(), update.ErrCodeChecksumMismatch), "expected 409 checksum_mismatch on tampered artifact, got %d %s", toctouRec.Code, toctouRec.Body.String())
-	tbFailIf(t, update.IsApplyingState(mgr.Status().State), "tampered artifact must not start apply")
-	// Restore original staged binary for subsequent checks.
+	// Restore stagedBin for subsequent sub-cases.
 	tbMust(t, os.WriteFile(stagedBin, stagedBody, 0o755))
 
-	// 5. Sub-task worker tokens are strictly forbidden from triggering host updates (no approval card emitted).
-	subRec := doApply(t.Context(), taskTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
-	tbFailIf(t, subRec.Code != http.StatusForbidden || !strings.Contains(subRec.Body.String(), "sub-task token"), "expected 403 sub-task token on /api/update/apply, got %d %s", subRec.Code, subRec.Body.String())
-	tbFailIf(t, len(h.ListApprovals("ops")) != 0, "sub-task token must not emit update approval card")
+	// 3. New version automatically supersedes old pending_approval card and cleans up old staged file.
+	recV1 := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 30})
+	tbFailIf(t, recV1.Code != http.StatusAccepted, "expected 202 for v1, got %d %s", recV1.Code, recV1.Body.String())
+	apV1 := waitPendingUpdateApproval(t, h, "ops")
+	stagedV1Path := stagedPathOf(apV1)
+	_, statErr = os.Stat(stagedV1Path)
+	tbMust(t, statErr)
+
+	recV2 := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBinV2, "idleSeconds": 30})
+	tbFailIf(t, recV2.Code != http.StatusAccepted, "expected 202 for v2, got %d %s", recV2.Code, recV2.Body.String())
+	itemsAfterSupersede := h.ListApprovals("")
+	tbFailIf(t, len(itemsAfterSupersede) != 1 || itemsAfterSupersede[0].ID == apV1.ID || !strings.Contains(itemsAfterSupersede[0].Summary, "0.4.7+v22222"), "expected only v2 pending approval after supersede, got %+v", itemsAfterSupersede)
+	apV2 := itemsAfterSupersede[0]
+	stagedV2Path := stagedPathOf(apV2)
+	_, statErr = os.Stat(filepath.Dir(stagedV1Path))
+	tbFailIf(t, !os.IsNotExist(statErr), "superseded v1 staging dir must be removed, got err=%v", statErr)
+	// Clicking old v1 card must fail with 404 (cannot accidentally apply older version).
+	oldClick := replyApproval("admin-tok", apV1.ID, "allow_once", "")
+	tbFailIf(t, oldClick.Code != http.StatusNotFound, "expected 404 approving superseded card, got %d %s", oldClick.Code, oldClick.Body.String())
+
+	// 4. Human rejects v2 -> cleans up staged file and does NOT apply.
+	rejReply := replyApproval("admin-tok", apV2.ID, "reject", "not during trading hours")
+	tbFailIf(t, rejReply.Code != http.StatusOK, "human reject failed: %d %s", rejReply.Code, rejReply.Body.String())
+	_, statErr = os.Stat(filepath.Dir(stagedV2Path))
+	tbFailIf(t, !os.IsNotExist(statErr), "rejected v2 staging dir must be removed, got err=%v", statErr)
+	tbFailIf(t, update.IsApplyingState(mgr.Status().State), "update must remain idle after rejection: %+v", mgr.Status())
+
+	// 5. TOCTOU protection: tampering with Pebble's staged copy before approval aborts with checksum_mismatch and cleans up.
+	recTamper := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 15})
+	tbFailIf(t, recTamper.Code != http.StatusAccepted, "expected 202 for tamper test, got %d", recTamper.Code)
+	apTamper := waitPendingUpdateApproval(t, h, "ops")
+	tamperStagePath := stagedPathOf(apTamper)
+	tbMust(t, os.WriteFile(tamperStagePath, []byte("#!/bin/sh\necho '{\"version\":\"0.4.6\",\"commit\":\"evil666\"}'\n"), 0o755))
+	tbFailIf(t, replyApproval("admin-tok", apTamper.ID, "allow_once", "").Code != http.StatusOK, "human approve for tamper test failed")
+	waitCondition(t, 3*time.Second, "tampered staging dir cleaned up", func() bool {
+		_, err := os.Stat(filepath.Dir(tamperStagePath))
+		return os.IsNotExist(err)
+	})
+	tbFailIf(t, update.IsApplyingState(mgr.Status().State), "tampered artifact must not start apply")
+	rawTarget, err := os.ReadFile(targetBin)
+	tbFailIf(t, err != nil || string(rawTarget) != origTarget, "target binary must be untouched after tamper abort: err=%v body=%q", err, string(rawTarget))
 
 	// 6. Chief bot also goes through human approval (never silent binary replacement).
-	resCh5 := make(chan *httptest.ResponseRecorder, 1)
+	recChief := doApply(t.Context(), chiefTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
+	tbFailIf(t, recChief.Code != http.StatusAccepted, "expected 202 for chief update, got %d %s", recChief.Code, recChief.Body.String())
+	apChief := waitPendingUpdateApproval(t, h, "chief")
+	chiefStagePath := stagedPathOf(apChief)
+	tbFailIf(t, apChief.BotID != "chief", "expected chief approval card, got %+v", apChief)
+	tbFailIf(t, replyApproval("admin-tok", apChief.ID, "reject", "later").Code != http.StatusOK, "human reject chief update failed")
+	_, statErr = os.Stat(filepath.Dir(chiefStagePath))
+	tbFailIf(t, !os.IsNotExist(statErr), "rejected chief staging dir must be removed")
+
+	// 7. Expiry automatically removes card and cleans up staging file.
+	s.updateApprovalTTL = 120 * time.Millisecond
+	recExp := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
+	tbFailIf(t, recExp.Code != http.StatusAccepted, "expected 202 for expiry test, got %d", recExp.Code)
+	apExp := waitPendingUpdateApproval(t, h, "ops")
+	expStagePath := stagedPathOf(apExp)
+	waitCondition(t, 3*time.Second, "expired approval card and staging dir cleaned up", func() bool {
+		if len(h.ListApprovals("ops")) != 0 {
+			return false
+		}
+		_, err := os.Stat(filepath.Dir(expStagePath))
+		return os.IsNotExist(err)
+	})
+	s.updateApprovalTTL = 0
+
+	// 8. Optional synchronous wait=true mode returns 403 on reject and 409 on supersede.
+	waitCh := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		resCh5 <- doApply(t.Context(), chiefTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
+		waitCh <- doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 15, "wait": true})
 	}()
-	ap5 := waitPendingUpdateApproval(t, h, "chief")
-	tbFailIf(t, ap5.BotID != "chief", "expected chief approval card, got %+v", ap5)
-	tbFailIf(t, replyApproval("admin-tok", ap5.ID, "reject", "later").Code != http.StatusOK, "human reject chief update failed")
-	chiefRec := <-resCh5
-	tbFailIf(t, chiefRec.Code != http.StatusForbidden, "expected 403 when chief update rejected, got %d %s", chiefRec.Code, chiefRec.Body.String())
+	apWait := waitPendingUpdateApproval(t, h, "ops")
+	tbFailIf(t, replyApproval("admin-tok", apWait.ID, "reject", "busy now").Code != http.StatusOK, "reject wait=true failed")
+	waitRec := <-waitCh
+	tbFailIf(t, waitRec.Code != http.StatusForbidden || !strings.Contains(waitRec.Body.String(), "busy now"), "expected 403 for rejected wait=true, got %d %s", waitRec.Code, waitRec.Body.String())
 
-	// 7. Timeout aborts safely with 408 and cleans up approval card.
-	timeoutCtx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
-	defer cancel()
-	timeoutRec := doApply(timeoutCtx, opsTok, map[string]any{"localPath": stagedBin, "idleSeconds": 10})
-	tbFailIf(t, timeoutRec.Code != http.StatusRequestTimeout || !strings.Contains(timeoutRec.Body.String(), "update_approval_timeout"), "expected 408 update_approval_timeout, got %d %s", timeoutRec.Code, timeoutRec.Body.String())
-	tbFailIf(t, len(h.ListApprovals("ops")) != 0, "timed out approval card must be cleaned up")
+	// 9. When Hub is IDLE and human clicks Confirm, switch happens IMMEDIATELY (no waiting 30s idleSeconds!).
+	recIdle := doApply(t.Context(), opsTok, map[string]any{"localPath": stagedBinV2, "idleSeconds": 30})
+	tbFailIf(t, recIdle.Code != http.StatusAccepted, "expected 202 for idle fast-switch test, got %d %s", recIdle.Code, recIdle.Body.String())
+	apIdle := waitPendingUpdateApproval(t, h, "ops")
+	idleStagePath := stagedPathOf(apIdle)
+	tbFailIf(t, replyApproval("admin-tok", apIdle.ID, "allow_once", "").Code != http.StatusOK, "human approve for idle fast-switch failed")
+	select {
+	case req := <-restartCh:
+		tbFailIf(t, req.NewVersion != "0.4.7+v22222", "expected immediate restart to 0.4.7+v22222, got %+v", req)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for immediate restart when hub is idle")
+	}
+	swappedTarget, err := os.ReadFile(targetBin)
+	tbFailIf(t, err != nil || !strings.Contains(string(swappedTarget), "0.4.7"), "expected target binary swapped to 0.4.7, got %q err=%v", string(swappedTarget), err)
+	waitCondition(t, 3*time.Second, "idle fast-switch staging dir cleaned up", func() bool {
+		_, err := os.Stat(filepath.Dir(idleStagePath))
+		return os.IsNotExist(err)
+	})
+}
 
-	// Target binary must remain completely untouched across all rejected/tampered/timed-out attempts.
-	rawTarget, err := os.ReadFile(targetBin)
-	tbFailIf(t, err != nil || string(rawTarget) != origTarget, "target binary was modified: err=%v body=%q", err, string(rawTarget))
+func TestBotUpdateApplyApprovalConcurrentSupersedeAndResolve(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell stub test")
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "fake"}},
+	}
+	h := hub.New(cfg, store, nil, harness.NewRegistry())
+	defer h.Close()
+
+	targetBin := filepath.Join(tmp, "pebble")
+	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\",\"commit\":\"old000\"}'\n"), 0o755))
+	stagedBin := filepath.Join(tmp, "staged-pebble")
+	tbMust(t, os.WriteFile(stagedBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.9\",\"commit\":\"race99\"}'\n"), 0o755))
+
+	stateDir := filepath.Join(tmp, "state")
+	var restartCount atomic.Int32
+	mgr := update.NewManager(update.Options{
+		StateDir:          stateDir,
+		CurrentVersion:    "0.4.5",
+		InstallTargetPath: targetBin,
+		RestartGrace:      time.Millisecond,
+		Drain: &update.DrainHooks{
+			WaitIdle: func(ctx context.Context, _ time.Duration, _ func(update.DrainStatus)) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			BeginDrain:  func(string) update.DrainStatus { return update.DrainStatus{} },
+			WaitDrained: func(context.Context, func(update.DrainStatus)) error { return nil },
+		},
+		OnRestart: func(req update.RestartRequest) {
+			restartCount.Add(1)
+		},
+	})
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "admin-tok"})
+	s.SetUpdater(mgr)
+	defer s.Shutdown(t.Context())
+
+	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(opsTok)
+
+	// Keep hub busy so approvals arm waiting_idle safely without mutating targetBin mid-race.
+	endRoutine := h.BeginRoutineExecution()
+	defer endRoutine()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"localPath": stagedBin, "idleSeconds": 30})
+			req := httptest.NewRequest(http.MethodPost, "/api/update/apply", bytes.NewReader(raw))
+			req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:55123"
+			req.Header.Set("Authorization", "Bearer "+opsTok)
+			rec := httptest.NewRecorder()
+			s.srv.Handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusAccepted {
+				t.Errorf("worker %d expected 202, got %d %s", idx, rec.Code, rec.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// Exactly one active pending approval must remain after 8 concurrent requests.
+	items := h.ListApprovals("ops")
+	tbFailIf(t, len(items) != 1, "expected exactly 1 pending update approval after concurrent supersedes, got %d", len(items))
+
+	// Concurrently attempt to reject and cancel the surviving card.
+	var resolveWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		resolveWG.Add(1)
+		go func(idx int) {
+			defer resolveWG.Done()
+			if idx%2 == 0 {
+				_, _ = h.ReplyApproval(items[0].ID, "reject", "", "race")
+			} else {
+				h.CancelPendingUpdateApprovals("race-cancel")
+			}
+		}(i)
+	}
+	resolveWG.Wait()
+
+	tbFailIf(t, len(h.ListApprovals("")) != 0, "expected 0 pending approvals after concurrent resolve")
+	tbFailIf(t, restartCount.Load() != 0, "expected 0 restarts after reject/cancel")
+
+	// Zero leaked staging dirs must remain under stateDir/pending-update-approvals.
+	pendingBase := filepath.Join(stateDir, "pending-update-approvals")
+	waitCondition(t, 3*time.Second, "all pending staging dirs cleaned up", func() bool {
+		entries, err := os.ReadDir(pendingBase)
+		return os.IsNotExist(err) || len(entries) == 0
+	})
 }

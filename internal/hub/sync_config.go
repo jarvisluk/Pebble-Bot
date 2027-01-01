@@ -1954,7 +1954,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		if h.desktop != nil {
 			h.desktop.CancelTakeoversByBot(rem.botID)
 		}
-		h.CancelApprovalsByBot(rem.botID)
+		h.CancelAllApprovalsByBot(rem.botID)
 		h.CancelQuestionsByBot(rem.botID)
 		h.CancelSecretsByBot(rem.botID)
 		h.CancelVaultSaveProposalsByBot(rem.botID)

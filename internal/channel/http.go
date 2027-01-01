@@ -67,6 +67,7 @@ type HTTPServer struct {
 	sched                                                                                                                                                                      RoutineScheduler
 	updaterMu                                                                                                                                                                  sync.RWMutex
 	updater                                                                                                                                                                    *update.Manager
+	updateApprovalTTL                                                                                                                                                          time.Duration
 	bundleSem                                                                                                                                                                  chan struct{}
 	peerAutoUpdateIdleOverride                                                                                                                                                 time.Duration
 	peerAutoFollowCooldown                                                                                                                                                     time.Duration

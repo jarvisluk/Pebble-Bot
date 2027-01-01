@@ -263,7 +263,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByBot(botID)
 	}
-	h.CancelApprovalsByBot(botID)
+	h.CancelAllApprovalsByBot(botID)
 	h.CancelQuestionsByBot(botID)
 	h.CancelSecretsByBot(botID)
 	h.CancelVaultSaveProposalsByBot(botID)

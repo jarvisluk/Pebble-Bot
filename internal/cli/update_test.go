@@ -326,21 +326,55 @@ func TestCLIUpdateApplyBotApprovalAndStageTerminalAdminEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 1. Bot subprocess invokes `pebble update apply --from <staged> --when-idle 30s --json` -> approval card -> human approves -> exit 0.
+	// 1. Default non-blocking: Bot subprocess invokes `pebble update apply --from <staged> --when-idle 30s --json`
+	//    -> exits 0 IMMEDIATELY with state=pending_approval; after CLI exits, human approves -> Hub arms update directly.
 	clearEnv()
 	t.Setenv("PEBBLE_URL", baseURL)
 	t.Setenv("PEBBLE_BOT_ID", "ops")
 	t.Setenv("PEBBLE_API_TOKEN", opsTok)
+	endRoutine := h.BeginRoutineExecution()
+	var asyncOut, asyncErr bytes.Buffer
+	asyncCode := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin, "--when-idle", "30s", "--json"}, wsOps, &asyncOut, &asyncErr)
+	tbFailIf(t, asyncCode != 0, "bot async update apply failed: code=%d out=%s err=%s", asyncCode, asyncOut.String(), asyncErr.String())
+	var pendingSt update.Status
+	tbMust(t, json.Unmarshal(asyncOut.Bytes(), &pendingSt))
+	tbFailIf(t, pendingSt.State != update.StatePendingApproval || pendingSt.ApprovalID == "" || pendingSt.TargetVersion != "0.4.6+new999", "unexpected bot async apply JSON: %+v", pendingSt)
+
+	items := h.ListApprovals("ops")
+	tbFailIf(t, len(items) != 1 || items[0].ID != pendingSt.ApprovalID || items[0].ToolName != hub.UpdateApprovalToolName, "expected pending update approval card, got %+v", items)
+	_, err = h.ReplyApproval(items[0].ID, "allow_once", "", "")
+	tbMust(t, err)
+	armDeadline := time.NewTimer(3 * time.Second)
+	armTick := time.NewTicker(10 * time.Millisecond)
+	for mgr.Status().State != update.StateWaitingIdle {
+		select {
+		case <-armDeadline.C:
+			armDeadline.Stop()
+			armTick.Stop()
+			t.Fatalf("timed out waiting for detached approval callback to arm waiting_idle, got %+v", mgr.Status())
+		case <-armTick.C:
+		}
+	}
+	armDeadline.Stop()
+	armTick.Stop()
+	tbFailIf(t, mgr.Status().TargetVersion != "0.4.6+new999", "unexpected armed update status: %+v", mgr.Status())
+	_, err = mgr.CancelApply()
+	tbMust(t, err)
+
+	// 1b. Default human-readable output prints clear persistent approval guidance and exits 0.
+	var textOut, textErr bytes.Buffer
+	textCode := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin}, wsOps, &textOut, &textErr)
+	tbFailIf(t, textCode != 0 || !strings.Contains(textOut.String(), "Persistent update approval card sent"), "unexpected text output: code=%d out=%s err=%s", textCode, textOut.String(), textErr.String())
+	if curItems := h.ListApprovals("ops"); len(curItems) == 1 {
+		_, err = h.ReplyApproval(curItems[0].ID, "reject", "", "cleanup")
+		tbMust(t, err)
+	}
+
+	// 2. Explicit --wait: Bot subprocess waits synchronously -> human approves -> exit 0 with armed status; human rejects -> exit 1 with reason.
 	type cliRes struct {
 		out, errOut string
 		code        int
 	}
-	done := make(chan cliRes, 1)
-	go func() {
-		var out, errBuf bytes.Buffer
-		code := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin, "--when-idle", "30s", "--json"}, wsOps, &out, &errBuf)
-		done <- cliRes{out: out.String(), errOut: errBuf.String(), code: code}
-	}()
 	waitApproval := func() hub.PendingApproval {
 		timer := time.NewTimer(3 * time.Second)
 		defer timer.Stop()
@@ -358,23 +392,28 @@ func TestCLIUpdateApplyBotApprovalAndStageTerminalAdminEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	ap := waitApproval()
-	tbFailIf(t, ap.ID == "" || ap.ToolName != hub.UpdateApprovalToolName, "expected pending update approval card, got %+v", ap)
-	_, err = h.ReplyApproval(ap.ID, "allow_once", "", "")
+	doneWaitApprove := make(chan cliRes, 1)
+	go func() {
+		var out, errBuf bytes.Buffer
+		code := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin, "--when-idle", "30s", "--wait", "--json"}, wsOps, &out, &errBuf)
+		doneWaitApprove <- cliRes{out: out.String(), errOut: errBuf.String(), code: code}
+	}()
+	apWait := waitApproval()
+	_, err = h.ReplyApproval(apWait.ID, "allow_once", "", "")
 	tbMust(t, err)
-	res := <-done
-	tbFailIf(t, res.code != 0, "bot update apply after approval failed: code=%d out=%s err=%s", res.code, res.out, res.errOut)
+	resApprove := <-doneWaitApprove
+	tbFailIf(t, resApprove.code != 0, "bot update apply --wait after approval failed: code=%d out=%s err=%s", resApprove.code, resApprove.out, resApprove.errOut)
 	var st update.Status
-	tbMust(t, json.Unmarshal([]byte(res.out), &st))
-	tbFailIf(t, st.State != update.StateWaitingIdle || st.TargetVersion != "0.4.6+new999", "unexpected bot apply JSON: %+v", st)
+	tbMust(t, json.Unmarshal([]byte(resApprove.out), &st))
+	tbFailIf(t, st.State != update.StateWaitingIdle || st.TargetVersion != "0.4.6+new999", "unexpected bot --wait apply JSON: %+v", st)
 	_, err = mgr.CancelApply()
 	tbMust(t, err)
+	endRoutine()
 
-	// 2. Bot subprocess invokes `pebble update apply` -> human rejects -> exit 1 with clear denial message.
 	done2 := make(chan cliRes, 1)
 	go func() {
 		var out, errBuf bytes.Buffer
-		code := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin}, wsOps, &out, &errBuf)
+		code := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin, "--wait"}, wsOps, &out, &errBuf)
 		done2 <- cliRes{out: out.String(), errOut: errBuf.String(), code: code}
 	}()
 	ap2 := waitApproval()

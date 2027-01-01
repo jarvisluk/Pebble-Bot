@@ -2162,21 +2162,18 @@ func (h *Hub) cancelMainSessionApprovalsByBot(botID string) int {
 	h.approvalsMu.Lock()
 	var cancelled []*pendingApprovalEntry
 	for id, entry := range h.approvals {
-		if entry.item.BotID == botID && strings.TrimSpace(entry.item.TaskID) == "" {
+		if entry.item.BotID == botID && strings.TrimSpace(entry.item.TaskID) == "" && !entry.persistent {
 			delete(h.approvals, id)
 			cancelled = append(cancelled, entry)
 		}
 	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-	for _, entry := range cancelled {
-		select {
-		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
-		default:
-		}
-	}
 	if len(cancelled) > 0 {
 		h.broadcastApprovals(items)
+	}
+	for _, entry := range cancelled {
+		entry.resolve(harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"})
 	}
 	return len(cancelled)
 }

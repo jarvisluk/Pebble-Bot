@@ -107,7 +107,12 @@ func (h *Hub) DrainActivity() DrainActivity {
 	zzIf(dreamCount > extra, func() { extra = dreamCount })
 	act.ActiveTasks = taskCount + extra
 	h.approvalsMu.Lock()
-	approvalsCount := len(h.approvals)
+	approvalsCount := 0
+	for _, entry := range h.approvals {
+		if entry != nil && !entry.persistent {
+			approvalsCount++
+		}
+	}
 	h.approvalsMu.Unlock()
 	h.questionsMu.Lock()
 	questionsCount := len(h.questions)

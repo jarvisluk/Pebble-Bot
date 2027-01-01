@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,6 +56,7 @@ type PendingApproval struct {
 	Mode           string                     `json:"mode,omitempty"`
 	WaitingSec     int64                      `json:"waitingSec,omitempty"`
 	CreatedAt      string                     `json:"createdAt"`
+	ExpiresAt      string                     `json:"expiresAt,omitempty"`
 }
 
 func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID string) {
@@ -80,7 +82,32 @@ func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID strin
 type pendingApprovalEntry struct {
 	item          PendingApproval
 	createdAtTime time.Time
+	expiresAt     time.Time
 	ch            chan harness.PermissionResponse
+	persistent    bool
+	timer         *time.Timer
+	resolveOnce   sync.Once
+	onResolve     func(harness.PermissionResponse)
+}
+
+func (e *pendingApprovalEntry) resolve(resp harness.PermissionResponse) {
+	if e == nil {
+		return
+	}
+	e.resolveOnce.Do(func() {
+		if e.timer != nil {
+			e.timer.Stop()
+		}
+		if e.ch != nil {
+			select {
+			case e.ch <- resp:
+			default:
+			}
+		}
+		if e.onResolve != nil {
+			e.onResolve(resp)
+		}
+	})
 }
 
 func isUserDirectSource(opts SendOptions) bool {
@@ -507,33 +534,37 @@ func (h *Hub) CancelApprovalsByTask(taskID string) int {
 	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-	for _, entry := range cancelled {
-		select {
-		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
-		default:
-		}
-	}
 	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
+	for _, entry := range cancelled {
+		entry.resolve(harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"})
+	}
 	return len(cancelled)
 }
 func (h *Hub) CancelApprovalsByBot(botID string) int {
+	return h.cancelApprovalsByBot(botID, botID == "")
+}
+func (h *Hub) CancelAllApprovalsByBot(botID string) int {
+	return h.cancelApprovalsByBot(botID, true)
+}
+func (h *Hub) cancelApprovalsByBot(botID string, includePersistent bool) int {
 	h.approvalsMu.Lock()
 	var cancelled []*pendingApprovalEntry
 	for id, entry := range h.approvals {
-		if botID == "" || entry.item.BotID == botID {
-			delete(h.approvals, id)
-			cancelled = append(cancelled, entry)
+		if botID != "" && entry.item.BotID != botID {
+			continue
 		}
+		if !includePersistent && entry.persistent {
+			continue
+		}
+		delete(h.approvals, id)
+		cancelled = append(cancelled, entry)
 	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-	for _, entry := range cancelled {
-		select {
-		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
-		default:
-		}
-	}
 	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
+	for _, entry := range cancelled {
+		entry.resolve(harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"})
+	}
 	return len(cancelled)
 }
 func (h *Hub) CancelApprovalsByHost(hostID string) int {
@@ -550,14 +581,62 @@ func (h *Hub) CancelApprovalsByHost(hostID string) int {
 	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
+	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
 	for _, entry := range cancelled {
-		select {
-		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "host_offline"}:
-		default:
+		entry.resolve(harness.PermissionResponse{Decision: "cancelled", Reason: "host_offline"})
+	}
+	return len(cancelled)
+}
+func (h *Hub) CancelPendingUpdateApprovals(reason string) int {
+	if h == nil {
+		return 0
+	}
+	r := cmp.Or(strings.TrimSpace(reason), "cancelled")
+	h.approvalsMu.Lock()
+	var cancelled []*pendingApprovalEntry
+	for id, entry := range h.approvals {
+		if entry != nil && isUpdateApproval(entry.item) {
+			delete(h.approvals, id)
+			cancelled = append(cancelled, entry)
 		}
 	}
+	items := h.listApprovalsLocked("")
+	h.approvalsMu.Unlock()
 	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
+	for _, entry := range cancelled {
+		entry.resolve(harness.PermissionResponse{Decision: "cancelled", Reason: r})
+	}
 	return len(cancelled)
+}
+func (h *Hub) expireApproval(id string) {
+	if h == nil {
+		return
+	}
+	h.approvalsMu.Lock()
+	entry, ok := h.approvals[id]
+	if !ok {
+		h.approvalsMu.Unlock()
+		return
+	}
+	delete(h.approvals, id)
+	items := h.listApprovalsLocked("")
+	h.approvalsMu.Unlock()
+	h.broadcastApprovals(items)
+	entry.resolve(harness.PermissionResponse{Decision: "expired", Reason: "update approval expired"})
+}
+func (h *Hub) AppendSystemMessage(botID, text string) {
+	if h == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	sessID, turn := h.currentMessageTurnContext(botID)
+	h.appendMessage(state.ChatMessage{
+		BotID:     strings.TrimSpace(botID),
+		SessionID: sessID,
+		Turn:      turn,
+		Role:      "system",
+		From:      "system",
+		Text:      strings.TrimSpace(text),
+	})
 }
 func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest, resp harness.PermissionResponse) {
 	if h.store == nil && h.messages == nil {
@@ -770,11 +849,8 @@ func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApp
 	delete(h.approvals, id)
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-	select {
-	case entry.ch <- harness.PermissionResponse{Decision: decision, OptionID: strings.TrimSpace(optionID), Reason: strings.TrimSpace(reason)}:
-	default:
-	}
 	h.broadcastApprovals(items)
+	entry.resolve(harness.PermissionResponse{Decision: decision, OptionID: strings.TrimSpace(optionID), Reason: strings.TrimSpace(reason)})
 	return items, nil
 }
 
@@ -860,9 +936,10 @@ const (
 )
 
 var (
-	ErrUpdateApprovalTimeout   = errors.New("update approval timed out")
-	ErrUpdateApprovalCancelled = errors.New("update approval cancelled")
-	updateApprovalTimeout      = 10 * time.Minute
+	ErrUpdateApprovalTimeout    = errors.New("update approval timed out")
+	ErrUpdateApprovalCancelled  = errors.New("update approval cancelled")
+	ErrUpdateApprovalSuperseded = errors.New("update approval superseded")
+	updateApprovalTimeout       = 24 * time.Hour
 )
 
 func isUpdateApproval(item PendingApproval) bool {
@@ -882,6 +959,7 @@ type UpdateApprovalRequest struct {
 	DeviceID        string
 	Source          string // "local", "peer", or "release"
 	LocalPath       string
+	StagedPath      string
 	FromPeer        string
 	FromPeerName    string
 	Channel         string
@@ -896,15 +974,24 @@ type UpdateApprovalRequest struct {
 	HostName        string
 	InstallKind     string
 	InstallPath     string
+	TTL             time.Duration
+	OnResolve       func(resp harness.PermissionResponse)
 }
 
-func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalRequest) error {
+type PendingUpdateApproval struct {
+	ID         string
+	ExpiresAt  time.Time
+	Superseded int
+	Done       <-chan harness.PermissionResponse
+}
+
+func (h *Hub) CreateUpdateApproval(req UpdateApprovalRequest) (PendingUpdateApproval, error) {
 	if h == nil {
-		return fmt.Errorf("%w: hub unavailable for update approval", ErrForbidden)
+		return PendingUpdateApproval{}, fmt.Errorf("%w: hub unavailable for update approval", ErrForbidden)
 	}
 	callerID := strings.TrimSpace(req.CallerBotID)
 	if callerID == "" {
-		return fmt.Errorf("%w: caller bot ID is required for update approval", ErrForbidden)
+		return PendingUpdateApproval{}, fmt.Errorf("%w: caller bot ID is required for update approval", ErrForbidden)
 	}
 	callerBot, ok := h.GetBot(callerID)
 	if !ok {
@@ -914,7 +1001,7 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 	source := strings.ToLower(strings.TrimSpace(req.Source))
 	if source == "" {
 		switch {
-		case strings.TrimSpace(req.LocalPath) != "":
+		case strings.TrimSpace(req.LocalPath) != "" || strings.TrimSpace(req.StagedPath) != "":
 			source = "local"
 		case strings.TrimSpace(req.FromPeer) != "":
 			source = "peer"
@@ -930,11 +1017,17 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 	} else if hostLabel == "" {
 		hostLabel = cmp.Or(hostID, "local")
 	}
+	curVer := strings.TrimSpace(req.CurrentVersion)
+	tgtVer := strings.TrimSpace(req.TargetVersion)
 	title := fmt.Sprintf("Apply Pebble runtime update on %s", hostLabel)
+	if tgtVer != "" {
+		title = fmt.Sprintf("Apply Pebble runtime update %s on %s", tgtVer, hostLabel)
+	}
 	var lines []string
 	switch source {
 	case "local":
-		lines = append(lines, fmt.Sprintf("Source: local (%s)", strings.TrimSpace(req.LocalPath)))
+		srcDisplay := cmp.Or(strings.TrimSpace(req.LocalPath), strings.TrimSpace(req.StagedPath))
+		lines = append(lines, fmt.Sprintf("Source: local (%s)", srcDisplay))
 	case "peer":
 		peerLabel := cmp.Or(strings.TrimSpace(req.FromPeerName), strings.TrimSpace(req.FromPeer))
 		if peerLabel != "" && req.FromPeer != "" && !strings.EqualFold(peerLabel, req.FromPeer) {
@@ -945,8 +1038,6 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 		ch := cmp.Or(strings.TrimSpace(req.Channel), "default")
 		lines = append(lines, fmt.Sprintf("Source: release (channel: %s)", ch))
 	}
-	curVer := strings.TrimSpace(req.CurrentVersion)
-	tgtVer := strings.TrimSpace(req.TargetVersion)
 	switch {
 	case curVer != "" && tgtVer != "":
 		lines = append(lines, fmt.Sprintf("Version: %s -> %s", curVer, tgtVer))
@@ -983,6 +1074,19 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 	}
 	lines = append(lines, reqLine)
 
+	ttl := req.TTL
+	if ttl <= 0 {
+		ttl = updateApprovalTimeout
+	}
+	createdAt := h.now().UTC()
+	var expiresAt time.Time
+	var expiresAtStr string
+	if ttl > 0 {
+		expiresAt = createdAt.Add(ttl)
+		expiresAtStr = expiresAt.Format(time.RFC3339)
+		lines = append(lines, fmt.Sprintf("Valid until: %s", expiresAtStr))
+	}
+
 	rawInput := map[string]any{
 		"callerBotId": callerID,
 		"source":      source,
@@ -996,6 +1100,7 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 	}
 	zzIf(strings.TrimSpace(req.TaskID) != "", func() { rawInput["taskId"] = strings.TrimSpace(req.TaskID) })
 	zzIf(strings.TrimSpace(req.LocalPath) != "", func() { rawInput["localPath"] = strings.TrimSpace(req.LocalPath) })
+	zzIf(strings.TrimSpace(req.StagedPath) != "", func() { rawInput["stagedPath"] = strings.TrimSpace(req.StagedPath) })
 	zzIf(strings.TrimSpace(req.FromPeer) != "", func() { rawInput["fromPeer"] = strings.TrimSpace(req.FromPeer) })
 	zzIf(strings.TrimSpace(req.Channel) != "", func() { rawInput["channel"] = strings.TrimSpace(req.Channel) })
 	zzIf(strings.TrimSpace(req.Proxy) != "", func() { rawInput["proxy"] = strings.TrimSpace(req.Proxy) })
@@ -1005,6 +1110,7 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 	zzIf(req.DrainTimeoutSec > 0, func() { rawInput["drainTimeoutSec"] = req.DrainTimeoutSec })
 	zzIf(strings.TrimSpace(req.InstallKind) != "", func() { rawInput["installKind"] = strings.TrimSpace(req.InstallKind) })
 	zzIf(strings.TrimSpace(req.InstallPath) != "", func() { rawInput["installPath"] = strings.TrimSpace(req.InstallPath) })
+	zzIf(expiresAtStr != "", func() { rawInput["expiresAt"] = expiresAtStr })
 
 	permReq := harness.PermissionRequest{
 		ToolName: UpdateApprovalToolName,
@@ -1014,33 +1120,115 @@ func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalReque
 		RawInput: rawInput,
 		Options:  harness.StandardPermissionOptions(false),
 	}
+
+	taskID := strings.TrimSpace(req.TaskID)
+	deviceID := strings.TrimSpace(req.DeviceID)
+	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+	taskReqSeq := h.nextTaskInteractionSeq(taskID)
+	id := newApprovalID()
+	doneCh := make(chan harness.PermissionResponse, 1)
+	userOnResolve := req.OnResolve
+	entry := &pendingApprovalEntry{
+		item: PendingApproval{
+			ID:             id,
+			BotID:          callerBot.ID,
+			BotName:        callerBot.Name,
+			TaskID:         taskID,
+			TaskAlias:      taskAlias,
+			TaskTitle:      taskTitle,
+			TaskRequestSeq: taskReqSeq,
+			RippleID:       rippleID,
+			DeviceID:       deviceID,
+			ToolName:       permReq.ToolName,
+			Kind:           permReq.Kind,
+			Title:          permReq.Title,
+			Summary:        permReq.Summary,
+			RawInput:       harness.SanitizePermissionInput(permReq.RawInput),
+			Options:        permReq.Options,
+			Mode:           config.PermissionModeAsk,
+			CreatedAt:      createdAt.Format(time.RFC3339Nano),
+			ExpiresAt:      expiresAtStr,
+		},
+		createdAtTime: createdAt,
+		expiresAt:     expiresAt,
+		ch:            doneCh,
+		persistent:    true,
+		onResolve: func(resp harness.PermissionResponse) {
+			if resp.Decision == "allow_once" || resp.Decision == "allow_always" || resp.Decision == "reject" {
+				h.auditApproval(callerBot.ID, taskID, permReq, resp)
+			}
+			if userOnResolve != nil {
+				userOnResolve(resp)
+			}
+		},
+	}
+
+	h.approvalsMu.Lock()
+	if h.isClosed() {
+		h.approvalsMu.Unlock()
+		return PendingUpdateApproval{}, fmt.Errorf("%w: hub is closing", ErrUpdateApprovalCancelled)
+	}
+	var superseded []*pendingApprovalEntry
+	for oldID, oldEntry := range h.approvals {
+		if oldEntry != nil && isUpdateApproval(oldEntry.item) {
+			delete(h.approvals, oldID)
+			superseded = append(superseded, oldEntry)
+		}
+	}
+	h.approvals[id] = entry
+	if ttl > 0 {
+		entry.timer = time.AfterFunc(ttl, func() {
+			h.expireApproval(id)
+		})
+	}
+	items := h.listApprovalsLocked("")
+	h.approvalsMu.Unlock()
+
+	for _, oldEntry := range superseded {
+		oldEntry.resolve(harness.PermissionResponse{Decision: "superseded", Reason: "superseded by newer update request"})
+	}
+	h.clearComposerPredictionIfActive(callerBot.ID)
+	h.broadcastApprovals(items)
+
+	return PendingUpdateApproval{
+		ID:         id,
+		ExpiresAt:  expiresAt,
+		Superseded: len(superseded),
+		Done:       doneCh,
+	}, nil
+}
+
+func (h *Hub) RequestUpdateApproval(ctx context.Context, req UpdateApprovalRequest) error {
+	pending, err := h.CreateUpdateApproval(req)
+	if err != nil {
+		return err
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	waitCtx := ctx
-	var cancel context.CancelFunc
-	if updateApprovalTimeout > 0 {
-		waitCtx, cancel = context.WithTimeout(ctx, updateApprovalTimeout)
-		defer cancel()
-	}
-	resumeTurnTimeout := h.PauseTurnTimeoutForTakeover(req.TaskID, callerID)
+	resumeTurnTimeout := h.PauseTurnTimeoutForTakeover(req.TaskID, strings.TrimSpace(req.CallerBotID))
 	defer resumeTurnTimeout()
-	resp, err := h.RequestApprovalForTask(waitCtx, callerBot, req.TaskID, req.DeviceID, config.PermissionModeAsk, permReq)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+	select {
+	case resp := <-pending.Done:
+		switch resp.Decision {
+		case "allow_once", "allow_always":
+			return nil
+		case "expired":
+			return fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
+		case "superseded":
+			return fmt.Errorf("%w: runtime update approval was superseded by a newer request", ErrUpdateApprovalSuperseded)
+		case "cancelled":
+			return fmt.Errorf("%w: runtime update approval was cancelled", ErrUpdateApprovalCancelled)
+		default:
+			if reason := strings.TrimSpace(resp.Reason); reason != "" {
+				return fmt.Errorf("%w: runtime update denied by user: %s", ErrForbidden, reason)
+			}
+			return fmt.Errorf("%w: runtime update denied by user", ErrForbidden)
+		}
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("%w: runtime update request was not approved in time", ErrUpdateApprovalTimeout)
 		}
-		return fmt.Errorf("%w: runtime update approval cancelled: %v", ErrUpdateApprovalCancelled, err)
-	}
-	switch resp.Decision {
-	case "allow_once", "allow_always":
-		return nil
-	case "cancelled":
-		return fmt.Errorf("%w: runtime update approval was cancelled", ErrUpdateApprovalCancelled)
-	default:
-		if reason := strings.TrimSpace(resp.Reason); reason != "" {
-			return fmt.Errorf("%w: runtime update denied by user: %s", ErrForbidden, reason)
-		}
-		return fmt.Errorf("%w: runtime update denied by user", ErrForbidden)
+		return fmt.Errorf("%w: runtime update approval cancelled: %v", ErrUpdateApprovalCancelled, ctx.Err())
 	}
 }

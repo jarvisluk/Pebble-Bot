@@ -605,7 +605,7 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	var co connOpts
 	fs := newSubFlagSet("update apply", stderr, &co)
 	version, ch, proxy, fromPath, fromPeer, whenIdle, timeoutSec := fs.String("version", "", "target release version or tag (defaults to latest available)"), fs.String("channel", "", "release channel: stable or prerelease"), fs.String("proxy", "", "http(s):// or socks5:// proxy URL"), fs.String("from", "", "local Pebble.app bundle or pebble binary path to install instead of downloading"), fs.String("from-peer", "", "peer host ID to pull update bundle from over the node network"), fs.String("when-idle", "", "wait for continuous hub idle duration before restarting (e.g. 30s, 2m; 0 drains immediately)"), fs.Int("timeout", 0, "optional drain/idle wait timeout in seconds (0 waits until idle or cancelled)")
-	force, noWait, jsonOut := fs.Bool("force", false, "re-apply even if already on target version"), fs.Bool("no-wait", false, "return immediately after starting update on running hub (auto-enabled inside bot turns)"), fs.Bool("json", false, "output result as JSON")
+	force, noWait, waitFlag, jsonOut := fs.Bool("force", false, "re-apply even if already on target version"), fs.Bool("no-wait", false, "return immediately after starting update on running hub (auto-enabled inside bot turns)"), fs.Bool("wait", false, "wait synchronously for human approval before returning"), fs.Bool("json", false, "output result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -640,12 +640,16 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		absFrom = filepath.Clean(resolved)
 	}
 	inBotTurn := strings.TrimSpace(os.Getenv("PEBBLE_BOT_ID")) != ""
-	effectiveNoWait := *noWait || inBotTurn || isScoped
+	effectiveNoWait := *noWait || (!*waitFlag && (inBotTurn || isScoped))
 	if isScoped {
 		if !*jsonOut {
-			fmt.Fprintln(stderr, "Requesting human approval in Pebble to apply update...")
+			if *waitFlag {
+				fmt.Fprintln(stderr, "Requesting human approval in Pebble to apply update (waiting for confirmation)...")
+			} else {
+				fmt.Fprintln(stderr, "Sending persistent update approval card to Pebble...")
+			}
 		}
-		reqBody := map[string]any{"version": strings.TrimSpace(*version), "channel": strings.TrimSpace(*ch), "proxy": strings.TrimSpace(*proxy), "localPath": absFrom, "fromPeer": strings.TrimSpace(*fromPeer), "idleSeconds": idleSec, "drainTimeoutSec": *timeoutSec, "force": *force}
+		reqBody := map[string]any{"version": strings.TrimSpace(*version), "channel": strings.TrimSpace(*ch), "proxy": strings.TrimSpace(*proxy), "localPath": absFrom, "fromPeer": strings.TrimSpace(*fromPeer), "idleSeconds": idleSec, "drainTimeoutSec": *timeoutSec, "force": *force, "wait": *waitFlag}
 		raw, err := client.ApplyUpdate(ctx, reqBody)
 		if err != nil {
 			var httpErr *pebbleapi.HTTPStatusError
@@ -663,6 +667,18 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			_, err := fmt.Fprintln(stdout, string(b))
 			return err
 		}
+		if st.State == update.StatePendingApproval {
+			targetLabel := st.TargetVersion
+			if targetLabel == "" {
+				targetLabel = "latest"
+			}
+			if st.ApprovalExpiresAt != "" {
+				fmt.Fprintf(stdout, "Persistent update approval card sent: %s -> %s (approvalId: %s, valid until %s). Confirm in Pebble anytime to apply automatically.\n", st.CurrentVersion, targetLabel, st.ApprovalID, st.ApprovalExpiresAt)
+			} else {
+				fmt.Fprintf(stdout, "Persistent update approval card sent: %s -> %s (approvalId: %s). Confirm in Pebble anytime to apply automatically.\n", st.CurrentVersion, targetLabel, st.ApprovalID)
+			}
+			return nil
+		}
 		if !update.IsApplyingState(st.State) {
 			fmt.Fprintf(stdout, "Pebble %s is already up to date\n", st.CurrentVersion)
 			return nil
@@ -679,7 +695,7 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		return authErr
 	}
 	if hubAlive {
-		reqBody := map[string]any{"version": strings.TrimSpace(*version), "channel": strings.TrimSpace(*ch), "proxy": strings.TrimSpace(*proxy), "localPath": absFrom, "fromPeer": strings.TrimSpace(*fromPeer), "idleSeconds": idleSec, "drainTimeoutSec": *timeoutSec, "force": *force}
+		reqBody := map[string]any{"version": strings.TrimSpace(*version), "channel": strings.TrimSpace(*ch), "proxy": strings.TrimSpace(*proxy), "localPath": absFrom, "fromPeer": strings.TrimSpace(*fromPeer), "idleSeconds": idleSec, "drainTimeoutSec": *timeoutSec, "force": *force, "wait": *waitFlag}
 		raw, err := client.ApplyUpdate(ctx, reqBody)
 		if err != nil {
 			return err
@@ -687,6 +703,23 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 		var st update.Status
 		if err := json.Unmarshal(raw, &st); err != nil {
 			return err
+		}
+		if st.State == update.StatePendingApproval {
+			if *jsonOut {
+				b, _ := json.MarshalIndent(st, "", "  ")
+				_, err := fmt.Fprintln(stdout, string(b))
+				return err
+			}
+			targetLabel := st.TargetVersion
+			if targetLabel == "" {
+				targetLabel = "latest"
+			}
+			if st.ApprovalExpiresAt != "" {
+				fmt.Fprintf(stdout, "Persistent update approval card sent: %s -> %s (approvalId: %s, valid until %s). Confirm in Pebble anytime to apply automatically.\n", st.CurrentVersion, targetLabel, st.ApprovalID, st.ApprovalExpiresAt)
+			} else {
+				fmt.Fprintf(stdout, "Persistent update approval card sent: %s -> %s (approvalId: %s). Confirm in Pebble anytime to apply automatically.\n", st.CurrentVersion, targetLabel, st.ApprovalID)
+			}
+			return nil
 		}
 		if effectiveNoWait || !update.IsApplyingState(st.State) {
 			if *jsonOut {

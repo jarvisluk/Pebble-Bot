@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
@@ -62,6 +63,7 @@ func (s *HTTPServer) updateManager() *update.Manager {
 			s.notifyPeersAndNodesOfUpdate(st.CurrentVersion)
 		}
 	}})
+	s.updater.CleanupStalePendingArtifacts()
 	return s.updater
 }
 func toUpdateDrainStatus(a hub.DrainActivity) update.DrainStatus {
@@ -261,6 +263,7 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		IdleSeconds     int    `json:"idleSeconds"`
 		DrainTimeoutSec int    `json:"drainTimeoutSec"`
 		Force           bool   `json:"force"`
+		Wait            bool   `json:"wait"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -320,7 +323,7 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		}
 		mgr := s.updateManager()
 		curStatus := mgr.Status()
-		var inspected update.LocalArtifactInfo
+		var staged update.StagedLocalArtifact
 		approvalReq := hub.UpdateApprovalRequest{
 			CallerBotID:     p.BotID,
 			TaskID:          p.TaskID,
@@ -338,19 +341,21 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 			HostID:          strings.TrimSpace(s.selfHostID()),
 			HostName:        strings.TrimSpace(s.localDeviceDisplayName()),
 			InstallKind:     strings.TrimSpace(curStatus.InstallKind),
+			TTL:             s.updateApprovalTTL,
 		}
 		if localPath != "" {
-			var inspectErr error
-			if inspected, inspectErr = mgr.InspectLocalArtifact(r.Context(), localPath); inspectErr != nil {
-				writeUpdateApplyError(w, inspectErr)
+			var stageErr error
+			if staged, stageErr = mgr.StagePendingLocalArtifact(r.Context(), localPath); stageErr != nil {
+				writeUpdateApplyError(w, stageErr)
 				return
 			}
 			approvalReq.Source = "local"
-			approvalReq.LocalPath = inspected.Path
-			approvalReq.TargetVersion = inspected.Version
-			approvalReq.SHA256 = inspected.SHA256
-			approvalReq.InstallKind = inspected.InstallKind
-			approvalReq.InstallPath = inspected.TargetPath
+			approvalReq.LocalPath = staged.OriginalPath
+			approvalReq.StagedPath = staged.StagedPath
+			approvalReq.TargetVersion = staged.Version
+			approvalReq.SHA256 = staged.SHA256
+			approvalReq.InstallKind = staged.InstallKind
+			approvalReq.InstallPath = staged.TargetPath
 		} else {
 			target := mgr.InstallTarget()
 			if !target.Supported {
@@ -376,10 +381,84 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if err := s.hub.RequestUpdateApproval(r.Context(), approvalReq); err != nil {
+
+		type updateApprovalOutcome struct {
+			status update.Status
+			err    error
+			resp   harness.PermissionResponse
+		}
+		outcomeCh := make(chan updateApprovalOutcome, 1)
+		stagedCopy := staged
+		peerCopy := peer
+		targetVerCopy := targetVer
+		bodyCopy := body
+		botID := strings.TrimSpace(p.BotID)
+		approvalReq.OnResolve = func(resp harness.PermissionResponse) {
+			if resp.Decision != "allow_once" && resp.Decision != "allow_always" {
+				update.CleanupPendingLocalArtifact(stagedCopy.StageDir)
+				select {
+				case outcomeCh <- updateApprovalOutcome{resp: resp}:
+				default:
+				}
+				return
+			}
+			runApply := func() {
+				defer update.CleanupPendingLocalArtifact(stagedCopy.StageDir)
+				bgCtx := s.serverBaseContext()
+				if stagedCopy.StagedPath != "" {
+					if verr := update.VerifyStagedLocalArtifact(stagedCopy); verr != nil {
+						s.hub.AppendSystemMessage(botID, fmt.Sprintf("Approved update apply aborted: %s", verr.Error()))
+						select {
+						case outcomeCh <- updateApprovalOutcome{err: verr, resp: resp}:
+						default:
+						}
+						return
+					}
+				}
+				effectiveIdle := bodyCopy.IdleSeconds
+				if effectiveIdle > 0 && s.hub.DrainActivity().IsIdle() {
+					effectiveIdle = 0
+				}
+				var st update.Status
+				var err error
+				if fromPeer != "" {
+					st, err = s.startApplyFromPeerHost(bgCtx, peerCopy, targetVerCopy, effectiveIdle, 0, bodyCopy.DrainTimeoutSec, bodyCopy.Force, false)
+				} else {
+					applyLocalPath := localPath
+					if stagedCopy.StagedPath != "" {
+						applyLocalPath = stagedCopy.StagedPath
+					}
+					st, err = mgr.StartApply(bgCtx, update.ApplyOptions{
+						Version:         bodyCopy.Version,
+						Channel:         bodyCopy.Channel,
+						Proxy:           bodyCopy.Proxy,
+						LocalPath:       applyLocalPath,
+						IdleSeconds:     effectiveIdle,
+						DrainTimeoutSec: bodyCopy.DrainTimeoutSec,
+						Force:           bodyCopy.Force,
+					})
+				}
+				if err != nil {
+					s.hub.AppendSystemMessage(botID, fmt.Sprintf("Approved update apply failed: %s", err.Error()))
+				}
+				select {
+				case outcomeCh <- updateApprovalOutcome{status: st, err: err, resp: resp}:
+				default:
+				}
+			}
+			if !s.hub.GoBackground(runApply) {
+				update.CleanupPendingLocalArtifact(stagedCopy.StageDir)
+				select {
+				case outcomeCh <- updateApprovalOutcome{resp: harness.PermissionResponse{Decision: "cancelled", Reason: "hub closing"}}:
+				default:
+				}
+			}
+		}
+
+		pending, err := s.hub.CreateUpdateApproval(approvalReq)
+		if err != nil {
+			update.CleanupPendingLocalArtifact(staged.StageDir)
 			switch {
-			case errors.Is(err, hub.ErrUpdateApprovalTimeout):
-				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error(), "code": "update_approval_timeout"})
 			case errors.Is(err, hub.ErrUpdateApprovalCancelled):
 				writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_cancelled"})
 			default:
@@ -387,20 +466,57 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if localPath != "" {
-			recheck, recheckErr := mgr.InspectLocalArtifact(r.Context(), inspected.Path)
-			if recheckErr != nil {
-				writeUpdateApplyError(w, recheckErr)
-				return
+
+		if !body.Wait {
+			pendingStatus := curStatus
+			pendingStatus.State = update.StatePendingApproval
+			pendingStatus.TargetVersion = approvalReq.TargetVersion
+			pendingStatus.LocalSource = localPath != ""
+			pendingStatus.SourcePeer = fromPeer
+			pendingStatus.ApprovalID = pending.ID
+			if !pending.ExpiresAt.IsZero() {
+				pendingStatus.ApprovalExpiresAt = pending.ExpiresAt.UTC().Format(time.RFC3339)
 			}
-			if recheck.SHA256 != inspected.SHA256 {
-				writeUpdateApplyError(w, &update.CheckError{
-					Code:    update.ErrCodeChecksumMismatch,
-					Message: "local update artifact changed while awaiting approval; please request approval again",
-				})
-				return
+			if localPath != "" {
+				pendingStatus.Progress = 100
 			}
+			if body.IdleSeconds > 0 {
+				pendingStatus.Drain = &update.DrainStatus{IdleSeconds: body.IdleSeconds}
+			}
+			writeJSON(w, http.StatusAccepted, pendingStatus)
+			return
 		}
+
+		select {
+		case outcome := <-outcomeCh:
+			switch outcome.resp.Decision {
+			case "allow_once", "allow_always":
+				if outcome.err != nil {
+					writeUpdateApplyError(w, outcome.err)
+					return
+				}
+				if update.IsApplyingState(outcome.status.State) {
+					writeJSON(w, http.StatusAccepted, outcome.status)
+					return
+				}
+				writeJSON(w, http.StatusOK, outcome.status)
+			case "expired":
+				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "runtime update request expired before approval", "code": "update_approval_timeout"})
+			case "superseded":
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "runtime update approval was superseded by a newer request", "code": "update_approval_superseded"})
+			case "cancelled":
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "runtime update approval was cancelled", "code": "update_approval_cancelled"})
+			default:
+				msg := "runtime update denied by user"
+				if reason := strings.TrimSpace(outcome.resp.Reason); reason != "" {
+					msg += ": " + reason
+				}
+				writeForbidden(w, "update_approval_denied", msg)
+			}
+		case <-r.Context().Done():
+			writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": "timed out waiting for update approval; persistent approval card remains active", "code": "update_approval_timeout"})
+		}
+		return
 	}
 	var st update.Status
 	var err error
@@ -412,6 +528,9 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeUpdateApplyError(w, err)
 		return
+	}
+	if s.hub != nil {
+		s.hub.CancelPendingUpdateApprovals("superseded by direct admin update")
 	}
 	if update.IsApplyingState(st.State) {
 		writeJSON(w, http.StatusAccepted, st)
@@ -487,6 +606,9 @@ func (s *HTTPServer) anyOtherPeerRestarting() bool {
 func (s *HTTPServer) handleUpdateCancel(w http.ResponseWriter, r *http.Request) {
 	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
 		return
+	}
+	if s.hub != nil {
+		s.hub.CancelPendingUpdateApprovals("cancelled via update cancel")
 	}
 	st, err := s.updateManager().CancelApply()
 	if err != nil {
