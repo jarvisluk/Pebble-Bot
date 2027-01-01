@@ -243,6 +243,47 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 	return res.WorkspaceID, res.Workdir, nil
 }
 
+// isManagedWorktreeDirHint reports whether p looks like a host-local Pebble managed
+// worktree or task scratch directory (POSIX or Windows path separators).
+func isManagedWorktreeDirHint(p string) bool {
+	s := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+	return strings.Contains(s, "/state/worktrees/") || strings.Contains(s, "/state/task-dirs/") ||
+		strings.HasSuffix(s, "/state/worktrees") || strings.HasSuffix(s, "/state/task-dirs")
+}
+
+// isAbsoluteCrossPlatformPath detects POSIX (/...) or Windows (C:/... or //...) absolute paths
+// regardless of the current Hub's OS.
+func isAbsoluteCrossPlatformPath(p string) bool {
+	s := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	if strings.HasPrefix(s, "/") {
+		return true
+	}
+	return len(s) >= 3 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' && s[2] == '/'
+}
+
+// isCrossHostMismatchedAbsWorkdir returns true when a caller supplied an absolute workdir
+// from another host (or a host-local managed worktree path) that does not fall under the
+// remote target node's mounted workspace root. Relative subdirs are always preserved.
+func isCrossHostMismatchedAbsWorkdir(rawWorkdir, remoteWSRoot string) bool {
+	wd := strings.TrimSpace(rawWorkdir)
+	root := strings.TrimSpace(remoteWSRoot)
+	if wd == "" || root == "" {
+		return false
+	}
+	if isManagedWorktreeDirHint(wd) {
+		return true
+	}
+	if !isAbsoluteCrossPlatformPath(wd) {
+		return false
+	}
+	normWD := strings.TrimRight(strings.ReplaceAll(wd, "\\", "/"), "/")
+	normRoot := strings.TrimRight(strings.ReplaceAll(root, "\\", "/"), "/")
+	if normWD == normRoot || strings.HasPrefix(normWD, normRoot+"/") {
+		return false
+	}
+	return true
+}
+
 func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHandoffRequest) (*taskProjectHandoffResult, error) {
 	pid := strings.TrimSpace(req.ProjectID)
 	resolvedWSID, resolvedWorkdir := strings.TrimSpace(req.WorkspaceID), strings.TrimSpace(req.Workdir)
@@ -305,6 +346,9 @@ func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHand
 			return nil, fmt.Errorf("project %q is not mounted on node %q", proj.ID, req.DeviceID)
 		}
 		if matchedWS != nil {
+			if resolvedWorkdir != "" && isCrossHostMismatchedAbsWorkdir(resolvedWorkdir, matchedWS.Path) {
+				resolvedWorkdir = matchedWS.Path
+			}
 			resolvedWSID, resolvedWorkdir = cmp.Or(resolvedWSID, matchedWS.ID), cmp.Or(resolvedWorkdir, matchedWS.Path)
 		}
 	}

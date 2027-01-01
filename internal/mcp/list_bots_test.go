@@ -17,6 +17,10 @@ func TestListBotsToolDiscoveryExecutionAndBoundaries(t *testing.T) {
 
 	var gotPath, gotQuery string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/mcp/tool-event" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		gotPath = r.URL.Path
 		gotQuery = r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/json")

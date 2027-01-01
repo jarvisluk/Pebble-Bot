@@ -60,6 +60,47 @@ func (s *HTTPServer) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"output": out, "isError": isErr})
 }
 
+func (s *HTTPServer) handleMCPToolEvent(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalDevice {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to report tool telemetry", "code": "forbidden"})
+		return
+	}
+	var ev struct {
+		Tool       string `json:"tool"`
+		TargetTool string `json:"targetTool"`
+		NodeID     string `json:"nodeId"`
+		ServerID   string `json:"serverId"`
+		IsError    bool   `json:"isError"`
+		ErrorCode  string `json:"errorCode"`
+		ErrorBrief string `json:"errorBrief"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&ev); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if strings.TrimSpace(ev.TargetTool) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetTool is required"})
+		return
+	}
+	s.hub.RecordMCPToolTelemetry(hub.MCPToolTelemetry{
+		BotID:      p.BotID,
+		TaskID:     p.TaskID,
+		Tool:       ev.Tool,
+		TargetTool: ev.TargetTool,
+		NodeID:     ev.NodeID,
+		ServerID:   ev.ServerID,
+		IsError:    ev.IsError,
+		ErrorCode:  ev.ErrorCode,
+		ErrorBrief: ev.ErrorBrief,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *HTTPServer) handleMCPServersList(w http.ResponseWriter, r *http.Request) {
 	p := authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {

@@ -1329,6 +1329,14 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	isComputerUseReq, hasTargetRepoRef := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop, rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
 	autoWorktree := !splitSnapshotUsed && kind == state.TaskKindWorker && !isComputerUseReq && decision.Mode != execplane.ModeSplitRemoteShell && isolation == "" && replyToBotID == "" && hasTargetRepoRef
+	if remote && resolvedProjectID == "" && isManagedWorktreeDirHint(workdir) {
+		if strings.TrimSpace(req.WorkspaceID) != "" {
+			workdir = ""
+		} else {
+			cleanupSplitSnapshot()
+			return nil, fmt.Errorf("remote task workdir %q is a host-local managed worktree path; pass projectId + deviceId instead of a local worktree path", workdir)
+		}
+	}
 	if !remote {
 		if workdir == "" {
 			workdir = bot.Workspace

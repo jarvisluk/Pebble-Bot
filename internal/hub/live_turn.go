@@ -2485,7 +2485,92 @@ func coalesceTaskStreamOps(ops []taskStreamOp) []taskStreamOp {
 // taskEventToolPayload and taskEventChunkPayload avoid per-op map[string]any
 // allocations when persisting streamed task events to the store.
 type taskEventToolPayload struct {
-	Tool string `json:"tool"`
+	Tool       string `json:"tool"`
+	TargetTool string `json:"targetTool,omitempty"`
+	NodeID     string `json:"nodeId,omitempty"`
+	ServerID   string `json:"serverId,omitempty"`
+	IsError    bool   `json:"isError,omitempty"`
+	ErrorCode  string `json:"errorCode,omitempty"`
+	ErrorBrief string `json:"errorBrief,omitempty"`
+}
+
+// MCPToolTelemetry captures structured secondary tool metadata emitted by the
+// slim/federated `call_tool` proxy so bot_task_events and messages.tools_json
+// record the real invoked tool name and error status without breaking existing
+// string-array UI consumers.
+type MCPToolTelemetry struct {
+	BotID      string
+	TaskID     string
+	Tool       string
+	TargetTool string
+	NodeID     string
+	ServerID   string
+	IsError    bool
+	ErrorCode  string
+	ErrorBrief string
+}
+
+// FormatCallToolTelemetryLabel returns the compact backward-compatible label
+// appended to messages.tools_json for a proxied `call_tool` call.
+func FormatCallToolTelemetryLabel(targetTool string, isError bool) string {
+	t := normalizeHubToolName(targetTool)
+	if t == "" {
+		return ""
+	}
+	if isError {
+		return "call_tool:" + t + " [err]"
+	}
+	return "call_tool:" + t
+}
+
+func (h *Hub) RecordMCPToolTelemetry(ev MCPToolTelemetry) {
+	if h == nil {
+		return
+	}
+	target := normalizeHubToolName(ev.TargetTool)
+	if target == "" {
+		return
+	}
+	outerTool := normalizeHubToolName(ev.Tool)
+	if outerTool == "" {
+		outerTool = "call_tool"
+	}
+	brief := strings.Join(strings.Fields(strings.TrimSpace(ev.ErrorBrief)), " ")
+	if len(brief) > 200 {
+		brief = brief[:200]
+	}
+	if taskID := strings.TrimSpace(ev.TaskID); taskID != "" && h.store != nil {
+		payload := taskEventToolPayload{
+			Tool:       outerTool,
+			TargetTool: target,
+			NodeID:     strings.TrimSpace(ev.NodeID),
+			ServerID:   strings.TrimSpace(ev.ServerID),
+			IsError:    ev.IsError,
+			ErrorCode:  strings.TrimSpace(ev.ErrorCode),
+			ErrorBrief: brief,
+		}
+		_, _ = h.store.AppendBotTaskEvent(taskID, strings.TrimSpace(ev.BotID), state.TaskEventToolUse, payload)
+		return
+	}
+	botID := strings.TrimSpace(ev.BotID)
+	if botID == "" {
+		return
+	}
+	label := FormatCallToolTelemetryLabel(target, ev.IsError)
+	if label == "" {
+		return
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return
+	}
+	lane.liveMu.Lock()
+	if len(lane.mcpToolTelemetry) < 64 {
+		lane.mcpToolTelemetry = append(lane.mcpToolTelemetry, label)
+	}
+	lane.liveMu.Unlock()
 }
 
 type taskEventChunkPayload struct {

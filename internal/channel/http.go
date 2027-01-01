@@ -874,6 +874,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/nodes/{id}/call", s.handleNodeCall)
 	mux.HandleFunc("GET /api/mcp/catalog", s.handleMCPCatalog)
 	mux.HandleFunc("POST /api/mcp/call", s.handleMCPCall)
+	mux.HandleFunc("POST /api/mcp/tool-event", s.handleMCPToolEvent)
 	mux.HandleFunc("GET /api/mcp/servers", s.handleMCPServersList)
 	mux.HandleFunc("PATCH /api/mcp/servers", s.handleMCPServersPatch)
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)

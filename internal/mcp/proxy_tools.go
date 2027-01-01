@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bot-hub/internal/pebbleapi"
 	"bytes"
 	"cmp"
 	"context"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -363,37 +365,92 @@ func (s *Server) handleCallToolProxy(ctx context.Context, rawArgs json.RawMessag
 	}
 	if isExternalToolName(target) || strings.TrimSpace(args.NodeID) != "" || strings.TrimSpace(args.ServerID) != "" {
 		if !s.externalToolsAllowed() {
-			return fmt.Sprintf("external tool %q is not permitted in this scope", target), true
+			msg := fmt.Sprintf("external tool %q is not permitted in this scope", target)
+			s.reportCallToolTelemetry(ctx, target, args.NodeID, args.ServerID, true, msg)
+			return msg, true
 		}
 		trimmed := bytes.TrimSpace(args.Arguments)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 			trimmed = json.RawMessage(`{}`)
 		} else if trimmed[0] != '{' {
-			return "arguments must be a JSON object", true
+			msg := "arguments must be a JSON object"
+			s.reportCallToolTelemetry(ctx, target, args.NodeID, args.ServerID, true, msg)
+			return msg, true
 		}
 		text, isErr := s.callFederatedTool(ctx, target, args.NodeID, args.ServerID, args.IdentityID, args.Idempotent, trimmed)
+		s.reportCallToolTelemetry(ctx, target, args.NodeID, args.ServerID, isErr, text)
 		if !isErr {
 			text = maybeOffloadToolOutput(target, text, s.workspaceDir, defaultOffloadThresholdBytes)
 		}
 		return text, isErr
 	}
 	if _, ok := cachedToolDefinitionsByName()[target]; !ok {
-		return fmt.Sprintf("unknown tool %q; use discover_tools to find valid tool names", target), true
+		msg := fmt.Sprintf("unknown tool %q; use discover_tools to find valid tool names", target)
+		s.reportCallToolTelemetry(ctx, target, "", "", true, msg)
+		return msg, true
 	}
 
 	trimmed := bytes.TrimSpace(args.Arguments)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		trimmed = json.RawMessage(`{}`)
 	} else if trimmed[0] != '{' {
-		return "arguments must be a JSON object", true
+		msg := "arguments must be a JSON object"
+		s.reportCallToolTelemetry(ctx, target, "", "", true, msg)
+		return msg, true
 	}
 
 	if s.toolHandler != nil {
-		return s.toolHandler(ctx, target, trimmed)
+		text, isErr := s.toolHandler(ctx, target, trimmed)
+		s.reportCallToolTelemetry(ctx, target, "", "", isErr, text)
+		return text, isErr
 	}
 	text, isErr := s.dispatchTool(ctx, target, trimmed)
+	s.reportCallToolTelemetry(ctx, target, "", "", isErr, text)
 	if !isErr {
 		text = maybeOffloadToolOutput(target, text, s.workspaceDir, defaultOffloadThresholdBytes)
 	}
 	return text, isErr
+}
+
+func (s *Server) reportCallToolTelemetry(ctx context.Context, target, nodeID, serverID string, isErr bool, resultText string) {
+	if s == nil || s.client == nil || strings.TrimSpace(target) == "" {
+		return
+	}
+	ev := pebbleapi.ToolTelemetryEvent{
+		Tool:       "call_tool",
+		TargetTool: strings.TrimSpace(target),
+		NodeID:     strings.TrimSpace(nodeID),
+		ServerID:   strings.TrimSpace(serverID),
+		IsError:    isErr,
+	}
+	if isErr {
+		ev.ErrorCode, ev.ErrorBrief = extractToolErrorSummary(resultText)
+	}
+	repCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = s.client.ReportToolTelemetry(repCtx, ev)
+}
+
+func extractToolErrorSummary(text string) (code, brief string) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(t, "{") {
+		var parsed struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(t), &parsed); err == nil {
+			code = strings.TrimSpace(parsed.Code)
+			if e := strings.TrimSpace(parsed.Error); e != "" {
+				t = e
+			}
+		}
+	}
+	t = strings.Join(strings.Fields(t), " ")
+	if len(t) > 200 {
+		t = t[:200]
+	}
+	return code, t
 }
