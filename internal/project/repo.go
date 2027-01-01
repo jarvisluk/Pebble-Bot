@@ -12,7 +12,47 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
+
+var (
+	gitCommonDirLocksMu sync.Mutex
+	gitCommonDirLocks   = make(map[string]*sync.Mutex)
+)
+
+func normalizeGitCommonDirLockKey(dir string) string {
+	cleanDir := strings.TrimSpace(dir)
+	if _, commonDir, ok := resolveGitDirsFast(cleanDir); ok && commonDir != "" {
+		if eval := evalCleanPath(commonDir); eval != "" {
+			return eval
+		}
+		return filepath.Clean(commonDir)
+	}
+	if eval := evalCleanPath(cleanDir); eval != "" {
+		return eval
+	}
+	return filepath.Clean(cleanDir)
+}
+
+// lockGitCommonDir serializes in-process git fetch/push operations that share
+// the same normalized git common directory (including linked worktrees).
+func lockGitCommonDir(dir string) func() {
+	key := normalizeGitCommonDirLockKey(dir)
+	gitCommonDirLocksMu.Lock()
+	mu, ok := gitCommonDirLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		gitCommonDirLocks[key] = mu
+	}
+	gitCommonDirLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func tryCleanStaleLocksForRetry(ctx context.Context, dir string) bool {
+	cleaned, _, err := CleanStaleGitCrashLocks(ctx, dir, GitLockCheckOptions{})
+	return err == nil && len(cleaned) > 0
+}
 
 type RepoProbe struct {
 	IsGit           bool     `json:"isGit"`
@@ -301,8 +341,15 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
 		}
 	}
+	unlock := lockGitCommonDir(opts.Dir)
+	defer unlock()
 	if busy, op := IsRepoBusy(opts.Dir); busy {
-		return &PushResult{Pushed: false, Deferred: true, BusyOp: op}, nil
+		if strings.HasSuffix(op, "_lock") && tryCleanStaleLocksForRetry(ctx, opts.Dir) {
+			busy, op = IsRepoBusy(opts.Dir)
+		}
+		if busy {
+			return &PushResult{Pushed: false, Deferred: true, BusyOp: op}, nil
+		}
 	}
 	if opts.ExpectedRoot != "" {
 		if err := verifyLocalRootCommit(ctx, opts.Dir, opts.ExpectedRoot); err != nil {
@@ -359,7 +406,13 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	defer authEnv.cleanup()
 	pushArgs := append([]string{"push", "--prune", remoteName}, refspecs...)
 	if _, err := runGit(ctx, opts.Dir, authEnv.extraEnv, authEnv.secrets, pushArgs...); err != nil {
-		return nil, err
+		if isGitLockError(err) && tryCleanStaleLocksForRetry(ctx, opts.Dir) {
+			if _, retryErr := runGit(ctx, opts.Dir, authEnv.extraEnv, authEnv.secrets, pushArgs...); retryErr != nil {
+				return nil, retryErr
+			}
+		} else {
+			return nil, err
+		}
 	}
 	res.Pushed = true
 	res.PushedRefs, res.TaskBaseRefs, res.TaskCheckpointRefs = collectLocalNodePushTargetsWithWorktrees(ctx, opts.Dir, ns, opts.NodeID, opts.ShadowWIP || opts.SyncWorktrees, opts.SyncWorktrees)
@@ -672,8 +725,15 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
 		}
 	}
+	unlock := lockGitCommonDir(opts.Dir)
+	defer unlock()
 	if busy, op := IsRepoBusy(opts.Dir); busy {
-		return &FetchResult{Fetched: false, Deferred: true, BusyOp: op}, nil
+		if strings.HasSuffix(op, "_lock") && tryCleanStaleLocksForRetry(ctx, opts.Dir) {
+			busy, op = IsRepoBusy(opts.Dir)
+		}
+		if busy {
+			return &FetchResult{Fetched: false, Deferred: true, BusyOp: op}, nil
+		}
 	}
 	if strings.TrimSpace(opts.RemoteURL) != "" {
 		if err := EnsureSyncRemote(ctx, opts.Dir, remoteName, opts.RemoteURL); err != nil {
@@ -692,7 +752,13 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 		fetchArgs = append(fetchArgs, fmt.Sprintf("+%s/*:%s/*", UpstreamRefsPrefix, LocalUpstreamTrackingBase))
 	}
 	if _, err := runGit(ctx, opts.Dir, authEnv.extraEnv, authEnv.secrets, fetchArgs...); err != nil {
-		return nil, err
+		if isGitLockError(err) && tryCleanStaleLocksForRetry(ctx, opts.Dir) {
+			if _, retryErr := runGit(ctx, opts.Dir, authEnv.extraEnv, authEnv.secrets, fetchArgs...); retryErr != nil {
+				return nil, retryErr
+			}
+		} else {
+			return nil, err
+		}
 	}
 	zzIf(opts.SelfNodeID != "", func() { pruneLocalRefPrefix(ctx, opts.Dir, LocalNodeTrackingBase+"/"+opts.SelfNodeID) })
 	afterRefs := snapshotTrackingRefs(ctx, opts.Dir)

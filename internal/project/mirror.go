@@ -15,7 +15,83 @@ import (
 	"time"
 )
 
-const maxMirrorInspectCacheSize = 256
+const (
+	maxMirrorInspectCacheSize    = 256
+	DefaultStaleTmpPackThreshold = 10 * time.Minute
+)
+
+// CleanStaleTmpPacks removes stale temporary pack files (tmp_pack_*) from a
+// bare repository's objects/pack directory whose modification time is at least
+// maxAge old (or all tmp_pack_* files when maxAge <= 0).
+func CleanStaleTmpPacks(bareRepoPath string, maxAge time.Duration) (int, int64) {
+	return cleanStaleTmpPacksAt(bareRepoPath, maxAge, time.Now(), nil)
+}
+
+func snapshotTmpPackNames(bareRepoPath string) map[string]struct{} {
+	packDir := filepath.Join(strings.TrimSpace(bareRepoPath), "objects", "pack")
+	entries, err := os.ReadDir(packDir)
+	if err != nil {
+		return nil
+	}
+	var out map[string]struct{}
+	for _, de := range entries {
+		if strings.HasPrefix(de.Name(), "tmp_pack_") {
+			if out == nil {
+				out = make(map[string]struct{})
+			}
+			out[de.Name()] = struct{}{}
+		}
+	}
+	return out
+}
+
+func cleanStaleTmpPacksAt(bareRepoPath string, maxAge time.Duration, now time.Time, skip map[string]struct{}) (int, int64) {
+	packDir := filepath.Join(strings.TrimSpace(bareRepoPath), "objects", "pack")
+	entries, err := os.ReadDir(packDir)
+	if err != nil {
+		return 0, 0
+	}
+	var removed int
+	var reclaimed int64
+	for _, de := range entries {
+		name := de.Name()
+		if !strings.HasPrefix(name, "tmp_pack_") {
+			continue
+		}
+		if skip != nil {
+			if _, keep := skip[name]; keep {
+				continue
+			}
+		}
+		fullPath := filepath.Join(packDir, name)
+		info, lerr := os.Lstat(fullPath)
+		if lerr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if maxAge > 0 && now.Sub(info.ModTime()) < maxAge {
+			continue
+		}
+		if rmErr := os.Remove(fullPath); rmErr == nil {
+			removed++
+			reclaimed += info.Size()
+		}
+	}
+	return removed, reclaimed
+}
+
+// CleanStaleTmpPacks removes stale tmp_pack_* files from the mirror for projectID.
+func (m *MirrorManager) CleanStaleTmpPacks(projectID string, maxAge time.Duration) (int, int64) {
+	if m == nil {
+		return 0, 0
+	}
+	mirrorPath, err := m.MirrorPath(projectID)
+	if err != nil {
+		return 0, 0
+	}
+	unlock := m.lockProject(projectID)
+	defer unlock()
+	return CleanStaleTmpPacks(mirrorPath, maxAge)
+}
 
 type mirrorInspectCacheKey struct {
 	projectID    string
@@ -271,6 +347,7 @@ func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath strin
 			return "", err
 		}
 	}
+	_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 	m.mu.Lock()
 	zzIf(m.configured == nil, func() { m.configured = make(map[string]bool) })
 	m.configured[mirrorPath] = true
