@@ -372,6 +372,12 @@ func extractTrigramsMask(s string, dst map[uint64]uint8, mask uint8) {
 		n++
 	}
 }
+type searchCacheFlight struct {
+	done chan struct{}
+	snap *searchCacheSnapshot
+	err  error
+}
+
 func (s *Store) getOrLoadSearchCache(ctx context.Context) (*searchCacheSnapshot, error) {
 	if s == nil || s.readerDB() == nil {
 		return nil, nil
@@ -389,18 +395,45 @@ func (s *Store) getOrLoadSearchCache(ctx context.Context) (*searchCacheSnapshot,
 		stats.misses.Add(1)
 		return nil, nil
 	}
-	gen := s.vecCacheGen
 	s.vecCacheMu.RUnlock()
+	s.vecCacheMu.Lock()
+	if s.searchCache != nil {
+		snap := s.searchCache
+		s.vecCacheMu.Unlock()
+		stats.hits.Add(1)
+		return snap, nil
+	}
+	if s.searchCacheOverflow {
+		s.vecCacheMu.Unlock()
+		stats.misses.Add(1)
+		return nil, nil
+	}
+	if f := s.searchCacheFlight; f != nil {
+		s.vecCacheMu.Unlock()
+		stats.misses.Add(1)
+		select {
+		case <-f.done:
+			return f.snap, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	gen := s.searchCacheGen
+	f := &searchCacheFlight{done: make(chan struct{})}
+	s.searchCacheFlight = f
+	s.vecCacheMu.Unlock()
 	stats.misses.Add(1)
 	t0 := time.Now()
 	snap, overflow, err := s.loadSearchCacheFromDB(ctx)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		stats.rebuilds.Add(1)
+		stats.lastRebuildMs.Store(time.Since(t0).Milliseconds())
 	}
-	stats.rebuilds.Add(1)
-	stats.lastRebuildMs.Store(time.Since(t0).Milliseconds())
 	s.vecCacheMu.Lock()
-	if s.vecCacheGen == gen {
+	if s.searchCacheFlight == f {
+		s.searchCacheFlight = nil
+	}
+	if err == nil && s.searchCacheGen == gen {
 		if overflow {
 			s.searchCacheOverflow = true
 		} else {
@@ -408,6 +441,14 @@ func (s *Store) getOrLoadSearchCache(ctx context.Context) (*searchCacheSnapshot,
 		}
 	}
 	s.vecCacheMu.Unlock()
+	if err == nil && !overflow {
+		f.snap = snap
+	}
+	f.err = err
+	close(f.done)
+	if err != nil {
+		return nil, err
+	}
 	if overflow {
 		return nil, nil
 	}

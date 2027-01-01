@@ -38,9 +38,11 @@ type Store struct {
 	sessionVecCache            *sessionVecCacheSnapshot
 	searchCache                *searchCacheSnapshot
 	searchCacheOverflow        bool
+	searchCacheFlight          *searchCacheFlight
 	snapshotCache              map[snapshotCacheKey]snapshotCacheEntry
 	indexCache                 map[indexCacheKey]indexCacheEntry
 	vecCacheGen, sessionVecGen uint64
+	searchCacheGen             uint64
 	diskCache                  atomic.Pointer[diskSyncSnapshot]
 	bgMu                       sync.Mutex
 	bgCtx                      context.Context

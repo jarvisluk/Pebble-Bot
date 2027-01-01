@@ -545,6 +545,7 @@ func (s *Store) invalidateVecCache() {
 	}
 	s.vecCacheMu.Lock()
 	s.vecCacheGen++
+	s.searchCacheGen++
 	s.vecCache, s.metaCache = nil, nil
 	s.sessionVecGen++
 	s.sessionVecCache, s.searchCache, s.searchCacheOverflow = nil, nil, false
@@ -554,6 +555,16 @@ func (s *Store) invalidateVecCache() {
 	if stats := s.searchCacheStats(); stats != nil {
 		stats.invalidations.Add(1)
 	}
+}
+
+func (s *Store) invalidateEmbeddingsOnly() {
+	if s == nil {
+		return
+	}
+	s.vecCacheMu.Lock()
+	s.vecCacheGen++
+	s.vecCache, s.metaCache = nil, nil
+	s.vecCacheMu.Unlock()
 }
 func (s *Store) getOrLoadMetaCache(ctx context.Context) (*metaCacheSnapshot, error) {
 	if s == nil || s.readerDB() == nil {
@@ -892,7 +903,7 @@ func (s *Store) commitEmbeddingBatch(ctx context.Context, expectedClient *Embedd
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	zzIf(written > 0, func() { s.invalidateVecCache() })
+	zzIf(written > 0, func() { s.invalidateEmbeddingsOnly() })
 	return written, nil
 }
 func (s *Store) hasPendingEmbeddings(ctx context.Context, model string) bool {
