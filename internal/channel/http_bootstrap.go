@@ -529,7 +529,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 			tailscaleRaw = s.captureCachedBootstrapSubHandler("tailscale", s.handleTailscale, r, "/api/tailscale")
 		}()
 	}
-	if s.updater != nil && update.IsApplyingState(s.updater.Status().State) {
+	if u := s.peekUpdateManager(); u != nil && update.IsApplyingState(u.Status().State) {
 		updateRaw = captureSubHandlerJSON(s.resolveBootstrapSubHandler("update", s.handleUpdateStatus), r, "/api/update")
 	} else if v, ok := s.peekCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update"); ok {
 		updateRaw = v

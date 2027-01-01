@@ -26,6 +26,11 @@ import (
 	"time"
 )
 
+func (s *HTTPServer) peekUpdateManager() *update.Manager {
+	s.updaterMu.Lock()
+	defer s.updaterMu.Unlock()
+	return s.updater
+}
 func (s *HTTPServer) updateManager() *update.Manager {
 	s.updaterMu.Lock()
 	defer s.updaterMu.Unlock()

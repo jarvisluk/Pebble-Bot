@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -586,4 +587,53 @@ func TestBootstrapETagNotModifiedAndTerminalTaskCompaction(t *testing.T) {
 	if utf8.RuneCountInString(lm.Text) != botPreviewMessageTextLimit+1 || !strings.HasSuffix(lm.Text, "…") || len(lm.Tools) != 0 {
 		t.Fatalf("expected compacted lastMessage preview (300+1 runes, no tools), got runes=%d tools=%v", utf8.RuneCountInString(lm.Text), lm.Tools)
 	}
+}
+
+func TestBootstrapConcurrentWithUpdateManagerInit(t *testing.T) {
+	t.Parallel()
+	const tok = "bootstrap-updater-race-tok"
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&r4MockHarness{kind: "mock"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: tok},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	srv := NewHTTPServer(h, cfg.HTTP)
+	setFastBootstrapTestOverrides(srv)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_ = srv.updateManager()
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		req := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("bootstrap status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	}()
+	close(start)
+	wg.Wait()
 }
