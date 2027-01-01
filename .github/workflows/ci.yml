@@ -171,12 +171,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -223,12 +253,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -302,12 +362,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -351,8 +441,8 @@ jobs:
       - name: Check pebble-kit go.mod pin lag
         run: |
           if [[ -x ../pebble-kit/scripts/bump-consumers-gomod.sh ]]; then
-            BOTHUB_ROOT="$PWD" PRD_ROOT="/nonexistent-skip-prd" bash ../pebble-kit/scripts/bump-consumers-gomod.sh --check --ref HEAD || \
-              echo "::warning::bot-hub go.mod pebble-kit pin lags behind pebble-kit HEAD. Run pebble-kit/scripts/bump-consumers-gomod.sh to update."
+            BOTHUB_ROOT="$PWD" PRD_ROOT="/nonexistent-skip-prd" bash ../pebble-kit/scripts/bump-consumers-gomod.sh --check --ref origin/main || \
+              echo "::warning::bot-hub go.mod pebble-kit pin lags behind pebble-kit origin/main. Run pebble-kit/scripts/bump-consumers-gomod.sh to update."
           fi
 
       - name: Cleanup ephemeral pebble-kit SSH key
@@ -435,12 +525,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -477,12 +597,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -519,12 +669,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -590,12 +770,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -655,12 +865,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
@@ -716,12 +956,42 @@ jobs:
         with:
           path: bot-hub
 
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' bot-hub/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in bot-hub/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from bot-hub/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout private pebble-kit
         uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./bot-hub/.github/actions/setup-pebble-kit-ssh
