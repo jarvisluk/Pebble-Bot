@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.263] - 2027-01-01
+
+### Features
+- **hub**: wire scatter placement, slotCap/load1m/os/arch, and requires tags (`1b926168e`)
+- **ui**: surface compact host badges on sub-tasks across Web and Apple (`66faa8377`)
+- **execplane**: implement scatter placement and thread-safe peer reservations (`711afd762`)
+- **agy**: surface live retry state across Hub, Web, Apple, and Android (`bfd61b35a`)
+- **release**: converge Windows to unified Pebble.exe and fix download card layout (`e81516297`)
+- **health**: add tmp_pack/runner-version health checks and exclude build artifacts from checkpoints (`f314215e3`)
+- **deploy**: add pre-deploy health gates and post-deploy verification with rollback (`3278476be`)
+- **desktop**: show physical machines at top level and unify in-window display switcher (`927ce1f09`)
+- **web**: align narrow-viewport composer attachment menu with Plan 1 bottom sheet (`c4a68ecd6`)
+
+### Bug Fixes
+- **ci**: trigger auto-release after CI completes and defer when pending (`0ce4ab497`)
+- **ci**: synchronize ripple stall watchdog test wakes (`ebfbdc5fc`)
+- **project**: fast-reject repeat 413 receive-pack and decouple standby mirror fetch (`0e900893f`)
+- **project**: clean git mirror tmp_objdir/tmp_pack leaks and harden HTTP 413 sync backoff (`711e846b8`)
+- **web**: replace hardcoded 10px font-size in host-badge with var(--fs-xs) (`3e33a763e`)
+- **ci**: eliminate sleep in agy retry test and sync pebble-kit go.mod pin (`98a7ade1b`)
+- **git**: harden checkpoint excludes, 413 backoff persistence, and tmp_pack cleanup (`a88563e4b`)
+- **ci**: eliminate test sleep in eventlog and allow headless local host in desktop targets test (`c37d929d7`)
+- **hub**: unify internal wakeup source checks to stop no_response leaks (`5487ee159`)
+- **ios**: restore native sheet corner radius and Liquid Glass material on attachment sheet (`0211d0db9`)
+- **composer**: preserve IME composition on first Pinyin keystroke across Apple, Web, and Android (`f644136cf`)
+- **quota**: prevent idle sliding reset false alerts and enforce dailyCap dispatch counts (`c95823bf7`)
+- **desktop**: validate virtual slot names before read-only pool peek (`d0dbd87c8`)
+- **deploy**: pass captured health baseline to post-deploy even with --force (`60cef77ad`)
+- **durable**: bound step caches, prune stale tables, and remove silent :memory: fallback (`152d8d58b`)
+- **mesh**: prevent eventlog sync storm, enforce leader caps TTL, and return runnerd drain errors (`f7cb29587`)
+- **ci**: pin pebble-kit checkout to go.mod SHA and harden release gates (`2887e1de4`)
+- **hub**: reap stale runner_detached inflight runs and release lane on reattach failure (`5a2f96f9f`)
+- **project**: backoff on HTTP 413 git push, serialize node fetches, and clean stale tmp_pack/locks (`87ba64f04`)
+- **build**: cap Mac Mini heavy-slot to 1 and bound default xcodebuild jobs (`dfdba44af`)
+- **hub**: guard task wake recovery against in-flight flushes (`d7d781e42`)
+- **sync**: prevent stale portable meta reconcile from rolling back newer bot field timestamps (`745262223`)
+- **watchdog**: unify 15m stall checks, silent allow, escalating pressure, and cross-host grace (`56fb00b87`)
+- **desktop**: preserve normalized remote HID coords and bump pebble-kit for virtual display bounds (`aeea81351`)
+- warm-route internal wakeups and fix cross_host_superseded divider (`db06c515a`)
+
+### Performance
+- **build**: auto-budget GOMAXPROCS and GOFLAGS -p per heavy slot (`0bfec9cb2`)
+- **ios**: avoid vertical ScrollView tap delay on compact attachment sheet (`e30745891`)
+- **ios**: eliminate main-thread stalls and tighten detent sizing on attachment sheet (`6c60ae74f`)
+- **apple**: cache regexGroups, reuse locale JSONDecoder, and bound secondary bot hydration (`073cae7e3`)
+- **android**: remember LiveTurnCard labels and drop real waits in cache/voice tests (`3f1a5764b`)
+- **web**: two-pointer seq merge in liveTurn and decouple LiveTurnCard static timeline (`2916d237b`)
+- **channel**: cache live sync status flags, stoppable warm-route backoff timers, and partial portable marshal cache (`654fa5151`)
+- **storage**: align durable SQLite PRAGMAs, prepare ListTaskIDs, bump state cache_size (`4b563348d`)
+- **hub**: fix task wake coalescing race, remove global coalescer lock, optimize queue push/pop (`d10efd0fa`)
+
+### Maintenance
+- bump version to 0.3.263 (build 656) (`f6de07a72`)
+- **execplane**: add shared scatter placement and peer slot/load contract fields (`dd78a1b6d`)
+- bump version to 0.3.262 (build 655) (`c4668ddd6`)
+- add P0-P2 first-principles guards, golden traces, and testing rules (`ccc3bb24c`)
+- bump version to 0.3.261 (build 654) (`36f38f209`)
+- bump version to 0.3.260 (build 653) (`16491dcde`)
+- bump version to 0.3.259 (build 652) (`f1480f5fa`)
+- **chaos**: add fast lifecycle and fault-injection regression tests (`5917273a8`)
+- **sync**: sync PebbleDiagnosticsLogger.swift from pebble-kit (`eb8055bd7`)
+- **deps**: bump pebble-kit to e8f5706c74d9 (0.14.5) (`ef06aebc3`)
+- **hub**: shorten sub-second pausable timeout waits in takeover_async_test (`a025b2690`)
+- bump version to 0.3.258 (build 651) (`f734bc422`)
+- bump version to 0.3.257 (build 650) (`055c21977`)
+- bump version to 0.3.256 (build 649) (`198d24d74`)
+- bump version to 0.3.255 (build 648) (`f6f6f7ea9`)
+- bump version to 0.3.254 (build 647) (`4d3d3550c`)
+
 ## [v0.3.253] - 2027-01-01
 
 ### Features
