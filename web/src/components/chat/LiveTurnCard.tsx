@@ -658,7 +658,14 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     () => (liveTurn.lastTool ? compactToolLabel(liveTurn.lastTool) : ''),
     [liveTurn.lastTool]
   );
-  const pillLabel = semanticSummary || (compactLastTool ? t('callingTool', { tool: compactLastTool }) : t('processing'));
+  const retryLabel = useMemo(() => {
+    if (!liveTurn.retry || liveTurn.retry.attempt <= 0) return '';
+    const reason = (liveTurn.retry.reason || '').trim();
+    return reason
+      ? t('retryingWithReason', { attempt: liveTurn.retry.attempt, reason })
+      : t('retrying', { attempt: liveTurn.retry.attempt });
+  }, [liveTurn.retry, t]);
+  const pillLabel = retryLabel || semanticSummary || (compactLastTool ? t('callingTool', { tool: compactLastTool }) : t('processing'));
   const shimmerLabel = compactLastTool ? t('callingToolEllipsis', { tool: compactLastTool }) : t('thinking');
   const mood = pebbleMoodFor(liveTurn.lastTool, liveTurn.interimKind, waiting);
 

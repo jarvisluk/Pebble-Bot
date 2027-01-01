@@ -2927,6 +2927,8 @@
     "resumeAI": "KI fortsetzen",
     "resumeShort": "Fortsetzen",
     "retryUpload": "Upload wiederholen",
+    "retrying": "Erneuter Versuch ({attempt})",
+    "retryingWithReason": "Erneuter Versuch ({attempt} · {reason})",
     "rippleAttentionAction": "Öffnen",
     "rippleAttentionTitle": "Handlung nötig",
     "rippleBlockedCount": "{n} blockiert",

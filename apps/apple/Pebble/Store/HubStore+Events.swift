@@ -480,6 +480,7 @@ extension HubStore {
             target.segments = existing.isEmpty ? nil : existing
         }
         if let inPlan = incoming.plan, inPlan.total > 0 { target.plan = inPlan }
+        if let inRetry = incoming.retry, inRetry.attempt > 0 { target.retry = inRetry }
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
@@ -1208,6 +1209,26 @@ extension HubStore {
             ) { break }
             flushPendingTurnChunks(for: bid); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, plan: plan)
             mergeLiveTurn(bid, incoming: incoming)
+        case let .turnRetry(payload):
+            guard let bid = payload.botId, !bid.isEmpty else { break }
+            if hasTerminalAssistantReplyForTurn(
+                messages: msgs[bid] ?? [],
+                turn: payload.turn,
+                sessionId: payload.sessionId,
+                afterMessageId: payload.afterMessageId
+            ) { break }
+            let incomingTurnId = payload.turnId ?? ""
+            if let cur = liveTurns[bid], isStaleLiveTurnEvent(current: cur, incomingTurnId: incomingTurnId, incomingSessionId: payload.sessionId, incomingTurn: payload.turn) { break }
+            flushPendingTurnChunks(for: bid)
+            if let retry = payload.retry, retry.attempt > 0 {
+                let incoming = LiveTurn(turnId: incomingTurnId, sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, retry: retry)
+                mergeLiveTurn(bid, incoming: incoming)
+            } else if var cur = liveTurns[bid], cur.turnId == incomingTurnId || cur.turnId.isEmpty {
+                if cur.retry != nil {
+                    cur.retry = nil
+                    liveTurns[bid] = cur
+                }
+            }
         case let .botRead(payload):
             applyBotReadPayload(payload)
         case let .botPinnedArtifacts(payload):

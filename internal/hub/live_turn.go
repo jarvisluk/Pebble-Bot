@@ -34,6 +34,11 @@ type LiveTurnPlan struct {
 	Total   int    `json:"total"`
 	Current string `json:"current,omitempty"`
 }
+type LiveTurnRetry struct {
+	Attempt int    `json:"attempt"`
+	Reason  string `json:"reason,omitempty"`
+	DelayMs int64  `json:"delayMs,omitempty"`
+}
 type LiveTurnStatus struct {
 	TurnID                                                                           string            `json:"turnId"`
 	SessionID                                                                        string            `json:"sessionId"`
@@ -53,6 +58,7 @@ type LiveTurnStatus struct {
 	InterimOffset                                                                    *int              `json:"interimOffset,omitempty"`
 	Segments                                                                         []LiveTurnSegment `json:"segments,omitempty"`
 	Plan                                                                             *LiveTurnPlan     `json:"plan,omitempty"`
+	Retry                                                                            *LiveTurnRetry    `json:"retry,omitempty"`
 	ContextTokens                                                                    int               `json:"contextTokens,omitempty"`
 	ContextWindowTokens                                                              int               `json:"contextWindowTokens,omitempty"`
 	lastUsageEmit                                                                    time.Time
@@ -535,6 +541,10 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	if l.Plan != nil {
 		p := *l.Plan
 		cp.Plan = &p
+	}
+	if l.Retry != nil {
+		r := *l.Retry
+		cp.Retry = &r
 	}
 	return &cp
 }
@@ -1422,6 +1432,16 @@ type liveTurnPlanPayload struct {
 	Plan           *LiveTurnPlan `json:"plan"`
 }
 
+type liveTurnRetryPayload struct {
+	BotID          string         `json:"botId"`
+	TurnID         string         `json:"turnId"`
+	SessionID      string         `json:"sessionId"`
+	Turn           int            `json:"turn"`
+	StartedAt      int64          `json:"startedAt"`
+	AfterMessageID string         `json:"afterMessageId,omitempty"`
+	Retry          *LiveTurnRetry `json:"retry,omitempty"`
+}
+
 type liveToolUseMinimalPayload struct {
 	BotID string `json:"botId"`
 	Tool  string `json:"tool"`
@@ -1465,6 +1485,44 @@ func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 	}
 	lt.Plan = plan
 	evt := Event{Type: "turn_plan", BotID: lane.bot.ID, Payload: liveTurnPlanPayload{BotID: lane.bot.ID, TurnID: lt.TurnID, SessionID: lt.SessionID, Turn: lt.Turn, StartedAt: lt.StartedAt, AfterMessageID: lt.AfterMessageID, Plan: plan}}
+	lane.liveMu.Unlock()
+	h.broadcast(evt)
+}
+
+func (h *Hub) emitLiveRetry(lane *botLane, notice harness.RetryNotice) {
+	if lane == nil {
+		return
+	}
+	lane.liveMu.Lock()
+	lt := lane.live
+	if lt == nil {
+		lane.liveMu.Unlock()
+		return
+	}
+	var retry *LiveTurnRetry
+	if notice.Attempt > 0 {
+		retry = &LiveTurnRetry{
+			Attempt: notice.Attempt,
+			Reason:  strings.TrimSpace(notice.Reason),
+			DelayMs: notice.DelayMs,
+		}
+		if lt.Retry != nil && *lt.Retry == *retry {
+			lane.liveMu.Unlock()
+			return
+		}
+	} else {
+		if lt.Retry == nil {
+			lane.liveMu.Unlock()
+			return
+		}
+	}
+	lt.Retry = retry
+	var payloadRetry *LiveTurnRetry
+	if retry != nil {
+		cp := *retry
+		payloadRetry = &cp
+	}
+	evt := Event{Type: "turn_retry", BotID: lane.bot.ID, Payload: liveTurnRetryPayload{BotID: lane.bot.ID, TurnID: lt.TurnID, SessionID: lt.SessionID, Turn: lt.Turn, StartedAt: lt.StartedAt, AfterMessageID: lt.AfterMessageID, Retry: payloadRetry}}
 	lane.liveMu.Unlock()
 	h.broadcast(evt)
 }
@@ -1819,6 +1877,16 @@ type LiveTurnPlanDelta struct {
 	Plan           *LiveTurnPlan `json:"plan"`
 }
 
+type LiveTurnRetryDelta struct {
+	BotID          string         `json:"botId"`
+	TurnID         string         `json:"turnId"`
+	SessionID      string         `json:"sessionId"`
+	Turn           int            `json:"turn"`
+	StartedAt      int64          `json:"startedAt"`
+	AfterMessageID string         `json:"afterMessageId"`
+	Retry          *LiveTurnRetry `json:"retry,omitempty"`
+}
+
 func MergeLiveSegments(existing, incoming []LiveTurnSegment) []LiveTurnSegment {
 	if len(incoming) == 0 {
 		return existing
@@ -2171,6 +2239,18 @@ func (l *LiveTurnStatus) ApplyTurnPlanDelta(p LiveTurnPlanDelta) {
 	l.Plan = &planCopy
 }
 
+func (l *LiveTurnStatus) ApplyTurnRetryDelta(p LiveTurnRetryDelta) {
+	if l == nil {
+		return
+	}
+	if p.Retry == nil || p.Retry.Attempt <= 0 {
+		l.Retry = nil
+		return
+	}
+	retryCopy := *p.Retry
+	l.Retry = &retryCopy
+}
+
 func (l *LiveTurnStatus) MergeMonotonicFrom(prev *LiveTurnStatus) {
 	if l == nil || prev == nil {
 		return
@@ -2230,6 +2310,10 @@ func (l *LiveTurnStatus) MergeMonotonicFrom(prev *LiveTurnStatus) {
 	if l.Plan == nil && prev.Plan != nil {
 		p := *prev.Plan
 		l.Plan = &p
+	}
+	if l.Retry == nil && prev.Retry != nil {
+		r := *prev.Retry
+		l.Retry = &r
 	}
 	if l.ContextTokens == 0 && prev.ContextTokens > 0 {
 		l.ContextTokens = prev.ContextTokens

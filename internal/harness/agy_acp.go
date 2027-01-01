@@ -18,10 +18,11 @@ import (
 
 type agyACPProc struct {
 	*acpClient
-	binary                                string
-	skipPerms                             bool
-	agent, geminiDir, tempDir, hostAuthFP, rulesDigest string
-	cleanOnce                             sync.Once
+	binary                                                      string
+	skipPerms                                                   bool
+	agent, geminiDir, tempDir, hostAuthFP, rulesDigest, logFile string
+	logFileOwned                                                bool
+	cleanOnce                                                   sync.Once
 }
 
 func collectAgyACPLogTail(geminiDir string) string {
@@ -103,6 +104,9 @@ func readNewestFileTail(dir, pattern string, maxLines, maxBytes int) string {
 func (p *agyACPProc) kill() {
 	p.acpClient.kill()
 	p.cleanOnce.Do(func() {
+		if p.logFileOwned && p.logFile != "" {
+			_ = os.Remove(p.logFile)
+		}
 		if p.tempDir != "" {
 			_ = os.RemoveAll(p.tempDir)
 		}
@@ -184,15 +188,22 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	if iso.dir != "" {
 		args = append(args, "--gemini-dir", iso.dir, "--app-data-dir", agyAppDataDir)
 	}
+	logFile, logFileOwned := allocAgyACPLogFile(iso.dir, h.stateDir, bot.ID)
+	if logFile != "" {
+		args = append(args, "--log-file", logFile)
+	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = bot.Workspace
 	cmd.Env = procEnv(cmd, opts)
 	lp, err := startLineProc(cmd)
 	if err != nil {
+		if logFileOwned && logFile != "" {
+			_ = os.Remove(logFile)
+		}
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts), rulesDigest: agyWorkspaceRulesDigest(opts)}
+	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts), rulesDigest: agyWorkspaceRulesDigest(opts), logFile: logFile, logFileOwned: logFileOwned}
 	ap.allowUnadvertisedModelSet = true
 	ap.onModelsUpdate = h.recordSessionModels
 	ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
@@ -277,6 +288,13 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		delay := h.effectiveCatalogRetryBackoff(attempt)
 		log.Printf("[agy acp] transient model catalog failure for bot=%q model=%q (attempt %d/%d): %v; retrying in %s",
 			opts.Bot.ID, strings.TrimSpace(opts.Bot.Model), attempt+1, maxRetries+1, RedactString(err.Error(), opts.RedactSecrets), delay)
+		if opts.OnRetry != nil {
+			opts.OnRetry(RetryNotice{
+				Attempt: attempt + 1,
+				Reason:  normalizeAgyRetryReason(RedactString(err.Error(), opts.RedactSecrets)),
+				DelayMs: delay.Milliseconds(),
+			})
+		}
 		if sleepErr := sleepAgyRetry(ctx, delay); sleepErr != nil {
 			return nil, false, ctxErr(ctx, opts.Bot.ID, opts.Bot.TimeoutSec)
 		}
@@ -427,6 +445,32 @@ func (h *AgyHarness) runACPTurnAttempt(ctx context.Context, bin string, opts Run
 	}
 	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
+	if opts.OnRetry != nil {
+		var (
+			retryMu   sync.Mutex
+			lastRetry RetryNotice
+		)
+		handleRetryLine := func(line string) {
+			notice, ok := parseAgyRetryLine(line)
+			if !ok {
+				return
+			}
+			retryMu.Lock()
+			if notice == lastRetry {
+				retryMu.Unlock()
+				return
+			}
+			lastRetry = notice
+			retryMu.Unlock()
+			opts.OnRetry(notice)
+		}
+		if p.lineProc != nil && p.lineProc.stderr != nil {
+			p.lineProc.stderr.setOnLine(handleRetryLine)
+			defer p.lineProc.stderr.setOnLine(nil)
+		}
+		stopLogTail := startAgyLogRetryTail(ctx, p.logFile, handleRetryLine)
+		defer stopLogTail()
+	}
 	caps := h.MediaCapabilities()
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(opts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {

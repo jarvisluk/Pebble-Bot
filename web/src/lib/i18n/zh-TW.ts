@@ -2430,6 +2430,8 @@ export const zhTW: Record<string, string> = {
   resumedAI: '已恢復 Bot 執行',
   retryConnect: '重試連線',
   retryUpload: '重試上傳',
+  retrying: '重試中 (第 {attempt} 次)',
+  retryingWithReason: '重試中 (第 {attempt} 次 · {reason})',
   rippleAddMember: '新增成員',
   rippleAliasPh: '成員代號（如 parser、verifier）',
   rippleAttentionAction: '去處理',

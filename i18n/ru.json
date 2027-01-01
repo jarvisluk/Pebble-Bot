@@ -2924,6 +2924,8 @@
     "resumeAI": "Возобновить ИИ",
     "resumeShort": "Продолжить",
     "retryUpload": "Повторить загрузку",
+    "retrying": "Повтор (попытка {attempt})",
+    "retryingWithReason": "Повтор (попытка {attempt} · {reason})",
     "rippleAttentionAction": "Разобрать",
     "rippleAttentionTitle": "Требует внимания",
     "rippleBlockedCount": "Ожидают: {n}",

@@ -323,14 +323,25 @@ func (p *lineProc) exitDetail() string {
 }
 
 type tailWriter struct {
-	mu  sync.Mutex
-	buf []byte
+	mu      sync.Mutex
+	buf     []byte
+	lineBuf []byte
+	onLine  func(string)
+}
+
+func (w *tailWriter) setOnLine(fn func(string)) {
+	w.mu.Lock()
+	w.onLine = fn
+	if fn == nil {
+		w.lineBuf = nil
+	}
+	w.mu.Unlock()
 }
 
 func (w *tailWriter) Write(b []byte) (int, error) {
 	const limit = 4096
+	const maxLineBuf = 8192
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if len(b) >= limit {
 		if cap(w.buf) < limit {
 			w.buf = make([]byte, limit)
@@ -338,14 +349,37 @@ func (w *tailWriter) Write(b []byte) (int, error) {
 			w.buf = w.buf[:limit]
 		}
 		copy(w.buf, b[len(b)-limit:])
-		return len(b), nil
+	} else {
+		if total := len(w.buf) + len(b); total > limit {
+			keep := limit - len(b)
+			copy(w.buf, w.buf[len(w.buf)-keep:])
+			w.buf = w.buf[:keep]
+		}
+		w.buf = append(w.buf, b...)
 	}
-	if total := len(w.buf) + len(b); total > limit {
-		keep := limit - len(b)
-		copy(w.buf, w.buf[len(w.buf)-keep:])
-		w.buf = w.buf[:keep]
+	cb := w.onLine
+	var lines []string
+	if cb != nil {
+		w.lineBuf = append(w.lineBuf, b...)
+		for {
+			idx := bytes.IndexByte(w.lineBuf, '\n')
+			if idx < 0 {
+				break
+			}
+			line := string(bytes.TrimRight(w.lineBuf[:idx], "\r"))
+			lines = append(lines, line)
+			w.lineBuf = w.lineBuf[idx+1:]
+		}
+		if len(w.lineBuf) > maxLineBuf {
+			w.lineBuf = append(w.lineBuf[:0], w.lineBuf[len(w.lineBuf)-maxLineBuf:]...)
+		}
 	}
-	w.buf = append(w.buf, b...)
+	w.mu.Unlock()
+	if cb != nil {
+		for _, line := range lines {
+			cb(line)
+		}
+	}
 	return len(b), nil
 }
 func (w *tailWriter) String() string {

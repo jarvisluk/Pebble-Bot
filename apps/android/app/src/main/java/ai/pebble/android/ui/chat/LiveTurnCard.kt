@@ -868,8 +868,17 @@ internal fun LiveTurnCard(
     val lastTool = liveTurn.lastTool.orEmpty()
     val compactLastTool = remember(lastTool) { if (lastTool.isNotEmpty()) compactToolLabel(lastTool) else "" }
     val activeKind = liveTurn.interimKind.orEmpty()
-    val pillLabel = remember(semanticSummary, compactLastTool, showThinking, activeKind, store.langRevision) {
+    val retry = liveTurn.retry?.takeIf { it.attempt > 0 }
+    val pillLabel = remember(retry, semanticSummary, compactLastTool, showThinking, activeKind, store.langRevision) {
         when {
+            retry != null -> {
+                val reason = retry.reason?.trim().orEmpty()
+                if (reason.isNotEmpty()) {
+                    store.t("retryingWithReason", mapOf("attempt" to retry.attempt, "reason" to reason))
+                } else {
+                    store.t("retrying", mapOf("attempt" to retry.attempt))
+                }
+            }
             semanticSummary.isNotEmpty() -> semanticSummary
             compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
             showThinking && activeKind == "thought" -> store.t("thinking")

@@ -650,6 +650,7 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"tool_use",
 		"turn_chunk",
 		"turn_plan",
+		"turn_retry",
 		"live_usage",
 		"turn_steered",
 		"task_created",
@@ -1043,6 +1044,12 @@ func remoteLiveStatesEquivalent(a, b RemoteBotLiveState) bool {
 		return false
 	}
 	if la.Plan != nil && *la.Plan != *lb.Plan {
+		return false
+	}
+	if (la.Retry == nil) != (lb.Retry == nil) {
+		return false
+	}
+	if la.Retry != nil && *la.Retry != *lb.Retry {
 		return false
 	}
 	return true
@@ -1522,6 +1529,9 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 
 	case "turn_plan":
 		h.applyRemoteTurnPlan(origin, botID, rawPayload)
+
+	case "turn_retry":
+		h.applyRemoteTurnRetry(origin, botID, rawPayload)
 
 	case "live_usage":
 		h.applyRemoteLiveUsage(origin, botID, rawPayload)
@@ -2129,6 +2139,40 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 		}
 	}
 	h.BroadcastLocalSSE("turn_plan", bid, rawPayload)
+}
+
+func (h *Hub) applyRemoteTurnRetry(origin, botID string, rawPayload json.RawMessage) {
+	var p LiveTurnRetryDelta
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		return
+	}
+	bid := strings.TrimSpace(p.BotID)
+	if bid == "" {
+		bid = strings.TrimSpace(botID)
+	}
+	if bid == "" || h.isLocalBotActive(bid) {
+		return
+	}
+	if _, ok := h.GetBot(bid); !ok {
+		return
+	}
+
+	now := h.now()
+	h.remoteLiveMu.Lock()
+	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		h.remoteLiveMu.Unlock()
+		return
+	}
+	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	entry.state.LiveTurn.ApplyTurnRetryDelta(p)
+	h.remoteLiveMu.Unlock()
+
+	if newlyBusy {
+		if st, err := h.statusOne(bid); err == nil {
+			h.BroadcastLocalSSE("bot_status", bid, st)
+		}
+	}
+	h.BroadcastLocalSSE("turn_retry", bid, rawPayload)
 }
 
 func (h *Hub) applyRemoteLiveUsage(origin, botID string, rawPayload json.RawMessage) {

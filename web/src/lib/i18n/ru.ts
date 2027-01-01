@@ -2430,6 +2430,8 @@ export const ru: Record<string, string> = {
   resumedAI: 'Работа бота возобновлена',
   retryConnect: 'Повторить',
   retryUpload: 'Повторить загрузку',
+  retrying: 'Повтор (попытка {attempt})',
+  retryingWithReason: 'Повтор (попытка {attempt} · {reason})',
   rippleAddMember: 'Добавить',
   rippleAliasPh: 'Псевдоним (напр., parser, verifier)',
   rippleAttentionAction: 'Разобрать',

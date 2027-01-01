@@ -977,6 +977,11 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
             if (hasTerminalAssistantReplyForEventPayload(msgs[bid].orEmpty(), p)) return
             applyTurnPlanEvent(bid, p)
         }
+        "turn_retry" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            if (hasTerminalAssistantReplyForEventPayload(msgs[bid].orEmpty(), p)) return
+            applyTurnRetryEvent(bid, p)
+        }
         "turn_steered" -> {
             val bid = p["botId"]?.asDisplayString() ?: return
             if (p["taskId"]?.asDisplayString().orEmpty().isEmpty()) {

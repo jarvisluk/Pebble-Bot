@@ -263,6 +263,11 @@ type PlanProgress struct {
 	Total   int    `json:"total"`
 	Current string `json:"current,omitempty"`
 }
+type RetryNotice struct {
+	Attempt int    `json:"attempt"`
+	Reason  string `json:"reason,omitempty"`
+	DelayMs int64  `json:"delayMs,omitempty"`
+}
 type RunOptions struct {
 	Bot                                                                           config.BotConfig
 	Prompt                                                                        string
@@ -281,6 +286,7 @@ type RunOptions struct {
 	OnToolUse                                                                     func(toolName string)
 	OnToolState                                                                   func(openCount int, activeTool string)
 	OnPlan                                                                        func(plan PlanProgress)
+	OnRetry                                                                       func(notice RetryNotice)
 	OnUsage                                                                       func(usedTokens, windowTokens int)
 	OnSteerConsumed                                                               func()
 	OnQuestion                                                                    func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)

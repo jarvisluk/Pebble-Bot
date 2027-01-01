@@ -2925,6 +2925,8 @@
     "resumeAI": "AI 재개",
     "resumeShort": "재개",
     "retryUpload": "업로드 재시도",
+    "retrying": "재시도 중 ({attempt}번째)",
+    "retryingWithReason": "재시도 중 ({attempt}번째 · {reason})",
     "rippleAttentionAction": "처리",
     "rippleAttentionTitle": "확인 필요",
     "rippleBlockedCount": "{n}개 대기 중",

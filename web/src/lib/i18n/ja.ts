@@ -2430,6 +2430,8 @@ export const ja: Record<string, string> = {
   resumedAI: 'Bot の実行を再開しました',
   retryConnect: '再試行',
   retryUpload: 'アップロードを再試行',
+  retrying: '再試行中 ({attempt} 回目)',
+  retryingWithReason: '再試行中 ({attempt} 回目 · {reason})',
   rippleAddMember: 'メンバーを追加',
   rippleAliasPh: 'エイリアス（例：parser、verifier）',
   rippleAttentionAction: '対応',

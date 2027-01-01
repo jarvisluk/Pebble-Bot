@@ -2430,6 +2430,8 @@ export const en: Record<string, string> = {
   resumedAI: 'Bot execution resumed',
   retryConnect: 'Retry',
   retryUpload: 'Retry upload',
+  retrying: 'Retrying (attempt {attempt})',
+  retryingWithReason: 'Retrying (attempt {attempt} · {reason})',
   rippleAddMember: 'Add member',
   rippleAliasPh: 'Alias (e.g. parser, verifier)',
   rippleAttentionAction: 'Handle',

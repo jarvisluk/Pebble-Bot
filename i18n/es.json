@@ -2924,6 +2924,8 @@
     "resumeAI": "Reanudar IA",
     "resumeShort": "Reanudar",
     "retryUpload": "Reintentar subida",
+    "retrying": "Reintentando (intento {attempt})",
+    "retryingWithReason": "Reintentando (intento {attempt} · {reason})",
     "rippleAttentionAction": "Atender",
     "rippleAttentionTitle": "Requiere atención",
     "rippleBlockedCount": "{n} bloqueados",

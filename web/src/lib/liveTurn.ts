@@ -20,6 +20,12 @@ export interface LiveTurnPlan {
   current?: string;
 }
 
+export interface LiveTurnRetry {
+  attempt: number;
+  reason?: string;
+  delayMs?: number;
+}
+
 export interface LiveTurnState {
   turnId: string;
   sessionId?: string;
@@ -38,6 +44,7 @@ export interface LiveTurnState {
   interimOrder?: number;
   segments: LiveTurnSegment[];
   plan?: LiveTurnPlan;
+  retry?: LiveTurnRetry;
 }
 
 export type LinearTimelineItem =
@@ -102,6 +109,11 @@ export interface LiveTurnFromStatus {
     total?: number;
     current?: string;
   };
+  retry?: {
+    attempt?: number;
+    reason?: string;
+    delayMs?: number;
+  };
 }
 
 export interface ToolUsePayload {
@@ -151,6 +163,16 @@ export interface TurnPlanPayload {
   startedAt?: number | string;
   afterMessageId?: string;
   plan?: LiveTurnFromStatus['plan'];
+}
+
+export interface TurnRetryPayload {
+  botId?: string;
+  turnId?: string;
+  sessionId?: string;
+  turn?: number;
+  startedAt?: number | string;
+  afterMessageId?: string;
+  retry?: LiveTurnFromStatus['retry'] | null;
 }
 
 export interface TurnSteeredPayload {
@@ -455,6 +477,24 @@ function plansEqual(a?: LiveTurnPlan, b?: LiveTurnPlan): boolean {
   return a.done === b.done && a.total === b.total && (a.current || '') === (b.current || '');
 }
 
+function parseRetry(raw?: LiveTurnFromStatus['retry'] | null): LiveTurnRetry | undefined {
+  if (!raw) return undefined;
+  const attempt = num(raw.attempt, 0);
+  if (attempt <= 0) return undefined;
+  const reason = str(raw.reason).trim();
+  const delayMs = num(raw.delayMs, 0);
+  const out: LiveTurnRetry = { attempt };
+  if (reason) out.reason = reason;
+  if (delayMs > 0) out.delayMs = delayMs;
+  return out;
+}
+
+function retriesEqual(a?: LiveTurnRetry, b?: LiveTurnRetry): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.attempt === b.attempt && (a.reason || '') === (b.reason || '') && (a.delayMs || 0) === (b.delayMs || 0);
+}
+
 function mergeInterimFields(
   existing: LiveTurnState,
   incoming: {
@@ -477,6 +517,7 @@ function mergeInterimFields(
   interimOrder?: number;
   segments: LiveTurnSegment[];
   plan?: LiveTurnPlan;
+  retry?: LiveTurnRetry;
 } {
   const inSegSeq = num(incoming.segmentSeq, 0);
   const inKind = normalizeInterimKind(incoming.interimKind);
@@ -659,6 +700,7 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
     interimText,
     segments: parseSegments(live.segments, startedAt),
     plan: parsePlan(live.plan),
+    retry: parseRetry(live.retry),
   };
   if (textOffset !== undefined) state.textOffset = textOffset;
   if (interimOffset !== undefined) state.interimOffset = interimOffset;
@@ -1337,6 +1379,59 @@ export function applyTurnPlanEvent(
       interimText: '',
       segments: [],
       plan,
+    },
+  };
+}
+
+export function applyTurnRetryEvent(
+  map: LiveTurnMap,
+  botId: string,
+  p: TurnRetryPayload,
+  nowMs = Date.now()
+): LiveTurnMap {
+  const turnId = str(p.turnId);
+  const retry = parseRetry(p.retry);
+  if (!turnId) return map;
+  const existing = map[botId];
+  if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
+    return map;
+  }
+  if (existing && (existing.turnId === turnId || existing.turnId === '')) {
+    const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
+    if (existing.turnId === turnId && afterMessageId === existing.afterMessageId && retriesEqual(existing.retry, retry)) {
+      return map;
+    }
+    return {
+      ...map,
+      [botId]: {
+        ...existing,
+        turnId,
+        sessionId: p.sessionId ?? existing.sessionId,
+        turn: p.turn ?? existing.turn,
+        startedAt: existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs),
+        afterMessageId,
+        retry,
+      },
+    };
+  }
+  if (!retry) return map;
+  return {
+    ...map,
+    [botId]: {
+      turnId,
+      sessionId: p.sessionId,
+      turn: p.turn,
+      text: '',
+      steps: [],
+      lastTool: '',
+      toolCount: 0,
+      startedAt: toEpochMs(p.startedAt, nowMs),
+      afterMessageId: str(p.afterMessageId) || undefined,
+      segmentSeq: 0,
+      interimKind: '',
+      interimText: '',
+      segments: [],
+      retry,
     },
   };
 }

@@ -6,6 +6,7 @@ import {
   applyTurnChunkEvent,
   applyTurnChunkState,
   applyTurnPlanEvent,
+  applyTurnRetryEvent,
   applyTurnSteeredEvent,
   buildLinearTimeline,
   clearLiveTurn,
@@ -307,6 +308,36 @@ test('propagates afterMessageId across status merge, tool_use, turn_chunk, and t
     plan: { done: 1, total: 2, current: 'Verify' },
   });
   assert.equal(map[BOT].afterMessageId, 'msg_stage_2');
+});
+
+test('applyTurnRetryEvent sets, deduplicates, and clears retry state', () => {
+  let map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-retry',
+    sessionId: 's1',
+    turn: 1,
+    startedAt: 1000,
+    retry: { attempt: 1, reason: 'timeout', delayMs: 500 },
+  });
+  assert.deepEqual(map[BOT].retry, { attempt: 1, reason: 'timeout', delayMs: 500 });
+
+  const prev = map;
+  map = applyTurnRetryEvent(map, BOT, {
+    turnId: 't-retry',
+    retry: { attempt: 1, reason: 'timeout', delayMs: 500 },
+  });
+  assert.equal(map, prev);
+
+  map = applyTurnRetryEvent(map, BOT, {
+    turnId: 't-retry',
+    retry: { attempt: 2, reason: 'EOF', delayMs: 1500 },
+  });
+  assert.deepEqual(map[BOT].retry, { attempt: 2, reason: 'EOF', delayMs: 1500 });
+
+  map = applyTurnRetryEvent(map, BOT, {
+    turnId: 't-retry',
+    retry: null,
+  });
+  assert.equal(map[BOT].retry, undefined);
 });
 
 test('buildLinearTimeline interleaves thoughts, grouped tool bursts, and prose by order', () => {

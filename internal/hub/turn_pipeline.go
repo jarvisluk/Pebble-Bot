@@ -1239,6 +1239,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 			if chunk != "" {
 				markFirstToken()
 				h.markLaneInitialRead(lane)
+				h.emitLiveRetry(lane, harness.RetryNotice{})
 				h.liveAppendText(lane, chunk)
 			}
 			if opts.OnText != nil {
@@ -1252,11 +1253,15 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 			if chunk != "" {
 				markFirstToken()
 				h.markLaneInitialRead(lane)
+				h.emitLiveRetry(lane, harness.RetryNotice{})
 				h.liveAppendThought(lane, chunk)
 			}
 		},
 		OnPlan: func(plan harness.PlanProgress) {
 			h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current)
+		},
+		OnRetry: func(notice harness.RetryNotice) {
+			h.emitLiveRetry(lane, notice)
 		},
 		OnUsage: func(usedTokens, windowTokens int) {
 			if usedTokens <= 0 {
@@ -1276,6 +1281,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 			}
 			markFirstToken()
 			h.markLaneInitialRead(lane)
+			h.emitLiveRetry(lane, harness.RetryNotice{})
 			toolMu.Lock()
 			if toolCounts[toolName] == 0 {
 				toolOrder = append(toolOrder, toolName)

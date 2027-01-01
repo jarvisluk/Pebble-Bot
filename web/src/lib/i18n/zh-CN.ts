@@ -2430,6 +2430,8 @@ export const zhCN: Record<string, string> = {
   resumedAI: '已恢复 Bot 执行',
   retryConnect: '重试连接',
   retryUpload: '重试上传',
+  retrying: '重试中 (第 {attempt} 次)',
+  retryingWithReason: '重试中 (第 {attempt} 次 · {reason})',
   rippleAddMember: '添加成员',
   rippleAliasPh: '成员代号（如 parser、verifier）',
   rippleAttentionAction: '去处理',

@@ -2921,6 +2921,8 @@
     "resumeAI": "Reprendre l'IA",
     "resumeShort": "Reprendre",
     "retryUpload": "Réessayer l'envoi",
+    "retrying": "Nouvelle tentative ({attempt})",
+    "retryingWithReason": "Nouvelle tentative ({attempt} · {reason})",
     "rippleAttentionAction": "Traiter",
     "rippleAttentionTitle": "Attention requise",
     "rippleBlockedCount": "{n} bloqué(s)",

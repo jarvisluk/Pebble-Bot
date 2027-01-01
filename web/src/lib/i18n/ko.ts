@@ -2430,6 +2430,8 @@ export const ko: Record<string, string> = {
   resumedAI: 'Bot 실행이 재개되었습니다',
   retryConnect: '다시 연결',
   retryUpload: '업로드 재시도',
+  retrying: '재시도 중 ({attempt}번째)',
+  retryingWithReason: '재시도 중 ({attempt}번째 · {reason})',
   rippleAddMember: '멤버 추가',
   rippleAliasPh: '별칭 (예: parser, verifier)',
   rippleAttentionAction: '처리',

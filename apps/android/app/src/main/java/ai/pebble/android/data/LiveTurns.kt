@@ -97,6 +97,12 @@ private fun JsonObject.planField(key: String): LiveTurnPlan? {
     return parsed?.takeIf { it.total > 0 }
 }
 
+private fun JsonObject.retryField(key: String): LiveTurnRetry? {
+    val obj = this[key] as? JsonObject ?: return null
+    val parsed = runCatching { HubJson.decodeFromJsonElement<LiveTurnRetry>(obj) }.getOrNull()
+    return parsed?.takeIf { it.attempt > 0 }
+}
+
 private fun mergeLiveSegments(
     existing: List<LiveTurnSegment>?,
     incoming: List<LiveTurnSegment>?,
@@ -732,6 +738,39 @@ internal fun reduceTurnPlanEvent(
             afterMessageId = inAfterMessageId,
             plan = plan,
         )
+    }
+}
+
+internal fun reduceTurnRetryEvent(
+    existing: LiveTurn?,
+    p: JsonObject,
+    nowMs: Long = System.currentTimeMillis(),
+): LiveTurn? {
+    val turnId = p.strField("turnId")
+    if (turnId.isEmpty()) return existing
+    val retry = p.retryField("retry")
+    val startedAt = p.positiveNumField("startedAt", nowMs)
+    val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
+    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
+        existing.copy(
+            turnId = turnId,
+            sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
+            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
+            startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            afterMessageId = inAfterMessageId ?: existing.afterMessageId,
+            retry = retry,
+        )
+    } else if (retry != null) {
+        LiveTurn(
+            turnId = turnId,
+            sessionId = p.strField("sessionId").ifEmpty { null },
+            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
+            startedAt = startedAt,
+            afterMessageId = inAfterMessageId,
+            retry = retry,
+        )
+    } else {
+        existing
     }
 }
 
@@ -1614,6 +1653,13 @@ internal fun PebbleStore.applyTurnChunkBatch(botId: String, events: List<JsonObj
 
 internal fun PebbleStore.applyTurnPlanEvent(botId: String, p: JsonObject) {
     val next = reduceTurnPlanEvent(liveTurns[botId], p) ?: return
+    if (next != liveTurns[botId]) {
+        liveTurns[botId] = next
+    }
+}
+
+internal fun PebbleStore.applyTurnRetryEvent(botId: String, p: JsonObject) {
+    val next = reduceTurnRetryEvent(liveTurns[botId], p) ?: return
     if (next != liveTurns[botId]) {
         liveTurns[botId] = next
     }

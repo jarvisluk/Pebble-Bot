@@ -2988,6 +2988,8 @@
     "resumeAI": "恢復 AI",
     "resumeShort": "繼續",
     "retryUpload": "重試上傳",
+    "retrying": "重試中 (第 {attempt} 次)",
+    "retryingWithReason": "重試中 (第 {attempt} 次 · {reason})",
     "rippleAttentionAction": "去處理",
     "rippleAttentionTitle": "待你處理",
     "rippleBlockedCount": "{n} 待處理",

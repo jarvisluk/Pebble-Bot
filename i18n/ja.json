@@ -2920,6 +2920,8 @@
     "resumeAI": "AI を再開",
     "resumeShort": "再開",
     "retryUpload": "アップロードを再試行",
+    "retrying": "再試行中 ({attempt} 回目)",
+    "retryingWithReason": "再試行中 ({attempt} 回目 · {reason})",
     "rippleAttentionAction": "対応",
     "rippleAttentionTitle": "要対応",
     "rippleBlockedCount": "{n} 件ブロック",

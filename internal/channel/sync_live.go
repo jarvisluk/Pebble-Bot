@@ -564,7 +564,7 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		}
 		ev = liveSyncEvent{Type: evt.Type, BotID: botID, Payload: raw}
 		switch evt.Type {
-		case "tool_use", "turn_chunk", "turn_plan", "task_created", "task_updated":
+		case "tool_use", "turn_chunk", "turn_plan", "turn_retry", "task_created", "task_updated":
 			scheduleBeat = true
 		case "secret_requests":
 			switch p := evt.Payload.(type) {
@@ -629,7 +629,7 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		} else {
 			delete(s.liveSyncActiveBots, botID)
 		}
-	} else if evt.Type == "tool_use" || evt.Type == "turn_chunk" || evt.Type == "turn_plan" {
+	} else if evt.Type == "tool_use" || evt.Type == "turn_chunk" || evt.Type == "turn_plan" || evt.Type == "turn_retry" {
 		if botID != "" {
 			if s.liveSyncActiveBots == nil {
 				s.liveSyncActiveBots = make(map[string]bool)

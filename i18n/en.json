@@ -2937,6 +2937,8 @@
     "resumeAI": "Resume AI",
     "resumeShort": "Resume",
     "retryUpload": "Retry upload",
+    "retrying": "Retrying (attempt {attempt})",
+    "retryingWithReason": "Retrying (attempt {attempt} · {reason})",
     "rippleAttentionAction": "Handle",
     "rippleAttentionTitle": "Needs attention",
     "rippleBlockedCount": "{n} blocked",

@@ -410,6 +410,8 @@ private final class LiveTurnDerivedMemo {
         let toolsCount: Int
         let lastTool: String
         let activeTool: String
+        let retryAttempt: Int
+        let retryReason: String
     }
 
     private struct StaticTimelineKey: Equatable {
@@ -508,7 +510,9 @@ private final class LiveTurnDerivedMemo {
             stepsFingerprint: Self.computeStepsFingerprint(steps),
             toolsCount: tools.count,
             lastTool: tools.last ?? "",
-            activeTool: activeTool
+            activeTool: activeTool,
+            retryAttempt: live.retry?.attempt ?? 0,
+            retryReason: live.retry?.reason ?? ""
         )
         if key == stepsKey {
             return (sortedSteps, statusLabel)
@@ -516,7 +520,14 @@ private final class LiveTurnDerivedMemo {
         let sorted = live.sortedSteps
         let semantic = formatToolSummary(steps: sorted, fallbackTools: live.tools, t: t)
         let label: String
-        if !semantic.isEmpty {
+        if let retry = live.retry, retry.attempt > 0 {
+            let reason = (retry.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reason.isEmpty {
+                label = t("retryingWithReason", ["attempt": "\(retry.attempt)", "reason": reason])
+            } else {
+                label = t("retrying", ["attempt": "\(retry.attempt)"])
+            }
+        } else if !semantic.isEmpty {
             label = semantic
         } else if !activeTool.isEmpty {
             label = t("callingTool", ["tool": activeTool])
