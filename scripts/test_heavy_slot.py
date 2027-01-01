@@ -659,6 +659,31 @@ class HeavySlotTests(unittest.TestCase):
             self.assertEqual(got_jobs, want_jobs, msg=f"ncpu={ncpu} mem={mem_bytes} env={env_jobs!r}")
             self.assertEqual(bool(got_no_par), want_no_par, msg=f"ncpu={ncpu} mem={mem_bytes} env={env_jobs!r}")
 
+    def test_apply_go_cpu_budget_splits_cpus_and_respects_overrides(self) -> None:
+        self.assertEqual(heavy_slot.compute_slot_cpu_budget(slots=2, cpus=8), 4)
+        self.assertEqual(heavy_slot.compute_slot_cpu_budget(slots=2, cpus=18), 9)
+        self.assertEqual(heavy_slot.compute_slot_cpu_budget(slots=1, cpus=10), 10)
+        self.assertEqual(heavy_slot.compute_slot_cpu_budget(slots=2, cpus=1), 1)
+
+        env: dict[str, str] = {}
+        heavy_slot.apply_go_cpu_budget(env, slots=2, cpus=8)
+        self.assertEqual(env["PEBBLE_HEAVY_SLOT_CPUS"], "4")
+        self.assertEqual(env["GOMAXPROCS"], "4")
+        self.assertEqual(env["GOFLAGS"], "-p=4")
+
+        # Existing explicit GOMAXPROCS and GOFLAGS -p must be preserved.
+        preset = {"GOMAXPROCS": "6", "GOFLAGS": "-mod=readonly -p=3"}
+        heavy_slot.apply_go_cpu_budget(preset, slots=2, cpus=8)
+        self.assertEqual(preset["GOMAXPROCS"], "6")
+        self.assertEqual(preset["GOFLAGS"], "-mod=readonly -p=3")
+
+        # Opt-out flag skips Go env injection while still exposing PEBBLE_HEAVY_SLOT_CPUS.
+        optout = {"PEBBLE_HEAVY_SLOT_NO_GO_BUDGET": "1"}
+        heavy_slot.apply_go_cpu_budget(optout, slots=2, cpus=8)
+        self.assertEqual(optout["PEBBLE_HEAVY_SLOT_CPUS"], "4")
+        self.assertNotIn("GOMAXPROCS", optout)
+        self.assertNotIn("GOFLAGS", optout)
+
 
 if __name__ == "__main__":
     unittest.main()

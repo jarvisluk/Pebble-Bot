@@ -111,6 +111,31 @@ def compute_default_slots(
     return max(1, min(slots, MAX_AUTO_SLOTS))
 
 
+def compute_slot_cpu_budget(slots: int, cpus: Optional[int] = None) -> int:
+    """Split host logical CPUs fairly across concurrent heavy slots."""
+    effective_cpus = max(1, int(cpus if cpus is not None else (os.cpu_count() or 1)))
+    slot_count = max(1, int(slots))
+    per_slot = max(2, effective_cpus // slot_count)
+    return max(1, min(effective_cpus, per_slot))
+
+
+def apply_go_cpu_budget(child_env: Dict[str, str], slots: int, cpus: Optional[int] = None) -> int:
+    """Cap Go build/test parallelism per slot so concurrent slots don't thrash the host."""
+    budget = compute_slot_cpu_budget(slots, cpus=cpus)
+    child_env["PEBBLE_HEAVY_SLOT_CPUS"] = str(budget)
+    if child_env.get("PEBBLE_HEAVY_SLOT_NO_GO_BUDGET") == "1":
+        return budget
+    if not str(child_env.get("GOMAXPROCS", "")).strip():
+        child_env["GOMAXPROCS"] = str(budget)
+    raw_goflags = str(child_env.get("GOFLAGS", "")).strip()
+    tokens = raw_goflags.split() if raw_goflags else []
+    has_p = any(t == "-p" or t.startswith("-p=") for t in tokens)
+    if not has_p:
+        tokens.append(f"-p={budget}")
+        child_env["GOFLAGS"] = " ".join(tokens)
+    return budget
+
+
 def parse_positive_int(raw: str, name: str) -> int:
     try:
         val = int(str(raw).strip())
@@ -800,6 +825,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if pool.mode == "dir":
         child_env["PEBBLE_HEAVY_SLOT_INDEX"] = str(slot_idx)
         child_env["PEBBLE_HEAVY_SLOT_TOTAL"] = str(pool.slots)
+        apply_go_cpu_budget(child_env, pool.slots)
 
     try:
         return run_child_under_lock(cmd, env=child_env, nice_inc=nice_inc)
