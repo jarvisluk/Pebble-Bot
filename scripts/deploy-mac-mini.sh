@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-LOCAL_APP="${1:-bin/Pebble.app}"; SSH_HOST="${2:-mac-mini}"; REMOTE_APP="${3:-/Applications/Pebble.app}"
+FORCE_DEPLOY="${FORCE_DEPLOY:-0}"
+POSITIONAL=()
+for arg in "$@"; do
+  case "$arg" in
+    --force) FORCE_DEPLOY=1 ;;
+    *) POSITIONAL+=("$arg") ;;
+  esac
+done
+LOCAL_APP="${POSITIONAL[0]:-bin/Pebble.app}"; SSH_HOST="${POSITIONAL[1]:-mac-mini}"; REMOTE_APP="${POSITIONAL[2]:-/Applications/Pebble.app}"
 if [ ! -d "$LOCAL_APP" ]; then
   echo "ERROR: local macOS app not found: $LOCAL_APP" >&2
   exit 1
@@ -15,16 +23,29 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEPLOY_IDLE_WAIT_SEC="${DEPLOY_IDLE_WAIT_SEC:-180}"
 FORCE_RESTART="${FORCE_RESTART:-0}"
+POST_DEPLOY_TIMEOUT_SEC="${POST_DEPLOY_TIMEOUT_SEC:-30}"
+if [ "$FORCE_DEPLOY" = "1" ]; then
+  FORCE_RESTART=1
+fi
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3789/healthz}"
 PARENT_DIR="$(dirname "$REMOTE_APP")"
 APP_NAME="$(basename "$REMOTE_APP")"
 STAGING="${PARENT_DIR}/.${APP_NAME}.staging"; BACKUP="${PARENT_DIR}/.${APP_NAME}.prev"
+REMOTE_PEBBLE_BIN="${REMOTE_APP}/Contents/Resources/bin/pebble"
+# Pre-deploy health gates (load, disk, active pebble health / heavy tasks).
+PRE_GATE_ARGS=(--target-dir "$PARENT_DIR" --url "$HEALTH_URL" --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json' --pebble-bin "$REMOTE_PEBBLE_BIN")
+if [ "$FORCE_DEPLOY" = "1" ] || [ "$FORCE_RESTART" = "1" ]; then
+  PRE_GATE_ARGS+=(--force)
+fi
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
+  "FORCE_DEPLOY=$(printf '%q' "$FORCE_DEPLOY") FORCE_RESTART=$(printf '%q' "$FORCE_RESTART") python3 - pre-deploy $(printf '%q ' "${PRE_GATE_ARGS[@]}")" \
+  < "$ROOT/scripts/deploy_gate.py"
 rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=10" "${LOCAL_APP%/}/" "${SSH_HOST}:${STAGING}/"
 if [ "$FORCE_RESTART" != "1" ] && [ "$DEPLOY_IDLE_WAIT_SEC" != "0" ]; then
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
     "DEPLOY_IDLE_WAIT_SEC=$(printf '%q' "$DEPLOY_IDLE_WAIT_SEC") FORCE_RESTART=$(printf '%q' "$FORCE_RESTART") python3 - --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json'" \
     < "$ROOT/scripts/deploy-idle-check.py"
 fi
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3789/healthz}"
 REMOTE_OUTPUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$STAGING" "$BACKUP" "$HEALTH_URL" <<'EOF'
 set -euo pipefail
 APP_PATH="$1"
@@ -93,10 +114,8 @@ if ! open -g -a "$APP_PATH"; then
   exit 1
 fi
 
-rm -rf "$BACKUP"
-
 READY=0
-for _ in $(seq 1 40); do
+for _ in $(seq 1 60); do
   if pgrep -f "$APP_EXE" >/dev/null 2>&1 && pgrep -f "$SIDECAR_EXE" >/dev/null 2>&1 && curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
     READY=1
     break
@@ -104,7 +123,8 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 if [ "$READY" -ne 1 ]; then
-  echo "ERROR: remote Pebble failed health check ($HEALTH_URL) after restart" >&2
+  restore_backup
+  echo "ERROR: remote Pebble failed health check ($HEALTH_URL) after restart; rolled back" >&2
   exit 1
 fi
 
@@ -112,6 +132,23 @@ fi
 EOF
 )"
 echo "$REMOTE_OUTPUT"
+# Post-deploy 30s health verification; rollback backup on failure.
+if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
+  "python3 - post-deploy --url $(printf '%q' "$HEALTH_URL") --timeout-sec $(printf '%q' "$POST_DEPLOY_TIMEOUT_SEC") --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json' --pebble-bin $(printf '%q' "$REMOTE_PEBBLE_BIN")" \
+  < "$ROOT/scripts/deploy_gate.py"; then
+  echo "ERROR: post-deploy verification failed on $SSH_HOST; rolling back to $BACKUP" >&2
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$BACKUP" <<'EOF' || true
+set -euo pipefail
+APP_PATH="$1"; BACKUP="$2"
+if [ -d "$BACKUP" ]; then
+  rm -rf "$APP_PATH"
+  mv "$BACKUP" "$APP_PATH"
+  open -g -a "$APP_PATH" >/dev/null 2>&1 || true
+fi
+EOF
+  exit 1
+fi
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "rm -rf $(printf '%q' "$BACKUP")" >/dev/null 2>&1 || true
 REMOTE_JSON="$(printf '%s\n' "$REMOTE_OUTPUT" | awk '/^\{/{line=$0} END{print line}')"
 python3 -c '
 import json, sys
