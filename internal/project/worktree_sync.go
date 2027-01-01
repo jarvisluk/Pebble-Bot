@@ -202,7 +202,7 @@ func isWorktreeInternalExcludedPath(rel string) bool {
 }
 
 func isWorktreeWIPSkippedPath(rel string) bool {
-	return IsSensitiveGitPath(rel) || isWorktreeInternalExcludedPath(rel)
+	return IsSensitiveGitPath(rel) || isWorktreeInternalExcludedPath(rel) || IsExcludedBuildArtifactPath(rel)
 }
 
 // ComputeWorktreesWIPDigest computes a fast change-detection digest across the main worktree
@@ -469,7 +469,7 @@ func captureSingleWorktreeWIP(ctx context.Context, wtDir, nodeID, wipKey string,
 				continue
 			}
 			rel := string(raw)
-			if IsSensitiveGitPath(rel) {
+			if IsSensitiveGitPath(rel) || IsExcludedBuildArtifactPath(rel) {
 				res.SkippedSensitive++
 				continue
 			}
@@ -513,7 +513,7 @@ func captureSingleWorktreeWIP(ctx context.Context, wtDir, nodeID, wipKey string,
 			continue
 		}
 		rel := string(raw)
-		if IsSensitiveGitPath(rel) {
+		if IsSensitiveGitPath(rel) || IsExcludedBuildArtifactPath(rel) {
 			res.SkippedSensitive++
 			blocked = append(blocked, rel)
 			continue
