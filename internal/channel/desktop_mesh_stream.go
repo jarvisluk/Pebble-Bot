@@ -7,10 +7,12 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/tunnel"
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/coder/websocket"
 	"io"
@@ -60,18 +62,43 @@ func meshVideoHandshakeWindowForAttemptAndRoute(attempt int, peerRoute string) t
 	return meshVideoHandshakeWindowForAttempt(attempt)
 }
 
+var (
+	meshStreamJSONBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 256))
+		},
+	}
+	meshSyntheticQoSBackpressureJSON = mustMarshalMeshJSON(V2VideoClientMsg{
+		Type:          "qos_feedback",
+		DecodedFPS:    30,
+		DroppedFrames: 3,
+		QueueDepth:    4,
+	})
+)
+
+func mustMarshalMeshJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
 type meshStreamVideoQueue struct {
-	mu              sync.Mutex
-	ctrlQueue       []peerVideoFrame
-	ctrlBytes       int64
-	cfgFrame        *peerVideoFrame
-	stillFrame      *peerVideoFrame
-	videoQ          *mediaqueue.MediaVideoSendQueue
-	videoEnqBytes   atomic.Uint64
-	videoEnqCount   atomic.Uint64
-	peerDone        bool
-	peerErr         error
-	notifyCh        chan struct{}
+	mu            sync.Mutex
+	ctrlQueue     []peerVideoFrame
+	ctrlHead      int
+	ctrlBytes     int64
+	cfgFrame      peerVideoFrame
+	hasCfgFrame   bool
+	stillFrame    peerVideoFrame
+	hasStillFrame bool
+	videoQ        *mediaqueue.MediaVideoSendQueue
+	videoEnqBytes atomic.Uint64
+	videoEnqCount atomic.Uint64
+	peerDone      bool
+	peerErr       error
+	notifyCh      chan struct{}
 }
 
 func newMeshStreamVideoQueue(onRequestPLI func(reason string), now func() time.Time) *meshStreamVideoQueue {
@@ -117,14 +144,14 @@ func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
 	}
 	switch hdr.MsgType {
 	case V2MsgCodecConfig:
-		cp := f
 		q.mu.Lock()
-		q.cfgFrame = &cp
+		q.cfgFrame = f
+		q.hasCfgFrame = true
 		q.mu.Unlock()
 	case V2MsgStillJPEG:
-		cp := f
 		q.mu.Lock()
-		q.stillFrame = &cp
+		q.stillFrame = f
+		q.hasStillFrame = true
 		q.mu.Unlock()
 	case V2MsgVideoFrame:
 		q.videoEnqBytes.Add(uint64(len(data)))
@@ -146,11 +173,19 @@ func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
 
 func (q *meshStreamVideoQueue) Pop() (peerVideoFrame, bool, bool, error) {
 	q.mu.Lock()
-	if len(q.ctrlQueue) > 0 {
-		f := q.ctrlQueue[0]
-		copy(q.ctrlQueue, q.ctrlQueue[1:])
-		q.ctrlQueue[len(q.ctrlQueue)-1] = peerVideoFrame{}
-		q.ctrlQueue = q.ctrlQueue[:len(q.ctrlQueue)-1]
+	if q.ctrlHead < len(q.ctrlQueue) {
+		f := q.ctrlQueue[q.ctrlHead]
+		q.ctrlQueue[q.ctrlHead] = peerVideoFrame{}
+		q.ctrlHead++
+		if q.ctrlHead >= len(q.ctrlQueue) {
+			q.ctrlQueue = q.ctrlQueue[:0]
+			q.ctrlHead = 0
+		} else if q.ctrlHead >= 32 && q.ctrlHead*2 >= len(q.ctrlQueue) {
+			n := copy(q.ctrlQueue, q.ctrlQueue[q.ctrlHead:])
+			clear(q.ctrlQueue[n:])
+			q.ctrlQueue = q.ctrlQueue[:n]
+			q.ctrlHead = 0
+		}
 		q.ctrlBytes -= int64(len(f.data))
 		if q.ctrlBytes < 0 {
 			q.ctrlBytes = 0
@@ -158,9 +193,10 @@ func (q *meshStreamVideoQueue) Pop() (peerVideoFrame, bool, bool, error) {
 		q.mu.Unlock()
 		return f, true, false, nil
 	}
-	if q.cfgFrame != nil {
-		f := *q.cfgFrame
-		q.cfgFrame = nil
+	if q.hasCfgFrame {
+		f := q.cfgFrame
+		q.cfgFrame = peerVideoFrame{}
+		q.hasCfgFrame = false
 		q.mu.Unlock()
 		return f, true, false, nil
 	}
@@ -172,9 +208,10 @@ func (q *meshStreamVideoQueue) Pop() (peerVideoFrame, bool, bool, error) {
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.stillFrame != nil {
-		f := *q.stillFrame
-		q.stillFrame = nil
+	if q.hasStillFrame {
+		f := q.stillFrame
+		q.stillFrame = peerVideoFrame{}
+		q.hasStillFrame = false
 		return f, true, false, nil
 	}
 	return peerVideoFrame{}, false, q.peerDone, q.peerErr
@@ -197,13 +234,13 @@ func (q *meshStreamVideoQueue) RuntimeDepth() (frames int, bytes int64, dropped 
 		return 0, 0, 0
 	}
 	q.mu.Lock()
-	frames = len(q.ctrlQueue)
+	frames = len(q.ctrlQueue) - q.ctrlHead
 	bytes = q.ctrlBytes
-	if q.cfgFrame != nil {
+	if q.hasCfgFrame {
 		frames++
 		bytes += int64(len(q.cfgFrame.data))
 	}
-	if q.stillFrame != nil {
+	if q.hasStillFrame {
 		frames++
 		bytes += int64(len(q.stillFrame.data))
 	}
@@ -259,11 +296,19 @@ func writeMeshVideoFrameRawBuf(w io.Writer, dl meshStreamDeadliner, timeout time
 	// Coalesce header + payload into a single Write for packets <= 64 KiB so
 	// QUIC emits one STREAM frame instead of splitting the 5-byte header.
 	if len(payload) <= 64<<10 {
+		const maxCoalescedBuf = meshVideoStreamHeaderLen + (64 << 10)
 		total := meshVideoStreamHeaderLen + len(payload)
 		var buf []byte
 		if scratch != nil {
 			if cap(*scratch) < total {
-				*scratch = make([]byte, total)
+				nextCap := cap(*scratch) * 2
+				if nextCap < total {
+					nextCap = total
+				}
+				if nextCap > maxCoalescedBuf {
+					nextCap = maxCoalescedBuf
+				}
+				*scratch = make([]byte, nextCap)
 			}
 			buf = (*scratch)[:total]
 		} else {
@@ -335,9 +380,20 @@ func readMeshVideoFrameRawInto(r io.Reader, dl meshStreamDeadliner, timeout time
 }
 
 func (mw *meshStreamWriter) writeJSON(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
+	buf := meshStreamJSONBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= meshVideoStreamMaxJSON {
+			buf.Reset()
+			meshStreamJSONBufPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
 		return err
+	}
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
 	}
 	return mw.writeRawJSON(b)
 }
@@ -1188,18 +1244,29 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		sendBackpressure := now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
 		enqueueFeedbackRaw(v2wire.PLIRequestJSON)
 		if sendBackpressure {
-			enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
+			enqueueFeedbackRaw(meshSyntheticQoSBackpressureJSON)
 		}
 	}
 	streamQ := newMeshStreamVideoQueue(requestPeerKeyframe, nil)
 	unregisterForwardQ := bridge.registerForwardQueue(streamQ)
 	var pxyActiveFrames, pxyIdleFrames, pxyBytes, pxyKeyFrames, pxyStalls atomic.Uint64
 	var pxyFirstPktMs, pxyTTFFMs, pxyMaxGapMs, pxyLastActiveNs atomic.Int64
+	var pxyStatus, pxyErrCode atomic.Value
+	pxyStatus.Store("ok")
 	defer func() {
 		qStats := streamQ.Stats()
 		unregisterForwardQ()
 		streamQ.Close()
-		s.logDesktopSessionSummary("info", v2wire.SessionSummary{
+		status, _ := pxyStatus.Load().(string)
+		if status == "" {
+			status = "ok"
+		}
+		errCode, _ := pxyErrCode.Load().(string)
+		lvl := "info"
+		if status != "ok" {
+			lvl = "warn"
+		}
+		s.logDesktopSessionSummary(lvl, v2wire.SessionSummary{
 			Side:         "server",
 			TraceID:      trace.traceID,
 			Target:       trace.target,
@@ -1209,7 +1276,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			Preset:       reqPreset,
 			FirstPktMs:   pxyFirstPktMs.Load(),
 			TTFFMs:       pxyTTFFMs.Load(),
-			Status:       "ok",
+			Status:       status,
+			ErrCode:      errCode,
 			DurationMs:   time.Since(streamStartAt).Milliseconds(),
 			ActiveFrames: pxyActiveFrames.Load(),
 			IdleFrames:   pxyIdleFrames.Load(),
@@ -1330,7 +1398,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 						slowWrites++
 						if slowWrites >= 3 && allowSyntheticQoS(now) {
 							slowWrites = 0
-							enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
+							enqueueFeedbackRaw(meshSyntheticQoSBackpressureJSON)
 						}
 					} else if wDur <= 60*time.Millisecond {
 						slowWrites = 0
@@ -1363,7 +1431,15 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 	}()
 
-	<-resCh
+	firstRes := <-resCh
+	if firstRes.err != nil && !errors.Is(firstRes.err, context.Canceled) && !errors.Is(firstRes.err, io.EOF) && websocket.CloseStatus(firstRes.err) != websocket.StatusNormalClosure && websocket.CloseStatus(firstRes.err) != websocket.StatusGoingAway {
+		pxyStatus.Store("error")
+		if code := mapDesktopErrorCode(firstRes.err); code != "" {
+			pxyErrCode.Store(code)
+		} else {
+			pxyErrCode.Store(firstRes.err.Error())
+		}
+	}
 	cancel()
 	_ = stream.Close()
 	_ = conn.CloseNow()

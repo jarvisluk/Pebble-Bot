@@ -154,12 +154,18 @@ const (
 	portableExportStaleTTL = 10 * time.Minute
 	maxPortablePostBytes   = 4 << 20
 	maxPooledPortableBuf   = 512 << 10
+	maxSyncDeltaPostBytes  = 16 << 20
+	maxPooledSyncDeltaBuf  = 512 << 10
+	syncDeltaSlowLogThresh = 500 * time.Millisecond
 )
 
 var (
 	portableUnchangedJSON       = []byte("{\"ok\":true,\"changed\":false}\n")
 	portableUnchangedContentLen = strconv.Itoa(len(portableUnchangedJSON))
 	portablePostBufPool         = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
+	}
+	syncDeltaPostBufPool = sync.Pool{
 		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
 	}
 	syncPortableBodyTimeout = 15 * time.Second
@@ -1632,16 +1638,43 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
 		return
 	}
+	deltaStart := time.Now()
+	buf := syncDeltaPostBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledSyncDeltaBuf {
+			buf.Reset()
+			syncDeltaPostBufPool.Put(buf)
+		}
+	}()
+	if r.ContentLength > 0 && r.ContentLength <= maxSyncDeltaPostBytes {
+		buf.Grow(int(r.ContentLength))
+	}
+	if _, rErr := buf.ReadFrom(http.MaxBytesReader(w, r.Body, maxSyncDeltaPostBytes)); rErr != nil {
+		s.logDiag("warn", "sync", "delta_post_read_error", map[string]string{"err": rErr.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid delta json"})
+		return
+	}
 	var delta state.SyncDelta
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&delta); err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &delta); err != nil {
+		s.logDiag("warn", "sync", "delta_post_decode_error", map[string]string{"err": err.Error()})
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid delta json"})
 		return
 	}
 	store := s.hub.Store()
 	deltaRes, err := store.ImportSyncDelta(delta)
 	if err != nil {
+		s.logDiag("error", "sync", "delta_post_import_error", map[string]string{"err": err.Error(), "elapsedMs": strconv.FormatInt(time.Since(deltaStart).Milliseconds(), 10)})
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if elapsed := time.Since(deltaStart); elapsed >= syncDeltaSlowLogThresh {
+		s.logDiag("warn", "sync", "delta_post_slow", map[string]string{
+			"elapsedMs": strconv.FormatInt(elapsed.Milliseconds(), 10),
+			"bytes":     strconv.Itoa(buf.Len()),
+			"msgs":      strconv.Itoa(deltaRes.Messages.Affected),
+			"runs":      strconv.Itoa(deltaRes.RoutineRunsInserted),
+		})
 	}
 	sessIns := deltaRes.SessionsSynced
 	msgRes := deltaRes.Messages
@@ -1659,24 +1692,40 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if runIns > 0 || ackIns > 0 || watchIns > 0 {
-		seenBots := make(map[string]struct{})
-		for _, r := range delta.RoutineRuns {
-			if bid := strings.TrimSpace(r.BotID); bid != "" {
-				seenBots[bid] = struct{}{}
+		totalEvents := len(delta.RoutineRuns) + len(delta.RoutineErrorAcks) + len(delta.RoutineWatchStates)
+		if totalEvents == 1 {
+			var bid string
+			switch {
+			case len(delta.RoutineRuns) == 1:
+				bid = strings.TrimSpace(delta.RoutineRuns[0].BotID)
+			case len(delta.RoutineErrorAcks) == 1:
+				bid = strings.TrimSpace(delta.RoutineErrorAcks[0].BotID)
+			case len(delta.RoutineWatchStates) == 1:
+				bid = strings.TrimSpace(delta.RoutineWatchStates[0].BotID)
 			}
-		}
-		for _, a := range delta.RoutineErrorAcks {
-			if bid := strings.TrimSpace(a.BotID); bid != "" {
-				seenBots[bid] = struct{}{}
+			if bid != "" {
+				s.hub.BroadcastEvent("routine_updated", bid, map[string]any{"botId": bid, "synced": true})
 			}
-		}
-		for _, ws := range delta.RoutineWatchStates {
-			if bid := strings.TrimSpace(ws.BotID); bid != "" {
-				seenBots[bid] = struct{}{}
+		} else {
+			seenBots := make(map[string]struct{}, min(totalEvents, 16))
+			for _, r := range delta.RoutineRuns {
+				if bid := strings.TrimSpace(r.BotID); bid != "" {
+					seenBots[bid] = struct{}{}
+				}
 			}
-		}
-		for bid := range seenBots {
-			s.hub.BroadcastEvent("routine_updated", bid, map[string]any{"botId": bid, "synced": true})
+			for _, a := range delta.RoutineErrorAcks {
+				if bid := strings.TrimSpace(a.BotID); bid != "" {
+					seenBots[bid] = struct{}{}
+				}
+			}
+			for _, ws := range delta.RoutineWatchStates {
+				if bid := strings.TrimSpace(ws.BotID); bid != "" {
+					seenBots[bid] = struct{}{}
+				}
+			}
+			for bid := range seenBots {
+				s.hub.BroadcastEvent("routine_updated", bid, map[string]any{"botId": bid, "synced": true})
+			}
 		}
 	}
 	if msgIns > 0 {
