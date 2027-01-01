@@ -86,18 +86,36 @@ func (h *Hub) ensureDurableLocked() *durable.Engine {
 	if h.durableStepDB == nil {
 		dbPath := h.durableDBPath()
 		st, err := durable.OpenSQLiteStepStore(dbPath)
-		if err != nil && dbPath != ":memory:" {
-			log.Printf("[durable] open %s failed (%v); falling back to in-memory step store", dbPath, err)
-			st, err = durable.OpenSQLiteStepStore(":memory:")
-		}
 		if err != nil {
-			log.Printf("[durable] failed to initialize step store: %v", err)
+			h.durableInitErr = err
+			h.durableDegraded = true
+			log.Printf("[durable] ERROR: failed to open durable step store %s: %v (running degraded without durable persistence)", dbPath, err)
 			return nil
 		}
+		h.durableInitErr = nil
+		h.durableDegraded = false
 		h.durableStepDB = st
 	}
 	zzIf(h.durableEngine == nil, func() { h.rebuildDurableEngineLocked() })
 	return h.durableEngine
+}
+
+func (h *Hub) DurableError() error {
+	if h == nil {
+		return nil
+	}
+	h.durableMu.Lock()
+	defer h.durableMu.Unlock()
+	return h.durableInitErr
+}
+
+func (h *Hub) DurableDegraded() bool {
+	if h == nil {
+		return false
+	}
+	h.durableMu.Lock()
+	defer h.durableMu.Unlock()
+	return h.durableDegraded
 }
 func (h *Hub) rebuildDurableEngineLocked() {
 	if h.durableStepDB == nil {
@@ -220,7 +238,7 @@ func (h *Hub) closeDurable() {
 	for _, l := range h.durableLeases {
 		leases = append(leases, l)
 	}
-	h.durableLeases, h.durableStepLog, h.durableEngine, h.durableStepDB, h.durableEventLog, h.eventLogBridge, h.durableOwnsLog = nil, nil, nil, nil, nil, nil, false
+	h.durableLeases, h.durableStepLog, h.durableEngine, h.durableStepDB, h.durableEventLog, h.eventLogBridge, h.durableOwnsLog, h.durableInitErr, h.durableDegraded = nil, nil, nil, nil, nil, nil, false, nil, false
 	h.eventLogBridgePtr.Store(nil)
 	h.durableMu.Unlock()
 	if stepLog != nil && len(leases) > 0 {

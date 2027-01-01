@@ -405,3 +405,105 @@ func TestStorageMaintenanceStartLoopIdempotentAndSafe(t *testing.T) {
 		time.Sleep(15 * time.Millisecond) // archcheck:allow — bounded polling interval
 	}
 }
+
+func TestStorageMaintenancePrunesConflictsRotationsDeliveries(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	old35d := formatFixedUTC(now.Add(-35 * 24 * time.Hour))
+	old100d := formatFixedUTC(now.Add(-100 * 24 * time.Hour))
+	recent := func(minsAgo int) string {
+		return formatFixedUTC(now.Add(-time.Duration(minsAgo) * time.Minute))
+	}
+
+	// 1. Seed sync_conflicts.
+	insertConflict := func(id, status, createdAt, resolvedAt string) {
+		t.Helper()
+		if _, err := st.DB().Exec(`
+			INSERT INTO sync_conflicts(conflict_id, path, status, created_at, resolved_at)
+			VALUES (?, 'p', ?, ?, ?)
+		`, id, status, createdAt, resolvedAt); err != nil {
+			t.Fatalf("insert sync_conflict %s: %v", id, err)
+		}
+	}
+	insertConflict("c_old_resolved", "resolved", old35d, old35d)
+	insertConflict("c_old_superseded", "superseded", old35d, "")
+	insertConflict("c_old_unresolved", "unresolved", old35d, "")
+	insertConflict("c_recent_resolved", "resolved", old35d, recent(10))
+
+	// 2. Seed context_rotations: 1 old (>90d) + 5 recent; cap = 3.
+	insertRotation := func(id, createdAt string) {
+		t.Helper()
+		if _, err := st.DB().Exec(`
+			INSERT INTO context_rotations(id, bot_id, created_at)
+			VALUES (?, 'bot1', ?)
+		`, id, createdAt); err != nil {
+			t.Fatalf("insert context_rotation %s: %v", id, err)
+		}
+	}
+	insertRotation("rot_old", old100d)
+	for i := range 5 {
+		insertRotation(fmt.Sprintf("rot_recent_%d", i), recent(50-i))
+	}
+
+	// 3. Seed agent_deliveries.
+	insertDelivery := func(status, createdAt, updatedAt string) {
+		t.Helper()
+		if _, err := st.DB().Exec(`
+			INSERT INTO agent_deliveries(target_kind, target_id, status, created_at, updated_at)
+			VALUES ('bot', 'bot1', ?, ?, ?)
+		`, status, createdAt, updatedAt); err != nil {
+			t.Fatalf("insert agent_delivery %s: %v", status, err)
+		}
+	}
+	insertDelivery(DeliveryStatusAcked, old35d, old35d)
+	insertDelivery(DeliveryStatusDead, old35d, "")
+	insertDelivery(DeliveryStatusPending, old35d, old35d)
+	insertDelivery(DeliveryStatusInFlight, old35d, old35d)
+	insertDelivery(DeliveryStatusAcked, old35d, recent(5))
+
+	rep, err := st.RunStorageMaintenance(context.Background(), StorageMaintenanceOptions{
+		SyncConflictsMaxAge:    30 * 24 * time.Hour,
+		ContextRotationsMaxAge: 90 * 24 * time.Hour,
+		MaxContextRotationRows: 3,
+		AgentDeliveriesMaxAge:  30 * 24 * time.Hour,
+		SkipWALCheckpoint:      true,
+		SkipOptimize:           true,
+		Now:                    now,
+	})
+	if err != nil {
+		t.Fatalf("RunStorageMaintenance: %v", err)
+	}
+
+	if rep.SyncConflictsPruned != 2 {
+		t.Fatalf("SyncConflictsPruned = %d, want 2", rep.SyncConflictsPruned)
+	}
+	var conflictRemain int
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM sync_conflicts`).Scan(&conflictRemain)
+	if conflictRemain != 2 {
+		t.Fatalf("sync_conflicts remaining = %d, want 2 (unresolved + recent resolved)", conflictRemain)
+	}
+
+	if rep.ContextRotationsPruned != 3 { // 1 old + 2 excess recent
+		t.Fatalf("ContextRotationsPruned = %d, want 3", rep.ContextRotationsPruned)
+	}
+	var rotRemain int
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM context_rotations`).Scan(&rotRemain)
+	if rotRemain != 3 {
+		t.Fatalf("context_rotations remaining = %d, want 3", rotRemain)
+	}
+
+	if rep.AgentDeliveriesPruned != 2 { // old acked + old dead
+		t.Fatalf("AgentDeliveriesPruned = %d, want 2", rep.AgentDeliveriesPruned)
+	}
+	var delivRemain int
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM agent_deliveries`).Scan(&delivRemain)
+	if delivRemain != 3 {
+		t.Fatalf("agent_deliveries remaining = %d, want 3 (pending + in_flight + recent acked)", delivRemain)
+	}
+}

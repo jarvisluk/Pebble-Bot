@@ -18,6 +18,10 @@ const (
 	defaultMaxTaskEventRows             = 50000
 	defaultTaskEventsMaxAge             = 30 * 24 * time.Hour
 	defaultTurnTelemetryMaxAge          = 90 * 24 * time.Hour
+	defaultSyncConflictsMaxAge          = 30 * 24 * time.Hour
+	defaultContextRotationsMaxAge       = 90 * 24 * time.Hour
+	defaultMaxContextRotationRows       = 5000
+	defaultAgentDeliveriesMaxAge        = 30 * 24 * time.Hour
 	defaultWALTruncateThresholdBytes    = 8 * 1024 * 1024 // 8 MiB
 	defaultIncrementalVacuumPages       = 200
 )
@@ -32,6 +36,10 @@ type StorageMaintenanceOptions struct {
 	MaxTaskEventRows          int
 	TaskEventsMaxAge          time.Duration
 	TurnTelemetryMaxAge       time.Duration
+	SyncConflictsMaxAge       time.Duration
+	ContextRotationsMaxAge    time.Duration
+	MaxContextRotationRows    int
+	AgentDeliveriesMaxAge     time.Duration
 	WALTruncateThresholdBytes int64
 	IncrementalVacuumPages    int
 	SkipWALCheckpoint         bool
@@ -41,19 +49,22 @@ type StorageMaintenanceOptions struct {
 
 // StorageMaintenanceReport summarizes work performed by a single maintenance pass.
 type StorageMaintenanceReport struct {
-	TurnOutboxPruned    int64
-	RoutineRunsPruned   int64
-	TaskEventsPruned    int64
-	TurnTelemetryPruned int64
-	WALBytesBefore      int64
-	WALBytesAfter       int64
-	WALCheckpointMode   string
-	WALBusy             int
-	WALLocked           int
-	WALCheckpointed     int
-	IncrementalVacuumed bool
-	Optimized           bool
-	Duration            time.Duration
+	TurnOutboxPruned       int64
+	RoutineRunsPruned      int64
+	TaskEventsPruned       int64
+	TurnTelemetryPruned    int64
+	SyncConflictsPruned    int64
+	ContextRotationsPruned int64
+	AgentDeliveriesPruned  int64
+	WALBytesBefore         int64
+	WALBytesAfter          int64
+	WALCheckpointMode      string
+	WALBusy                int
+	WALLocked              int
+	WALCheckpointed        int
+	IncrementalVacuumed    bool
+	Optimized              bool
+	Duration               time.Duration
 }
 
 func (o StorageMaintenanceOptions) withDefaults() StorageMaintenanceOptions {
@@ -77,6 +88,18 @@ func (o StorageMaintenanceOptions) withDefaults() StorageMaintenanceOptions {
 	}
 	if o.TurnTelemetryMaxAge <= 0 {
 		o.TurnTelemetryMaxAge = defaultTurnTelemetryMaxAge
+	}
+	if o.SyncConflictsMaxAge <= 0 {
+		o.SyncConflictsMaxAge = defaultSyncConflictsMaxAge
+	}
+	if o.ContextRotationsMaxAge <= 0 {
+		o.ContextRotationsMaxAge = defaultContextRotationsMaxAge
+	}
+	if o.MaxContextRotationRows <= 0 {
+		o.MaxContextRotationRows = defaultMaxContextRotationRows
+	}
+	if o.AgentDeliveriesMaxAge <= 0 {
+		o.AgentDeliveriesMaxAge = defaultAgentDeliveriesMaxAge
 	}
 	if o.WALTruncateThresholdBytes <= 0 {
 		o.WALTruncateThresholdBytes = defaultWALTruncateThresholdBytes
@@ -203,6 +226,52 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 		return rep, fmt.Errorf("prune turn_telemetry by age: %w", err)
 	} else if n, _ := res.RowsAffected(); n > 0 {
 		rep.TurnTelemetryPruned += n
+	}
+
+	// 3c. Prune resolved/superseded sync_conflicts older than SyncConflictsMaxAge (default 30 days).
+	syncConflictsCutoff := formatFixedUTC(opts.Now.Add(-opts.SyncConflictsMaxAge))
+	if res, err := tx.ExecContext(ctx, `
+		DELETE FROM sync_conflicts
+		WHERE status IN ('resolved', 'superseded')
+		  AND (CASE WHEN resolved_at != '' THEN resolved_at ELSE created_at END) < ?
+	`, syncConflictsCutoff); err != nil {
+		return rep, fmt.Errorf("prune sync_conflicts: %w", err)
+	} else if n, _ := res.RowsAffected(); n > 0 {
+		rep.SyncConflictsPruned += n
+	}
+
+	// 3d. Prune context_rotations older than ContextRotationsMaxAge and cap total rows at MaxContextRotationRows.
+	rotationsCutoff := formatFixedUTC(opts.Now.Add(-opts.ContextRotationsMaxAge))
+	if res, err := tx.ExecContext(ctx, `DELETE FROM context_rotations WHERE created_at < ?`, rotationsCutoff); err != nil {
+		return rep, fmt.Errorf("prune context_rotations by age: %w", err)
+	} else if n, _ := res.RowsAffected(); n > 0 {
+		rep.ContextRotationsPruned += n
+	}
+	if res, err := tx.ExecContext(ctx, `
+		DELETE FROM context_rotations
+		WHERE id IN (
+			SELECT id FROM (
+				SELECT id, ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS rn
+				FROM context_rotations
+			)
+			WHERE rn > ?
+		)
+	`, opts.MaxContextRotationRows); err != nil {
+		return rep, fmt.Errorf("prune context_rotations by count: %w", err)
+	} else if n, _ := res.RowsAffected(); n > 0 {
+		rep.ContextRotationsPruned += n
+	}
+
+	// 3e. Prune terminal agent_deliveries ('acked', 'dead') older than AgentDeliveriesMaxAge (default 30 days).
+	deliveriesCutoff := formatFixedUTC(opts.Now.Add(-opts.AgentDeliveriesMaxAge))
+	if res, err := tx.ExecContext(ctx, `
+		DELETE FROM agent_deliveries
+		WHERE status IN ('acked', 'dead')
+		  AND (CASE WHEN updated_at != '' THEN updated_at ELSE created_at END) < ?
+	`, deliveriesCutoff); err != nil {
+		return rep, fmt.Errorf("prune agent_deliveries: %w", err)
+	} else if n, _ := res.RowsAffected(); n > 0 {
+		rep.AgentDeliveriesPruned += n
 	}
 
 	if err := tx.Commit(); err != nil {

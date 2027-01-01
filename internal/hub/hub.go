@@ -544,6 +544,8 @@ type Hub struct {
 	durableMu                                                    sync.Mutex
 	durableClosed                                                bool
 	durableStepDB                                                *durable.SQLiteStepStore
+	durableInitErr                                               error
+	durableDegraded                                              bool
 	durableEventLog                                              *eventlog.Log
 	eventLogBridge                                               *state.EventLogBridge
 	eventLogBridgePtr                                            atomic.Pointer[state.EventLogBridge]

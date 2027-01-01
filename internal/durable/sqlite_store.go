@@ -46,10 +46,27 @@ CREATE INDEX IF NOT EXISTS idx_durable_steps_task_step
   ON durable_steps(task_id, step_seq, event_kind);
 `
 
+const (
+	defaultMaxCachedTasks  = 512
+	defaultMaxTaskIDsCache = 2048
+	defaultPruneBatchLimit = 500
+)
+
 type SQLiteOption func(*SQLiteStepStore)
 
 func WithSQLiteClock(clock func() time.Time) SQLiteOption {
 	return func(s *SQLiteStepStore) { zzIf(clock != nil, func() { s.clock = clock }) }
+}
+
+func WithSQLiteCacheLimits(maxCachedTasks, maxTaskIDsCache int) SQLiteOption {
+	return func(s *SQLiteStepStore) {
+		if maxCachedTasks > 0 {
+			s.maxCachedTasks = maxCachedTasks
+		}
+		if maxTaskIDsCache > 0 {
+			s.maxTaskIDsCache = maxTaskIDsCache
+		}
+	}
 }
 
 type cachedCompletedStep struct {
@@ -60,6 +77,7 @@ type cachedCompletedStep struct {
 type SQLiteStepStore struct {
 	db                    *sql.DB
 	conn                  *sql.Conn
+	isMemory              bool
 	mu                    sync.Mutex
 	clock                 func() time.Time
 	stmtCurrentLease      *sql.Stmt
@@ -71,10 +89,14 @@ type SQLiteStepStore struct {
 	stmtReleaseLease      *sql.Stmt
 	stmtInsertStep        *sql.Stmt
 	stepsCache            map[string][]StepRecord
+	stepsCacheOrder       []string
 	completedCache        map[string]map[uint64]cachedCompletedStep
+	completedCacheOrder   []string
 	taskIDsCache          []string
 	taskIDsValid          bool
 	knownTaskIDs          map[string]struct{}
+	maxCachedTasks        int
+	maxTaskIDsCache       int
 }
 
 func cloneStepRecordSlice(in []StepRecord) []StepRecord {
@@ -110,6 +132,77 @@ func cloneStepResult(r StepResult) StepResult {
 	return r
 }
 
+func (s *SQLiteStepStore) cachedTaskLimit() int {
+	if s.maxCachedTasks > 0 {
+		return s.maxCachedTasks
+	}
+	return defaultMaxCachedTasks
+}
+
+func (s *SQLiteStepStore) taskIDsCacheLimit() int {
+	if s.maxTaskIDsCache > 0 {
+		return s.maxTaskIDsCache
+	}
+	return defaultMaxTaskIDsCache
+}
+
+func touchCacheOrder(order []string, key string) []string {
+	n := len(order)
+	if n > 0 && order[n-1] == key {
+		return order
+	}
+	for i := 0; i < n; i++ {
+		if order[i] == key {
+			copy(order[i:], order[i+1:])
+			order[n-1] = key
+			return order
+		}
+	}
+	return append(order, key)
+}
+
+func removeCacheOrder(order []string, key string) []string {
+	for i := 0; i < len(order); i++ {
+		if order[i] == key {
+			return append(order[:i], order[i+1:]...)
+		}
+	}
+	return order
+}
+
+func (s *SQLiteStepStore) putStepsCacheLocked(taskID string, steps []StepRecord) {
+	if s.stepsCache == nil {
+		s.stepsCache = make(map[string][]StepRecord)
+	}
+	s.stepsCache[taskID] = steps
+	s.stepsCacheOrder = touchCacheOrder(s.stepsCacheOrder, taskID)
+	limit := s.cachedTaskLimit()
+	for len(s.stepsCache) > limit && len(s.stepsCacheOrder) > 0 {
+		evictID := s.stepsCacheOrder[0]
+		s.stepsCacheOrder = s.stepsCacheOrder[1:]
+		delete(s.stepsCache, evictID)
+	}
+}
+
+func (s *SQLiteStepStore) putCompletedCacheLocked(taskID string, stepSeq uint64, entry cachedCompletedStep) {
+	if s.completedCache == nil {
+		s.completedCache = make(map[string]map[uint64]cachedCompletedStep)
+	}
+	bySeq := s.completedCache[taskID]
+	if bySeq == nil {
+		bySeq = make(map[uint64]cachedCompletedStep)
+		s.completedCache[taskID] = bySeq
+	}
+	bySeq[stepSeq] = entry
+	s.completedCacheOrder = touchCacheOrder(s.completedCacheOrder, taskID)
+	limit := s.cachedTaskLimit()
+	for len(s.completedCache) > limit && len(s.completedCacheOrder) > 0 {
+		evictID := s.completedCacheOrder[0]
+		s.completedCacheOrder = s.completedCacheOrder[1:]
+		delete(s.completedCache, evictID)
+	}
+}
+
 func (s *SQLiteStepStore) applyAppendedStepCacheLocked(record StepRecord, logSeq int64, logSeqOK bool, createdAt time.Time) {
 	if s.stepsCache != nil {
 		if cached, hit := s.stepsCache[record.TaskID]; hit {
@@ -122,9 +215,10 @@ func (s *SQLiteStepStore) applyAppendedStepCacheLocked(record StepRecord, logSeq
 					copy(cp, record.Payload)
 					rec.Payload = cp
 				}
-				s.stepsCache[record.TaskID] = append(cached, rec)
+				s.putStepsCacheLocked(record.TaskID, append(cached, rec))
 			} else {
 				delete(s.stepsCache, record.TaskID)
+				s.stepsCacheOrder = removeCacheOrder(s.stepsCacheOrder, record.TaskID)
 			}
 		}
 	}
@@ -142,16 +236,22 @@ func (s *SQLiteStepStore) applyAppendedStepCacheLocked(record StepRecord, logSeq
 				Replayed:   true,
 				LeaseEpoch: record.LeaseEpoch,
 			}
-			bySeq[record.StepSeq] = cachedCompletedStep{res: cloneStepResult(res), ok: true}
+			s.putCompletedCacheLocked(record.TaskID, record.StepSeq, cachedCompletedStep{res: cloneStepResult(res), ok: true})
 		}
 	}
 	if s.taskIDsValid {
 		if _, known := s.knownTaskIDs[record.TaskID]; !known {
-			if s.knownTaskIDs == nil {
-				s.knownTaskIDs = make(map[string]struct{}, 1)
+			if len(s.taskIDsCache) >= s.taskIDsCacheLimit() {
+				s.taskIDsValid = false
+				s.taskIDsCache = nil
+				s.knownTaskIDs = nil
+			} else {
+				if s.knownTaskIDs == nil {
+					s.knownTaskIDs = make(map[string]struct{}, 1)
+				}
+				s.knownTaskIDs[record.TaskID] = struct{}{}
+				s.taskIDsCache = append(s.taskIDsCache, record.TaskID)
 			}
-			s.knownTaskIDs[record.TaskID] = struct{}{}
-			s.taskIDsCache = append(s.taskIDsCache, record.TaskID)
 		}
 	}
 }
@@ -192,7 +292,14 @@ func OpenSQLiteStepStore(dbPath string, opts ...SQLiteOption) (*SQLiteStepStore,
 		_ = db.Close()
 		return nil, fmt.Errorf("acquire durable sqlite conn: %w", err)
 	}
-	s := &SQLiteStepStore{db: db, conn: conn, clock: func() time.Time { return time.Now().UTC() }}
+	s := &SQLiteStepStore{
+		db:              db,
+		conn:            conn,
+		isMemory:        dbPath == ":memory:",
+		clock:           func() time.Time { return time.Now().UTC() },
+		maxCachedTasks:  defaultMaxCachedTasks,
+		maxTaskIDsCache: defaultMaxTaskIDsCache,
+	}
 	for _, opt := range opts {
 		zzIf(opt != nil, func() { opt(s) })
 	}
@@ -237,7 +344,9 @@ func (s *SQLiteStepStore) Close() error {
 	}
 	s.mu.Lock()
 	s.stepsCache = nil
+	s.stepsCacheOrder = nil
 	s.completedCache = nil
+	s.completedCacheOrder = nil
 	s.taskIDsCache = nil
 	s.taskIDsValid = false
 	s.knownTaskIDs = nil
@@ -529,6 +638,7 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 	defer s.mu.Unlock()
 	if bySeq := s.completedCache[taskID]; bySeq != nil {
 		if entry, hit := bySeq[stepSeq]; hit {
+			s.completedCacheOrder = touchCacheOrder(s.completedCacheOrder, taskID)
 			if !entry.ok {
 				return StepResult{}, false, nil
 			}
@@ -539,15 +649,7 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 	var leaseEpoch int64
 	err := s.stmtLoadCompletedStep.QueryRowContext(ctx, taskID, int64(stepSeq), string(EventStepCompleted)).Scan(&stepKind, &statusStr, &leaseEpoch, &payloadStr, &errText)
 	if errors.Is(err, sql.ErrNoRows) {
-		if s.completedCache == nil {
-			s.completedCache = make(map[string]map[uint64]cachedCompletedStep)
-		}
-		bySeq := s.completedCache[taskID]
-		if bySeq == nil {
-			bySeq = make(map[uint64]cachedCompletedStep)
-			s.completedCache[taskID] = bySeq
-		}
-		bySeq[stepSeq] = cachedCompletedStep{}
+		s.putCompletedCacheLocked(taskID, stepSeq, cachedCompletedStep{})
 		return StepResult{}, false, nil
 	}
 	if err != nil {
@@ -569,15 +671,7 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 		Replayed:   true,
 		LeaseEpoch: uint64(leaseEpoch),
 	}
-	if s.completedCache == nil {
-		s.completedCache = make(map[string]map[uint64]cachedCompletedStep)
-	}
-	bySeq := s.completedCache[taskID]
-	if bySeq == nil {
-		bySeq = make(map[uint64]cachedCompletedStep)
-		s.completedCache[taskID] = bySeq
-	}
-	bySeq[stepSeq] = cachedCompletedStep{res: cloneStepResult(res), ok: true}
+	s.putCompletedCacheLocked(taskID, stepSeq, cachedCompletedStep{res: cloneStepResult(res), ok: true})
 	return res, true, nil
 }
 func (s *SQLiteStepStore) loadStepsFromDBLocked(ctx context.Context, taskID string) ([]StepRecord, error) {
@@ -617,16 +711,14 @@ func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepR
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cached, hit := s.stepsCache[taskID]; hit {
+		s.stepsCacheOrder = touchCacheOrder(s.stepsCacheOrder, taskID)
 		return cloneStepRecordSlice(cached), nil
 	}
 	out, err := s.loadStepsFromDBLocked(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	if s.stepsCache == nil {
-		s.stepsCache = make(map[string][]StepRecord)
-	}
-	s.stepsCache[taskID] = cloneStepRecordSlice(out)
+	s.putStepsCacheLocked(taskID, cloneStepRecordSlice(out))
 	return out, nil
 }
 
@@ -640,16 +732,14 @@ func (s *SQLiteStepStore) LoadStepsReadOnly(ctx context.Context, taskID string) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cached, hit := s.stepsCache[taskID]; hit {
+		s.stepsCacheOrder = touchCacheOrder(s.stepsCacheOrder, taskID)
 		return cached[:len(cached):len(cached)], nil
 	}
 	out, err := s.loadStepsFromDBLocked(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	if s.stepsCache == nil {
-		s.stepsCache = make(map[string][]StepRecord)
-	}
-	s.stepsCache[taskID] = out
+	s.putStepsCacheLocked(taskID, out)
 	return out[:len(out):len(out)], nil
 }
 
@@ -683,14 +773,150 @@ func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	known := make(map[string]struct{}, len(ids))
-	cp := make([]string, len(ids))
-	copy(cp, ids)
-	for _, id := range ids {
-		known[id] = struct{}{}
+	if len(ids) <= s.taskIDsCacheLimit() {
+		known := make(map[string]struct{}, len(ids))
+		cp := make([]string, len(ids))
+		copy(cp, ids)
+		for _, id := range ids {
+			known[id] = struct{}{}
+		}
+		s.taskIDsCache = cp
+		s.knownTaskIDs = known
+		s.taskIDsValid = true
+	} else {
+		s.taskIDsCache = nil
+		s.knownTaskIDs = nil
+		s.taskIDsValid = false
 	}
-	s.taskIDsCache = cp
-	s.knownTaskIDs = known
-	s.taskIDsValid = true
 	return ids, nil
+}
+
+// PruneTerminalRecords deletes up to limit expired terminal task histories from
+// durable_steps and up to limit expired/inactive rows from durable_leases older
+// than cutoff, invalidates affected caches, and executes PRAGMA wal_checkpoint(PASSIVE)
+// on file-backed stores.
+func (s *SQLiteStepStore) PruneTerminalRecords(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if cutoff.IsZero() {
+		return 0, nil
+	}
+	if limit <= 0 {
+		limit = defaultPruneBatchLimit
+	}
+	cutoffStr := formatTimeUTC(cutoff.UTC())
+	var totalDeleted int64
+	var prunedTaskIDs []string
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowStr := formatTimeUTC(s.now())
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = s.conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	if err := s.beginImmediateLocked(ctx); err != nil {
+		return 0, err
+	}
+
+	rows, err := s.conn.QueryContext(ctx, `
+		SELECT s.task_id
+		FROM durable_steps s
+		WHERE s.event_kind = ?
+		  AND s.state IN (?, ?, ?)
+		  AND s.log_seq = (
+			SELECT MAX(s2.log_seq)
+			FROM durable_steps s2
+			WHERE s2.task_id = s.task_id
+			  AND s2.event_kind = ?
+		  )
+		  AND s.created_at < ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM durable_leases l
+			WHERE l.task_id = s.task_id
+			  AND l.active = 1
+			  AND l.expires_at >= ?
+		  )
+		ORDER BY s.log_seq ASC
+		LIMIT ?
+	`, string(EventTaskStateChanged), string(StateCompleted), string(StateFailed), string(StateCancelled), string(EventTaskStateChanged), cutoffStr, nowStr, limit)
+	if err != nil {
+		return 0, fmt.Errorf("select expired terminal durable tasks: %w", err)
+	}
+	for rows.Next() {
+		var tid string
+		if err := rows.Scan(&tid); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan expired terminal durable task: %w", err)
+		}
+		prunedTaskIDs = append(prunedTaskIDs, tid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("iterate expired terminal durable tasks: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, tid := range prunedTaskIDs {
+		res, err := s.conn.ExecContext(ctx, `DELETE FROM durable_steps WHERE task_id = ?`, tid)
+		if err != nil {
+			return 0, fmt.Errorf("delete durable_steps for task %s: %w", tid, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			totalDeleted += n
+		}
+		if res, err := s.conn.ExecContext(ctx, `DELETE FROM durable_leases WHERE task_id = ? AND (active = 0 OR expires_at < ?)`, tid, nowStr); err != nil {
+			return 0, fmt.Errorf("delete durable_lease for task %s: %w", tid, err)
+		} else if n, _ := res.RowsAffected(); n > 0 {
+			totalDeleted += n
+		}
+	}
+
+	res, err := s.conn.ExecContext(ctx, `
+		DELETE FROM durable_leases
+		WHERE task_id IN (
+			SELECT task_id FROM durable_leases
+			WHERE (active = 0 OR expires_at < ?)
+			  AND updated_at < ?
+			ORDER BY updated_at ASC
+			LIMIT ?
+		)
+	`, nowStr, cutoffStr, limit)
+	if err != nil {
+		return 0, fmt.Errorf("prune expired durable_leases: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		totalDeleted += n
+	}
+
+	if _, err := s.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return 0, fmt.Errorf("commit durable prune tx: %w", err)
+	}
+	committed = true
+
+	if len(prunedTaskIDs) > 0 {
+		for _, tid := range prunedTaskIDs {
+			delete(s.stepsCache, tid)
+			s.stepsCacheOrder = removeCacheOrder(s.stepsCacheOrder, tid)
+			delete(s.completedCache, tid)
+			s.completedCacheOrder = removeCacheOrder(s.completedCacheOrder, tid)
+		}
+		s.taskIDsValid = false
+		s.taskIDsCache = nil
+		s.knownTaskIDs = nil
+	}
+
+	if !s.isMemory {
+		_, _ = s.conn.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	}
+	return totalDeleted, nil
 }
