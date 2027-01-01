@@ -61,7 +61,7 @@
 .img-lb-img {
   display: block;
   max-width: min(96vw, 100%);
-  max-height: calc(100vh - 132px);
+  max-height: calc(100vh - var(--win-titlebar-h) - 132px);
   width: auto;
   height: auto;
   object-fit: contain;
@@ -159,10 +159,6 @@
 
 html.mac-app .img-lb-top {
   padding-top: max(52px, env(safe-area-inset-top));
-}
-
-html.win-app .img-lb-top {
-  padding-top: max(40px, env(safe-area-inset-top));
 }
 
 .img-lb-top.is-hidden {

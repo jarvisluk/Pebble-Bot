@@ -4872,7 +4872,8 @@
     "vaultImportSummaryDetail": "Обнаружен формат {format}: всего {total} · новых: {added} · дополнено: {enriched} · совпадений: {identical} · конфликтов: {conflicts}",
     "vaultSourceBadge": "Из {source}",
     "voiceWebLocalNoteDesc": "Встроенное системное распознавание речи и жесты удержания доступны в приложениях Pebble для iOS, macOS и Android. В веб-версии настройте собственный ASR API выше для диктовки в чате.",
-    "voiceWebLocalNoteTitle": "Локальная диктовка"
+    "voiceWebLocalNoteTitle": "Локальная диктовка",
+    "winControls": "Управление окном"
   },
   "web_android": {
     "cacheProbeActiveTitle": "Активные тесты",

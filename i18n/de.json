@@ -4875,7 +4875,8 @@
     "vaultImportSummaryDetail": "Erkannt: {format}: {total} gesamt · {added} neu · {enriched} ergänzt · {identical} identisch · {conflicts} Konflikte",
     "vaultSourceBadge": "Von {source}",
     "voiceWebLocalNoteDesc": "Systemintegrierte Spracheingabe und Gedrückthalten-Gesten stehen in den Pebble-Apps für iOS, macOS und Android bereit. Im Web oben eine eigene ASR-API konfigurieren, um direkt im Chat zu diktieren.",
-    "voiceWebLocalNoteTitle": "Lokales Diktat"
+    "voiceWebLocalNoteTitle": "Lokales Diktat",
+    "winControls": "Fenstersteuerung"
   },
   "web_android": {
     "cacheProbeActiveTitle": "Aktive Probes",

@@ -3986,6 +3986,7 @@ export const ja: Record<string, string> = {
   wakeupWaitMultiAny: '{n} 件のタスクのいずれかの完了を待機中 ({done}/{n})',
   wakeupWaitRule: '複数ターゲット条件',
   wakeupWaitSingle: '「{name}」の完了を待機中',
+  winControls: 'ウィンドウ操作',
   winMaximize: '最大化',
   winMinimize: '最小化',
   winRestore: '元のサイズに戻す',

@@ -856,17 +856,9 @@ const WINDOWS_EMULATION_SCRIPT = `
     const root = document.documentElement;
     if (mode === 'win-app') {
       root.classList.add('win-app');
-      let ctrl = document.querySelector('.win-caption-controls');
-      if (!ctrl) {
-        ctrl = document.createElement('div');
-        ctrl.className = 'win-caption-controls';
-        ctrl.setAttribute('data-audit-mock', '1');
-        ctrl.style.cssText = 'position:fixed;top:0;right:0;width:138px;height:32px;display:flex;z-index:9999;';
-        document.body.appendChild(ctrl);
-      }
     } else {
       root.classList.remove('win-app');
-      document.querySelectorAll('.win-caption-controls[data-audit-mock="1"]').forEach((el) => el.remove());
+      document.querySelectorAll('.win-titlebar[data-audit-mock="1"], .win-caption-controls[data-audit-mock="1"]').forEach((el) => el.remove());
     }
 
     let styleEl = document.getElementById('__pebble_win_audit_style');
@@ -1110,30 +1102,66 @@ const GEOMETRY_AUDIT_EXPR = `
     }
   }
 
-  // 3. Under html.win-app: .win-caption-controls ZERO intersection with visible interactive elements or text in headers
+  // 3. Under html.win-app: dedicated 32px .win-titlebar + .win-caption-controls ZERO intersection with content headers, and zero legacy right-avoidance padding
   if (document.documentElement.classList.contains('win-app')) {
+    const titlebar = document.querySelector('.win-titlebar');
     const cap = document.querySelector('.win-caption-controls');
-    if (cap && isVisible(cap)) {
-      const cr = cap.getBoundingClientRect();
+    if (!titlebar || !isVisible(titlebar)) {
+      violations.push({
+        rule: 'win-titlebar-missing',
+        selector: '.win-titlebar',
+        detail: 'expected visible dedicated .win-titlebar under html.win-app',
+      });
+    } else {
+      const tr = titlebar.getBoundingClientRect();
+      if (tr.height < 28 || tr.height > 36 || tr.top > 1) {
+        violations.push({
+          rule: 'win-titlebar-geometry',
+          selector: '.win-titlebar',
+          detail: 'unexpected titlebar geometry top=' + tr.top.toFixed(1) + ' height=' + tr.height.toFixed(1),
+        });
+      }
       const headerSelectors = '.chat-hd, .set-hd, .bot-info-hd, .stage-topbar, .standalone-grid-bar, .dsetup-head, .unbox-full-head';
       const headers = document.querySelectorAll(headerSelectors);
       for (const hd of headers) {
         if (!isVisible(hd)) continue;
-        const items = hd.querySelectorAll('button, a, input, select, h1, h2, h3, span');
-        for (const item of items) {
-          if (!isVisible(item)) continue;
-          const ir = item.getBoundingClientRect();
-          const overlapX = Math.min(cr.right, ir.right) - Math.max(cr.left, ir.left);
-          const overlapY = Math.min(cr.bottom, ir.bottom) - Math.max(cr.top, ir.top);
-          if (overlapX > 1 && overlapY > 1) {
-            violations.push({
-              rule: 'win-caption-overlap',
-              selector: desc(item),
-              detail: 'overlaps .win-caption-controls by ' + overlapX.toFixed(1) + 'x' + overlapY.toFixed(1) + 'px',
-            });
+        const hr = hd.getBoundingClientRect();
+        const barOverlapY = Math.min(tr.bottom, hr.bottom) - Math.max(tr.top, hr.top);
+        if (barOverlapY > 1) {
+          violations.push({
+            rule: 'win-titlebar-overlap',
+            selector: desc(hd),
+            detail: 'overlaps .win-titlebar vertically by ' + barOverlapY.toFixed(1) + 'px (titlebar bottom=' + tr.bottom.toFixed(1) + ', header top=' + hr.top.toFixed(1) + ')',
+          });
+        }
+        const pr = parseFloat(getComputedStyle(hd).paddingRight) || 0;
+        if (pr > 32) {
+          violations.push({
+            rule: 'win-header-stale-avoidance',
+            selector: desc(hd),
+            detail: 'unexpectedly large padding-right=' + pr.toFixed(1) + 'px under dedicated Windows titlebar',
+          });
+        }
+        if (cap && isVisible(cap)) {
+          const cr = cap.getBoundingClientRect();
+          const items = hd.querySelectorAll('button, a, input, select, h1, h2, h3, span');
+          for (const item of items) {
+            if (!isVisible(item)) continue;
+            const ir = item.getBoundingClientRect();
+            const overlapX = Math.min(cr.right, ir.right) - Math.max(cr.left, ir.left);
+            const overlapY = Math.min(cr.bottom, ir.bottom) - Math.max(cr.top, ir.top);
+            if (overlapX > 1 && overlapY > 1) {
+              violations.push({
+                rule: 'win-caption-overlap',
+                selector: desc(item),
+                detail: 'overlaps .win-caption-controls by ' + overlapX.toFixed(1) + 'x' + overlapY.toFixed(1) + 'px',
+              });
+            }
           }
         }
       }
+    }
+    if (cap && isVisible(cap)) {
       // Verify real .win-caption-btn maximize/restore icons never display simultaneously.
       const maxIcon = cap.querySelector('.win-caption-btn .win-icon-max');
       const restoreIcon = cap.querySelector('.win-caption-btn .win-icon-restore');
@@ -1592,6 +1620,14 @@ async function main() {
                   window.__applyPebbleAuditMode(${JSON.stringify(mode)}, ${JSON.stringify(opts.pseudo)});
                 }
               })()`);
+              if (mode === 'win-app') {
+                const winDeadline = Date.now() + 2000;
+                while (Date.now() < winDeadline) {
+                  const ready = await cdp.eval(`Boolean(document.querySelector('.win-titlebar .win-caption-controls'))`);
+                  if (ready) break;
+                  await sleep(25);
+                }
+              }
               await sleep(60);
 
               const violations = await cdp.eval(GEOMETRY_AUDIT_EXPR);

@@ -3986,6 +3986,7 @@ export const de: Record<string, string> = {
   wakeupWaitMultiAny: 'Wartet auf eine von {n} Aufgaben ({done}/{n})',
   wakeupWaitRule: 'Regel bei mehreren Zielen',
   wakeupWaitSingle: 'Wartet auf {name}',
+  winControls: 'Fenstersteuerung',
   winMaximize: 'Maximieren',
   winMinimize: 'Minimieren',
   winRestore: 'Wiederherstellen',

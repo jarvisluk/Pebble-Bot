@@ -4868,7 +4868,8 @@
     "vaultImportSummaryDetail": "{format} を検出：計 {total} 件 · 新規 {added} · 補完 {enriched} · 一致 {identical} · 競合 {conflicts}",
     "vaultSourceBadge": "{source} から",
     "voiceWebLocalNoteDesc": "システム標準のリアルタイム音声認識と長押しジェスチャーは Pebble の iOS / macOS / Android アプリで利用できます。Web では上のカスタム ASR API を設定するとチャットで音声入力できます。",
-    "voiceWebLocalNoteTitle": "デバイス上の音声入力"
+    "voiceWebLocalNoteTitle": "デバイス上の音声入力",
+    "winControls": "ウィンドウ操作"
   },
   "web_android": {
     "cacheProbeActiveTitle": "実行中のプローブ",

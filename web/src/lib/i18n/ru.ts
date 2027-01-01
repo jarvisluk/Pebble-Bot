@@ -3986,6 +3986,7 @@ export const ru: Record<string, string> = {
   wakeupWaitMultiAny: 'Ожидание любой из {n} задач ({done}/{n})',
   wakeupWaitRule: 'Правило для целей',
   wakeupWaitSingle: 'Ожидание «{name}»',
+  winControls: 'Управление окном',
   winMaximize: 'Развернуть',
   winMinimize: 'Свернуть',
   winRestore: 'Восстановить',

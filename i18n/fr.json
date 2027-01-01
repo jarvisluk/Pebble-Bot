@@ -4869,7 +4869,8 @@
     "vaultImportSummaryDetail": "Détecté {format} : {total} au total · {added} nouveaux · {enriched} enrichis · {identical} identiques · {conflicts} conflits",
     "vaultSourceBadge": "De {source}",
     "voiceWebLocalNoteDesc": "La dictée vocale intégrée au système et les gestes d'appui prolongé sont disponibles dans les apps Pebble iOS, macOS et Android. Sur le Web, configurez une API ASR personnalisée ci-dessus pour dicter dans le chat.",
-    "voiceWebLocalNoteTitle": "Dictée sur l'appareil"
+    "voiceWebLocalNoteTitle": "Dictée sur l'appareil",
+    "winControls": "Contrôles de fenêtre"
   },
   "web_android": {
     "cacheProbeActiveTitle": "Sondes actives",

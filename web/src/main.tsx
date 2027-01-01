@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/app.css';
 import App from './App';
@@ -15,6 +15,9 @@ const WinWindowControls = lazy(() =>
 
 function shouldLoadWinWindowControls(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('win-app')) {
+    return true;
+  }
   const w = window as unknown as {
     __pebbleWinShell?: boolean;
     _wails?: unknown;
@@ -25,7 +28,28 @@ function shouldLoadWinWindowControls(): boolean {
   return !isMobile && isWinOS && Boolean(w.__pebbleWinShell || w._wails || w.chrome?.webview);
 }
 
-const HAS_WIN_WINDOW_CONTROLS = shouldLoadWinWindowControls();
+const WinShellChromeHost: React.FC = () => {
+  const [enabled, setEnabled] = useState<boolean>(() => shouldLoadWinWindowControls());
+
+  useEffect(() => {
+    if (enabled || typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const sync = () => {
+      if (shouldLoadWinWindowControls()) setEnabled(true);
+    };
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, [enabled]);
+
+  if (!enabled) return null;
+  return (
+    <Suspense fallback={null}>
+      <WinWindowControls />
+    </Suspense>
+  );
+};
 
 function summarizeStack(stack?: string): string {
   if (!stack) return '';
@@ -75,11 +99,7 @@ function renderApp() {
         ) : (
           <App />
         )}
-        {HAS_WIN_WINDOW_CONTROLS && (
-          <Suspense fallback={null}>
-            <WinWindowControls />
-          </Suspense>
-        )}
+        <WinShellChromeHost />
       </ErrorBoundary>
     </React.StrictMode>,
   );

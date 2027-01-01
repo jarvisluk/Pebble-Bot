@@ -4873,7 +4873,8 @@
     "vaultImportSummaryDetail": "{format} 감지됨: 전체 {total}개 · 신규 {added} · 보강 {enriched} · 동일 {identical} · 충돌 {conflicts}",
     "vaultSourceBadge": "{source} 출처",
     "voiceWebLocalNoteDesc": "시스템 기본 실시간 음성 인식과 길게 누르기 제스처는 Pebble iOS, macOS, Android 앱에서 사용할 수 있습니다. 웹에서는 위 사용자 지정 ASR API를 설정하면 채팅에서 바로 음성 입력할 수 있습니다.",
-    "voiceWebLocalNoteTitle": "온디바이스 음성 인식"
+    "voiceWebLocalNoteTitle": "온디바이스 음성 인식",
+    "winControls": "창 제어"
   },
   "web_android": {
     "cacheProbeActiveTitle": "진행 중인 탐지",

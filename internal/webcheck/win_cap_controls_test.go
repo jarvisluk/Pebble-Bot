@@ -19,6 +19,9 @@ func TestWindowsCaptionMaximizeRestoreIconVisibility(t *testing.T) {
 	// maximize/restore toggle rules must use at least (0,2,0) to prevent both
 	// icons from rendering overlapping in the top-right corner on Windows.
 	required := []string{
+		".win-titlebar {",
+		"--win-titlebar-h: 32px;",
+		".win-titlebar-drag {",
 		".win-caption-btn {",
 		".win-caption-btn .win-icon-restore { display: none; }",
 		"html.win-maximized .win-caption-btn .win-icon-max { display: none; }",
@@ -30,16 +33,17 @@ func TestWindowsCaptionMaximizeRestoreIconVisibility(t *testing.T) {
 		}
 	}
 
-	// Guard against drifted legacy .win-cap-* selectors returning in layout.css.
+	// Guard against drifted legacy .win-cap-* selectors or old right-padding header avoidance returning in layout.css.
 	forbidden := []string{
 		".win-cap-btn",
 		".win-cap-close",
 		".win-cap-max",
 		".win-cap-restore",
+		"padding-right: 146px",
 	}
 	for _, sel := range forbidden {
 		if strings.Contains(css, sel) {
-			t.Errorf("layout.css must use canonical .win-caption-* / .win-icon-* selectors (matching pebble-remote-desktop), found legacy %s", sel)
+			t.Errorf("layout.css must use dedicated .win-titlebar and canonical .win-caption-* selectors without right-avoidance hacks, found legacy %s", sel)
 		}
 	}
 }

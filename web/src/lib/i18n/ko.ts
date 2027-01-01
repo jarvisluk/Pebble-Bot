@@ -3986,6 +3986,7 @@ export const ko: Record<string, string> = {
   wakeupWaitMultiAny: '작업 {n}개 중 하나 완료 대기 중 ({done}/{n})',
   wakeupWaitRule: '다중 대상 규칙',
   wakeupWaitSingle: '\'{name}\' 완료 대기 중',
+  winControls: '창 제어',
   winMaximize: '최대화',
   winMinimize: '최소화',
   winRestore: '복원',

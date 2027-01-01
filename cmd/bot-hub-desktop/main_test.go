@@ -83,6 +83,13 @@ func TestDesktopWindowOptions(t *testing.T) {
 	tbFailIf(t, !strings.Contains(winOpts.JS, "win-app"), "expected win-app init JS, got %q", winOpts.JS)
 	tbFailIf(t, len(appIcon) == 0, "expected embedded appIcon PNG")
 
+	syncJS := winStateSyncJS(true, false)
+	tbFailIf(t, !strings.Contains(syncJS, "toggle('win-maximized',true)"), "expected win-maximized=true in syncJS, got %q", syncJS)
+	tbFailIf(t, !strings.Contains(syncJS, "toggle('win-fullscreen',false)"), "expected win-fullscreen=false in syncJS, got %q", syncJS)
+	fsJS := winStateSyncJS(false, true)
+	tbFailIf(t, !strings.Contains(fsJS, "toggle('win-maximized',false)"), "expected win-maximized=false in fsJS, got %q", fsJS)
+	tbFailIf(t, !strings.Contains(fsJS, "toggle('win-fullscreen',true)"), "expected win-fullscreen=true in fsJS, got %q", fsJS)
+
 	macOpts := desktopWindowOptions(false)
 	tbFailIf(t, macOpts.Frameless, "expected non-Windows Frameless=false")
 	tbFailIf(t, macOpts.AllowSimpleEventEmit, "expected non-Windows AllowSimpleEventEmit=false")

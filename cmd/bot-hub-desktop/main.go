@@ -43,6 +43,11 @@ const (
 	winShellInitJS = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');}"
 )
 
+func winStateSyncJS(maximized, fullscreen bool) string {
+	return "document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(maximized) + ");" +
+		"document.documentElement.classList.toggle('win-fullscreen'," + strconv.FormatBool(fullscreen) + ");"
+}
+
 func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
 	bg := application.NewRGB(255, 255, 255)
 	if isWin {
@@ -352,15 +357,17 @@ func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 		}
 	})
 	if isWin {
-		syncWinMax := func(max bool) {
-			win.ExecJS("document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(max) + ");")
+		syncWinState := func(max, fs bool) {
+			win.ExecJS(winStateSyncJS(max, fs))
 		}
 		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
-			win.ExecJS(winShellInitJS + "document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(win.IsMaximised()) + ");")
+			win.ExecJS(winShellInitJS + winStateSyncJS(win.IsMaximised(), win.IsFullscreen()))
 		})
-		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinMax(true) })
-		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinMax(false) })
-		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinMax(win.IsMaximised()) })
+		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinState(true, win.IsFullscreen()) })
+		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinState(false, win.IsFullscreen()) })
+		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinState(win.IsMaximised(), win.IsFullscreen()) })
+		win.RegisterHook(events.Windows.WindowFullscreen, func(*application.WindowEvent) { syncWinState(win.IsMaximised(), true) })
+		win.RegisterHook(events.Windows.WindowUnFullscreen, func(*application.WindowEvent) { syncWinState(win.IsMaximised(), false) })
 	}
 	for _, ev := range []events.WindowEventType{
 		events.Common.WindowDidMove,
@@ -561,6 +568,10 @@ func (d *desktop) run() {
 		})
 		d.app.Event.On("pebble:win:maximize", func(*application.CustomEvent) {
 			if win := d.currentWindow(); win != nil {
+				if win.IsFullscreen() {
+					win.UnFullscreen()
+					return
+				}
 				win.ToggleMaximise()
 			}
 		})

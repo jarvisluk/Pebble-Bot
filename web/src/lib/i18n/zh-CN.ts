@@ -3986,6 +3986,7 @@ export const zhCN: Record<string, string> = {
   wakeupWaitMultiAny: '等待 {n} 个任务任一完成（{done}/{n}）',
   wakeupWaitRule: '多目标触发规则',
   wakeupWaitSingle: '等待「{name}」结束',
+  winControls: '窗口控制',
   winMaximize: '最大化',
   winMinimize: '最小化',
   winRestore: '还原',

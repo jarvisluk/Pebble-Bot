@@ -4936,7 +4936,8 @@
     "vaultImportSummaryDetail": "辨識為 {format}：共 {total} 項 · 新增 {added} · 補充 {enriched} · 一致 {identical} · 衝突 {conflicts}",
     "vaultSourceBadge": "來自 {source}",
     "voiceWebLocalNoteDesc": "系統內建即時語音辨識與按住說話手勢在 Pebble iOS、macOS 與 Android 用戶端中可用；Web 端設定上方自訂 ASR API 後即可在聊天中語音輸入。",
-    "voiceWebLocalNoteTitle": "裝置端語音辨識"
+    "voiceWebLocalNoteTitle": "裝置端語音辨識",
+    "winControls": "視窗控制"
   },
   "web_android": {
     "cacheProbeActiveTitle": "進行中的探測",
