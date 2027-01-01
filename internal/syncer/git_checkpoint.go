@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/project"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,7 +17,7 @@ import (
 
 const gitIgnoreBegin, gitIgnoreEnd, legacyGitIgnoreBegin, legacyGitIgnoreEnd = "# pebble-sync:begin", "# pebble-sync:end", "# bot-hub-sync:begin", "# bot-hub-sync:end"
 
-var managedIgnoreLines = []string{".env", ".env.*", "config/bots.json", "state/", "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal", "*.sqlite3", "*.sqlite3-wal", "*.sqlite3-shm", "*.sqlite3-journal", "*.tmp", "*.part", "*.swp", "*.swo", "*.lock", "*.session", "*.session-journal", "*.session-wal", "*.session-shm", ".sync-*", "media/", "bin/", "**/.pebble/", "**/.venv/", "**/venv/", "**/__pycache__/", "**/.mypy_cache/", "**/.pytest_cache/", "*.pyc", "*.pyo", "**/opencode.json", "**/.agents/mcp_config.json", "**/.pi/mcp.json", "**/PEBBLE.md", "**/BOT_HUB.md", "**/CLAUDE.md", "**/.agents/skills/pebble-setup/SKILL.md", "**/.agents/skills/pebble-setup/references/**", "**/.claude/skills/pebble-setup/SKILL.md", "**/.claude/skills/pebble-setup/references/**", "workspaces/*/_shared", "!workspaces/_shared/", "*.conflict-*"}
+var managedIgnoreLines = []string{".env", ".env.*", "config/bots.json", "state/", "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal", "*.sqlite3", "*.sqlite3-wal", "*.sqlite3-shm", "*.sqlite3-journal", "*.tmp", "*.part", "*.swp", "*.swo", "*.lock", "*.session", "*.session-journal", "*.session-wal", "*.session-shm", ".sync-*", "media/", "bin/", "build/", "*.dSYM/", "*.xcresult/", "*.debug.dylib", "*.dylib", "*.a", "*.o", "CompilationCache.noindex/", "bot-hub-desktop", "**/.pebble/", "**/.venv/", "**/venv/", "**/__pycache__/", "**/.mypy_cache/", "**/.pytest_cache/", "*.pyc", "*.pyo", "**/opencode.json", "**/.agents/mcp_config.json", "**/.pi/mcp.json", "**/PEBBLE.md", "**/BOT_HUB.md", "**/CLAUDE.md", "**/.agents/skills/pebble-setup/SKILL.md", "**/.agents/skills/pebble-setup/references/**", "**/.claude/skills/pebble-setup/SKILL.md", "**/.claude/skills/pebble-setup/references/**", "workspaces/*/_shared", "!workspaces/_shared/", "*.conflict-*"}
 
 type CheckpointResult struct {
 	Committed bool   `json:"committed"`
@@ -356,7 +357,7 @@ func unstageSensitiveCheckpointPaths(ctx context.Context, root string) error {
 			continue
 		}
 		rel := string(raw)
-		zzIf(isSensitiveGitPath(rel), func() { blocked = append(blocked, rel) })
+		zzIf(isSensitiveGitPath(rel) || project.IsExcludedBuildArtifactPath(rel), func() { blocked = append(blocked, rel) })
 	}
 	if len(blocked) == 0 {
 		return nil
