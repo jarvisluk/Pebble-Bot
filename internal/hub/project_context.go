@@ -343,6 +343,38 @@ func (h *Hub) resolveProjectAutoDevice(projectID, preferredNodeID string) (strin
 	return "", nil
 }
 
+// resolveProjectEligiblePeers returns all online PermAgent peers mounting
+// projectID (including "local" if mounted locally), deduplicated and sorted.
+func (h *Hub) resolveProjectEligiblePeers(projectID string) ([]string, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, nil
+	}
+	var peers []string
+	seen := make(map[string]bool)
+	for _, m := range h.listProjectMounts(pid) {
+		if m.IsLocal {
+			if !seen["local"] {
+				seen["local"] = true
+				peers = append(peers, "local")
+			}
+			continue
+		}
+		if !m.Online || !m.Permits(node.PermAgent) {
+			continue
+		}
+		nid := strings.TrimSpace(m.NodeID)
+		key := strings.ToLower(nid)
+		if nid == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		peers = append(peers, nid)
+	}
+	sort.Strings(peers)
+	return peers, nil
+}
+
 func (h *Hub) appendProjectDivergenceNotice(ctx context.Context, proj project.ProjectConfig, pctx *project.ProjectContext) {
 	if h == nil || pctx == nil {
 		return

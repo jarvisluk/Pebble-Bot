@@ -60,6 +60,8 @@ type meshPeerView struct {
 	GPUName              string            `json:"gpuName,omitempty"`
 	GPUMemoryGB          int               `json:"gpuMemoryGb,omitempty"`
 	ComputeScore         int               `json:"computeScore,omitempty"`
+	SlotCap              int               `json:"slotCap,omitempty"`
+	Load1m               float64           `json:"load1m,omitempty"`
 	RecommendedModelHost bool              `json:"recommendedModelHost,omitempty"`
 	Permissions          []string          `json:"permissions,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
@@ -200,6 +202,7 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 			view.EmbeddingModels, view.EmbeddingWarm, view.OnBattery, view.ActiveTaskCount = append([]string(nil), localCap.EmbeddingModels...), localCap.EmbeddingWarm, localCap.OnBattery, localCap.ActiveTasks
 			view.ASRModels, view.ASRWarm = append([]string(nil), localCap.ASRModels...), localCap.ASRWarm
 			view.CPUCores, view.MemoryGB, view.HasDiscreteGPU, view.GPUName, view.GPUMemoryGB, view.ComputeScore = localCap.CPUCores, localCap.MemoryGB, localCap.HasDiscreteGPU, localCap.GPUName, localCap.GPUMemoryGB, localCap.ComputeScore
+			view.SlotCap, view.Load1m = localCap.SlotCap, localCap.Load1m
 			view.InstalledBins = append([]string(nil), localCap.InstalledBins...)
 		} else {
 			view.DesktopTarget = "host:" + id
@@ -245,6 +248,12 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 				}
 				if view.ComputeScore == 0 {
 					view.ComputeScore = cap.ComputeScore
+				}
+				if view.SlotCap == 0 {
+					view.SlotCap = cap.SlotCap
+				}
+				if view.Load1m == 0 {
+					view.Load1m = cap.Load1m
 				}
 				if len(view.Workspaces) == 0 {
 					view.Workspaces = workspaceCapsToAny(cap.Workspaces)

@@ -279,6 +279,8 @@ type PeerObservation struct {
 	GPUName             string          `json:"gpuName,omitempty"`
 	GPUMemoryGB         int             `json:"gpuMemoryGb,omitempty"`
 	ComputeScore        int             `json:"computeScore,omitempty"`
+	SlotCap             int             `json:"slotCap,omitempty"`
+	Load1m              float64         `json:"load1m,omitempty"`
 	LastSeenAt          time.Time       `json:"lastSeenAt"`
 }
 type PeerWorkspace struct {

@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,17 +16,25 @@ import (
 	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
-const computeCacheTTL = 5 * time.Minute
+const (
+	computeCacheTTL = 5 * time.Minute
+	load1mCacheTTL  = 8 * time.Second
+)
 
 // ComputeProfile summarizes a host's hardware capabilities for AI model
-// placement (local ASR & local vector embedding scheduling).
+// placement (local ASR & local vector embedding scheduling) and cross-machine
+// sub-task scatter scheduling.
 type ComputeProfile struct {
-	CPUCores       int    `json:"cpuCores,omitempty"`
-	MemoryGB       int    `json:"memoryGb,omitempty"`
-	HasDiscreteGPU bool   `json:"hasDiscreteGpu,omitempty"`
-	GPUName        string `json:"gpuName,omitempty"`
-	GPUMemoryGB    int    `json:"gpuMemoryGb,omitempty"`
-	ComputeScore   int    `json:"computeScore,omitempty"`
+	CPUCores       int     `json:"cpuCores,omitempty"`
+	MemoryGB       int     `json:"memoryGb,omitempty"`
+	HasDiscreteGPU bool    `json:"hasDiscreteGpu,omitempty"`
+	GPUName        string  `json:"gpuName,omitempty"`
+	GPUMemoryGB    int     `json:"gpuMemoryGb,omitempty"`
+	ComputeScore   int     `json:"computeScore,omitempty"`
+	OS             string  `json:"os,omitempty"`
+	Arch           string  `json:"arch,omitempty"`
+	SlotCap        int     `json:"slotCap,omitempty"`
+	Load1m         float64 `json:"load1m,omitempty"`
 }
 
 var computeCache = struct {
@@ -33,6 +42,88 @@ var computeCache = struct {
 	val     ComputeProfile
 	checked time.Time
 }{}
+
+var load1mCache = struct {
+	mu      sync.Mutex
+	val     float64
+	checked time.Time
+}{}
+
+// ComputeSlotCap computes a conservative heavy build/test concurrency slot cap
+// aligned with scripts/heavy_slot.py.
+func ComputeSlotCap(cpuCores, memoryGB int) int {
+	if memoryGB >= 40 && cpuCores >= 14 {
+		return 2
+	}
+	if memoryGB >= 24 && cpuCores >= 8 {
+		return 2
+	}
+	return 1
+}
+
+// DetectLoad1m returns the host's 1-minute load average with an 8-second cache
+// TTL so status heartbeats remain fast and non-blocking. Returns 0 on
+// unsupported operating systems or read failures.
+func DetectLoad1m() float64 {
+	now := time.Now()
+	load1mCache.mu.Lock()
+	if !load1mCache.checked.IsZero() && now.Sub(load1mCache.checked) < load1mCacheTTL {
+		v := load1mCache.val
+		load1mCache.mu.Unlock()
+		return v
+	}
+	load1mCache.mu.Unlock()
+
+	v := detectLoad1mUncached()
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		v = 0
+	}
+	load1mCache.mu.Lock()
+	load1mCache.val = v
+	load1mCache.checked = time.Now()
+	load1mCache.mu.Unlock()
+	return v
+}
+
+func detectLoad1mUncached() float64 {
+	switch runtime.GOOS {
+	case "linux":
+		raw, err := os.ReadFile("/proc/loadavg")
+		if err != nil {
+			return 0
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 0 {
+			return 0
+		}
+		v, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil {
+			return 0
+		}
+		return v
+	case "darwin":
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg")
+		procutil.HideWindow(cmd)
+		out, err := cmd.Output()
+		if err != nil {
+			return 0
+		}
+		cleaned := strings.Trim(strings.TrimSpace(string(out)), "{}")
+		fields := strings.Fields(cleaned)
+		if len(fields) == 0 {
+			return 0
+		}
+		v, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil {
+			return 0
+		}
+		return v
+	default:
+		return 0
+	}
+}
 
 // ComputeHostScore computes a deterministic priority score favoring plugged-in
 // hosts with discrete GPUs, larger memory, and more CPU cores.
@@ -86,6 +177,10 @@ func DetectComputeProfile(onBattery bool) ComputeProfile {
 	if !computeCache.checked.IsZero() && now.Sub(computeCache.checked) < computeCacheTTL {
 		p := computeCache.val
 		computeCache.mu.Unlock()
+		p.OS = runtime.GOOS
+		p.Arch = runtime.GOARCH
+		p.SlotCap = ComputeSlotCap(p.CPUCores, p.MemoryGB)
+		p.Load1m = DetectLoad1m()
 		p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
 		return p
 	}
@@ -97,14 +192,23 @@ func DetectComputeProfile(onBattery bool) ComputeProfile {
 	computeCache.checked = time.Now()
 	computeCache.mu.Unlock()
 
+	p.OS = runtime.GOOS
+	p.Arch = runtime.GOARCH
+	p.SlotCap = ComputeSlotCap(p.CPUCores, p.MemoryGB)
+	p.Load1m = DetectLoad1m()
 	p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
 	return p
 }
 
 func detectComputeProfileUncached() ComputeProfile {
+	cores := runtime.NumCPU()
+	memGB := detectMemoryGB()
 	p := ComputeProfile{
-		CPUCores: runtime.NumCPU(),
-		MemoryGB: detectMemoryGB(),
+		CPUCores: cores,
+		MemoryGB: memGB,
+		OS:       runtime.GOOS,
+		Arch:     runtime.GOARCH,
+		SlotCap:  ComputeSlotCap(cores, memGB),
 	}
 	hasGPU, gpuName, gpuMemGB := detectDiscreteGPU()
 	p.HasDiscreteGPU = hasGPU
