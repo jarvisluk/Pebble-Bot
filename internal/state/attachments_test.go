@@ -35,3 +35,63 @@ func TestAttachmentStoreLifecycleAndDedup(t *testing.T) {
 	refsAfter, err := s.CountStorageMediaRefs(rec1.ID)
 	tbFailIf(t, err != nil || refsAfter != 1, "CountStorageMediaRefs after delete = %d, err=%v, want 1", refsAfter, err)
 }
+
+func TestFindMediaBlobHashFallbackAndInvalidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s, err := NewStore(filepath.Join(dir, "hub.db"))
+	tbFailIf(t, err != nil, "NewStore: %v", err)
+	defer s.Close()
+
+	// Empty store miss.
+	if h, host := s.FindMediaBlobHash("med_missing.png"); h != "" || host != "" {
+		t.Fatalf("expected miss on empty store, got %q %q", h, host)
+	}
+
+	// Append a message with media AFTER initial miss; fallback index must pick it up.
+	_, err = s.AppendMessage(ChatMessage{
+		BotID:      "alpha",
+		SessionID:  "sess_1",
+		Role:       "user",
+		From:       "user",
+		Text:       "synced photo",
+		OriginHost: "host-remote",
+		Media: []MessageMedia{
+			{
+				ID:       "med_msg_1.png",
+				Kind:     "image",
+				URL:      "/api/media/med_alias_1.png",
+				MimeType: "image/png",
+				Name:     "photo.png",
+				BlobHash: "blake2b_msg_1",
+			},
+		},
+	})
+	tbMustf(t, err, "AppendMessage: %v")
+
+	if h, host := s.FindMediaBlobHash("med_msg_1.png"); h != "blake2b_msg_1" || host != "host-remote" {
+		t.Fatalf("FindMediaBlobHash by id = (%q, %q), want (blake2b_msg_1, host-remote)", h, host)
+	}
+	if h, host := s.FindMediaBlobHash("med_alias_1.png"); h != "blake2b_msg_1" || host != "host-remote" {
+		t.Fatalf("FindMediaBlobHash by URL suffix = (%q, %q), want (blake2b_msg_1, host-remote)", h, host)
+	}
+	// Still a miss for an unrelated id.
+	if h, _ := s.FindMediaBlobHash("med_still_missing.png"); h != "" {
+		t.Fatalf("expected miss for unrelated id, got %q", h)
+	}
+
+	// Upserting an attachment with the same id takes precedence immediately.
+	tbMustf(t, s.UpsertAttachment(AttachmentRecord{
+		ID:         "med_msg_1.png",
+		BotID:      "alpha",
+		BlobHash:   "blake2b_att_override",
+		OriginHost: "host-local",
+		Filename:   "photo.png",
+		Kind:       "image",
+		MimeType:   "image/png",
+		Status:     AttachmentStatusCommitted,
+	}), "UpsertAttachment: %v")
+	if h, host := s.FindMediaBlobHash("med_msg_1.png"); h != "blake2b_att_override" || host != "host-local" {
+		t.Fatalf("FindMediaBlobHash after UpsertAttachment = (%q, %q), want (blake2b_att_override, host-local)", h, host)
+	}
+}
