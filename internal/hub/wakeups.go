@@ -1112,7 +1112,11 @@ func (h *Hub) armWakeupRetryTimer(id, nextRetryAt, triggerReason string) {
 			if h.isClosed() || h.IsDraining() {
 				return
 			}
-			_, _, _ = h.fireWakeup(id, state.WakeupStatusFired, triggerReason)
+			retryStatus := state.WakeupStatusFired
+			if strings.EqualFold(strings.TrimSpace(triggerReason), "timeout") {
+				retryStatus = state.WakeupStatusExpired
+			}
+			_, _, _ = h.fireWakeup(id, retryStatus, triggerReason)
 		})
 	})
 	h.wakeupsMu.Unlock()
@@ -1166,15 +1170,6 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	if status == "" {
 		status = state.WakeupStatusFired
 	}
-	if status == state.WakeupStatusExpired {
-		_ = h.store.MarkWakeupDeliverySucceeded(w.ID, status, triggerReason, h.now().UTC())
-		w.Status = status
-		w.TriggerReason = triggerReason
-		w.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
-		h.publishMeshLedgerWakeup(w)
-		h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
-		return w, true, nil
-	}
 
 	fullPrompt := h.buildWakeupDeliveryPrompt(w)
 	var sendErr error
@@ -1204,11 +1199,25 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 		}
 	}
 	if sendErr != nil {
-		failed, nextRetryAt, _ := h.store.MarkWakeupDeliveryFailed(w.ID, sendErr.Error(), state.DefaultWakeupMaxAttempts, h.now().UTC())
+		maxAttempts := state.DefaultWakeupMaxAttempts
+		if isPermanentWakeupDeliveryError(sendErr) {
+			maxAttempts = 1
+		}
+		failed, nextRetryAt, _ := h.store.MarkWakeupDeliveryFailed(w.ID, sendErr.Error(), maxAttempts, h.now().UTC())
+		w.LastError = truncateRunes(strings.TrimSpace(sendErr.Error()), 500)
+		w.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 		if failed {
 			w.Status = state.WakeupStatusFailed
+			w.NextRetryAt = ""
+			h.publishMeshLedgerWakeup(w)
+			h.notifyLocalLiveEvent(Event{
+				Type:    "wakeup_stopped",
+				BotID:   h.wakeupOwnerBotID(w.TargetKind, w.TargetID),
+				Payload: map[string]any{"id": w.ID, "status": w.Status},
+			})
 		} else {
 			w.Status = state.WakeupStatusPending
+			w.NextRetryAt = nextRetryAt
 			if nextRetryAt != "" {
 				h.armWakeupRetryTimer(w.ID, nextRetryAt, triggerReason)
 			}
@@ -1219,6 +1228,8 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	_ = h.store.MarkWakeupDeliverySucceeded(w.ID, status, triggerReason, h.now().UTC())
 	w.Status = status
 	w.TriggerReason = triggerReason
+	w.LastError = ""
+	w.NextRetryAt = ""
 	w.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 	h.publishMeshLedgerWakeup(w)
 	h.notifyLocalLiveEvent(Event{
@@ -1230,10 +1241,53 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	return w, true, nil
 }
 
+func isPermanentWakeupDeliveryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrBotNotFound) ||
+		errors.Is(err, state.ErrTaskNotFound) ||
+		errors.Is(err, state.ErrSessionNotFound) ||
+		errors.Is(err, ErrForbidden) {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, kw := range []string{
+		"not found",
+		"cancelled task",
+		"finished desktop task",
+		"only worker tasks support follow-ups",
+		"cannot wake",
+		"workspace was removed",
+		"workspace is missing",
+		"hop depth limit",
+		"hop limit",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Hub) buildWakeupDeliveryPrompt(w state.DeferredWakeup) string {
 	var b strings.Builder
 	reason := cmp.Or(strings.TrimSpace(w.TriggerReason), "triggered")
 	fmt.Fprintf(&b, "[Deferred wakeup (id=%s, reason=%s)]\n%s", w.ID, reason, strings.TrimSpace(w.Prompt))
+	if strings.EqualFold(reason, "timeout") {
+		var unfinished []string
+		for _, wt := range w.WaitTargets {
+			if !wt.Done {
+				label := cmp.Or(wt.Label, wt.ID)
+				unfinished = append(unfinished, fmt.Sprintf("%s:%s (%s)", wt.Kind, wt.ID, label))
+			}
+		}
+		if len(unfinished) > 0 {
+			fmt.Fprintf(&b, "\n\n[Wait timeout fallback: wait deadline expired before all upstream dependencies completed. Still unfinished: %s. Inspect their status, decide whether to retry, pivot, or report clearly to the user.]", strings.Join(unfinished, ", "))
+		} else {
+			b.WriteString("\n\n[Wait timeout fallback: wait deadline expired before the expected dependency signal arrived. Inspect current status and take appropriate fallback action or report clearly to the user.]")
+		}
+	}
 	if w.PassSummary && len(w.WaitTargets) > 0 && h.store != nil {
 		var sections []string
 		for _, wt := range w.WaitTargets {

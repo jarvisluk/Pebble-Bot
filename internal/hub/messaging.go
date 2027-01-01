@@ -1808,10 +1808,13 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 			return dupReceipt, nil
 		}
 	}
-	if fromBotID != "" {
-		h.clearBotDirectUserTurn(toBotID)
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
+	receipt, err := h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, ClientMsgID: clientMsgID, displayText: message, asyncReply: true, replyDelivery: replyMode})
+	if err != nil {
+		return SendReceipt{}, err
 	}
 	if fromBotID != "" {
+		h.clearBotDirectUserTurn(toBotID)
 		if _, ok := h.GetBot(fromBotID); ok {
 			var fromSessID string
 			var fromTurn int
@@ -1823,8 +1826,7 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: crossBotOutClientMsgID(clientMsgID)})
 		}
 	}
-	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
-	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, ClientMsgID: clientMsgID, displayText: message, asyncReply: true, replyDelivery: replyMode})
+	return receipt, nil
 }
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
 	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{})
@@ -1881,26 +1883,6 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if h.store != nil {
 		taskID = h.store.NewTaskID()
 	}
-	var fromSessID string
-	var fromTurn int
-	if fromBotID != "" {
-		if _, ok := h.GetBot(fromBotID); ok {
-			if h.store != nil {
-				if rec, ok := h.store.Get(fromBotID); ok {
-					fromSessID, fromTurn = rec.ID, rec.TurnCount+1
-				}
-			}
-			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: crossBotOutClientMsgID(clientMsgID), TaskID: taskID})
-		}
-		var toSessID string
-		var toTurn int
-		if h.store != nil {
-			if rec, ok := h.store.Get(toBotID); ok {
-				toSessID, toTurn = rec.ID, rec.TurnCount
-			}
-		}
-		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: clientMsgID, TaskID: taskID})
-	}
 	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
 	title := state.CleanAutoTitle(message, 80)
 	if title == "" {
@@ -1910,7 +1892,31 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if notifyUser {
 		delivery = state.TaskDeliveryReceipt
 	}
-	return h.SpawnTask(ctx, TaskSpawnRequest{TaskID: taskID, BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true})
+	var beforeLaunch func(state.BotTask)
+	if fromBotID != "" {
+		beforeLaunch = func(spawned state.BotTask) {
+			tid := cmp.Or(strings.TrimSpace(spawned.ID), taskID)
+			if _, ok := h.GetBot(fromBotID); ok {
+				var fromSessID string
+				var fromTurn int
+				if h.store != nil {
+					if rec, ok := h.store.Get(fromBotID); ok {
+						fromSessID, fromTurn = rec.ID, rec.TurnCount+1
+					}
+				}
+				h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: crossBotOutClientMsgID(clientMsgID), TaskID: tid})
+			}
+			var toSessID string
+			var toTurn int
+			if h.store != nil {
+				if rec, ok := h.store.Get(toBotID); ok {
+					toSessID, toTurn = rec.ID, rec.TurnCount
+				}
+			}
+			h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, ClientMsgID: clientMsgID, TaskID: tid})
+		}
+	}
+	return h.SpawnTask(ctx, TaskSpawnRequest{TaskID: taskID, BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true, beforeLaunch: beforeLaunch})
 }
 
 func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, replyText, replyDelivery string, hop int, durationMs int64, costUSD float64) {

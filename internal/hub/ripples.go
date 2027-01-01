@@ -569,7 +569,7 @@ func (h *Hub) hydrateRipple(r state.Ripple, includeMembers bool) state.Ripple {
 			switch m.Status {
 			case state.TaskStatusWaiting:
 				r.WaitingCount++
-			case state.TaskStatusPausedQuota:
+			case state.TaskStatusPausedQuota, state.TaskStatusPausedOffline, state.TaskStatusWaitingConfirm:
 				r.PausedCount++
 			case state.TaskStatusCompleted, state.TaskStatusFailed, state.TaskStatusCancelled:
 				r.RetiredCount++
@@ -2472,6 +2472,19 @@ func (h *Hub) cancelRippleCoordWake(rippleID string) {
 	reg.mu.Unlock()
 	h.maybePruneRippleCoordWakeRegistry(reg)
 }
+func (h *Hub) hasPendingRippleCoordWake(rippleID string) bool {
+	if h == nil || strings.TrimSpace(rippleID) == "" {
+		return false
+	}
+	reg := h.rippleCoordWakeReg(false)
+	if reg == nil {
+		return false
+	}
+	reg.mu.Lock()
+	_, ok := reg.pending[rippleID]
+	reg.mu.Unlock()
+	return ok
+}
 func (h *Hub) isBotLaneBusyOrQueued(botID string) bool {
 	if h == nil || strings.TrimSpace(botID) == "" {
 		return false
@@ -2988,7 +3001,7 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 			completedCount++
 		case state.TaskStatusFailed, state.TaskStatusCancelled:
 			failedCount++
-		case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover, state.TaskStatusPausedQuota:
+		case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover, state.TaskStatusWaitingConfirm, state.TaskStatusPausedQuota, state.TaskStatusPausedOffline:
 			blockedCount++
 		default:
 			runningCount++
@@ -3166,7 +3179,7 @@ func (h *Hub) buildRippleAnomalousMemberLines(r state.Ripple, members []state.Bo
 		if hasWF && wf.Active {
 			hasActiveWakeFailure = true
 		}
-		isPaused := m.Status == state.TaskStatusPausedQuota
+		isPaused := m.Status == state.TaskStatusPausedQuota || m.Status == state.TaskStatusPausedOffline || m.Status == state.TaskStatusWaitingConfirm
 		isFailed := m.Status == state.TaskStatusFailed
 		if !isPaused && !isFailed && (!hasWF || wf.FailCount == 0) {
 			continue
@@ -3206,6 +3219,44 @@ func (h *Hub) buildRippleAnomalousMemberLines(r state.Ripple, members []state.Bo
 	return lines, hasActiveWakeFailure
 }
 
+func (h *Hub) hasSilentUnpostedRippleMember(r state.Ripple, members []state.BotTask) bool {
+	if h == nil || h.store == nil || len(members) == 0 {
+		return false
+	}
+	posts, err := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{Limit: 500})
+	if err != nil {
+		return false
+	}
+	postedByAuthor := make(map[string]bool, len(posts))
+	var latestCoordPostTime time.Time
+	for _, p := range posts {
+		if aid := strings.TrimSpace(p.AuthorID); aid != "" {
+			postedByAuthor[aid] = true
+		}
+		if p.AuthorKind == state.RippleAuthorCoordinator {
+			if ts, ok := parseTimestamp(p.CreatedAt); ok && ts.After(latestCoordPostTime) {
+				latestCoordPostTime = ts
+			}
+		}
+	}
+	for _, m := range members {
+		if m.Status != state.TaskStatusCompleted && m.Status != state.TaskStatusFailed {
+			continue
+		}
+		if postedByAuthor[m.ID] {
+			continue
+		}
+		// Member finished without ever posting to the board (e.g. silent NO_REPLY).
+		// If the coordinator has not posted after this member finished, coordinator
+		// was never woken for its completion.
+		finTime, hasFin := parseTimestamp(m.FinishedAt)
+		if !hasFin || latestCoordPostTime.IsZero() || latestCoordPostTime.Before(finTime) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Hub) checkStalledRipples() { h.checkStalledRipplesAt(h.now().UTC()) }
 func (h *Hub) checkStalledRipplesAt(now time.Time) {
 	if h.isClosed() || h.store == nil || h.IsDraining() {
@@ -3243,16 +3294,52 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		}
 		wakeFailures := h.snapshotRippleWakeFailures(r.ID)
 		anomalousLines, hasActiveWakeFailure := h.buildRippleAnomalousMemberLines(r, hydrated.Members, wakeFailures)
-		if hydrated.WaitingCount == 0 && hydrated.PausedCount == 0 && !hasActiveWakeFailure {
+		// Check whether all members finished/replied silently while @coordinator never
+		// caught a wake (unread board posts, zero board posts, or a completed/failed
+		// member that never posted to the board without subsequent coordinator action).
+		hasUncaughtFinished := false
+		if hydrated.WaitingCount == 0 && hydrated.PausedCount == 0 && !hasActiveWakeFailure && hydrated.RetiredCount > 0 && !h.hasPendingRippleCoordWake(r.ID) {
+			if hydrated.LatestPost == nil {
+				hasUncaughtFinished = true
+			} else if r.CoordinatorReadSeq < hydrated.LatestPost.Seq {
+				hasUncaughtFinished = true
+			} else {
+				hasUncaughtFinished = h.hasSilentUnpostedRippleMember(r, hydrated.Members)
+			}
+		}
+		if hydrated.WaitingCount == 0 && hydrated.PausedCount == 0 && !hasActiveWakeFailure && !hasUncaughtFinished {
 			continue
 		}
-		if hydrated.LatestPost == nil {
-			continue
-		}
-		lastSeq := hydrated.LatestPost.Seq
-		lastTime, err := time.Parse(time.RFC3339Nano, hydrated.LatestPost.CreatedAt)
-		if err != nil {
-			continue
+		var (
+			lastSeq  int64
+			lastTime time.Time
+		)
+		if hydrated.LatestPost != nil {
+			lastSeq = hydrated.LatestPost.Seq
+			parsed, err := time.Parse(time.RFC3339Nano, hydrated.LatestPost.CreatedAt)
+			if err != nil {
+				continue
+			}
+			lastTime = parsed
+		} else {
+			// Members may have finished silently (e.g. NO_REPLY or error before posting)
+			// leaving zero board posts. Fall back to the latest member completion/update
+			// timestamp (or Ripple creation time) so the watchdog still alerts @coordinator.
+			for _, m := range hydrated.Members {
+				for _, rawTS := range []string{m.FinishedAt, m.UpdatedAt, m.CreatedAt} {
+					if ts, ok := parseTimestamp(rawTS); ok && ts.After(lastTime) {
+						lastTime = ts
+						break
+					}
+				}
+			}
+			if lastTime.IsZero() {
+				if ts, ok := parseTimestamp(r.CreatedAt); ok {
+					lastTime = ts
+				} else {
+					continue
+				}
+			}
 		}
 
 		if h.isBotLaneBusy(r.BotID) {
@@ -3265,7 +3352,8 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 			totalNoticeNum int
 			stalledFor     time.Duration
 		)
-		isNonProgressSysPost := hydrated.LatestPost.AuthorKind == state.RippleAuthorSystem &&
+		isNonProgressSysPost := hydrated.LatestPost != nil &&
+			hydrated.LatestPost.AuthorKind == state.RippleAuthorSystem &&
 			(strings.Contains(hydrated.LatestPost.Body, "Watchdog notice") || strings.Contains(hydrated.LatestPost.Body, "Could not wake @"))
 		h.rippleMu.Lock()
 		if h.rippleStallState == nil {
@@ -3324,8 +3412,12 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		hostCong := h.computeHostCongestionForDevice(now, r.DeviceID, "")
 		congPart := fmt.Sprintf("; same-host congestion: %s", hostCong.FormatDetail())
 		var body strings.Builder
-		fmt.Fprintf(&body, "@coordinator Watchdog notice (#%d) [total #%d]: Ripple **%s** has been stalled for %s (idle since last progress; threshold %s%s; %d waiting, %d paused%s).",
-			alertNum, totalNoticeNum, r.Title, formatCompactDuration(stalledFor), formatCompactDuration(baseTimeout), elapsedPart, hydrated.WaitingCount, hydrated.PausedCount, congPart)
+		finishedPart := ""
+		if hydrated.RetiredCount > 0 {
+			finishedPart = fmt.Sprintf(", %d finished", hydrated.RetiredCount)
+		}
+		fmt.Fprintf(&body, "@coordinator Watchdog notice (#%d) [total #%d]: Ripple **%s** has been stalled for %s (idle since last progress; threshold %s%s; %d waiting, %d paused%s%s).",
+			alertNum, totalNoticeNum, r.Title, formatCompactDuration(stalledFor), formatCompactDuration(baseTimeout), elapsedPart, hydrated.WaitingCount, hydrated.PausedCount, finishedPart, congPart)
 		if len(anomalousLines) > 0 {
 			body.WriteString("\nAnomalous members:\n")
 			body.WriteString(strings.Join(anomalousLines, "\n"))

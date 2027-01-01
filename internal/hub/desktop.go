@@ -58,9 +58,16 @@ type DesktopTaskResult struct {
 	Turn     *harness.TurnResult `json:"-"`
 }
 
-const defaultDesktopTargetTTL, defaultCUWorkdirCleanupWait, defaultPhysicalIdleMin, defaultPhysicalIdlePoll = 30 * time.Minute, 3 * time.Second, desktop.DefaultPhysicalUserIdleMin, desktop.DefaultPhysicalUserIdlePoll
+const defaultDesktopTargetTTL, defaultCUWorkdirCleanupWait, defaultPhysicalIdleMin, defaultPhysicalIdlePoll, defaultSyncDesktopWaitTimeout = 30 * time.Minute, 3 * time.Second, desktop.DefaultPhysicalUserIdleMin, desktop.DefaultPhysicalUserIdlePoll, 30 * time.Second
 
-var cuWorkdirCleanupWaitNs, desktopPhysicalIdleMinNs, desktopPhysicalIdlePollNs atomic.Int64
+var cuWorkdirCleanupWaitNs, desktopPhysicalIdleMinNs, desktopPhysicalIdlePollNs, syncDesktopWaitTimeoutNs atomic.Int64
+
+func syncDesktopWaitTimeout() time.Duration {
+	if override := syncDesktopWaitTimeoutNs.Load(); override > 0 {
+		return time.Duration(override)
+	}
+	return defaultSyncDesktopWaitTimeout
+}
 
 func desktopPhysicalIdleMin() time.Duration {
 	if override := desktopPhysicalIdleMinNs.Load(); override > 0 {
@@ -911,6 +918,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		var cancelWait context.CancelFunc
 		if req.TimeoutSec > 0 {
 			waitCtx, cancelWait = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
+		} else if !req.Async {
+			waitCtx, cancelWait = context.WithTimeout(ctx, syncDesktopWaitTimeout())
 		}
 		wrapLocalBusyErr := func(err error) error {
 			if err == nil || errors.Is(err, context.Canceled) {

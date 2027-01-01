@@ -798,7 +798,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		WHERE id = ?
 		  AND status = ?
 		  AND (next_retry_at = '' OR next_retry_at <= ?)
-		RETURNING ` + deferredWakeupSelectCols + `, attempt_count`, isRead: false},
+		RETURNING ` + deferredWakeupSelectCols, isRead: false},
 	lazyStmtMarkWakeupDeliverySucceeded: {query: `
 		UPDATE deferred_wakeups
 		SET status = ?,

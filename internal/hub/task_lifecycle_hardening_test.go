@@ -43,7 +43,9 @@ func TestDeliverTaskResultStageCardDedupEmptyDeliveryAndBotReplyFallback(t *test
 	})
 	h.setTaskWakeCoalesceWindow(-1)
 
-	// 1. Worker with receipt delivery in failed/cancelled terminal state skips duplicate English bubble.
+	// 1. Worker with receipt delivery in failed state wakes the main bot (no
+	// silent invisible failure and no duplicate raw English bubble), while
+	// cancelled worker with stage card skips duplicate bubble.
 	h.deliverTaskResult(state.BotTask{
 		ID: "tsk_w_fail", BotID: "ops", Kind: state.TaskKindWorker, Title: "Worker Fail",
 		Status: state.TaskStatusFailed, Delivery: state.TaskDeliveryReceipt, Error: "boom",
@@ -68,14 +70,23 @@ func TestDeliverTaskResultStageCardDedupEmptyDeliveryAndBotReplyFallback(t *test
 	waitForHubCondition(t, 10*time.Second, func() bool {
 		wakeMu.Lock()
 		defer wakeMu.Unlock()
-		return len(wakePrompts) == 1 && strings.Contains(wakePrompts[0], "Empty Delivery Worker")
-	}, "empty delivery worker wakes main bot")
+		var sawFail, sawEmpty bool
+		for _, p := range wakePrompts {
+			if strings.Contains(p, "Worker Fail") {
+				sawFail = true
+			}
+			if strings.Contains(p, "Empty Delivery Worker") {
+				sawEmpty = true
+			}
+		}
+		return sawFail && sawEmpty
+	}, "failed receipt worker and empty delivery worker both wake main bot")
 
 	msgs, err := h.Messages("ops", 50)
 	tbMust(t, err)
 	foundRoutineErr := false
 	for _, m := range msgs {
-		if m.Stage != nil && (m.Stage.TaskID == "tsk_w_fail" || m.Stage.TaskID == "tsk_w_cancel") {
+		if m.Role == "system" && m.From == "error" && m.Stage != nil && (m.Stage.TaskID == "tsk_w_fail" || m.Stage.TaskID == "tsk_w_cancel") {
 			t.Fatalf("worker with stage card must not emit duplicate failed/cancelled bubble: %+v", m)
 		}
 		if m.Role == "system" && m.From == "error" && m.Text == "Task failed: timeout" && m.Stage != nil && m.Stage.TaskID == "tsk_r_fail" {

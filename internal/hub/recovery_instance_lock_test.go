@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,10 +144,14 @@ func TestSecondaryHubSameStateDirSkipsStartupRecoveryWhilePrimaryLive(t *testing
 func TestFencedOutTaskWithoutReplacementRunnerSettlesCleanlyInsteadOfZombie(t *testing.T) {
 	t.Parallel()
 	turnEntered, releaseTurn := make(chan struct{}), make(chan struct{})
+	var enterOnce sync.Once
 	th := &recoveryTestHarness{
 		kind: "fencedorphanfake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			close(turnEntered)
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-main", Text: "NO_REPLY"}, nil
+			}
+			enterOnce.Do(func() { close(turnEntered) })
 			<-releaseTurn
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-stale", Text: "stale output"}, nil
 		},

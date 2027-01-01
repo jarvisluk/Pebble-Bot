@@ -176,12 +176,16 @@ func (s *HTTPServer) handleMessageNextStep(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		status := http.StatusBadRequest
 		switch {
-		case errors.Is(err, hub.ErrNextStepNotFound):
+		case errors.Is(err, hub.ErrNextStepNotFound), errors.Is(err, hub.ErrBotNotFound):
 			status = http.StatusNotFound
 		case errors.Is(err, hub.ErrNextStepAlreadySelected):
 			status = http.StatusConflict
 		case errors.Is(err, hub.ErrNextStepInvalidOption):
 			status = http.StatusBadRequest
+		case errors.Is(err, hub.ErrHubDraining), errors.Is(err, hub.ErrHubClosed):
+			status = http.StatusServiceUnavailable
+		default:
+			status = http.StatusServiceUnavailable
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return

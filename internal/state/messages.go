@@ -59,6 +59,7 @@ const (
 	CardResolveReasonRedispatch  = "redispatch"
 	CardResolveReasonResume      = "resume"
 	CardResolveReasonCancelled   = "cancelled"
+	CardResolveReasonExited      = "exited"
 )
 
 type ChatCardField struct {
@@ -256,6 +257,10 @@ const (
 	TaskReasonDepCancelled            = "dep_cancelled"
 	TaskReasonDepNotFound             = "dep_not_found"
 	TaskReasonInterruptedShutdown     = "interrupted_shutdown"
+	TaskReasonSecretTimeout           = "secret_timeout"
+	TaskReasonSecretCancelled         = "secret_cancelled"
+	TaskReasonTakeoverExited          = "takeover_exited"
+	TaskReasonCardCancelled           = "card_cancelled"
 )
 
 type LocalizedNotice struct {

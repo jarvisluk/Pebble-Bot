@@ -636,7 +636,7 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		jwtStr, authHeader, err := s.bearerJWTWithHeader()
 		if err != nil {
-			return err
+			return &DeliveryError{Code: "apns_auth_invalid", Provider: "apns", Message: fmt.Sprintf("APNs signing key error: %v", err), Err: err}
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
@@ -671,12 +671,36 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 		if resp.StatusCode == http.StatusGone || apnsErr.Reason == "BadDeviceToken" || apnsErr.Reason == "Unregistered" || apnsErr.Reason == "DeviceTokenNotForTopic" {
 			return fmt.Errorf("%w: status=%d reason=%s%s", ErrInvalidToken, resp.StatusCode, apnsErr.Reason, idSuffix)
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 || apnsErr.Reason == "TooManyRequests" || apnsErr.Reason == "InternalServerError" || apnsErr.Reason == "ServiceUnavailable" || apnsErr.Reason == "Shutdown" {
-			return fmt.Errorf("%w: apns error status=%d reason=%s%s", ErrTransient, resp.StatusCode, apnsErr.Reason, idSuffix)
+		if resp.StatusCode == http.StatusForbidden && (apnsErr.Reason == "ExpiredProviderToken" || apnsErr.Reason == "InvalidProviderToken" || apnsErr.Reason == "InvalidProviderCertificate" || apnsErr.Reason == "ExpiredProviderCertificate") {
+			return &DeliveryError{
+				Code:     "apns_auth_invalid",
+				Provider: "apns",
+				Message:  fmt.Sprintf("apns error status=%d reason=%s%s", resp.StatusCode, apnsErr.Reason, idSuffix),
+			}
 		}
-		return fmt.Errorf("apns error status=%d reason=%s%s", resp.StatusCode, apnsErr.Reason, idSuffix)
+		if resp.StatusCode == http.StatusTooManyRequests || apnsErr.Reason == "TooManyRequests" {
+			return &DeliveryError{
+				Code:     "apns_rate_limited",
+				Provider: "apns",
+				Message:  fmt.Sprintf("apns error status=%d reason=%s%s", resp.StatusCode, apnsErr.Reason, idSuffix),
+				Err:      ErrTransient,
+			}
+		}
+		if resp.StatusCode >= 500 || apnsErr.Reason == "InternalServerError" || apnsErr.Reason == "ServiceUnavailable" || apnsErr.Reason == "Shutdown" {
+			return &DeliveryError{
+				Code:     "apns_unavailable",
+				Provider: "apns",
+				Message:  fmt.Sprintf("apns error status=%d reason=%s%s", resp.StatusCode, apnsErr.Reason, idSuffix),
+				Err:      ErrTransient,
+			}
+		}
+		return &DeliveryError{
+			Code:     "apns_bad_config",
+			Provider: "apns",
+			Message:  fmt.Sprintf("apns error status=%d reason=%s%s", resp.StatusCode, apnsErr.Reason, idSuffix),
+		}
 	}
-	return errors.New("apns request failed after token refresh")
+	return &DeliveryError{Code: "apns_auth_invalid", Provider: "apns", Message: "apns request failed after token refresh"}
 }
 func (s *APNsSender) invalidateJWT(stale string) {
 	s.jwtMu.Lock()
