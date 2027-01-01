@@ -536,7 +536,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			curCtx = pt.binding.LastContextTokens
 		}
 		target := cachewindow.NormalizeTarget(bot.Harness, pt.sess.Provider, pt.sess.Model, bot.Model)
-		cliffModel := strings.TrimSpace(bot.Model)
+		cliffModel := strings.TrimSpace(modelForWindow)
 		if cliffModel == "" {
 			cliffModel = strings.TrimSpace(target.Model)
 		}
