@@ -20,7 +20,7 @@ struct MacUnboxFlowView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         VStack(spacing: 8) {
-                            BotAvatar(id: "assistant", size: 64, color: pebbleColor, busy: saving || inviteBusy, interactive: true)
+                            BotAvatar(id: "assistant", size: 64, color: pebbleColor, busy: saving || inviteBusy, interactive: true, isFocused: true)
                             Text(step == .device ? hub.t("ubDeviceTitle") : (step == .uiMode ? hub.t("ubUiModeTitle") : hub.t("meshInviteTitle"))).font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text)
                             Text(step == .device ? hub.t("ubDeviceSub") : (step == .uiMode ? hub.t("ubUiModeSub") : hub.t("meshInviteSub"))).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
                         }.padding(.top, 20)

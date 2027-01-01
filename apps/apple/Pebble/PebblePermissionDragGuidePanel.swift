@@ -753,6 +753,8 @@ private struct PebblePermissionDragGuideContentView: View {
     let onRevealInFinder: () -> Void
     let onLayoutNeedsUpdate: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
     @State private var pulse = false
 
     private var contentLayoutKey: String {
@@ -847,7 +849,12 @@ private struct PebblePermissionDragGuideContentView: View {
                             .offset(x: 4, y: 4)
                             .allowsHitTesting(false)
                     }
-                    .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: pulse)
+                    .animation(
+                        (!reduceMotion && energyBudget.allowsPrimaryAnimation && pulse)
+                            ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true)
+                            : nil,
+                        value: pulse
+                    )
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(state.strings.badge)
@@ -859,7 +866,17 @@ private struct PebblePermissionDragGuideContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .onAppear { pulse = true }
+                .task(id: !reduceMotion && energyBudget.allowsPrimaryAnimation) {
+                    let active = !reduceMotion && energyBudget.allowsPrimaryAnimation
+                    guard active else {
+                        pulse = false
+                        return
+                    }
+                    pulse = false
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    pulse = true
+                }
                 .onDisappear { pulse = false }
             }
 

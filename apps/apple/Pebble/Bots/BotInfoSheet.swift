@@ -469,7 +469,7 @@ struct BotInfoSheet: View {
     private func overviewSections(accent: Color) -> some View {
         Section(hub.t("botSecIdentity")) {
             HStack(spacing: 14) {
-                BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true)
+                BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true, isFocused: true)
                 VStack(alignment: .leading, spacing: 4) {
                     TextField(hub.t("botName"), text: editNameBinding, prompt: Text(hub.t("botNamePh")))
                         .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)

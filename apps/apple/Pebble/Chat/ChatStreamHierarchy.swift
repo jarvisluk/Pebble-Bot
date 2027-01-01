@@ -244,6 +244,7 @@ struct ChatL3PulseDot: View {
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.hubAppActive) private var appActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
 
     var color: Color
     var animate: Bool = true
@@ -251,7 +252,7 @@ struct ChatL3PulseDot: View {
     @State private var pulse = false
 
     var body: some View {
-        let active = animate && windowVisible && appActive && !reduceMotion
+        let active = animate && windowVisible && appActive && !reduceMotion && energyBudget.allowsPrimaryAnimation
         ZStack {
             if animate {
                 Circle()

@@ -274,6 +274,7 @@ public struct PebbleConnectProgressView: View {
     public let labels: PebbleConnectProgressLabels
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleEnergyBudget) private var energyBudget
     @State private var sheenOffset: CGFloat = -1.0
     @State private var userToggledDetails: Bool? = nil
     @State private var copiedFeedback: Bool = false
@@ -355,7 +356,7 @@ public struct PebbleConnectProgressView: View {
                             .fill(fillColor)
                             .frame(width: fillWidth, height: 4)
                             .overlay {
-                                if !reduceMotion && phase != .ready {
+                                if !reduceMotion && phase != .ready && energyBudget.allowsPrimaryAnimation {
                                     LinearGradient(
                                         colors: [.clear, Color.white.opacity(0.45), .clear],
                                         startPoint: .leading,

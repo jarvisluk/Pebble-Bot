@@ -3344,22 +3344,35 @@ private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
     var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canDismissEscape: () -> Bool; var onDismissEscape: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
-    final class Coordinator { var lastFocusTrigger: Int = 0; var lastColor: NSColor? = nil }
+    final class Coordinator { var lastFocusTrigger: Int = 0; var lastColor: NSColor? = nil; var lastFont: NSFont? = nil; var lastText: String? = nil; var lastMinHeight: CGFloat = -1; var lastMaxHeight: CGFloat = -1 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
         let boundsChanged = abs(container.minHeight - minHeight) > 0.5 || abs(container.maxHeight - maxHeight) > 0.5
-        container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
+        if boundsChanged {
+            container.minHeight = minHeight
+            container.maxHeight = maxHeight
+            context.coordinator.lastMinHeight = minHeight
+            context.coordinator.lastMaxHeight = maxHeight
+        }
+        container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
         container.textView.onFocusChange = onFocusChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
         let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canDismissEscape = canDismissEscape; tv.onDismissEscape = onDismissEscape; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; tv.onPasteText = onPasteText
+        let fastTextUnchanged = context.coordinator.lastText == text && pendingCursorOffset == nil
+        let fastFontUnchanged = context.coordinator.lastFont == font
+        let fastColorUnchanged = context.coordinator.lastColor == color
+        if !boundsChanged && fastTextUnchanged && fastFontUnchanged && fastColorUnchanged && container.hasMeasuredHeight && focusTrigger == context.coordinator.lastFocusTrigger {
+            return
+        }
         let composing = tv.hasMarkedText()
         var fontChanged = false
         var textChanged = false
         if !composing {
             fontChanged = tv.font != font
             if fontChanged { tv.font = font }
+            context.coordinator.lastFont = font
             if context.coordinator.lastColor != color {
                 context.coordinator.lastColor = color
                 tv.textColor = color
@@ -3382,9 +3395,11 @@ private struct HubMacComposerText: NSViewRepresentable {
                     if pendingCursorOffset == req { pendingCursorOffset = nil }
                 }
             }
+            context.coordinator.lastText = text
         }
         container.syncMarkedTextState(async: true)
         if fontChanged || textChanged || boundsChanged || !container.hasMeasuredHeight {
+            SyncPerfSignposts.event(SyncPerfSignposts.composerLayout)
             container.recomputeHeight(async: true)
         }
         if focusTrigger != context.coordinator.lastFocusTrigger {
