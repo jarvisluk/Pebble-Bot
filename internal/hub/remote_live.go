@@ -1895,6 +1895,41 @@ func (h *Hub) RemoveRemoteTakeover(key string) bool {
 	return removeRemotePending(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), key, h.broadcastMergedTakeoversLocal)
 }
 
+func (h *Hub) RemoveRemoteTakeoversByTask(taskID string) bool {
+	if h == nil {
+		return false
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return false
+	}
+	removed := false
+	h.remoteLiveMu.Lock()
+	for origin, entry := range h.remoteLiveTakeovers.byOrigin {
+		if entry == nil || len(entry.items) == 0 {
+			continue
+		}
+		kept := entry.items[:0]
+		for _, it := range entry.items {
+			if strings.TrimSpace(it.TaskID) == tid {
+				removed = true
+				continue
+			}
+			kept = append(kept, it)
+		}
+		if len(kept) == 0 {
+			delete(h.remoteLiveTakeovers.byOrigin, origin)
+		} else {
+			entry.items = kept
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	if removed {
+		h.broadcastMergedTakeoversLocal()
+	}
+	return removed
+}
+
 func (h *Hub) mergeRemoteTakeovers(localItems []desktop.TakeoverRequest) []desktop.TakeoverRequest {
 	return mergeRemotePending(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), localItems, "")
 }

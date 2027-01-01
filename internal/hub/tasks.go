@@ -2867,6 +2867,7 @@ func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*sta
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByTask(taskID)
 	}
+	h.RemoveRemoteTakeoversByTask(taskID)
 	statusPayload := map[string]any{"status": state.TaskStatusCancelled}
 	if reason != "" {
 		statusPayload["reason"] = reason

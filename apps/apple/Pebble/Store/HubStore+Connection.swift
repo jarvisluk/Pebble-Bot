@@ -846,6 +846,9 @@ extension HubStore {
         if let q = boot.questions { questions = q } else { Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } } }
         if let s = boot.secrets { secrets = s } else { Task { guard seq == self.connSeq else { return }; if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] } } }
         if let items = boot.approvals { approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: list) } else { Task { guard seq == self.connSeq else { return }; if let a: ApprovalsResp = try? await self.callAPI("/api/approvals"), seq == self.connSeq { let items = a.items ?? []; self.approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: self.bots) } } }
+        if boot.tasksByBot != nil && boot.takeovers != nil && boot.approvals != nil {
+            LiveActivityManager.shared.reconcileIdleEndIfNeeded()
+        }
         if let u = boot.update { updateStatus = u } else { Task { guard seq == self.connSeq else { return }; if let u: UpdateStatus = try? await self.callAPI("/api/update"), seq == self.connSeq { self.updateStatus = u } } }
         if let jr = boot.lanJoinRequests { lanJoinRequests = jr } else { Task { guard seq == self.connSeq else { return }; await self.refreshLANJoinRequests() } }
         if let activeBot = boot.activeBotId, !activeBot.isEmpty, activeBot == activeChat, validIds.contains(activeBot) {
@@ -1013,7 +1016,7 @@ extension HubStore {
         applyBotPreviews(from: list)
         ClientDiagnosticsLogger.shared.attach(hub: self)
         ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); if let connectStartedAt { let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); let transport = norm.isTailcat ? "tailcat" : (norm.isTailscale ? "tailscale" : (norm.isMesh ? "mesh" : "direct")); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": transport, "standby": isStandby ? "true" : "false"]) }; ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "hub_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge(); refreshPresence(force: true)
-        if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
+        if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: boot == nil) }
         persistBotSnapshotImmediate()
         scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
         if !ephemeralPrefs && !managedMode && profile.id != "__ephemeral__" && boot?.canUpgradeDeviceToken == true && !tok.hasPrefix("pbd_") {

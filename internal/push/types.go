@@ -90,6 +90,8 @@ type LiveActivityContentState struct {
 	StartedAt           float64                  `json:"startedAt"`
 	Summary             string                   `json:"summary,omitempty"`
 	TakeoverReason      string                   `json:"takeoverReason,omitempty"`
+	TakeoverTarget      string                   `json:"takeoverTarget,omitempty"`
+	TakeoverCount       int                      `json:"takeoverCount,omitempty"`
 	ActiveTaskCount     int                      `json:"activeTaskCount,omitempty"`
 	QueuedCount         int                      `json:"queuedCount,omitempty"`
 	RecentTools         []string                 `json:"recentTools,omitempty"`

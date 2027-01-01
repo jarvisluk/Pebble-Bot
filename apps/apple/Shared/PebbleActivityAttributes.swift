@@ -70,6 +70,8 @@ struct PebbleActivityAttributes: Codable {
         var startedAt: Double
         var summary: String?
         var takeoverReason: String?
+        var takeoverTarget: String?
+        var takeoverCount: Int?
         var activeTaskCount: Int?
         var queuedCount: Int?
         var recentTools: [String]?
@@ -91,6 +93,8 @@ struct PebbleActivityAttributes: Codable {
             startedAt: Double,
             summary: String? = nil,
             takeoverReason: String? = nil,
+            takeoverTarget: String? = nil,
+            takeoverCount: Int? = nil,
             activeTaskCount: Int? = nil,
             queuedCount: Int? = nil,
             recentTools: [String]? = nil,
@@ -111,6 +115,8 @@ struct PebbleActivityAttributes: Codable {
             self.startedAt = startedAt
             self.summary = summary
             self.takeoverReason = takeoverReason
+            self.takeoverTarget = takeoverTarget
+            self.takeoverCount = takeoverCount
             self.activeTaskCount = activeTaskCount
             self.queuedCount = queuedCount
             self.recentTools = recentTools
@@ -509,6 +515,61 @@ enum PebbleLiveActivityText {
             return String(token.prefix(15)) + "…"
         }
         return token
+    }
+
+    private static let takeoverURLRegex = try? NSRegularExpression(pattern: #"https?://[^\s)\]>,"']+"#, options: [.caseInsensitive])
+    private static let takeoverParenPathRegex = try? NSRegularExpression(pattern: #"\s*\(\s*(?:(?:/[A-Za-z0-9._~@%+-]+){3,}(?:/[^\s)\]>,"']*)?|[A-Za-z]:\\(?:[^\s\\)\]>,"']+\\){2,}[^\s)\]>,"']*)\s*\)"#, options: [])
+    private static let takeoverUnixPathRegex = try? NSRegularExpression(pattern: #"(?:/[A-Za-z0-9._~@%+-]+){3,}(?:/[^\s)\]>,"']*)?"#, options: [])
+    private static let takeoverWinPathRegex = try? NSRegularExpression(pattern: #"[A-Za-z]:\\(?:[^\s\\)\]>,"']+\\){2,}[^\s)\]>,"']*"#, options: [])
+    private static let takeoverEmptyParensRegex = try? NSRegularExpression(pattern: #"\(\s*\)|\[\s*\]"#, options: [])
+    private static let takeoverMultiSpaceRegex = try? NSRegularExpression(pattern: #"\s+"#, options: [])
+
+    static func compactTakeoverReason(_ raw: String, maxChars: Int = 120) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+
+        if let re = takeoverURLRegex {
+            let matches = re.matches(in: s, range: NSRange(s.startIndex..., in: s))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: s) else { continue }
+                let token = String(s[r])
+                let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?"))
+                let suffix = String(token.dropFirst(trimmed.count))
+                if let url = URL(string: trimmed), let host = url.host?.lowercased(), !host.isEmpty {
+                    let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                    s.replaceSubrange(r, with: cleanHost + suffix)
+                }
+            }
+        }
+
+        if let re = takeoverParenPathRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+
+        for re in [takeoverUnixPathRegex, takeoverWinPathRegex].compactMap({ $0 }) {
+            let matches = re.matches(in: s, range: NSRange(s.startIndex..., in: s))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: s) else { continue }
+                let token = String(s[r])
+                let clean = token.trimmingCharacters(in: CharacterSet(charactersIn: "/\\.,;:!?"))
+                let sep: Character = clean.contains("\\") ? "\\" : "/"
+                let base = clean.split(separator: sep).last.map(String.init) ?? ""
+                let replacement = (!base.isEmpty && base.count <= 36) ? base : ""
+                s.replaceSubrange(r, with: replacement)
+            }
+        }
+
+        if let re = takeoverEmptyParensRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+        if let re = takeoverMultiSpaceRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
+        }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if maxChars > 0, s.count > maxChars {
+            return String(s.prefix(maxChars - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return s
     }
 }
 

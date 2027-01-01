@@ -161,6 +161,9 @@ type Manager struct {
 	cloneOrderSeq                                                                      int
 	activeTakeover                                                                     map[string]*activeTakeoverEntry
 	recentlyEndedTakeovers                                                             map[string]time.Time
+	recentlyClearedTakeoverTasks                                                       map[string]time.Time
+	recentlyEndedUnifiedAt                                                             time.Time
+	lastUnifiedPhase                                                                   string
 	pendingTakeoverTimers                                                              map[string]*syncedPushTimerEntry
 	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots, mainApprovalBots map[string]bool
 	approvalSummary, botNames                                                          map[string]string
@@ -250,7 +253,7 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 }
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]*activeTakeoverEntry), recentlyEndedTakeovers: make(map[string]time.Time), pendingTakeoverTimers: make(map[string]*syncedPushTimerEntry), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
+	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]*activeTakeoverEntry), recentlyEndedTakeovers: make(map[string]time.Time), recentlyClearedTakeoverTasks: make(map[string]time.Time), pendingTakeoverTimers: make(map[string]*syncedPushTimerEntry), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
 		m.workerStarted = true
 		m.wg.Add(1)
@@ -900,16 +903,31 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	if botID = strings.TrimSpace(botID); botID == "" {
 		return
 	}
+	now := m.now()
 	m.mu.Lock()
 	var wasBusy bool
 	var name string
 	var startedAt time.Time
 	var steps int
+	var clearedTakeovers []*activeTakeoverEntry
 	if run := m.botRuns[botID]; run != nil && run.Busy {
 		wasBusy, name, startedAt, steps = true, run.BotName, run.StartedAt, run.StepCount
 	}
 	if name == "" {
 		name = m.botNames[botID]
+	}
+	for target, entry := range m.activeTakeover {
+		if entry != nil && entry.BotID == botID {
+			m.cancelPendingTakeoverTimerLocked(target)
+			delete(m.activeTakeover, target)
+			clearedTakeovers = append(clearedTakeovers, entry)
+			if m.recentlyEndedTakeovers == nil {
+				m.recentlyEndedTakeovers = make(map[string]time.Time)
+			}
+			for _, k := range entry.AliasKeys {
+				m.recentlyEndedTakeovers[k] = now
+			}
+		}
 	}
 	delete(m.botNames, botID)
 	delete(m.botProfiles, botID)
@@ -920,12 +938,22 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	delete(m.approvalSummary, botID)
 	delete(m.taskApprovals, botID)
 	delete(m.recentTaskDoneAt, botID)
-	if wasBusy {
+	if wasBusy || len(clearedTakeovers) > 0 {
 		m.botStateSeq++
 	}
 	m.mu.Unlock()
-	if wasBusy {
-		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, "")
+	for _, prev := range clearedTakeovers {
+		m.pushDesktopTakeoverEnd(prev)
+	}
+	if wasBusy || len(clearedTakeovers) > 0 {
+		m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{
+			allowStart:         false,
+			immediateEndIfIdle: len(clearedTakeovers) > 0,
+			finishedBotID:      botID,
+			finishedName:       name,
+			finishedStartedAt:  startedAt,
+			finishedSteps:      steps,
+		})
 	}
 }
 func (m *Manager) handleBotStatus(botID string, payload any) {
@@ -1152,11 +1180,35 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	if taskSummary != "" && taskLabel != "" {
 		taskSummary = compactPreview(fmt.Sprintf("%s: %s", taskLabel, taskSummary), 90)
 	}
-	var shouldSyncEnd, shouldSyncRemaining bool
+	var shouldSyncEnd, shouldSyncRemaining, immediateEndIfIdle bool
 	var startedAt time.Time
 	var steps int
 	var replyPreview string
-	if existed {
+	var clearedTakeovers []*activeTakeoverEntry
+	for target, entry := range m.activeTakeover {
+		if entry != nil && entry.TaskID == taskID {
+			m.cancelPendingTakeoverTimerLocked(target)
+			delete(m.activeTakeover, target)
+			clearedTakeovers = append(clearedTakeovers, entry)
+			if m.recentlyEndedTakeovers == nil {
+				m.recentlyEndedTakeovers = make(map[string]time.Time)
+			}
+			for _, k := range entry.AliasKeys {
+				m.recentlyEndedTakeovers[k] = now
+			}
+		}
+	}
+	var wasRecentlyClearedTakeover bool
+	if clearedAt, ok := m.recentlyClearedTakeoverTasks[taskID]; ok {
+		delete(m.recentlyClearedTakeoverTasks, taskID)
+		if now.Sub(clearedAt) <= 30*time.Second {
+			wasRecentlyClearedTakeover = true
+		}
+	}
+	if len(clearedTakeovers) > 0 || wasRecentlyClearedTakeover || status == state.TaskStatusCancelled || (removedInfo != nil && removedInfo.Status == state.TaskStatusWaitingTakeover) {
+		immediateEndIfIdle = true
+	}
+	if existed || len(clearedTakeovers) > 0 {
 		if botApprs := m.taskApprovals[botID]; botApprs != nil {
 			delete(botApprs, taskID)
 			if len(botApprs) == 0 {
@@ -1178,14 +1230,32 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 					run.LastPushAt = now
 					shouldSyncRemaining = true
 				}
+			} else if len(clearedTakeovers) > 0 {
+				run.LastPushAt = now
+				shouldSyncRemaining = true
 			} else if !m.activeApprovalBots[botID] {
 				m.scheduleToolFlushForRemainingLocked(now, run)
 			}
+		} else if len(clearedTakeovers) > 0 {
+			m.botStateSeq++
+			startedAt = clearedTakeovers[0].StartedAt
+			shouldSyncEnd = true
 		}
 	}
 	m.mu.Unlock()
+	for _, prev := range clearedTakeovers {
+		m.pushDesktopTakeoverEnd(prev)
+	}
 	if shouldSyncEnd {
-		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
+		m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{
+			allowStart:         false,
+			immediateEndIfIdle: immediateEndIfIdle,
+			finishedBotID:      botID,
+			finishedName:       name,
+			finishedStartedAt:  startedAt,
+			finishedSteps:      steps,
+			finishedSummary:    replyPreview,
+		})
 	} else if shouldSyncRemaining {
 		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 	}
