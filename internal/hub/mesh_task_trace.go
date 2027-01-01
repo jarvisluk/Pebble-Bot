@@ -187,11 +187,12 @@ func CallMeshTaskTrace(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req 
 		return nil, err
 	}
 	defer func() { _ = stream.Close() }()
-	if err := writeMeshTaskTraceFrame(stream, req); err != nil {
-		return nil, err
-	}
+	writeErr := writeMeshTaskTraceFrame(stream, req)
 	var resp MeshTaskTraceResponse
 	if err := readMeshTaskTraceFrame(stream, &resp); err != nil {
+		if writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, err
 	}
 	if !resp.OK {
@@ -199,6 +200,9 @@ func CallMeshTaskTrace(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req 
 			return nil, errors.New("remote mesh task trace failed")
 		}
 		return nil, errors.New(resp.Error)
+	}
+	if writeErr != nil {
+		return nil, writeErr
 	}
 	return &resp, nil
 }

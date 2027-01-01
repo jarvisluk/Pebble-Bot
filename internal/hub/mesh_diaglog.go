@@ -348,11 +348,12 @@ func CallMeshDiagLog(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req Me
 			_ = ds.SetDeadline(dl)
 		}
 	}
-	if err := writeMeshDiagLogFrame(stream, req); err != nil {
-		return nil, err
-	}
+	writeErr := writeMeshDiagLogFrame(stream, req)
 	var resp MeshDiagLogResponse
 	if err := readMeshDiagLogFrame(stream, &resp); err != nil {
+		if writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, err
 	}
 	if !resp.OK {
@@ -360,6 +361,9 @@ func CallMeshDiagLog(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req Me
 			return nil, errors.New("remote mesh diaglog query failed")
 		}
 		return nil, errors.New(resp.Error)
+	}
+	if writeErr != nil {
+		return nil, writeErr
 	}
 	if resp.PeerHostName != "" {
 		for i, e := range resp.Entries {

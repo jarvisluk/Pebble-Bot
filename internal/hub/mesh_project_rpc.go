@@ -480,12 +480,16 @@ func CallMeshProjectRPC(ctx context.Context, n *mesh.Node, peer mesh.PeerID, act
 			_ = dc.SetDeadline(dl)
 		}
 	}
-	if err := writeMeshProjectRPCFrame(stream, MeshProjectRPCRequest{Action: action, Args: rawArgs}); err != nil {
-		return nil, err
-	}
+	writeErr := writeMeshProjectRPCFrame(stream, MeshProjectRPCRequest{Action: action, Args: rawArgs})
 	var res node.Result
 	if err := readMeshProjectRPCFrame(stream, &res); err != nil {
+		if writeErr != nil {
+			return nil, writeErr
+		}
 		return nil, err
+	}
+	if writeErr != nil && res.OK {
+		return nil, writeErr
 	}
 	return &res, nil
 }
