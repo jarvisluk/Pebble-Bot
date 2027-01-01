@@ -90,7 +90,10 @@ struct ActionCardView: View {
         let matchedTask: BotTask? = {
             guard !taskId.isEmpty else { return nil }
             if let bid = effectiveBotId, let tk = hub.task(for: taskId, botId: bid) { return tk }
-            return hub.tasks.values.joined().first(where: { $0.id == taskId })
+            for bid in hub.tasks.keys where bid != effectiveBotId {
+                if let tk = hub.task(for: taskId, botId: bid) { return tk }
+            }
+            return nil
         }()
         return (matchedTakeover, matchedTask, effectiveBotId)
     }
@@ -173,7 +176,10 @@ struct ActionCardView: View {
         if !botId.isEmpty, let tk = hub.task(for: tid, botId: botId) {
             return tk.displayTitle
         }
-        return hub.tasks.values.joined().first(where: { $0.id == tid })?.displayTitle
+        for bid in hub.tasks.keys where bid != botId {
+            if let tk = hub.task(for: tid, botId: bid) { return tk.displayTitle }
+        }
+        return nil
     }
     private var resolvedTaskAttribution: String? {
         ActionCardTerminalLogic.resolveTaskAttribution(for: card, fallbackTaskTitle: matchedTaskFallbackTitle)

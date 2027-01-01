@@ -121,6 +121,30 @@ private final class LiveProseTargetBox {
     }
 }
 
+@MainActor
+private final class LiveProseFoldMemo {
+    private var lastText: String = ""
+    private var lastUtf8Count: Int = -1
+    private var lastResult: Bool = false
+
+    func shouldCollapse(text: String, isLive: Bool) -> Bool {
+        let n = text.utf8.count
+        if n == lastUtf8Count && text == lastText {
+            return lastResult
+        }
+        if lastResult && n > lastUtf8Count && !lastText.isEmpty && text.hasPrefix(lastText) {
+            lastText = text
+            lastUtf8Count = n
+            return true
+        }
+        let result = ChatBubbleFold.shouldCollapse(role: "assistant", text: text, isLive: isLive)
+        lastText = text
+        lastUtf8Count = n
+        lastResult = result
+        return result
+    }
+}
+
 struct LiveProseBubbleView: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
@@ -138,6 +162,7 @@ struct LiveProseBubbleView: View {
     @State private var riseOffset: CGFloat = 0
     @State private var riseOpacity: Double = 1
     @State private var targetBox: LiveProseTargetBox
+    @State private var foldMemo = LiveProseFoldMemo()
 
     init(
         text: String,
@@ -167,7 +192,7 @@ struct LiveProseBubbleView: View {
         let hasVisibleText = !fastTrimWhitespace(renderText).isEmpty
         Group {
             if hasVisibleText {
-                let canFold = ChatBubbleFold.shouldCollapse(role: "assistant", text: renderText, isLive: isStreaming)
+                let canFold = foldMemo.shouldCollapse(text: renderText, isLive: isStreaming)
                 let bodyView = MarkdownText(text: renderText, isStreaming: isStreaming)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .opacity(riseOpacity)
@@ -377,8 +402,11 @@ private final class LiveTurnDerivedMemo {
         let lang: String
         let turnId: String
         let stepsCount: Int
+        let firstStepSeq: Int
         let lastStepSeq: Int
+        let lastStepKind: String
         let lastStepTool: String
+        let stepsFingerprint: Int
         let toolsCount: Int
         let lastTool: String
         let activeTool: String
@@ -388,7 +416,9 @@ private final class LiveTurnDerivedMemo {
         let stepsKey: StepsKey
         let segsCount: Int
         let lastSegSeq: Int
+        let lastSegKind: String
         let lastSegUtf8Count: Int
+        let segsFingerprint: Int
         let segmentSeq: Int
         let interimKind: String
         let interimOrder: Int64
@@ -398,12 +428,55 @@ private final class LiveTurnDerivedMemo {
         let stepsKey: StepsKey
         let segsCount: Int
         let lastSegSeq: Int
+        let lastSegKind: String
         let lastSegUtf8Count: Int
+        let segsFingerprint: Int
         let segmentSeq: Int
         let interimKind: String
         let interimUtf8Count: Int
         let textUtf8Count: Int
-        let interimTailHash: Int
+        let interimFingerprint: Int
+    }
+
+    private static func hashString(_ s: String, into h: inout Int) {
+        for b in s.utf8 {
+            h = (h &* 31) &+ Int(b)
+        }
+    }
+
+    private static func computeStepsFingerprint(_ steps: [LiveTurnStep]) -> Int {
+        var h = 17
+        for step in steps {
+            h = (h &* 31) &+ step.seq
+            if let kind = step.kind { hashString(kind, into: &h) }
+            if let tool = step.tool { hashString(tool, into: &h) }
+        }
+        return h
+    }
+
+    private static func computeSegmentsFingerprint(_ segs: [LiveTurnSegment]) -> Int {
+        var h = 23
+        for seg in segs {
+            h = (h &* 31) &+ seg.seq
+            hashString(seg.kind, into: &h)
+            h = (h &* 31) &+ seg.text.utf8.count
+            let u = seg.text.utf8
+            if let first = u.first { h = (h &* 31) &+ Int(first) }
+            if let last = u.last { h = (h &* 31) &+ Int(last) }
+        }
+        return h
+    }
+
+    private static func computeTailFingerprint(_ s: String) -> Int {
+        var h = 29 &+ s.utf8.count
+        let u = s.utf8
+        for b in u.prefix(16) { h = (h &* 31) &+ Int(b) }
+        if u.count > 32 {
+            let mid = u.index(u.startIndex, offsetBy: u.count / 2)
+            h = (h &* 31) &+ Int(u[mid])
+        }
+        for b in u.suffix(16) { h = (h &* 31) &+ Int(b) }
+        return h
     }
 
     private var stepsKey: StepsKey?
@@ -422,13 +495,17 @@ private final class LiveTurnDerivedMemo {
     ) -> (sortedSteps: [LiveTurnStep], label: String) {
         let steps = live.steps ?? []
         let tools = live.tools ?? []
+        let firstStep = steps.first
         let lastStep = steps.last
         let key = StepsKey(
             lang: L.lang,
             turnId: live.turnId,
             stepsCount: steps.count,
+            firstStepSeq: firstStep?.seq ?? 0,
             lastStepSeq: lastStep?.seq ?? 0,
+            lastStepKind: lastStep?.kind ?? "",
             lastStepTool: lastStep?.tool ?? "",
+            stepsFingerprint: Self.computeStepsFingerprint(steps),
             toolsCount: tools.count,
             lastTool: tools.last ?? "",
             activeTool: activeTool
@@ -461,20 +538,24 @@ private final class LiveTurnDerivedMemo {
         let interim = live.interimText ?? ""
         let text = live.text ?? ""
         let tailSource = interim.isEmpty ? text : interim
-        let tailHash = tailSource.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
+        let tailFingerprint = Self.computeTailFingerprint(tailSource)
+        let segsFingerprint = Self.computeSegmentsFingerprint(segs)
         let segSeq = live.segmentSeq ?? 0
         let interimKind = live.interimKind ?? ""
+        let lastSegKind = lastSeg?.kind ?? ""
         let lastSegUtf8Count = lastSeg?.text.utf8.count ?? 0
         let key = TimelineKey(
             stepsKey: currentStepsKey,
             segsCount: segs.count,
             lastSegSeq: lastSeg?.seq ?? 0,
+            lastSegKind: lastSegKind,
             lastSegUtf8Count: lastSegUtf8Count,
+            segsFingerprint: segsFingerprint,
             segmentSeq: segSeq,
             interimKind: interimKind,
             interimUtf8Count: interim.utf8.count,
             textUtf8Count: text.utf8.count,
-            interimTailHash: tailHash
+            interimFingerprint: tailFingerprint
         )
         if key == timelineKey {
             return timelineItems
@@ -484,7 +565,9 @@ private final class LiveTurnDerivedMemo {
             stepsKey: currentStepsKey,
             segsCount: segs.count,
             lastSegSeq: lastSeg?.seq ?? 0,
+            lastSegKind: lastSegKind,
             lastSegUtf8Count: lastSegUtf8Count,
+            segsFingerprint: segsFingerprint,
             segmentSeq: segSeq,
             interimKind: interimKind,
             interimOrder: interimOrder

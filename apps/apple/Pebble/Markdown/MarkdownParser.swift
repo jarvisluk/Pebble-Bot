@@ -81,6 +81,8 @@ private func mdHasDetailsClose(_ s: Substring) -> Bool {
 private struct StreamParseEntry {
     let prefix: String
     let prefixUTF8Count: Int
+    let prefixFirstByte: UInt8
+    let prefixLastByte: UInt8
     let blocks: [MarkdownText.Block]
     let segments: [MarkdownRenderSegment]
     let hasCrLf: Bool
@@ -143,11 +145,39 @@ private final class StreamParseCacheBox: @unchecked Sendable {
         var bestIdx = -1
         var bestLen = -1
         let normBytes = normalized.utf8.count
-        for i in 0..<entries.count {
-            let pBytes = entries[i].prefixUTF8Count
-            if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) {
-                bestIdx = i
-                bestLen = pBytes
+        let fastResult: Int? = normalized.utf8.withContiguousStorageIfAvailable { sBuf -> Int in
+            guard let sBase = sBuf.baseAddress else { return -1 }
+            let sFirst = normBytes > 0 ? sBase[0] : 0
+            for i in 0..<entries.count {
+                let entry = entries[i]
+                let pBytes = entry.prefixUTF8Count
+                guard pBytes > bestLen && normBytes >= pBytes else { continue }
+                if pBytes > 0 && (sFirst != entry.prefixFirstByte || sBase[pBytes &- 1] != entry.prefixLastByte) {
+                    continue
+                }
+                let matched: Bool
+                if pBytes == 0 {
+                    matched = true
+                } else {
+                    matched = entry.prefix.utf8.withContiguousStorageIfAvailable { pBuf -> Bool in
+                        guard let pBase = pBuf.baseAddress else { return false }
+                        return memcmp(sBase, pBase, pBytes) == 0
+                    } ?? normalized.hasPrefix(entry.prefix)
+                }
+                if matched {
+                    bestIdx = i
+                    bestLen = pBytes
+                }
+            }
+            return bestIdx
+        }
+        if fastResult == nil {
+            for i in 0..<entries.count {
+                let pBytes = entries[i].prefixUTF8Count
+                if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) {
+                    bestIdx = i
+                    bestLen = pBytes
+                }
             }
         }
         guard bestIdx >= 0 else { return nil }
@@ -169,7 +199,21 @@ private final class StreamParseCacheBox: @unchecked Sendable {
         } else if entries.count >= limit {
             entries.removeLast()
         }
-        entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks, segments: segments, hasCrLf: hasCrLf), at: 0)
+        let pUTF8 = prefix.utf8
+        let pFirst = pUTF8.first ?? 0
+        let pLast = pUTF8.last ?? 0
+        entries.insert(
+            StreamParseEntry(
+                prefix: prefix,
+                prefixUTF8Count: pUTF8.count,
+                prefixFirstByte: pFirst,
+                prefixLastByte: pLast,
+                blocks: blocks,
+                segments: segments,
+                hasCrLf: hasCrLf
+            ),
+            at: 0
+        )
     }
     func clear() {
         os_unfair_lock_lock(lock)
@@ -435,9 +479,9 @@ extension MarkdownText {
         }
         return p < end && buf[p] == 0x3E /* > */
     }
-    internal static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index) -> String.Index {
+    internal static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index, startOffset knownStartOffset: Int? = nil) -> String.Index {
         let utf8 = normalized.utf8
-        let startOffset = utf8.distance(from: utf8.startIndex, to: start)
+        let startOffset = knownStartOffset ?? utf8.distance(from: utf8.startIndex, to: start)
         let fastOffset: Int? = utf8.withContiguousStorageIfAvailable { buf -> Int in
             guard let base = buf.baseAddress else { return startOffset }
             let total = buf.count
@@ -579,10 +623,11 @@ extension MarkdownText {
         hasCrLf: Bool,
         hit: (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block], segments: [MarkdownRenderSegment], hasCrLf: Bool)?
     ) -> (blocks: [Block], segments: [MarkdownRenderSegment]) {
+        let baseOffset = hit?.prefixUTF8Count ?? 0
         let baseIdx = hit.map { normalized.utf8.index(normalized.utf8.startIndex, offsetBy: $0.prefixUTF8Count) } ?? normalized.startIndex
         var stableBlocks = hit?.blocks ?? []
         var stableSegments = hit?.segments ?? []
-        let nextSplit = findSafeStreamingSplitIndex(in: normalized, from: baseIdx)
+        let nextSplit = findSafeStreamingSplitIndex(in: normalized, from: baseIdx, startOffset: baseOffset)
         if nextSplit > baseIdx {
             let delta = String(normalized[baseIdx..<nextSplit])
             let newStable = parseNormalized(delta, useCache: false)
