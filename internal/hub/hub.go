@@ -336,6 +336,7 @@ type Hub struct {
 	projectUpstreamState                                         map[string]*projectUpstreamSyncState
 	projectDivergenceFingerprints                                map[string]string
 	projectStandbyLastSync                                       time.Time
+	projectStandbyInFlight                                       bool
 	projectTmpCleanLastAt                                        time.Time
 	projectSyncWake                                              chan struct{}
 	projectPollInterval, projectDebounce, projectStandbyInterval time.Duration

@@ -547,3 +547,79 @@ func TestMirrorPrefixRefsDigestIsolation(t *testing.T) {
 		t.Fatalf("node-a prefix digest changed after node-b push: %q -> %q", dA1, dA2)
 	}
 }
+
+type trackingReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *trackingReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, errors.New("unexpected read past end")
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+func TestHandleReceivePack413FastRejectAndQuarantineCleanup(t *testing.T) {
+	ctx := context.Background()
+	mirrors := NewMirrorManager(t.TempDir())
+	mirrorPath, err := mirrors.EnsureMirror(ctx, "proj-fast413")
+	if err != nil {
+		t.Fatalf("EnsureMirror: %v", err)
+	}
+	handler := NewSmartHTTPHandler(SmartHTTPOptions{
+		Mirrors:      mirrors,
+		PathPrefix:   "/api/git/",
+		MaxBodyBytes: 512,
+		AutoEnsure:   false,
+	})
+
+	cmdLine := zeroGitOID + " 1111111111111111111111111111111111111111 refs/nodes/node-a/heads/main\x00report-status\n"
+	header := pktLine(cmdLine) + "0000"
+	// Build a streaming (unknown ContentLength) oversized pack payload (> 512 bytes).
+	payload := append([]byte(header), bytes.Repeat([]byte("PACK"), 512)...)
+
+	// 1st request: streams into git-receive-pack, hits 413, cleans up quarantine dirs, records fast-reject.
+	req1 := httptest.NewRequest(http.MethodPost, "/api/git/proj-fast413.git/git-receive-pack", &trackingReader{data: payload})
+	req1.ContentLength = -1
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("1st push status = %d, want 413 (body=%q)", rec1.Code, rec1.Body.String())
+	}
+	if cnt, sz := InspectMirrorTmpArtifacts(mirrorPath); cnt != 0 || sz != 0 {
+		t.Fatalf("expected zero leftover tmp_pack/tmp_objdir after 1st 413, got count=%d bytes=%d", cnt, sz)
+	}
+
+	// 2nd identical request: fast-rejected right after header parse without reading pack body.
+	tr2 := &trackingReader{data: payload}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/git/proj-fast413.git/git-receive-pack", tr2)
+	req2.ContentLength = -1
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("2nd push status = %d, want 413", rec2.Code)
+	}
+	if tr2.pos > len(header) {
+		t.Fatalf("expected fast-reject to stop right after header (%d bytes), but read %d bytes", len(header), tr2.pos)
+	}
+	if cnt, sz := InspectMirrorTmpArtifacts(mirrorPath); cnt != 0 || sz != 0 {
+		t.Fatalf("expected zero leftover tmp_pack/tmp_objdir after fast-reject, got count=%d bytes=%d", cnt, sz)
+	}
+
+	// After mirror state changes (InvalidateInspectCache bumps epoch), fast-reject must not fire.
+	mirrors.InvalidateInspectCache("proj-fast413")
+	tr3 := &trackingReader{data: payload}
+	req3 := httptest.NewRequest(http.MethodPost, "/api/git/proj-fast413.git/git-receive-pack", tr3)
+	req3.ContentLength = -1
+	rec3 := httptest.NewRecorder()
+	handler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("3rd push status = %d, want 413", rec3.Code)
+	}
+	if tr3.pos <= len(header) {
+		t.Fatalf("expected cache epoch bump to bypass fast-reject and stream pack, read only %d bytes", tr3.pos)
+	}
+}

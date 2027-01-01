@@ -32,6 +32,8 @@ const (
 	push413SecondBackoff            = 30 * time.Minute
 	push413ResetAfter               = 6 * time.Hour
 	defaultMirrorTmpCleanupInterval = 5 * time.Minute
+	standbyMirrorSyncTimeout        = 3 * time.Minute
+	peerMirrorPushTimeout           = 90 * time.Second
 )
 
 type push413BackoffState struct {
@@ -328,7 +330,7 @@ func (h *Hub) schedulePeerMirrorPush(projectID, refNS, sourceNodeID string) {
 			if baseCtx == nil {
 				baseCtx = context.Background()
 			}
-			pctx, cancel := context.WithTimeout(baseCtx, 45*time.Second)
+			pctx, cancel := context.WithTimeout(baseCtx, peerMirrorPushTimeout)
 			fn(pctx, projectID, curRefNS, curSourceNodeID)
 			cancel()
 			h.projectsMu.Lock()
@@ -714,14 +716,33 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			h.projectsMu.Unlock()
 		} else if now.Sub(lastStandby) >= standbyInterval {
 			h.projectsMu.Lock()
-			h.projectStandbyLastSync = now
+			if !h.projectStandbyInFlight {
+				h.projectStandbyLastSync = now
+				h.projectStandbyInFlight = true
+				due = true
+			}
 			h.projectsMu.Unlock()
-			due = true
 		}
 		if due {
-			sctx, scancel := context.WithTimeout(ctx, 60*time.Second)
-			standbyFn(sctx)
-			scancel()
+			if !h.GoBackground(func() {
+				defer func() {
+					h.projectsMu.Lock()
+					h.projectStandbyInFlight = false
+					h.projectStandbyLastSync = time.Now()
+					h.projectsMu.Unlock()
+				}()
+				baseCtx := h.bgCtx
+				if baseCtx == nil {
+					baseCtx = context.Background()
+				}
+				sctx, scancel := context.WithTimeout(baseCtx, standbyMirrorSyncTimeout)
+				standbyFn(sctx)
+				scancel()
+			}) {
+				h.projectsMu.Lock()
+				h.projectStandbyInFlight = false
+				h.projectsMu.Unlock()
+			}
 		}
 	}
 }
@@ -1426,6 +1447,9 @@ func syncMirrorRefsSafelyFromPeer(ctx context.Context, mirrorPath, peerGitURL, n
 		msg := stderr
 		if tok != "" && len(tok) >= 4 {
 			msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+		}
+		if msg == "" {
+			msg = err.Error()
 		}
 		if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
 			return true, 0, nil
