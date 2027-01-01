@@ -1485,7 +1485,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
-			ev := v2EventToUnified(*msg.Event, metrics)
+			ev := v2EventToRemoteUnified(*msg.Event, metrics)
 			handledByPeer, enqueued := hidRouter.RouteInput(data, ev, dispatcher.ClearPendingMove, func(u desktop.UnifiedInput) bool {
 				return dispatcher.Enqueue(msg.ID, u)
 			})
@@ -1583,7 +1583,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 					continue
 				}
-				ev := v2EventToUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), metrics)
+				ev := v2EventToRemoteUnified(desktopv2.FlatControlMsgToInputEvent(msg.V2ControlClientMsg), metrics)
 				handledByPeer, enqueued := hidRouter.RouteInput(data, ev, dispatcher.ClearPendingMove, func(u desktop.UnifiedInput) bool {
 					return dispatcher.Enqueue(msg.ID, u)
 				})
