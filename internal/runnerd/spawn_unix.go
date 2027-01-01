@@ -30,6 +30,12 @@ func isProcessAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
 }
+func terminateProcessGraceful(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+}
 func systemdRunnerScopeUnit(stateDir string) string {
 	sum := sha256.Sum256([]byte(stateDir))
 	var suffix [4]byte

@@ -708,7 +708,9 @@ func settingsPatchFields(body settingsBody) []string {
 	return fields
 }
 func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+	p := authPrincipalFromRequest(r)
+	isDryRun := queryBool(r, "dryRun")
+	if (!isBotPrincipal(p) || isDryRun) && s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
 		return
 	}
 	var body settingsBody
@@ -734,8 +736,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		nextPrimaryBotID = trimmed
 	}
-	p := authPrincipalFromRequest(r)
-	isDryRun := queryBool(r, "dryRun")
 	if body.CoordinatorCanApprove != nil && !canPrincipalProxyPeer(p) {
 		writeForbidden(w, "approval_permission_required", "only an administrator or full-access device can change global coordinatorCanApprove")
 		return

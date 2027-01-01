@@ -48,6 +48,7 @@ func TestCrossHostSettingsCardAndZeroSilentBotWrites(t *testing.T) {
 		wantCode     string
 	}{
 		{http.MethodPatch, "/api/settings", map[string]any{"defaultRunningSendMode": "queue"}, "settings_card_required"},
+		{http.MethodPatch, "/api/settings?peerId=mac-mini", map[string]any{"voiceAsr": map[string]any{"provider": "local"}}, "settings_card_required"},
 		{http.MethodPut, "/api/settings", map[string]any{"defaultRunningSendMode": "queue"}, "settings_card_required"},
 		{http.MethodPatch, "/api/host/settings", map[string]any{"localAsr": map[string]any{"enabled": true}}, "settings_card_required"},
 		{http.MethodPatch, "/api/host/settings?peerId=mac-mini", map[string]any{"localAsr": map[string]any{"enabled": true}}, "settings_card_required"},

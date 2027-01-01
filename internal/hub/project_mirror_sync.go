@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -36,7 +37,135 @@ const (
 	essentialMirrorFetchFallbackTimeout = 45 * time.Second
 	essentialMirrorFetchChunkSize       = 128
 	peerMirrorPushTimeout               = 90 * time.Second
+	staleMirrorSyncCooldown             = 15 * time.Minute
 )
+
+type staleMirrorSyncKey struct {
+	peerBaseURL string
+	projectID   string
+}
+
+type staleMirrorSyncState struct {
+	localDigest   string
+	peerDigest    string
+	suppressUntil time.Time
+}
+
+type staleMirrorSyncTracker struct {
+	owner weak.Pointer[Hub]
+	mu    sync.Mutex
+	byKey map[staleMirrorSyncKey]staleMirrorSyncState
+}
+
+var hubStaleMirrorSyncs sync.Map // map[uintptr]*staleMirrorSyncTracker
+
+func (h *Hub) staleMirrorTracker() *staleMirrorSyncTracker {
+	if h == nil {
+		return nil
+	}
+	key := uintptr(unsafe.Pointer(h))
+	if v, ok := hubStaleMirrorSyncs.Load(key); ok {
+		if t := v.(*staleMirrorSyncTracker); t.owner.Value() == h {
+			return t
+		}
+	}
+	t := &staleMirrorSyncTracker{
+		owner: weak.Make(h),
+		byKey: make(map[staleMirrorSyncKey]staleMirrorSyncState),
+	}
+	for {
+		actual, loaded := hubStaleMirrorSyncs.LoadOrStore(key, t)
+		if !loaded {
+			runtime.AddCleanup(h, func(k uintptr) {
+				if v, ok := hubStaleMirrorSyncs.Load(k); ok {
+					if existing := v.(*staleMirrorSyncTracker); existing.owner.Value() == nil {
+						hubStaleMirrorSyncs.CompareAndDelete(k, existing)
+					}
+				}
+			}, key)
+			return t
+		}
+		if existing := actual.(*staleMirrorSyncTracker); existing.owner.Value() == h {
+			return existing
+		}
+		hubStaleMirrorSyncs.CompareAndDelete(key, actual)
+	}
+}
+
+func (h *Hub) shouldSuppressStaleMirrorSync(peerBaseURL, projectID, localDigest, peerDigest string, now time.Time) bool {
+	if localDigest == "" || peerDigest == "" {
+		return false
+	}
+	t := h.staleMirrorTracker()
+	if t == nil {
+		return false
+	}
+	k := staleMirrorSyncKey{peerBaseURL: strings.TrimRight(strings.TrimSpace(peerBaseURL), "/"), projectID: projectID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, ok := t.byKey[k]
+	if !ok {
+		return false
+	}
+	if st.localDigest == localDigest && st.peerDigest == peerDigest && now.Before(st.suppressUntil) {
+		return true
+	}
+	if !now.Before(st.suppressUntil) || st.localDigest != localDigest || st.peerDigest != peerDigest {
+		delete(t.byKey, k)
+	}
+	return false
+}
+
+// recordStaleMirrorRejection records that a peer sync only yielded rejected stale/older refs
+// for the given (localDigest, peerDigest) pair and returns true if a warning should be logged.
+func (h *Hub) recordStaleMirrorRejection(peerBaseURL, projectID, localDigest, peerDigest string, now time.Time) bool {
+	t := h.staleMirrorTracker()
+	if t == nil {
+		return true
+	}
+	k := staleMirrorSyncKey{peerBaseURL: strings.TrimRight(strings.TrimSpace(peerBaseURL), "/"), projectID: projectID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, ok := t.byKey[k]
+	if ok && st.localDigest == localDigest && st.peerDigest == peerDigest && now.Before(st.suppressUntil) {
+		return false
+	}
+	t.byKey[k] = staleMirrorSyncState{
+		localDigest:   localDigest,
+		peerDigest:    peerDigest,
+		suppressUntil: now.Add(staleMirrorSyncCooldown),
+	}
+	return true
+}
+
+func (h *Hub) clearStaleMirrorSuppression(peerBaseURL, projectID string) {
+	t := h.staleMirrorTracker()
+	if t == nil {
+		return
+	}
+	k := staleMirrorSyncKey{peerBaseURL: strings.TrimRight(strings.TrimSpace(peerBaseURL), "/"), projectID: projectID}
+	t.mu.Lock()
+	delete(t.byKey, k)
+	t.mu.Unlock()
+}
+
+// cleanOrphanMirrorStagingRefs removes leftover loose staging refs directly from the
+// filesystem (immune to packed-refs.lock and slow for-each-ref scans). Callers must hold
+// LockProject(projectID) so no concurrent mirror fetch uses refs/pebble-staging.
+func cleanOrphanMirrorStagingRefs(mirrorPath string) int {
+	stagingDir := filepath.Join(mirrorPath, "refs", "pebble-staging")
+	entries, err := os.ReadDir(stagingDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, ent := range entries {
+		if err := os.RemoveAll(filepath.Join(stagingDir, ent.Name())); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
 
 type push413BackoffState struct {
 	digest        string
@@ -1254,6 +1383,10 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 				continue
 			}
 			if existsOnPeer && hasLocal && localDigest == peerDigest {
+				h.clearStaleMirrorSuppression(base, proj.ID)
+				continue
+			}
+			if existsOnPeer && hasLocal && h.shouldSuppressStaleMirrorSync(base, proj.ID, localDigest, peerDigest, time.Now()) {
 				continue
 			}
 		}
@@ -1329,10 +1462,18 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 					return skip, rej, updated, nil
 				}()
 				if rejectedRefs > 0 {
-					h.LogDiag("warn", "projects", fmt.Sprintf("Rejected %d stale/older peer mirror ref(s) for project %q to prevent backfill", rejectedRefs, proj.ID), map[string]string{
-						"projectId": proj.ID,
-						"rejected":  strconv.Itoa(rejectedRefs),
-					})
+					shouldLog := true
+					if !partialUpdated && fetchErr == nil && hasPeerDigestForProj && peerDigest != "" {
+						shouldLog = h.recordStaleMirrorRejection(base, proj.ID, beforeDigest, peerDigest, time.Now())
+					}
+					if shouldLog {
+						h.LogDiag("warn", "projects", fmt.Sprintf("Rejected %d stale/older peer mirror ref(s) for project %q to prevent backfill", rejectedRefs, proj.ID), map[string]string{
+							"projectId": proj.ID,
+							"rejected":  strconv.Itoa(rejectedRefs),
+						})
+					}
+				} else if partialUpdated || (!skipNotFound && fetchErr == nil) {
+					h.clearStaleMirrorSuppression(base, proj.ID)
 				}
 				if skipNotFound {
 					continue
@@ -1685,8 +1826,19 @@ func syncEssentialMirrorRefsFallback(ctx context.Context, mirrorPath, peerGitURL
 // strict-ancestor anti-backfill and generation timestamp checks so an offline
 // reconnecting node can never overwrite or prune newer cluster refs.
 func syncMirrorRefsSafelyFromPeer(ctx context.Context, mirrorPath, peerGitURL, ns, selfNodeID, tok string, baseEnv []string) (bool, int, bool, error) {
+	// Reap any orphaned staging directories from prior crashed/timed-out syncs
+	// before fetching. Safe because the caller holds LockProject(projectID).
+	if removed := cleanOrphanMirrorStagingRefs(mirrorPath); removed > 0 {
+		log.Printf("[projects] cleaned %d orphaned staging dir(s) in %s before peer mirror fetch", removed, mirrorPath)
+	}
 	stagePrefix := fmt.Sprintf("refs/pebble-staging/s%d", mirrorStageSeq.Add(1))
 	defer func() {
+		stageRel := filepath.Join(mirrorPath, filepath.FromSlash(stagePrefix))
+		_ = os.RemoveAll(stageRel)
+		// Fast path: skip slow git for-each-ref / update-ref when packed-refs has no staging refs.
+		if packedData, err := os.ReadFile(filepath.Join(mirrorPath, "packed-refs")); err != nil || !bytes.Contains(packedData, []byte("refs/pebble-staging/")) {
+			return
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		staged := listMirrorRefsWithTimestamps(cleanupCtx, mirrorPath, baseEnv, stagePrefix)
