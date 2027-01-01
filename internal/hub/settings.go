@@ -1346,6 +1346,7 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	mergedSnap := cloneSessionContextConfig(merged)
 	h.cfg.SessionContext = merged
+	h.recordSettingsFieldTSLocked(sessionContextPatchedFields(patch), patchWithTS.UpdatedAt)
 	hasSubs := h.hasActiveSubscribers()
 	var snaps []botLaneSnapshot
 	if hasSubs {

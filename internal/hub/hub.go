@@ -657,6 +657,7 @@ type Hub struct {
 	portableMetaValid                                            bool
 	portableMetaHasBase                                          bool
 	portableMetaGen                                              uint64
+	settingsFieldTS                                              map[string]string // guarded by lanesMu
 	portableReconcileMu                                          sync.Mutex
 	portableReconcileFlight                                      *portableMetaReconcileFlight
 	portableEntitiesDirty                                        atomic.Bool

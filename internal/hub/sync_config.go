@@ -1070,13 +1070,18 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 
 // snapshotSettingsConfig clones only portable global settings fields under lanesMu.
 func (h *Hub) snapshotSettingsConfig() *config.HubConfig {
+	cfgSnap, _ := h.snapshotSettingsConfigWithFieldTS()
+	return cfgSnap
+}
+
+func (h *Hub) snapshotSettingsConfigWithFieldTS() (*config.HubConfig, map[string]string) {
 	if h == nil {
-		return nil
+		return nil, nil
 	}
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	if h.cfg == nil {
-		return nil
+		return nil, nil
 	}
 	return &config.HubConfig{
 		PinnedBots:                          append([]string(nil), h.cfg.PinnedBots...),
@@ -1120,15 +1125,15 @@ func (h *Hub) snapshotSettingsConfig() *config.HubConfig {
 		MCPDeny:                             slices.Clone(h.cfg.MCPDeny),
 		MCPPolicyUpdatedAt:                  h.cfg.MCPPolicyUpdatedAt,
 		Mesh:                                config.CloneMeshConfig(h.cfg.Mesh),
-	}
+	}, maps.Clone(h.settingsFieldTS)
 }
 
 func (h *Hub) reconcileCurrentSettingsFieldMeta(now time.Time) {
 	if h == nil || h.store == nil {
 		return
 	}
-	if cfgSnap := h.snapshotSettingsConfig(); cfgSnap != nil {
-		_ = h.reconcileSettingsFieldMeta(cfgSnap, now)
+	if cfgSnap, inMemTS := h.snapshotSettingsConfigWithFieldTS(); cfgSnap != nil {
+		_ = h.reconcileSettingsFieldMetaWithInMem(cfgSnap, inMemTS, now)
 	}
 }
 
@@ -1138,7 +1143,7 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 	if h == nil {
 		return config.PortableBundle{Version: 1, SettingsOnly: true}
 	}
-	cfgSnap := h.snapshotSettingsConfig()
+	cfgSnap, inMemTS := h.snapshotSettingsConfigWithFieldTS()
 	if cfgSnap == nil {
 		return config.PortableBundle{Version: 1, SettingsOnly: true}
 	}
@@ -1146,13 +1151,82 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 	if host == "" {
 		host = h.HostID()
 	}
-	settingsFieldTS := h.reconcileSettingsFieldMeta(cfgSnap, time.Now())
+	settingsFieldTS := h.reconcileSettingsFieldMetaWithInMem(cfgSnap, inMemTS, time.Now())
 	return config.ExportPortableSettingsWithOptions(cfgSnap, host, config.PortableExportOptions{
 		SettingsFieldUpdatedAt: settingsFieldTS,
 	})
 }
 
+func sessionContextPatchedFields(patch *config.SessionContextConfig) []string {
+	if patch == nil {
+		return nil
+	}
+	var fields []string
+	if patch.AutoRotate != nil {
+		fields = append(fields, "sessionContext.autoRotate")
+	}
+	if patch.RecentMessages != nil {
+		fields = append(fields, "sessionContext.recentMessages")
+	}
+	if patch.MinRotateTokens > 0 {
+		fields = append(fields, "sessionContext.minRotateTokens")
+	}
+	if patch.SeedMaxChars > 0 {
+		fields = append(fields, "sessionContext.seedMaxChars")
+	}
+	if patch.FallbackTTLSec > 0 {
+		fields = append(fields, "sessionContext.fallbackTTLSec")
+	}
+	if patch.ShowContextStats != nil {
+		fields = append(fields, "sessionContext.showContextStats")
+	}
+	if patch.ContextWindowTokens > 0 {
+		fields = append(fields, "sessionContext.contextWindowTokens")
+	}
+	if patch.AutoCompactThresholdPct > 0 {
+		fields = append(fields, "sessionContext.autoCompactThresholdPct")
+	}
+	if strings.TrimSpace(patch.CompactionMode) != "" {
+		fields = append(fields, "sessionContext.compactionMode")
+	}
+	if patch.MinCompactGrowthTokens > 0 {
+		fields = append(fields, "sessionContext.minCompactGrowthTokens")
+	}
+	if patch.SoftCompactThresholdPct > 0 {
+		fields = append(fields, "sessionContext.softCompactThresholdPct")
+	}
+	if patch.IdleCompactGraceSec > 0 {
+		fields = append(fields, "sessionContext.idleCompactGraceSec")
+	}
+	for k := range patch.HarnessAutoRotate {
+		fields = append(fields, "sessionContext.harnessAutoRotate."+k)
+	}
+	for k := range patch.HarnessDefaultTTLSec {
+		fields = append(fields, "sessionContext.harnessDefaultTTLSec."+k)
+	}
+	return fields
+}
+
+func (h *Hub) recordSettingsFieldTSLocked(fields []string, ts string) {
+	ts = strings.TrimSpace(ts)
+	if h == nil || ts == "" || len(fields) == 0 {
+		return
+	}
+	if h.settingsFieldTS == nil {
+		h.settingsFieldTS = make(map[string]string, len(fields))
+	}
+	for _, f := range fields {
+		if prev := h.settingsFieldTS[f]; prev == "" || ts > prev {
+			h.settingsFieldTS[f] = ts
+		}
+	}
+}
+
 func (h *Hub) reconcileSettingsFieldMeta(cfgSnap *config.HubConfig, now time.Time) map[string]string {
+	return h.reconcileSettingsFieldMetaWithInMem(cfgSnap, nil, now)
+}
+
+func (h *Hub) reconcileSettingsFieldMetaWithInMem(cfgSnap *config.HubConfig, inMemTS map[string]string, now time.Time) map[string]string {
 	if h == nil || h.store == nil || cfgSnap == nil {
 		return nil
 	}
@@ -1243,6 +1317,16 @@ func (h *Hub) reconcileSettingsFieldMeta(cfgSnap *config.HubConfig, now time.Tim
 	if h.portableMetaHasBase && len(h.portableMetaCached.SettingsFieldDigests) > 0 && maps.Equal(h.portableMetaCached.SettingsFieldDigests, curDigests) {
 		out := maps.Clone(h.portableMetaCached.SettingsFieldUpdatedAt)
 		h.portableMetaMu.RUnlock()
+		if len(inMemTS) > 0 {
+			if out == nil {
+				out = make(map[string]string, len(inMemTS))
+			}
+			for k, ts := range inMemTS {
+				if ts != "" {
+					out[k] = ts
+				}
+			}
+		}
 		return out
 	}
 	h.portableMetaMu.RUnlock()
@@ -1250,16 +1334,65 @@ func (h *Hub) reconcileSettingsFieldMeta(cfgSnap *config.HubConfig, now time.Tim
 	var result map[string]string
 	st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
 		applySettingsReconcile(meta)
+		if len(inMemTS) > 0 {
+			if meta.SettingsFieldUpdatedAt == nil {
+				meta.SettingsFieldUpdatedAt = make(map[string]string, len(inMemTS))
+			}
+			if meta.SettingsFieldDigests == nil {
+				meta.SettingsFieldDigests = make(map[string]string, len(curDigests))
+			}
+			for k, pts := range inMemTS {
+				if cur := strings.TrimSpace(meta.SettingsFieldUpdatedAt[k]); cur == "" || pts > cur {
+					meta.SettingsFieldUpdatedAt[k] = pts
+					if d, ok := curDigests[k]; ok {
+						meta.SettingsFieldDigests[k] = d
+					}
+				}
+			}
+		}
 		result = maps.Clone(meta.SettingsFieldUpdatedAt)
 		return nil
 	})
 	if err == nil {
 		h.portableMetaMu.Lock()
 		if h.portableMetaHasBase {
-			h.portableMetaCached.SettingsFieldDigests = maps.Clone(st.SettingsFieldDigests)
-			h.portableMetaCached.SettingsFieldUpdatedAt = maps.Clone(st.SettingsFieldUpdatedAt)
+			if h.portableMetaCached.SettingsFieldUpdatedAt == nil {
+				h.portableMetaCached.SettingsFieldUpdatedAt = make(map[string]string, len(st.SettingsFieldUpdatedAt))
+			}
+			if h.portableMetaCached.SettingsFieldDigests == nil {
+				h.portableMetaCached.SettingsFieldDigests = make(map[string]string, len(st.SettingsFieldDigests))
+			}
+			for k, v := range st.SettingsFieldUpdatedAt {
+				v = strings.TrimSpace(v)
+				cur := strings.TrimSpace(h.portableMetaCached.SettingsFieldUpdatedAt[k])
+				if cur == "" || v >= cur {
+					h.portableMetaCached.SettingsFieldUpdatedAt[k] = v
+					if d, ok := st.SettingsFieldDigests[k]; ok {
+						h.portableMetaCached.SettingsFieldDigests[k] = d
+					}
+				} else if cur > result[k] {
+					result[k] = cur
+				}
+			}
+			for k, d := range st.SettingsFieldDigests {
+				if _, exists := h.portableMetaCached.SettingsFieldDigests[k]; !exists {
+					h.portableMetaCached.SettingsFieldDigests[k] = d
+				}
+			}
 		}
 		h.portableMetaMu.Unlock()
+	}
+	if len(inMemTS) > 0 {
+		if result == nil {
+			result = make(map[string]string, len(inMemTS))
+		}
+		// Ensure the returned timestamps match the exact snapshot cfgSnap (never
+		// leaking a newer concurrent write's timestamp onto an older snapshot).
+		for k, ts := range inMemTS {
+			if ts != "" {
+				result[k] = ts
+			}
+		}
 	}
 	return result
 }
@@ -1514,7 +1647,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		}
 	}
 	if h.store != nil && len(bundle.SettingsFieldUpdatedAt) > 0 && opts.LocalSettingsFieldUpdatedAt == nil {
-		opts.LocalSettingsFieldUpdatedAt = h.reconcileSettingsFieldMeta(h.cfg, now)
+		opts.LocalSettingsFieldUpdatedAt = h.reconcileSettingsFieldMetaWithInMem(h.cfg, maps.Clone(h.settingsFieldTS), now)
 	}
 	pendingInit := h.isPendingInitialMeshSync()
 	if !settingsOnlyFast && pendingInit && len(bundle.Bots) > 0 && len(h.cfg.Bots) == 1 && config.IsUnmodifiedStarterBot(h.cfg.Bots[0]) {
@@ -1773,6 +1906,19 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	} else {
 		cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), PrimaryBotID: h.cfg.PrimaryBotID}
 	}
+	var postSettingsDigests map[string]string
+	if h.store != nil && res.Changed && len(plan.MetaDelta.SettingsFieldUpdatedAt) > 0 && h.cfg != nil {
+		postSettingsDigests = config.PortableSettingsFieldDigests(h.cfg)
+		if h.settingsFieldTS == nil {
+			h.settingsFieldTS = make(map[string]string, len(plan.MetaDelta.SettingsFieldUpdatedAt))
+		}
+		for k, v := range plan.MetaDelta.SettingsFieldUpdatedAt {
+			v = strings.TrimSpace(v)
+			if v != "" && (h.settingsFieldTS[k] == "" || v > h.settingsFieldTS[k]) {
+				h.settingsFieldTS[k] = v
+			}
+		}
+	}
 	h.lanesMu.Unlock()
 	if deviceTokensChanged {
 		h.rebuildMeshTrustSnapshot()
@@ -1786,14 +1932,6 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", plan.ApplyToRaw)
 	}
 	if h.store != nil && res.Changed && plan.MetaDelta.HasUpdates() {
-		var postSettingsDigests map[string]string
-		if len(plan.MetaDelta.SettingsFieldUpdatedAt) > 0 {
-			h.lanesMu.RLock()
-			if h.cfg != nil {
-				postSettingsDigests = config.PortableSettingsFieldDigests(h.cfg)
-			}
-			h.lanesMu.RUnlock()
-		}
 		h.applyPortableMetaDelta(plan.MetaDelta, cfgByID, postSettingsDigests, nowStr, selfHost)
 	}
 	if pendingInit && len(bundle.Bots) > 0 {
@@ -1991,13 +2129,26 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 			if meta.SettingsFieldUpdatedAt == nil {
 				meta.SettingsFieldUpdatedAt = make(map[string]string, len(delta.SettingsFieldUpdatedAt))
 			}
+			if meta.SettingsFieldDigests == nil && len(postSettingsDigests) > 0 {
+				meta.SettingsFieldDigests = make(map[string]string, len(postSettingsDigests))
+			}
 			for k, v := range delta.SettingsFieldUpdatedAt {
-				if strings.TrimSpace(v) != "" {
+				v = strings.TrimSpace(v)
+				if v == "" {
+					continue
+				}
+				cur := strings.TrimSpace(meta.SettingsFieldUpdatedAt[k])
+				if cur == "" || v >= cur {
 					meta.SettingsFieldUpdatedAt[k] = v
+					if d, ok := postSettingsDigests[k]; ok {
+						meta.SettingsFieldDigests[k] = d
+					}
 				}
 			}
-			if len(postSettingsDigests) > 0 {
-				meta.SettingsFieldDigests = maps.Clone(postSettingsDigests)
+			for k, d := range postSettingsDigests {
+				if _, exists := meta.SettingsFieldDigests[k]; !exists {
+					meta.SettingsFieldDigests[k] = d
+				}
 			}
 		}
 		for _, bd := range delta.Bots {

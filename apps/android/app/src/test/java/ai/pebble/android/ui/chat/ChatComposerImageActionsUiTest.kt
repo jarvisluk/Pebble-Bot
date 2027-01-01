@@ -38,9 +38,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,6 +55,12 @@ class ChatComposerImageActionsUiTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Before
+    @After
+    fun clearFileProviderCache() {
+        resetRobolectricFileProviderCache()
+    }
 
     private val tinyPngBytes = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
