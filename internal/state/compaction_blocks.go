@@ -302,10 +302,7 @@ func cloneCompactionBlock(b CompactionBlock) CompactionBlock {
 }
 
 func encodeCompactionStringSliceJSON(items []string) string {
-	if len(items) == 0 {
-		return "[]"
-	}
-	return encodeStringSliceJSON(items)
+	return encodeStringSliceJSONFast(items)
 }
 
 func collapseSpacesFast(s string) string {
@@ -331,7 +328,10 @@ func collapseSpacesFast(s string) string {
 }
 
 func newCompactionBlockEntry(b CompactionBlock, rowID int64) *compactionBlockEntry {
-	stored := cloneCompactionBlock(b)
+	return newCompactionBlockEntryOwned(cloneCompactionBlock(b), rowID)
+}
+
+func newCompactionBlockEntryOwned(stored CompactionBlock, rowID int64) *compactionBlockEntry {
 	topicLow := strings.ToLower(stored.Topic)
 	summaryLow := strings.ToLower(stored.Summary)
 	var keyFilesSpace, keyFilesComma, keyFilesLow string
@@ -652,11 +652,13 @@ func (s *Store) hydrateCompactionCache() error {
 	}
 	defer rows.Close()
 
-	c.initLocked(64)
+	c.initLocked(128)
+	var (
+		rowID                                                                  int64
+		keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDs string
+	)
 	for rows.Next() {
-		var rowID int64
 		var b CompactionBlock
-		var keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDsJSON string
 		if err := rows.Scan(
 			&rowID,
 			&b.ID,
@@ -675,7 +677,7 @@ func (s *Store) hydrateCompactionCache() error {
 			&b.MsgCount,
 			&b.TokenBefore,
 			&b.TokenAfter,
-			&childIDsJSON,
+			&childIDs,
 			&b.SupersededBy,
 			&b.CreatedAt,
 			&b.UpdatedAt,
@@ -686,14 +688,14 @@ func (s *Store) hydrateCompactionCache() error {
 		b.OpenTasks = decodeJSONSlice[string](openTasksJSON)
 		b.ConfirmedDecisions = decodeJSONSlice[string](confirmedJSON)
 		b.ActiveErrors = decodeJSONSlice[string](activeErrorsJSON)
-		b.ChildBlockIDs = decodeJSONSlice[string](childIDsJSON)
+		b.ChildBlockIDs = decodeJSONSlice[string](childIDs)
 		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 		if strings.TrimSpace(b.UpdatedAt) == "" {
 			b.UpdatedAt = b.CreatedAt
 		} else {
 			b.UpdatedAt = NormalizeTimestampUTC(b.UpdatedAt)
 		}
-		c.insertLocked(newCompactionBlockEntry(b, rowID))
+		c.insertLocked(newCompactionBlockEntryOwned(b, rowID))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -896,9 +898,13 @@ func finalizeCompactionBlockBoundaryTx(tx *sql.Tx, blockID, sessionID string, to
 	if err != nil {
 		return nil, 0, err
 	}
-	var uids []string
+	capHint := 16
+	if b.MsgCount > 0 {
+		capHint = min(b.MsgCount, 256)
+	}
+	uids := make([]string, 0, capHint)
+	var uid string
 	for rows.Next() {
-		var uid string
 		if err := rows.Scan(&uid); err != nil {
 			_ = rows.Close()
 			return nil, 0, err
@@ -992,16 +998,16 @@ func (s *Store) DistillCompactionBlocks(parent CompactionBlock, childIDs []strin
 		if supAt < parent.UpdatedAt {
 			supAt = parent.UpdatedAt
 		}
-		placeholders := make([]string, len(cleaned))
-		args := make([]any, 0, len(cleaned)+2)
-		args = append(args, parent.ID, supAt)
-		for i, id := range cleaned {
-			placeholders[i] = "?"
+		ph := strings.Repeat("?,", len(cleaned))
+		ph = ph[:len(ph)-1]
+		args := make([]any, 0, len(cleaned)+3)
+		args = append(args, parent.ID, supAt, supAt)
+		for _, id := range cleaned {
 			args = append(args, id)
 		}
 		if _, err := tx.Exec(
-			`UPDATE compaction_blocks SET superseded_by = ?, updated_at = CASE WHEN ? > COALESCE(NULLIF(updated_at, ''), created_at) THEN ? ELSE COALESCE(NULLIF(updated_at, ''), created_at) END WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
-			append([]any{parent.ID, supAt, supAt}, args[2:]...)...,
+			`UPDATE compaction_blocks SET superseded_by = ?, updated_at = CASE WHEN ? > COALESCE(NULLIF(updated_at, ''), created_at) THEN ? ELSE COALESCE(NULLIF(updated_at, ''), created_at) END WHERE id IN (`+ph+`)`,
+			args...,
 		); err != nil {
 			return CompactionBlock{}, err
 		}
@@ -1225,15 +1231,15 @@ func (s *Store) SupersedeCompactionBlocks(childIDs []string, parentBlockID strin
 		return nil
 	}
 	supAt := formatFixedUTC(time.Now())
-	placeholders := make([]string, len(cleaned))
+	ph := strings.Repeat("?,", len(cleaned))
+	ph = ph[:len(ph)-1]
 	args := make([]any, 0, len(cleaned)+3)
 	args = append(args, parentID, supAt, supAt)
-	for i, id := range cleaned {
-		placeholders[i] = "?"
+	for _, id := range cleaned {
 		args = append(args, id)
 	}
 	if _, err := s.db.Exec(
-		`UPDATE compaction_blocks SET superseded_by = ?, updated_at = CASE WHEN ? > COALESCE(NULLIF(updated_at, ''), created_at) THEN ? ELSE COALESCE(NULLIF(updated_at, ''), created_at) END WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
+		`UPDATE compaction_blocks SET superseded_by = ?, updated_at = CASE WHEN ? > COALESCE(NULLIF(updated_at, ''), created_at) THEN ? ELSE COALESCE(NULLIF(updated_at, ''), created_at) END WHERE id IN (`+ph+`)`,
 		args...,
 	); err != nil {
 		return err
@@ -1290,16 +1296,16 @@ func (s *Store) supersedeCompactionBlocksFromReplay(childIDs []string, parentBlo
 		return 0, nil
 	}
 	supAt := formatFixedUTC(time.Now())
-	placeholders := make([]string, len(cleaned))
+	ph := strings.Repeat("?,", len(cleaned))
+	ph = ph[:len(ph)-1]
 	args := make([]any, 0, len(cleaned)+4)
 	args = append(args, parentID, supAt, supAt)
-	for i, id := range cleaned {
-		placeholders[i] = "?"
+	for _, id := range cleaned {
 		args = append(args, id)
 	}
 	args = append(args, parentID)
 	res, err := s.db.Exec(
-		`UPDATE compaction_blocks SET superseded_by = ?, updated_at = CASE WHEN ? > COALESCE(NULLIF(updated_at, ''), created_at) THEN ? ELSE COALESCE(NULLIF(updated_at, ''), created_at) END WHERE id IN (`+strings.Join(placeholders, ",")+`) AND superseded_by != ?`,
+		`UPDATE compaction_blocks SET superseded_by = ?, updated_at = CASE WHEN ? > COALESCE(NULLIF(updated_at, ''), created_at) THEN ? ELSE COALESCE(NULLIF(updated_at, ''), created_at) END WHERE id IN (`+ph+`) AND superseded_by != ?`,
 		args...,
 	)
 	if err != nil {
@@ -1414,6 +1420,7 @@ func (s *Store) SearchCompactionBlocks(botID string, excludedBotIDs []string, qu
 	var excludedSet map[string]struct{}
 	if len(excludedBotIDs) > 0 {
 		if len(excludedBotIDs) <= 4 {
+			excludedSmall = make([]string, 0, len(excludedBotIDs))
 			for _, id := range excludedBotIDs {
 				if trimmed := strings.TrimSpace(id); trimmed != "" {
 					excludedSmall = append(excludedSmall, trimmed)
@@ -1519,7 +1526,7 @@ func (s *Store) collectLeafCompactionBlocks(block CompactionBlock, visited map[s
 	if len(block.ChildBlockIDs) == 0 {
 		return []CompactionBlock{block}
 	}
-	var leaves []CompactionBlock
+	leaves := make([]CompactionBlock, 0, len(block.ChildBlockIDs))
 	for _, childID := range block.ChildBlockIDs {
 		child, ok := s.GetCompactionBlock(childID)
 		if !ok {
@@ -1655,24 +1662,22 @@ func (s *Store) loadCompactionBlockMessagesCold(block CompactionBlock) ([]ChatMe
 		if sid == "" {
 			continue
 		}
-		subConds := []string{"session_id = ?"}
-		subArgs := []any{sid}
-
-		if fromTS, fromID, ok := lookupAnchor(sid, leaf.FromMsgID); ok {
-			subConds = append(subConds, "(created_at, id) >= (?, ?)")
-			subArgs = append(subArgs, fromTS, fromID)
+		fromTS, fromID, hasFrom := lookupAnchor(sid, leaf.FromMsgID)
+		toTS, toID, hasTo := lookupAnchor(sid, leaf.ToMsgID)
+		args = append(args, sid)
+		switch {
+		case hasFrom && hasTo:
+			clauses = append(clauses, "(session_id = ? AND (created_at, id) >= (?, ?) AND (created_at, id) <= (?, ?))")
+			args = append(args, fromTS, fromID, toTS, toID)
+		case hasFrom:
+			clauses = append(clauses, "(session_id = ? AND (created_at, id) >= (?, ?))")
+			args = append(args, fromTS, fromID)
+		case hasTo:
+			clauses = append(clauses, "(session_id = ? AND (created_at, id) <= (?, ?))")
+			args = append(args, toTS, toID)
+		default:
+			clauses = append(clauses, "session_id = ?")
 		}
-		if toTS, toID, ok := lookupAnchor(sid, leaf.ToMsgID); ok {
-			subConds = append(subConds, "(created_at, id) <= (?, ?)")
-			subArgs = append(subArgs, toTS, toID)
-		}
-
-		if len(subConds) == 1 {
-			clauses = append(clauses, subConds[0])
-		} else {
-			clauses = append(clauses, "("+strings.Join(subConds, " AND ")+")")
-		}
-		args = append(args, subArgs...)
 	}
 
 	if len(clauses) == 0 {
@@ -1862,7 +1867,7 @@ func (s *Store) ExportCompactionBlocksSince(afterCursor string, limit int) ([]Co
 	defer rows.Close()
 
 	nextCursor := afterCursor
-	out := make([]CompactionBlock, 0)
+	out := make([]CompactionBlock, 0, min(limit, 256))
 	for rows.Next() {
 		b, serr := scanCompactionBlockRow(rows)
 		if serr != nil {

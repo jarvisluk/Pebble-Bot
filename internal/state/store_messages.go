@@ -208,6 +208,33 @@ type preparedMessageInsert struct {
 	summary           string
 }
 
+func marshalPooledJSONErr(v any) (string, error) {
+	p := stageJSONEncPool.Get().(*pooledStageJSONEncoder)
+	p.buf.Reset()
+	err := p.enc.Encode(v)
+	var out string
+	if err == nil {
+		raw := p.buf.Bytes()
+		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+			raw = raw[:len(raw)-1]
+		}
+		out = string(raw)
+	}
+	if p.buf.Cap() <= 64<<10 {
+		p.buf.Reset()
+		stageJSONEncPool.Put(p)
+	}
+	return out, err
+}
+
+func marshalPooledJSON(v any, fallback string) string {
+	s, err := marshalPooledJSONErr(v)
+	if err != nil {
+		return fallback
+	}
+	return s
+}
+
 func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	if msg.ID == "" {
 		msg.ID = s.newMessageUID()
@@ -215,13 +242,15 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	msg.ClientMsgID = strings.TrimSpace(msg.ClientMsgID)
 	if strings.TrimSpace(msg.CreatedAt) == "" {
 		now := time.Now().UTC()
-		if msg.Role != "internal" && strings.TrimSpace(msg.BotID) != "" {
-			s.msgVerMu.RLock()
-			prevMax := s.msgMaxCreatedAt[strings.TrimSpace(msg.BotID)]
-			s.msgVerMu.RUnlock()
-			if prevMax != "" {
-				if prevT, err := time.Parse(FixedWidthUTCFormat, prevMax); err == nil && !now.After(prevT) {
-					now = prevT.Add(time.Microsecond)
+		if msg.Role != "internal" {
+			if trimmedBotID := strings.TrimSpace(msg.BotID); trimmedBotID != "" {
+				s.msgVerMu.RLock()
+				prevMax := s.msgMaxCreatedAt[trimmedBotID]
+				s.msgVerMu.RUnlock()
+				if prevMax != "" {
+					if prevT, err := time.Parse(FixedWidthUTCFormat, prevMax); err == nil && !now.After(prevT) {
+						now = prevT.Add(time.Microsecond)
+					}
 				}
 			}
 		}
@@ -229,56 +258,58 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	} else {
 		msg.CreatedAt = NormalizeTimestampUTC(msg.CreatedAt)
 	}
+	var enc *pooledStageJSONEncoder
+	encodeField := func(v any, fallback string) string {
+		if enc == nil {
+			enc = stageJSONEncPool.Get().(*pooledStageJSONEncoder)
+		}
+		enc.buf.Reset()
+		if err := enc.enc.Encode(v); err != nil {
+			return fallback
+		}
+		raw := enc.buf.Bytes()
+		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+			raw = raw[:len(raw)-1]
+		}
+		return string(raw)
+	}
 	mediaJSON := "[]"
 	if len(msg.Media) > 0 {
-		if b, err := json.Marshal(msg.Media); err == nil {
-			mediaJSON = string(b)
-		}
+		mediaJSON = encodeField(msg.Media, "[]")
 	}
 	stageJSON := ""
-	if msg.Stage != nil {
-		if b, err := json.Marshal(msg.Stage); err == nil {
-			stageJSON = string(b)
-		}
+	if msg.Stage != nil && strings.TrimSpace(msg.Stage.Kind) != "" {
+		stageJSON = encodeField(msg.Stage, "")
 	}
 	cardJSON := ""
-	if msg.Card != nil {
-		if b, err := json.Marshal(msg.Card); err == nil {
-			cardJSON = string(b)
-		}
+	if msg.Card != nil && strings.TrimSpace(msg.Card.Title) != "" {
+		cardJSON = encodeField(msg.Card, "")
 	}
 	nextStepsJSON := ""
-	if msg.NextSteps != nil {
-		if b, err := json.Marshal(msg.NextSteps); err == nil {
-			nextStepsJSON = string(b)
-		}
+	if msg.NextSteps != nil && len(msg.NextSteps.Options) > 0 {
+		nextStepsJSON = encodeField(msg.NextSteps, "")
 	}
-	toolsJSON := "[]"
-	if len(msg.Tools) > 0 {
-		if b, err := json.Marshal(msg.Tools); err == nil {
-			toolsJSON = string(b)
-		}
-	}
+	toolsJSON := encodeStringSliceJSONFast(msg.Tools)
 	cacheHitRate := -1.0
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
 	}
 	rotationJSON := ""
 	if msg.Rotation != nil {
-		if b, err := json.Marshal(msg.Rotation); err == nil {
-			rotationJSON = string(b)
-		}
+		rotationJSON = encodeField(msg.Rotation, "")
 	}
 	replyToJSON := ""
 	if msg.ReplyTo != nil && strings.TrimSpace(msg.ReplyTo.MessageID) != "" {
-		if b, err := json.Marshal(msg.ReplyTo); err == nil {
-			replyToJSON = string(b)
-		}
+		replyToJSON = encodeField(msg.ReplyTo, "")
 	}
 	forwardedFromJSON := ""
 	if msg.ForwardedFrom != nil && (strings.TrimSpace(msg.ForwardedFrom.BotID) != "" || strings.TrimSpace(msg.ForwardedFrom.MessageID) != "") {
-		if b, err := json.Marshal(msg.ForwardedFrom); err == nil {
-			forwardedFromJSON = string(b)
+		forwardedFromJSON = encodeField(msg.ForwardedFrom, "")
+	}
+	if enc != nil {
+		if enc.buf.Cap() <= 64<<10 {
+			enc.buf.Reset()
+			stageJSONEncPool.Put(enc)
 		}
 	}
 	modelFallbackJSON := encodeModelFallbackJSON(msg.ModelFallback)
@@ -574,12 +605,7 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 	if msgID == "" {
 		return ChatMessage{}, false, nil
 	}
-	toolsJSON := "[]"
-	if len(tools) > 0 {
-		if b, err := json.Marshal(tools); err == nil {
-			toolsJSON = string(b)
-		}
-	}
+	toolsJSON := encodeStringSliceJSONFast(tools)
 	var row *sql.Row
 	if len(cacheToks) > 0 {
 		cacheRead, cacheWrite := cacheToks[0], 0
@@ -633,21 +659,14 @@ const updateMessageTurnMetaReturningSQL = `
 		RETURNING ` + messageSelectCols
 
 func prepareMessageTurnMetaArgs(msgID string, meta MessageTurnMeta) []any {
-	toolsJSON := "[]"
-	if len(meta.Tools) > 0 {
-		if b, err := json.Marshal(meta.Tools); err == nil {
-			toolsJSON = string(b)
-		}
-	}
+	toolsJSON := encodeStringSliceJSONFast(meta.Tools)
 	cacheHitRate := -1.0
 	if meta.CacheHitRate != nil {
 		cacheHitRate = *meta.CacheHitRate
 	}
 	stageJSON := ""
-	if meta.Stage != nil {
-		if b, err := json.Marshal(meta.Stage); err == nil {
-			stageJSON = string(b)
-		}
+	if meta.Stage != nil && strings.TrimSpace(meta.Stage.Kind) != "" {
+		stageJSON = marshalPooledJSON(meta.Stage, "")
 	}
 	modelFallbackJSON := encodeModelFallbackJSON(meta.ModelFallback)
 	coldReason := strings.TrimSpace(string(meta.ColdReason))
@@ -699,15 +718,15 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	if msgUID == "" {
 		return ChatMessage{}, false, nil
 	}
-	b, err := json.Marshal(rec)
+	rotJSON, err := marshalPooledJSONErr(&rec)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
 	var row *sql.Row
 	if st := s.getLazyStmt(lazyStmtUpdateMessageRotation); st != nil {
-		row = st.QueryRow(string(b), msgUID)
+		row = st.QueryRow(rotJSON, msgUID)
 	} else {
-		row = s.db.QueryRow(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), msgUID)
+		row = s.db.QueryRow(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, rotJSON, msgUID)
 	}
 	msg, err := scanMessageRow(row)
 	if err != nil {
@@ -883,7 +902,7 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	if s == nil || s.db == nil || strings.TrimSpace(msgUID) == "" {
 		return ChatMessage{}, false, nil
 	}
-	b, err := json.Marshal(card)
+	cardJSON, err := marshalPooledJSONErr(&card)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
@@ -893,9 +912,9 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	if hit {
 		var res sql.Result
 		if st := s.getLazyStmt(lazyStmtUpdateMessageCard); st != nil {
-			res, err = st.Exec(string(b), msgUID)
+			res, err = st.Exec(cardJSON, msgUID)
 		} else {
-			res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+			res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, cardJSON, msgUID)
 		}
 		if err != nil {
 			return ChatMessage{}, false, err
@@ -916,9 +935,9 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	}
 	var row *sql.Row
 	if st := s.getLazyStmt(lazyStmtUpdateMessageCardReturning); st != nil {
-		row = st.QueryRow(string(b), msgUID)
+		row = st.QueryRow(cardJSON, msgUID)
 	} else {
-		row = s.db.QueryRow(`UPDATE messages SET card_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), msgUID)
+		row = s.db.QueryRow(`UPDATE messages SET card_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, cardJSON, msgUID)
 	}
 	msg, err := scanMessageRow(row)
 	if err != nil {
@@ -939,15 +958,15 @@ func (s *Store) UpdateMessageCardWithBase(base ChatMessage, card ChatCard) (Chat
 	if s == nil || s.db == nil || msgUID == "" {
 		return ChatMessage{}, false, nil
 	}
-	b, err := json.Marshal(card)
+	cardJSON, err := marshalPooledJSONErr(&card)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
 	var res sql.Result
 	if st := s.getLazyStmt(lazyStmtUpdateMessageCard); st != nil {
-		res, err = st.Exec(string(b), msgUID)
+		res, err = st.Exec(cardJSON, msgUID)
 	} else {
-		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, cardJSON, msgUID)
 	}
 	if err != nil {
 		return ChatMessage{}, false, err
@@ -972,11 +991,11 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 	}
 	nextStepsJSON := ""
 	if card != nil {
-		b, err := json.Marshal(card)
+		var err error
+		nextStepsJSON, err = marshalPooledJSONErr(card)
 		if err != nil {
 			return ChatMessage{}, err
 		}
-		nextStepsJSON = string(b)
 	}
 	s.interactiveMsgMu.RLock()
 	cached, hit := s.interactiveMsgCache[msgUID]
@@ -1036,11 +1055,11 @@ func (s *Store) UpdateMessageNextStepsWithBase(base ChatMessage, card *NextStepC
 	}
 	nextStepsJSON := ""
 	if card != nil {
-		b, err := json.Marshal(card)
+		var err error
+		nextStepsJSON, err = marshalPooledJSONErr(card)
 		if err != nil {
 			return ChatMessage{}, err
 		}
-		nextStepsJSON = string(b)
 	}
 	var (
 		res sql.Result
@@ -1143,15 +1162,15 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 		if entry.msg.ID != "" && entry.msg.Stage != nil && strings.TrimSpace(entry.msg.Stage.TaskID) == taskID {
 			ref := *entry.msg.Stage
 			ref.Subtitle = subtitle
-			b, err := json.Marshal(ref)
+			stageJSON, err := marshalPooledJSONErr(&ref)
 			if err != nil {
 				return ChatMessage{}, false, err
 			}
 			var res sql.Result
 			if st := s.getLazyStmt(lazyStmtUpdateMessageStage); st != nil {
-				res, err = st.Exec(string(b), entry.msg.ID)
+				res, err = st.Exec(stageJSON, entry.msg.ID)
 			} else {
-				res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), entry.msg.ID)
+				res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, stageJSON, entry.msg.ID)
 			}
 			if err != nil {
 				return ChatMessage{}, false, err
@@ -1211,15 +1230,15 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 		return ChatMessage{}, false, nil
 	}
 	ref.Subtitle = subtitle
-	b, err := json.Marshal(ref)
+	stageJSON, err = marshalPooledJSONErr(&ref)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
 	var updRow *sql.Row
 	if st := s.getLazyStmt(lazyStmtUpdateMessageStageReturning); st != nil {
-		updRow = st.QueryRow(string(b), msgUID)
+		updRow = st.QueryRow(stageJSON, msgUID)
 	} else {
-		updRow = s.db.QueryRow(`UPDATE messages SET stage_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), msgUID)
+		updRow = s.db.QueryRow(`UPDATE messages SET stage_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, stageJSON, msgUID)
 	}
 	msg, err := scanMessageRow(updRow)
 	if err != nil {

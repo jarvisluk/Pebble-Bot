@@ -606,21 +606,38 @@ func deterministicProjectConflictID(projectID, existingRoot, incomingRoot string
 	h := blake2b.Sum256([]byte(strings.TrimSpace(projectID) + "|" + strings.ToLower(strings.TrimSpace(existingRoot)) + "|" + strings.ToLower(strings.TrimSpace(incomingRoot)) + "|" + hex.EncodeToString(incomingEventID[:])))
 	return "prjcf_" + hex.EncodeToString(h[:8])
 }
+func copyIfAliased(data, src []byte) []byte {
+	if len(data) > 0 && len(src) > 0 && &data[0] == &src[0] {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		return cp
+	}
+	return data
+}
+
 func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) (bool, error) {
 	entityType, ok := projectedEntityType(ev.Kind)
 	if !ok {
 		return false, nil
 	}
 	payload, err := DecodeEntityPayload(ev.Payload)
-	zzIf(err != nil, func() { payload = EntityPayload{Data: ev.Payload} })
+	if err != nil {
+		payload = EntityPayload{Data: ev.Payload}
+	}
 	entityID := payload.EntityID
-	zzIf(entityID == "", func() { entityID = deriveEntityID(entityType, ev.StreamID) })
+	if entityID == "" {
+		entityID = deriveEntityID(entityType, ev.StreamID)
+	}
 	if entityID == "" {
 		return false, nil
 	}
-	zzIf(strings.HasSuffix(ev.Kind, ".deleted") || strings.HasSuffix(ev.Kind, ".tombstone"), func() { payload.Deleted = true })
-	inRoot, inOrigin, inData := strings.ToLower(strings.TrimSpace(payload.RootCommit)), strings.TrimSpace(payload.OriginHost), payload.Data
-	zzIf(inData == nil, func() { inData = []byte{} })
+	if strings.HasSuffix(ev.Kind, ".deleted") || strings.HasSuffix(ev.Kind, ".tombstone") {
+		payload.Deleted = true
+	}
+	inRoot, inOrigin, inData := payload.RootCommit, payload.OriginHost, payload.Data
+	if inData == nil {
+		inData = []byte{}
+	}
 	cur, exists, err := loadEntityTx(ctx, tx, entityType, entityID)
 	if err != nil {
 		return false, err
@@ -671,7 +688,9 @@ func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) (bool, error) {
 		}
 	}
 	nextRoot := inRoot
-	zzIf(entityType == EntityTypeProject && nextRoot == "" && cur.RootCommit != "", func() { nextRoot = cur.RootCommit })
+	if entityType == EntityTypeProject && nextRoot == "" && cur.RootCommit != "" {
+		nextRoot = cur.RootCommit
+	}
 	delInt := zzPick(payload.Deleted, 1, 0)
 	_, err = tx.ExecContext(
 		ctx,
@@ -750,10 +769,18 @@ type batchProjector struct {
 }
 
 func newBatchProjector(tx *sql.Tx, assumeEmpty bool) *batchProjector {
+	return newBatchProjectorWithCap(tx, assumeEmpty, 32)
+}
+
+func newBatchProjectorWithCap(tx *sql.Tx, assumeEmpty bool, capHint int) *batchProjector {
+	if capHint < 32 {
+		capHint = 32
+	}
 	return &batchProjector{
 		tx:          tx,
 		assumeEmpty: assumeEmpty,
-		cache:       make(map[entityKey]*cachedEntityState, 32),
+		cache:       make(map[entityKey]*cachedEntityState, capHint),
+		order:       make([]entityKey, 0, capHint),
 	}
 }
 
@@ -827,8 +854,8 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) (bool, error) {
 	if strings.HasSuffix(ev.Kind, ".deleted") || strings.HasSuffix(ev.Kind, ".tombstone") {
 		payload.Deleted = true
 	}
-	inRoot := strings.ToLower(strings.TrimSpace(payload.RootCommit))
-	inOrigin := strings.TrimSpace(payload.OriginHost)
+	inRoot := payload.RootCommit
+	inOrigin := payload.OriginHost
 	inData := payload.Data
 	if inData == nil {
 		inData = []byte{}
@@ -848,7 +875,7 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) (bool, error) {
 			OriginHost: inOrigin,
 			RootCommit: inRoot,
 			Deleted:    payload.Deleted,
-			Data:       inData,
+			Data:       copyIfAliased(inData, ev.Payload),
 		}
 		ent.exists = true
 		ent.dirty = true
@@ -925,7 +952,7 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) (bool, error) {
 		OriginHost: inOrigin,
 		RootCommit: nextRoot,
 		Deleted:    payload.Deleted,
-		Data:       inData,
+		Data:       copyIfAliased(inData, ev.Payload),
 	}
 	ent.dirty = true
 	return true, nil
@@ -1262,18 +1289,18 @@ func (l *Log) RebuildProjections(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bp := newBatchProjector(tx, true)
+	bp := newBatchProjectorWithCap(tx, true, 64)
 	bp.deferConflicts = true
 	defer bp.Close()
 	var (
-		ev        Event
-		idBytes   sql.RawBytes
-		peerBytes sql.RawBytes
-		hlcSeq    int64
+		ev           Event
+		idBytes      sql.RawBytes
+		peerBytes    sql.RawBytes
+		payloadBytes sql.RawBytes
+		hlcSeq       int64
 	)
 	for rows.Next() {
-		ev.Payload = nil
-		if err := rows.Scan(&idBytes, &ev.StreamID, &ev.HLC.PhysicalMs, &hlcSeq, &peerBytes, &ev.Kind, &ev.Payload); err != nil {
+		if err := rows.Scan(&idBytes, &ev.StreamID, &ev.HLC.PhysicalMs, &hlcSeq, &peerBytes, &ev.Kind, &payloadBytes); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -1285,6 +1312,7 @@ func (l *Log) RebuildProjections(ctx context.Context) error {
 		copy(ev.AuthorPeer[:], peerBytes)
 		ev.HLC.Logical = uint32(hlcSeq)
 		ev.HLC.Peer = ev.AuthorPeer
+		ev.Payload = payloadBytes
 		if _, err := bp.project(ctx, ev); err != nil {
 			_ = rows.Close()
 			return err
