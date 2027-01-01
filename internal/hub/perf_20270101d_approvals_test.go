@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func seedPerf20270101dQuestions(tb testing.TB, h *Hub, count int, base time.Time
 			if n >= i+1 {
 				break
 			}
-			time.Sleep(time.Millisecond)
+			runtime.Gosched()
 		}
 	}
 	evalNow := base.Add(time.Duration(count+10) * time.Second)
@@ -74,7 +75,7 @@ func seedPerf20270101dApprovals(tb testing.TB, h *Hub, count int, base time.Time
 			if n >= i+1 {
 				break
 			}
-			time.Sleep(time.Millisecond)
+			runtime.Gosched()
 		}
 	}
 	evalNow := base.Add(time.Duration(count+10) * time.Second)
