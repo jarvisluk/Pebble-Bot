@@ -647,6 +647,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 				continue
 			}
 			interval := time.Duration(proj.Upstream.EffectiveIntervalSec()) * time.Second
+			effectiveInterval, onBattery := h.effectiveUpstreamFetchInterval(interval)
 			fp := projectUpstreamFingerprint(proj.Upstream)
 			h.projectsMu.Lock()
 			if h.projectUpstreamState == nil {
@@ -662,15 +663,27 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 				ust.fingerprint, ust.consecFailures, ust.nextRetryAt, ust.lastErr, ust.lastLogAt, ust.suppressedLogs = fp, 0, time.Time{}, "", time.Time{}, 0
 			}
 			var due bool
+			var batteryDeferred bool
 			if ust.consecFailures > 0 {
 				due = !now.Before(ust.nextRetryAt)
 			} else {
-				due = now.Sub(ust.lastFetch) >= interval
+				elapsed := now.Sub(ust.lastFetch)
+				due = elapsed >= effectiveInterval
+				if !due && onBattery && elapsed >= interval {
+					if ust.lastBatteryDefer.IsZero() || now.Sub(ust.lastBatteryDefer) >= interval {
+						ust.lastBatteryDefer = now
+						batteryDeferred = true
+					}
+				}
 			}
 			if due {
 				ust.lastFetch = now
+				ust.lastBatteryDefer = time.Time{}
 			}
 			h.projectsMu.Unlock()
+			if batteryDeferred {
+				h.mirrors.FetchMetrics().RecordBatteryDeferred()
+			}
 			if !due {
 				continue
 			}

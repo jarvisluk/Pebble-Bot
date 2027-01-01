@@ -11,14 +11,15 @@ import (
 const projectUpstreamAlertThreshold = 3
 
 type projectUpstreamSyncState struct {
-	lastFetch      time.Time
-	nextRetryAt    time.Time
-	consecFailures int
-	fingerprint    string
-	lastErr        string
-	alertedErr     string
-	lastLogAt      time.Time
-	suppressedLogs int
+	lastFetch        time.Time
+	lastBatteryDefer time.Time
+	nextRetryAt      time.Time
+	consecFailures   int
+	fingerprint      string
+	lastErr          string
+	alertedErr       string
+	lastLogAt        time.Time
+	suppressedLogs   int
 }
 
 func projectUpstreamFingerprint(up *project.UpstreamConfig) string {

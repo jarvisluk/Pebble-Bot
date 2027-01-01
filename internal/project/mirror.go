@@ -173,6 +173,21 @@ type MirrorManager struct {
 	defaultRefCache   map[mirrorDefaultRefCacheKey]cachedMirrorDefaultRef
 	cacheEpochMu      sync.RWMutex
 	cacheEpoch        map[string]uint64
+	fetchMetrics      MirrorFetchMetrics
+}
+
+func (m *MirrorManager) FetchMetrics() *MirrorFetchMetrics {
+	if m == nil {
+		return nil
+	}
+	return &m.fetchMetrics
+}
+
+func (m *MirrorManager) MirrorFetchSummary() MirrorFetchSummary {
+	if m == nil {
+		return MirrorFetchSummary{Event: MirrorFetchSummaryEvent}
+	}
+	return m.fetchMetrics.Snapshot()
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
@@ -472,7 +487,12 @@ func (m *MirrorManager) CloneBareFromUpstream(ctx context.Context, projectID, up
 func (m *MirrorManager) FetchUpstream(ctx context.Context, projectID, upstreamURL, credEnvVar string) (*UpstreamFetchResult, error) {
 	return m.fetchUpstreamInternal(ctx, projectID, upstreamURL, credEnvVar, false)
 }
-func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, upstreamURL, credEnvVar string, ensureIfMissing bool) (*UpstreamFetchResult, error) {
+func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, upstreamURL, credEnvVar string, ensureIfMissing bool) (res *UpstreamFetchResult, retErr error) {
+	fetchStart := time.Now()
+	defer func() {
+		changed := res != nil && res.Changed
+		m.fetchMetrics.RecordFetch(time.Since(fetchStart), changed, retErr)
+	}()
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
 		return nil, err
