@@ -73,8 +73,8 @@ func TestTaskStallWatchdogAlertKeepWaitingSelfRecoverAndRedispatch(t *testing.T)
 		t.Fatal("timed out waiting for task run 1 to start")
 	}
 
-	// Simulate 11 minutes of silence: Stage 1 wakes Coordinator first, then escalates to user card with diagnosis.
-	clk.Advance(11 * time.Minute)
+	// Simulate 16 minutes of silence (>= 15m): Stage 1 wakes Coordinator first, then escalates to user card with diagnosis.
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 
 	waitUntil(t, 3*time.Second, "coordinator self-check escalates to stall card", func() bool {
@@ -120,16 +120,16 @@ func TestTaskStallWatchdogAlertKeepWaitingSelfRecoverAndRedispatch(t *testing.T)
 		t.Fatalf("expected running & unstalled after keep_waiting, got status=%q stalledAt=%q", afterKeep.Status, afterKeep.StalledAt)
 	}
 
-	// Checking again 5 minutes later should NOT re-alert (snoozed for full 10m window).
-	clk.Advance(5 * time.Minute)
+	// Checking again 10 minutes later should NOT re-alert (snoozed for full 15m window).
+	clk.Advance(10 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	stillClear, _ := h.GetTask(tk.ID)
 	if stillClear.StalledAt != "" {
-		t.Fatalf("expected stall alert to remain snoozed at +5m, got stalledAt=%q", stillClear.StalledAt)
+		t.Fatalf("expected stall alert to remain snoozed at +10m, got stalledAt=%q", stillClear.StalledAt)
 	}
 
-	// Checking again after another 7 minutes (12m total since keep_waiting) SHOULD alert again.
-	clk.Advance(7 * time.Minute)
+	// Checking again after another 6 minutes (16m total since keep_waiting) SHOULD alert again.
+	clk.Advance(6 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 3*time.Second, "re-flagged stalled after snooze expired", func() bool {
 		cur, gErr := h.GetTask(tk.ID)
@@ -147,7 +147,7 @@ func TestTaskStallWatchdogAlertKeepWaitingSelfRecoverAndRedispatch(t *testing.T)
 	})
 
 	// Flag stalled once more, then test Re-dispatch one-click action.
-	clk.Advance(12 * time.Minute)
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 3*time.Second, "stall card recreated before redispatch", func() bool {
 		cur, gErr := h.GetTask(tk.ID)
@@ -829,7 +829,7 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 	}
 
 	// 11m silent during active long blocking build command ("xcodebuild test"):
-	// MUST NOT false-alarm at 11m (uses 30m long-tool threshold).
+	// MUST NOT false-alarm before unified 15m threshold.
 	clk.Advance(11 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	cur, err := h.GetTask(tk.ID)
@@ -840,9 +840,9 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 		t.Fatalf("expected NO false stall alert at 11m during active xcodebuild test, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
 	}
 
-	// 31 minutes silent during active tool call: Stage 1 wakes Coordinator FIRST with phase=running_tool
+	// 16 minutes silent during active tool call: Stage 1 wakes Coordinator FIRST with phase=running_tool
 	// and does NOT immediately pop a user-facing card while Coordinator inspects!
-	clk.Advance(20 * time.Minute) // total 31m
+	clk.Advance(5 * time.Minute) // total 16m
 	h.CheckStalledTasksAt(clk.Now())
 	select {
 	case wakePrompt := <-coordWakeCh:
@@ -850,7 +850,7 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 			t.Fatalf("expected coordinator wake to report running_tool phase and tool name, got: %s", wakePrompt)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("expected coordinator self-check wake at 31m silence")
+		t.Fatal("expected coordinator self-check wake at 16m silence")
 	}
 	cur, err = h.GetTask(tk.ID)
 	if err != nil {
@@ -873,12 +873,12 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 	})
 	close(coordRelease)
 
-	// 9 minutes after tool update: still below 10m threshold -> no stall alert.
-	clk.Advance(9 * time.Minute)
+	// 14 minutes after tool update: still below unified 15m threshold -> no stall alert.
+	clk.Advance(14 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ = h.GetTask(tk.ID)
 	if cur.StalledAt != "" || cur.StallAlertCardID != "" {
-		t.Fatalf("expected no stall alert 9m after tool update, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
+		t.Fatalf("expected no stall alert 14m after tool update, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
 	}
 
 	// Closing the tool refreshes progress and transitions phase back to thinking.
@@ -889,8 +889,8 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 		t.Fatal("timed out waiting for tool close")
 	}
 
-	// Now in thinking phase (openToolCount == 0), 11m silence triggers Stage 1 -> Coordinator -> User Card.
-	clk.Advance(11 * time.Minute)
+	// Now in thinking phase (openToolCount == 0), 16m silence triggers Stage 1 -> Coordinator -> User Card.
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	select {
 	case wakePrompt := <-coordWakeCh:
@@ -961,13 +961,13 @@ func TestTaskWatchdogSkipsStallAlertWhileReconnecting(t *testing.T) {
 		t.Fatalf("expected reconnecting currentAction, got %q", cur.CurrentAction)
 	}
 
-	// Exiting reconnect restores thinking phase; 11m silence then triggers Stage 1 stall check.
+	// Exiting reconnect restores thinking phase; 16m silence then triggers Stage 1 stall check.
 	h.recordTaskReconnectState(tk.ID, false, 1)
-	clk.Advance(11 * time.Minute)
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ = h.GetTask(tk.ID)
 	if cur.StalledAt == "" {
-		t.Fatalf("expected stall check after leaving reconnect phase and staying silent 11m")
+		t.Fatalf("expected stall check after leaving reconnect phase and staying silent 16m")
 	}
 
 	close(release)

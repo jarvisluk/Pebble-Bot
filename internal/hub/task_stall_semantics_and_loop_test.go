@@ -160,45 +160,47 @@ func TestTaskWatchdogLongBlockingCommandThresholdsAndFastToolDistinction(t *test
 		return gErr == nil && cur.Status == state.TaskStatusQueued && cur.CurrentAction == "waiting_deps"
 	})
 
-	// T+11m: fastTask (read_file) MUST trigger stall check, while longTask (run_command) and depTask MUST NOT!
+	// T+11m: under unified 15m check interval, NONE of fastTask, longTask, or depTask should stall yet!
 	clk.Advance(11 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
-	waitUntil(t, 5*time.Second, "fastTask stall card created at 11m", func() bool {
+	for _, tk := range []*state.BotTask{fastTask, longTask, depTask} {
+		cur, _ := h.GetTask(tk.ID)
+		if cur.StalledAt != "" || cur.StallAlertCardID != "" {
+			t.Fatalf("expected NO stall at 11m (<15m unified threshold) for %s, got stalledAt=%q card=%q", tk.Title, cur.StalledAt, cur.StallAlertCardID)
+		}
+	}
+
+	// T+16m: both fastTask and longTask cross unified 15m check interval -> Stage 1 check, while depTask stays queued!
+	clk.Advance(5 * time.Minute) // total 16m
+	h.CheckStalledTasksAt(clk.Now())
+	waitUntil(t, 5*time.Second, "fastTask stall card created at 16m", func() bool {
 		cur, gErr := h.GetTask(fastTask.ID)
 		return gErr == nil && cur.StallAlertCardID != ""
 	})
-	curLong, _ := h.GetTask(longTask.ID)
-	if curLong.StalledAt != "" || curLong.StallAlertCardID != "" {
-		t.Fatalf("expected NO false stall at 11m for active run_command, got stalledAt=%q card=%q", curLong.StalledAt, curLong.StallAlertCardID)
-	}
-	curDep, _ := h.GetTask(depTask.ID)
-	if curDep.Status != state.TaskStatusQueued || curDep.StalledAt != "" || curDep.StallAlertCardID != "" {
-		t.Fatalf("expected dependsOn task untouched at 11m, got status=%q stalledAt=%q card=%q", curDep.Status, curDep.StalledAt, curDep.StallAlertCardID)
-	}
-
-	// T+25m: longTask still silent under 30m long-tool threshold -> still healthy!
-	clk.Advance(14 * time.Minute) // total 25m
-	h.CheckStalledTasksAt(clk.Now())
-	curLong, _ = h.GetTask(longTask.ID)
-	if curLong.StalledAt != "" || curLong.StallAlertCardID != "" {
-		t.Fatalf("expected NO false stall at 25m for active run_command, got stalledAt=%q card=%q", curLong.StalledAt, curLong.StallAlertCardID)
-	}
-
-	// T+31m: fastTask crosses 30m hard stop -> auto_aborted; longTask crosses 30m stall threshold -> Stage 1 check (NOT killed at 30m!).
-	clk.Advance(6 * time.Minute) // total 31m
-	h.CheckStalledTasksAt(clk.Now())
-	waitUntil(t, 5*time.Second, "fastTask auto-aborted at 31m", func() bool {
-		cur, gErr := h.GetTask(fastTask.ID)
-		return gErr == nil && cur.Status == state.TaskStatusCancelled
-	})
-	waitUntil(t, 5*time.Second, "longTask escalates to stall card at 31m without being killed", func() bool {
+	waitUntil(t, 5*time.Second, "longTask escalates to stall card at 16m without being killed", func() bool {
 		cur, gErr := h.GetTask(longTask.ID)
 		return gErr == nil && cur.Status == state.TaskStatusRunning && cur.StallAlertCardID != ""
 	})
 	longCardTask, _ := h.GetTask(longTask.ID)
 	longCardID := longCardTask.StallAlertCardID
-	if cardMsg, found, _ := st.GetMessageByUID(longCardID); !found || cardMsg.Card == nil || !strings.Contains(cardMsg.Card.Description, "30m") {
-		t.Fatalf("expected long-tool stall card description to cite 30m threshold, got %+v", cardMsg.Card)
+	if cardMsg, found, _ := st.GetMessageByUID(longCardID); !found || cardMsg.Card == nil || !strings.Contains(cardMsg.Card.Description, "15m") {
+		t.Fatalf("expected long-tool stall card description to cite 15m threshold, got %+v", cardMsg.Card)
+	}
+	curDep, _ := h.GetTask(depTask.ID)
+	if curDep.Status != state.TaskStatusQueued || curDep.StalledAt != "" || curDep.StallAlertCardID != "" {
+		t.Fatalf("expected dependsOn task untouched at 16m, got status=%q stalledAt=%q card=%q", curDep.Status, curDep.StalledAt, curDep.StallAlertCardID)
+	}
+
+	// T+31m: fastTask crosses 30m hard stop -> auto_aborted; longTask stays running under 60m long-tool ceiling!
+	clk.Advance(15 * time.Minute) // total 31m
+	h.CheckStalledTasksAt(clk.Now())
+	waitUntil(t, 5*time.Second, "fastTask auto-aborted at 31m", func() bool {
+		cur, gErr := h.GetTask(fastTask.ID)
+		return gErr == nil && cur.Status == state.TaskStatusCancelled
+	})
+	curLong, _ := h.GetTask(longTask.ID)
+	if curLong.Status != state.TaskStatusRunning {
+		t.Fatalf("expected longTask still running at 31m (<60m ceiling), got status=%q", curLong.Status)
 	}
 
 	// T+55m: longTask still below 60m long-tool hard-stop ceiling -> keeps running! depTask still queued!
@@ -299,7 +301,7 @@ func TestTaskStallCardAttributionAndStructuredTerminalSemantics(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("worker %s did not start", prompt)
 		}
-		clk.Advance(11 * time.Minute)
+		clk.Advance(16 * time.Minute)
 		h.CheckStalledTasksAt(clk.Now())
 		waitUntil(t, 5*time.Second, "stall card created for "+prompt, func() bool {
 			cur, gErr := h.GetTask(tk.ID)
@@ -367,7 +369,7 @@ func TestTaskStallCardAttributionAndStructuredTerminalSemantics(t *testing.T) {
 	assertCard(cardKeep, state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Sync Remote Artifacts", "Kept waiting")
 
 	// Trigger a second stall card on the same task and stop it via card button.
-	clk.Advance(12 * time.Minute)
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 5*time.Second, "second stall card created", func() bool {
 		cur, gErr := h.GetTask(tkUser.ID)
@@ -442,7 +444,7 @@ func TestTaskStallCardMainBotAwarenessEliminatesBlindSpot(t *testing.T) {
 	}
 
 	// Trigger stall card.
-	clk.Advance(11 * time.Minute)
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 5*time.Second, "stall card created", func() bool {
 		cur, gErr := h.GetTask(tk.ID)
@@ -585,8 +587,8 @@ func TestCoordinatorSelfCheckKeepWaitingSuppressesUserCardAndExtendsMonitoring(t
 		t.Fatal("worker did not start")
 	}
 
-	// T+10m: Stage 1 wakes Coordinator -> Coordinator calls KeepWaitingTaskWithOptions(+25m).
-	clk.Advance(10 * time.Minute)
+	// T+15m: Stage 1 wakes Coordinator -> Coordinator calls KeepWaitingTaskWithOptions(+25m).
+	clk.Advance(15 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 5*time.Second, "coordinator first self-check completed and cleared stalled flag", func() bool {
 		if coordChecks.Load() < 1 {
@@ -633,9 +635,9 @@ func TestCoordinatorSelfCheckKeepWaitingSuppressesUserCardAndExtendsMonitoring(t
 		return gErr == nil && coordChecks.Load() >= 2 && cur.StallAlertCardID != ""
 	})
 
-	// T+46m (+36m after keep_waiting; hard stop was extended to 25m+10m=35m from T+10m = T+45m):
+	// T+56m (+41m after keep_waiting; hard stop was extended to 25m+15m=40m from T+15m = T+55m):
 	// Stage 3 safety net auto-aborts genuine deadlock!
-	clk.Advance(10 * time.Minute) // total 46m
+	clk.Advance(15 * time.Minute) // total 56m
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 5*time.Second, "task auto-aborted after extended hard-stop ceiling", func() bool {
 		cur, gErr := h.GetTask(tk.ID)

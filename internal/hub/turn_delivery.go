@@ -72,6 +72,23 @@ func hasCrossBotDelegationTool(tools []string) bool {
 	return false
 }
 
+// hasStallInterventionTool reports whether a stall-check turn performed an
+// active intervention (cancel, steer, spawn, reschedule, etc.) rather than a
+// passive inspection + keep-waiting allow.
+func hasStallInterventionTool(tools []string) bool {
+	for _, t := range tools {
+		for _, base := range []string{
+			"task_cancel", "task_send", "task_spawn", "task_redispatch",
+			"task_update", "desktop_task", "ripple_start", "wakeup_schedule",
+		} {
+			if matchesToolBaseName(t, base) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type userFacingDeliveryAction int
 
 const (
@@ -92,6 +109,7 @@ type userFacingDeliveryInput struct {
 	SentTexts             []string
 	AgentReplyTools       []string
 	DelegatedToAsyncChild bool
+	SilentStallAllow      bool
 }
 
 type userFacingDeliveryDecision struct {
@@ -127,6 +145,14 @@ func decideUserFacingDelivery(in userFacingDeliveryInput) userFacingDeliveryDeci
 	quietMarker := isNoReplyMarker(trimmed)
 
 	if in.DelegatedToAsyncChild {
+		return userFacingDeliveryDecision{
+			Action:                 deliveryActionSilent,
+			RecordInternalAudit:    trimmed != "" && !in.IsCrossBot,
+			BackfillTurnMetaOnLast: in.HasSentMessage,
+		}
+	}
+
+	if in.SilentStallAllow && !in.DirectUserTurn && !in.HasUserOutbound {
 		return userFacingDeliveryDecision{
 			Action:                 deliveryActionSilent,
 			RecordInternalAudit:    trimmed != "" && !in.IsCrossBot,

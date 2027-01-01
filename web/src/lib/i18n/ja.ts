@@ -346,7 +346,7 @@ export const ja: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: '対象デバイスがオフラインです。中断前の進捗を確認するか、復旧後に再実行してください。',
   cardTaskRecoveryOfflineTitle: 'オフラインのため自動再開できません',
   cardTaskStalledBadge: '停滞の可能性',
-  cardTaskStalledDesc: '10分以上新たな進展がありません。自動終了はしていません。待機続行・中止・再実行を選択してください。',
+  cardTaskStalledDesc: '15分以上新たな進展がありません。自動終了はしていません。待機続行・中止・再実行を選択してください。',
   cardTaskStalledTitle: 'サブボットの進展が止まっています',
   cardTaskStatusAutoAborted: '自動中止',
   cardTaskStatusCompleted: '完了',

@@ -18,17 +18,17 @@ type taskStallStage uint8
 
 const (
 	taskStallStageNone             taskStallStage = iota
-	taskStallStageCoordinatorCheck                // Stage 1: 10m reached, Coordinator woken to self-check
+	taskStallStageCoordinatorCheck                // Stage 1: 15m reached, Coordinator woken to self-check
 	taskStallStageUserCard                        // Stage 1B: Escalated to user interactive stall card
 )
 
 const (
-	defaultTaskStallThreshold            = 10 * time.Minute
+	defaultTaskStallThreshold            = 15 * time.Minute
 	defaultTaskStallEscalateGrace        = 3 * time.Minute
 	defaultTaskHardStopThreshold         = 30 * time.Minute
-	defaultTaskToolStallThreshold        = 30 * time.Minute
+	defaultTaskToolStallThreshold        = defaultTaskStallThreshold
 	defaultTaskToolHardStopThreshold     = 60 * time.Minute
-	defaultTaskSubagentStallThreshold    = 30 * time.Minute
+	defaultTaskSubagentStallThreshold    = defaultTaskStallThreshold
 	defaultTaskSubagentHardStopThreshold = 60 * time.Minute
 	defaultTaskSubagentAsyncWindow       = 15 * time.Minute
 	defaultTaskStallWatchdogTick         = 30 * time.Second
@@ -369,6 +369,9 @@ func (h *Hub) ApplyForwardedKeepWaitingResult(updated state.BotTask, opts KeepWa
 		if fresh, ok, err := h.store.GetBotTask(updated.ID); err == nil && ok {
 			updated = fresh
 		}
+	}
+	if run := h.lookupTaskRun(updated.ID); run != nil && updated.StallMeta != nil {
+		run.mergeSyncedStallMeta(updated.StallMeta, h.now().UTC())
 	}
 	h.remoteLiveMu.Lock()
 	if entry := h.remoteLiveTasks[updated.ID]; entry != nil {
@@ -728,7 +731,7 @@ func (h *Hub) effectiveTaskToolStallThreshold() time.Duration {
 		return toolD
 	}
 	if baseD > 0 {
-		return baseD * 3
+		return baseD
 	}
 	return defaultTaskToolStallThreshold
 }
@@ -768,7 +771,7 @@ func (h *Hub) effectiveTaskSubagentStallThreshold() time.Duration {
 		return subD
 	}
 	if baseD > 0 {
-		return baseD * 3
+		return baseD
 	}
 	return defaultTaskSubagentStallThreshold
 }
@@ -817,7 +820,7 @@ func (h *Hub) effectiveRemoteRecoveryGrace() time.Duration {
 	return d
 }
 
-func (r *activeTaskRun) resetStallStateLocked() (clearedStall bool, oldCardID string) {
+func (r *activeTaskRun) resetStallStateLocked() (clearedStall bool, resetMeta bool, oldCardID string) {
 	if !r.stalledAt.IsZero() || r.stallStage != taskStallStageNone {
 		clearedStall = true
 		r.stalledAt = time.Time{}
@@ -827,9 +830,82 @@ func (r *activeTaskRun) resetStallStateLocked() (clearedStall bool, oldCardID st
 		r.stallCheckWakeAt = time.Time{}
 		r.stallEpisodeSeq++
 	}
-	r.stallSnoozedUntil = time.Time{}
-	r.hardStopDeadline = time.Time{}
-	return clearedStall, oldCardID
+	if clearedStall || r.consecutiveStallCheckCount > 0 || !r.stallSnoozedUntil.IsZero() || !r.hardStopDeadline.IsZero() {
+		r.stallProgressEpoch++
+		r.consecutiveStallCheckCount = 0
+		r.stallSnoozedUntil = time.Time{}
+		r.hardStopDeadline = time.Time{}
+		resetMeta = true
+	}
+	return clearedStall, resetMeta, oldCardID
+}
+
+func (r *activeTaskRun) clearStaleStallWhileSnoozed(now time.Time) bool {
+	if r == nil {
+		return false
+	}
+	now = now.UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stalledAt.IsZero() && r.stallStage == taskStallStageNone && r.stallAlertCardID == "" {
+		return false
+	}
+	if !r.stallSnoozedUntil.IsZero() && !now.Before(r.stallSnoozedUntil) {
+		return false
+	}
+	r.stalledAt = time.Time{}
+	r.stallAlertCardID = ""
+	r.stallStage = taskStallStageNone
+	r.stallCheckWakeAt = time.Time{}
+	r.stallEpisodeSeq++
+	return true
+}
+
+// mergeSyncedStallMeta folds peer-replicated or forwarded stall/grace state
+// into an active local run without disturbing live execution progress.
+func (r *activeTaskRun) mergeSyncedStallMeta(meta *state.TaskStallMeta, now time.Time) *state.TaskStallMeta {
+	if r == nil || meta == nil {
+		return nil
+	}
+	now = now.UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur := r.stallMetaSnapshotLocked()
+	merged := mergeTaskStallMeta(cur, meta)
+	if merged == nil || state.TaskStallMetaEqual(cur, merged) {
+		return nil
+	}
+	r.stallCheckCount = merged.CheckCount
+	r.consecutiveStallCheckCount = merged.ConsecutiveCheckCount
+	r.stallProgressEpoch = merged.ProgressEpoch
+	r.keepWaitingCount = merged.KeepWaitingCount
+	if ts, ok := parseTimestamp(merged.ActionStartedAt); ok {
+		r.actionStartedAt = ts
+	}
+	if ts, ok := parseTimestamp(merged.LastKeepWaitingAt); ok {
+		r.lastKeepWaitingAt = ts
+	}
+	if ts, ok := parseTimestamp(merged.SnoozedUntil); ok {
+		r.stallSnoozedUntil = ts
+	} else {
+		r.stallSnoozedUntil = time.Time{}
+	}
+	if ts, ok := parseTimestamp(merged.HardStopDeadline); ok {
+		r.hardStopDeadline = ts
+	} else {
+		r.hardStopDeadline = time.Time{}
+	}
+	if len(merged.KeepWaitingHistory) > 0 {
+		r.keepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), merged.KeepWaitingHistory...)
+	}
+	if !r.stallSnoozedUntil.IsZero() && now.Before(r.stallSnoozedUntil) && (!r.stalledAt.IsZero() || r.stallStage != taskStallStageNone) {
+		r.stalledAt = time.Time{}
+		r.stallAlertCardID = ""
+		r.stallStage = taskStallStageNone
+		r.stallCheckWakeAt = time.Time{}
+		r.stallEpisodeSeq++
+	}
+	return merged
 }
 
 func (r *activeTaskRun) resetTurnDelegationState() {
@@ -843,14 +919,22 @@ func (r *activeTaskRun) resetTurnDelegationState() {
 }
 
 func (r *activeTaskRun) stallMetaSnapshotLocked() *state.TaskStallMeta {
-	var actionStartedStr, lastKeepStr string
+	var actionStartedStr, lastKeepStr, snoozedUntilStr, hardStopStr string
 	if !r.actionStartedAt.IsZero() {
 		actionStartedStr = r.actionStartedAt.UTC().Format(state.FixedWidthUTCFormat)
 	}
 	if !r.lastKeepWaitingAt.IsZero() {
 		lastKeepStr = r.lastKeepWaitingAt.UTC().Format(state.FixedWidthUTCFormat)
 	}
-	if r.stallCheckCount == 0 && r.keepWaitingCount == 0 && actionStartedStr == "" && lastKeepStr == "" && len(r.keepWaitingHistory) == 0 {
+	if !r.stallSnoozedUntil.IsZero() {
+		snoozedUntilStr = r.stallSnoozedUntil.UTC().Format(state.FixedWidthUTCFormat)
+	}
+	if !r.hardStopDeadline.IsZero() {
+		hardStopStr = r.hardStopDeadline.UTC().Format(state.FixedWidthUTCFormat)
+	}
+	if r.stallCheckCount == 0 && r.consecutiveStallCheckCount == 0 && r.stallProgressEpoch == 0 &&
+		r.keepWaitingCount == 0 && actionStartedStr == "" && lastKeepStr == "" &&
+		snoozedUntilStr == "" && hardStopStr == "" && len(r.keepWaitingHistory) == 0 {
 		return nil
 	}
 	var hist []state.TaskKeepWaitingRecord
@@ -858,11 +942,15 @@ func (r *activeTaskRun) stallMetaSnapshotLocked() *state.TaskStallMeta {
 		hist = append([]state.TaskKeepWaitingRecord(nil), r.keepWaitingHistory...)
 	}
 	return &state.TaskStallMeta{
-		CheckCount:         r.stallCheckCount,
-		KeepWaitingCount:   r.keepWaitingCount,
-		ActionStartedAt:    actionStartedStr,
-		LastKeepWaitingAt:  lastKeepStr,
-		KeepWaitingHistory: hist,
+		CheckCount:            r.stallCheckCount,
+		ConsecutiveCheckCount: r.consecutiveStallCheckCount,
+		ProgressEpoch:         r.stallProgressEpoch,
+		KeepWaitingCount:      r.keepWaitingCount,
+		ActionStartedAt:       actionStartedStr,
+		LastKeepWaitingAt:     lastKeepStr,
+		SnoozedUntil:          snoozedUntilStr,
+		HardStopDeadline:      hardStopStr,
+		KeepWaitingHistory:    hist,
 	}
 }
 
@@ -896,8 +984,9 @@ func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInte
 	} else if r.actionStartedAt.IsZero() {
 		r.actionStartedAt = now
 	}
-	clearedStall, oldCardID = r.resetStallStateLocked()
-	if clearedStall || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
+	var resetMeta bool
+	clearedStall, resetMeta, oldCardID = r.resetStallStateLocked()
+	if clearedStall || resetMeta || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
 		shouldPersist = true
 		r.lastProgressPersist = now
 		lastProgressStr = r.lastProgressAt.Format(state.FixedWidthUTCFormat)
@@ -973,8 +1062,9 @@ func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool
 			r.phase = taskPhaseThinking
 		}
 	}
-	clearedStall, oldCardID = r.resetStallStateLocked()
-	if clearedStall || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
+	var resetMeta bool
+	clearedStall, resetMeta, oldCardID = r.resetStallStateLocked()
+	if clearedStall || resetMeta || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
 		shouldPersist = true
 		r.lastProgressPersist = now
 		lastProgressStr = r.lastProgressAt.Format(state.FixedWidthUTCFormat)
@@ -1020,7 +1110,7 @@ func (r *activeTaskRun) recordReconnectState(now time.Time, reconnecting bool, a
 				r.currentAction = "working"
 			}
 		}
-		clearedStall, oldCardID = r.resetStallStateLocked()
+		clearedStall, _, oldCardID = r.resetStallStateLocked()
 	}
 	r.lastProgressPersist = now
 	if !r.lastProgressAt.IsZero() {
@@ -1064,7 +1154,7 @@ func (r *activeTaskRun) exitWaitingUser(now time.Time) string {
 	r.waitingUserPrevPhase = ""
 	r.lastProgressAt = now
 	r.lastProgressPersist = now
-	_, oldCardID := r.resetStallStateLocked()
+	_, _, oldCardID := r.resetStallStateLocked()
 	r.mu.Unlock()
 	return oldCardID
 }
@@ -1079,27 +1169,29 @@ func (r *activeTaskRun) recordHeartbeat(now time.Time) {
 }
 
 type taskStallSnapshot struct {
-	lastProgressAt      time.Time
-	lastHeartbeatAt     time.Time
-	actionStartedAt     time.Time
-	stalledAt           time.Time
-	snoozedUntil        time.Time
-	hardStopDeadline    time.Time
-	waitingUserSince    time.Time
-	stallCheckWakeAt    time.Time
-	subagentDelegatedAt time.Time
-	subagentTool        string
-	phase               string
-	openToolCount       int
-	reconnecting        bool
-	currentAction       string
-	activeTool          string
-	stallAlertCardID    string
-	stallStage          taskStallStage
-	stallEpisodeSeq     uint64
-	stallCheckCount     int
-	keepWaitingCount    int
-	keepWaitingHistory  []state.TaskKeepWaitingRecord
+	lastProgressAt             time.Time
+	lastHeartbeatAt            time.Time
+	actionStartedAt            time.Time
+	stalledAt                  time.Time
+	snoozedUntil               time.Time
+	hardStopDeadline           time.Time
+	waitingUserSince           time.Time
+	stallCheckWakeAt           time.Time
+	subagentDelegatedAt        time.Time
+	subagentTool               string
+	phase                      string
+	openToolCount              int
+	reconnecting               bool
+	currentAction              string
+	activeTool                 string
+	stallAlertCardID           string
+	stallStage                 taskStallStage
+	stallEpisodeSeq            uint64
+	stallCheckCount            int
+	consecutiveStallCheckCount int
+	progressEpoch              int
+	keepWaitingCount           int
+	keepWaitingHistory         []state.TaskKeepWaitingRecord
 }
 
 func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
@@ -1112,48 +1204,54 @@ func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
 		hist = append([]state.TaskKeepWaitingRecord(nil), r.keepWaitingHistory...)
 	}
 	snap := taskStallSnapshot{
-		lastProgressAt:      r.lastProgressAt,
-		lastHeartbeatAt:     r.lastHeartbeatAt,
-		actionStartedAt:     r.actionStartedAt,
-		stalledAt:           r.stalledAt,
-		snoozedUntil:        r.stallSnoozedUntil,
-		hardStopDeadline:    r.hardStopDeadline,
-		waitingUserSince:    r.waitingUserSince,
-		stallCheckWakeAt:    r.stallCheckWakeAt,
-		subagentDelegatedAt: r.subagentDelegatedAt,
-		subagentTool:        r.subagentTool,
-		phase:               r.phase,
-		openToolCount:       r.openToolCount,
-		reconnecting:        r.reconnecting,
-		currentAction:       r.currentAction,
-		activeTool:          r.activeTool,
-		stallAlertCardID:    r.stallAlertCardID,
-		stallStage:          r.stallStage,
-		stallEpisodeSeq:     r.stallEpisodeSeq,
-		stallCheckCount:     r.stallCheckCount,
-		keepWaitingCount:    r.keepWaitingCount,
-		keepWaitingHistory:  hist,
+		lastProgressAt:             r.lastProgressAt,
+		lastHeartbeatAt:            r.lastHeartbeatAt,
+		actionStartedAt:            r.actionStartedAt,
+		stalledAt:                  r.stalledAt,
+		snoozedUntil:               r.stallSnoozedUntil,
+		hardStopDeadline:           r.hardStopDeadline,
+		waitingUserSince:           r.waitingUserSince,
+		stallCheckWakeAt:           r.stallCheckWakeAt,
+		subagentDelegatedAt:        r.subagentDelegatedAt,
+		subagentTool:               r.subagentTool,
+		phase:                      r.phase,
+		openToolCount:              r.openToolCount,
+		reconnecting:               r.reconnecting,
+		currentAction:              r.currentAction,
+		activeTool:                 r.activeTool,
+		stallAlertCardID:           r.stallAlertCardID,
+		stallStage:                 r.stallStage,
+		stallEpisodeSeq:            r.stallEpisodeSeq,
+		stallCheckCount:            r.stallCheckCount,
+		consecutiveStallCheckCount: r.consecutiveStallCheckCount,
+		progressEpoch:              r.stallProgressEpoch,
+		keepWaitingCount:           r.keepWaitingCount,
+		keepWaitingHistory:         hist,
 	}
 	r.mu.Unlock()
 	return snap
 }
 
-func (r *activeTaskRun) beginStallCoordinatorCheck(now time.Time) (uint64, int, *state.TaskStallMeta, bool) {
+func (r *activeTaskRun) beginStallCoordinatorCheck(now time.Time) (uint64, int, int, *state.TaskStallMeta, bool) {
 	if r == nil {
-		return 0, 0, nil, false
+		return 0, 0, 0, nil, false
 	}
 	now = now.UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cancelled || r.finishing || r.reconnecting || !r.waitingUserSince.IsZero() || r.phase == taskPhaseWaitingUser || r.stallStage != taskStallStageNone {
-		return 0, 0, nil, false
+		return 0, 0, 0, nil, false
+	}
+	if !r.stallSnoozedUntil.IsZero() && now.Before(r.stallSnoozedUntil) {
+		return 0, 0, 0, nil, false
 	}
 	r.stallStage = taskStallStageCoordinatorCheck
 	r.stalledAt = now
 	r.stallCheckWakeAt = now
 	r.stallEpisodeSeq++
 	r.stallCheckCount++
-	return r.stallEpisodeSeq, r.stallCheckCount, r.stallMetaSnapshotLocked(), true
+	r.consecutiveStallCheckCount++
+	return r.stallEpisodeSeq, r.stallCheckCount, r.consecutiveStallCheckCount, r.stallMetaSnapshotLocked(), true
 }
 
 func (r *activeTaskRun) markStallEscalatedCard(now time.Time, expectedEpisode uint64, cardID string) bool {
@@ -1164,6 +1262,9 @@ func (r *activeTaskRun) markStallEscalatedCard(now time.Time, expectedEpisode ui
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cancelled || r.finishing || r.reconnecting || !r.waitingUserSince.IsZero() || r.phase == taskPhaseWaitingUser {
+		return false
+	}
+	if !r.stallSnoozedUntil.IsZero() && now.Before(r.stallSnoozedUntil) {
 		return false
 	}
 	if r.stallEpisodeSeq != expectedEpisode || r.stallStage != taskStallStageCoordinatorCheck || r.stallAlertCardID != "" {
@@ -1179,8 +1280,9 @@ func (r *activeTaskRun) markStallEscalatedCard(now time.Time, expectedEpisode ui
 
 // snoozeStall clears the active stall alert and extends the next check and
 // Stage 3 hard-stop windows WITHOUT resetting lastProgressAt, actionStartedAt,
-// stallCheckCount, or keepWaitingCount, so cumulative durations and prior
-// allowances remain visible on subsequent self-checks.
+// stallCheckCount, consecutiveStallCheckCount, or keepWaitingCount, so
+// cumulative durations, consecutive silence counts, and prior allowances
+// remain visible on subsequent self-checks.
 func (r *activeTaskRun) snoozeStall(now, snoozeUntil, nextHardStop time.Time, rec state.TaskKeepWaitingRecord) (string, *state.TaskStallMeta) {
 	if r == nil {
 		return "", nil
@@ -1195,7 +1297,9 @@ func (r *activeTaskRun) snoozeStall(now, snoozeUntil, nextHardStop time.Time, re
 	r.stallStage = taskStallStageNone
 	r.stallEpisodeSeq++
 	r.stallCheckWakeAt = time.Time{}
-	r.stallSnoozedUntil = snoozeUntil
+	if snoozeUntil.After(r.stallSnoozedUntil) {
+		r.stallSnoozedUntil = snoozeUntil
+	}
 	if nextHardStop.After(r.hardStopDeadline) {
 		r.hardStopDeadline = nextHardStop
 	}
@@ -1565,15 +1669,119 @@ func (h *Hub) startTaskStallWatchdog() {
 	}()
 }
 
+// effectiveTaskStallDeadlines resolves the effective grace snooze deadline and
+// Stage 3 hard-stop deadline by combining in-memory activeTaskRun state with
+// persisted/synced TaskStallMeta (respecting ProgressEpoch so stale epochs never
+// resurrect a cleared snooze, while also recovering legacy peers that only
+// persisted LastKeepWaitingAt).
+func effectiveTaskStallDeadlines(tk state.BotTask, snap taskStallSnapshot, lastActivity time.Time, effStall time.Duration) (snoozedUntil, hardStopDeadline time.Time) {
+	snoozedUntil = snap.snoozedUntil
+	hardStopDeadline = snap.hardStopDeadline
+	meta := tk.StallMeta
+	if meta == nil {
+		return snoozedUntil, hardStopDeadline
+	}
+	if meta.ProgressEpoch < snap.progressEpoch {
+		return snoozedUntil, hardStopDeadline
+	}
+	if meta.ProgressEpoch > snap.progressEpoch {
+		// Persisted/synced state has a newer progress reset epoch than the local snapshot.
+		snoozedUntil = time.Time{}
+		hardStopDeadline = time.Time{}
+	}
+	if ts, ok := parseTimestamp(meta.SnoozedUntil); ok && ts.After(snoozedUntil) {
+		snoozedUntil = ts
+	}
+	if ts, ok := parseTimestamp(meta.HardStopDeadline); ok && ts.After(hardStopDeadline) {
+		hardStopDeadline = ts
+	}
+	// Legacy heterogeneous peer fallback: older hosts did not persist SnoozedUntil,
+	// only LastKeepWaitingAt + KeepWaitingHistory. Only apply when ProgressEpoch == 0
+	// and no real progress occurred after LastKeepWaitingAt.
+	if snoozedUntil.IsZero() && meta.ProgressEpoch == 0 && snap.progressEpoch == 0 && strings.TrimSpace(meta.LastKeepWaitingAt) != "" {
+		if lkw, ok := parseTimestamp(meta.LastKeepWaitingAt); ok && (lastActivity.IsZero() || !lastActivity.After(lkw)) {
+			extDur := effStall
+			if extDur <= 0 {
+				extDur = defaultTaskStallThreshold
+			}
+			for i := len(meta.KeepWaitingHistory) - 1; i >= 0; i-- {
+				rec := meta.KeepWaitingHistory[i]
+				if strings.TrimSpace(rec.At) == strings.TrimSpace(meta.LastKeepWaitingAt) && rec.ExtendMinutes > 0 {
+					extDur = time.Duration(rec.ExtendMinutes) * time.Minute
+					break
+				}
+			}
+			if cand := lkw.Add(extDur); cand.After(snoozedUntil) {
+				snoozedUntil = cand
+			}
+		}
+	}
+	return snoozedUntil, hardStopDeadline
+}
+
+// isSilentTaskStallAllow reports whether a task:stall:<taskId> Coordinator turn
+// completed a routine Check #1 keep-waiting allow (active grace period, no
+// active intervention tool, and consecutive check <= 1) so routine "verified
+// still running, extended 15m" prose is silenced automatically instead of
+// spamming the user's main chat stream.
+func (h *Hub) isSilentTaskStallAllow(opts SendOptions, tools []string) bool {
+	if h == nil || h.store == nil {
+		return false
+	}
+	src := strings.TrimSpace(opts.Source)
+	if !strings.HasPrefix(src, "task:stall:") {
+		return false
+	}
+	taskID := strings.TrimSpace(strings.TrimPrefix(src, "task:stall:"))
+	if taskID == "" || hasStallInterventionTool(tools) {
+		return false
+	}
+	tk, ok, err := h.store.GetBotTask(taskID)
+	if err != nil || !ok || tk.Status != state.TaskStatusRunning || strings.TrimSpace(tk.StalledAt) != "" {
+		return false
+	}
+	var snap taskStallSnapshot
+	if run := h.lookupTaskRun(taskID); run != nil {
+		snap = run.stallCheckSnapshot()
+	}
+	consec := snap.consecutiveStallCheckCount
+	if tk.StallMeta != nil {
+		if tk.StallMeta.ProgressEpoch > snap.progressEpoch {
+			consec = tk.StallMeta.ConsecutiveCheckCount
+		} else if tk.StallMeta.ProgressEpoch == snap.progressEpoch && tk.StallMeta.ConsecutiveCheckCount > consec {
+			consec = tk.StallMeta.ConsecutiveCheckCount
+		}
+	}
+	if consec >= 2 {
+		return false
+	}
+	lastAct := snap.lastProgressAt
+	if lastAct.IsZero() {
+		if ts, parsed := parseTimestamp(tk.LastProgressAt); parsed {
+			lastAct = ts
+		} else if ts, parsed := parseTimestamp(tk.StartedAt); parsed {
+			lastAct = ts
+		} else if ts, parsed := parseTimestamp(tk.CreatedAt); parsed {
+			lastAct = ts
+		}
+	}
+	snoozedUntil, _ := effectiveTaskStallDeadlines(tk, snap, lastAct, h.effectiveTaskStallThreshold())
+	return !snoozedUntil.IsZero() && h.now().UTC().Before(snoozedUntil)
+}
+
 // CheckStalledTasksAt inspects running tasks at the given timestamp using the
-// unified 3-stage stall/timeout policy:
-//   - Stage 1 (default 10m no real progress): wake owning Coordinator first to
-//     self-check and diagnose (no immediate user card). If unresolved after
-//     self-check (or escalate grace), escalate to the interactive user card.
-//   - Stage 2 (human/bot closed loop): KeepWaiting extends both next stall alert
-//     and the Stage 3 hard-stop deadline; Stop/Re-dispatch keep Coordinator informed.
-//   - Stage 3 (default 30m continuous silence, or extended deadline): auto-stop
-//     the task for stop-loss and immediately wake the Coordinator.
+// unified stall/timeout policy:
+//   - Stage 1 (unified fixed 15m no real progress, both initial and re-checks):
+//     wake owning Coordinator first to self-check and diagnose (no immediate
+//     user card). Healthy allow on check #1 is silent (NO_REPLY); check #2+
+//     escalates pressure to optimize instead of blindly waiting. If unresolved
+//     after self-check (or escalate grace) outside any valid grace window,
+//     escalate to the interactive user card.
+//   - Stage 2 (human/bot closed loop): KeepWaiting extends next check by fixed
+//     15m (persisted & synced across hosts) and extends Stage 3 hard-stop
+//     without resetting cumulative/consecutive counters or total durations.
+//   - Stage 3 (safety-net continuous-silence stop-loss, extended by KeepWaiting):
+//     auto-stop the task for stop-loss and immediately wake the Coordinator.
 func (h *Hub) CheckStalledTasksAt(now time.Time) {
 	if h == nil || h.isClosed() || h.store == nil || h.IsDraining() {
 		return
@@ -1764,11 +1972,11 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			lastActivity = childLastActivity
 		}
 
-		// Apply phase-aware thresholds:
-		//   - Waiting on opaque internal harness subagent -> 30m stall / 60m stop-loss
-		//   - Actively running a blocking long command/tool (build/test/CI/shell) -> 30m stall / 60m stop-loss
-		//   - Thinking or fast non-blocking tool -> 10m stall / 30m stop-loss
+		// Apply unified fixed 15m check interval across all phases (no 10m first
+		// check, no stepped backoff) while preserving phase diagnostics & Stage 3 ceilings.
 		effStallThreshold, effHardStopThreshold, phase := h.effectiveThresholdsForTask(snap, curAction, lastActivity, hasActiveChild, phase)
+
+		snoozedUntil, hardStopDeadline = effectiveTaskStallDeadlines(tk, snap, lastActivity, effStallThreshold)
 
 		silent := now.Sub(lastActivity)
 		if silent < 0 {
@@ -1779,13 +1987,14 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			hardStopAt = hardStopDeadline
 		}
 
-		// Stage 3: Long-silence stop-loss ceiling (default 30m, 60m for long blocking tools/subagents, extended by KeepWaiting).
+		// Stage 3: Long-silence stop-loss ceiling (extended by KeepWaiting).
 		if !now.Before(hardStopAt) {
 			h.autoStopStalledTask(tk, run, now, silent, curAction)
 			continue
 		}
 
-		// Stage 1 & 1B: Coordinator self-check -> fallback escalation to user card.
+		// Stage 1 & 1B: Grace period is strictly honored across host switches,
+		// restarts, and concurrent ticks — never re-check or escalate while valid.
 		if !snoozedUntil.IsZero() && now.Before(snoozedUntil) {
 			continue
 		}
@@ -2267,7 +2476,8 @@ func (h *Hub) computeSameHostCongestion(activeTasks []state.BotTask, target stat
 				if !otherLast.IsZero() {
 					otherAction := firstNonEmptyTrimmed(otherSnap.currentAction, firstNonEmptyTrimmed(otherSnap.activeTool, other.CurrentAction))
 					otherThresh, _, _ := h.effectiveThresholdsForTask(otherSnap, otherAction, otherLast, hasActiveChild, otherSnap.phase)
-					if now.Sub(otherLast) >= otherThresh && (otherSnap.snoozedUntil.IsZero() || !now.Before(otherSnap.snoozedUntil)) {
+					otherSnooze, _ := effectiveTaskStallDeadlines(other, otherSnap, otherLast, otherThresh)
+					if now.Sub(otherLast) >= otherThresh && (otherSnooze.IsZero() || !now.Before(otherSnooze)) {
 						isStalled = true
 					}
 				}
@@ -2358,20 +2568,21 @@ func resolveTaskCumulativeDurations(tk state.BotTask, snap taskStallSnapshot, no
 }
 
 type taskStallPromptContext struct {
-	TriggerCount        int
-	KeepWaitingCount    int
-	KeepWaitingHistory  []state.TaskKeepWaitingRecord
-	Phase               string
-	ActiveTool          string
-	CurrentAction       string
-	LastProgressAt      string
-	Silent              time.Duration
-	CommandElapsed      time.Duration
-	TaskElapsed         time.Duration
-	EffStallThreshold   time.Duration
-	RemainingToHardStop time.Duration
-	HostCongestion      hostCongestionSummary
-	RecentSummary       string
+	TriggerCount          int
+	ConsecutiveCheckCount int
+	KeepWaitingCount      int
+	KeepWaitingHistory    []state.TaskKeepWaitingRecord
+	Phase                 string
+	ActiveTool            string
+	CurrentAction         string
+	LastProgressAt        string
+	Silent                time.Duration
+	CommandElapsed        time.Duration
+	TaskElapsed           time.Duration
+	EffStallThreshold     time.Duration
+	RemainingToHardStop   time.Duration
+	HostCongestion        hostCongestionSummary
+	RecentSummary         string
 }
 
 func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, pctx taskStallPromptContext) string {
@@ -2381,10 +2592,14 @@ func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, pctx taskStallProm
 	if triggerNum < 1 {
 		triggerNum = 1
 	}
+	consecNum := pctx.ConsecutiveCheckCount
+	if consecNum < 1 {
+		consecNum = 1
+	}
 	cmdName := firstNonEmptyTrimmed(pctx.ActiveTool, firstNonEmptyTrimmed(pctx.CurrentAction, pctx.Phase))
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Task Stall Self-Check: %s (id=%s, kind=%s)]\n", label, tk.ID, tk.Kind)
-	fmt.Fprintf(&b, "Trigger: #%d (previously allowed %d time(s) via keep-waiting)\n", triggerNum, pctx.KeepWaitingCount)
+	fmt.Fprintf(&b, "Trigger: #%d (consecutive no-progress check #%d; previously allowed %d time(s) via keep-waiting)\n", triggerNum, consecNum, pctx.KeepWaitingCount)
 	if tk.RippleID != "" {
 		fmt.Fprintf(&b, "Ripple: %s (member=@%s)\n", tk.RippleID, firstNonEmptyTrimmed(tk.Alias, tk.ID))
 	}
@@ -2413,8 +2628,11 @@ func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, pctx taskStallProm
 		fmt.Fprintf(&b, "Auto stop-loss in: %s (unless progress resumes or extended)\n", formatCompactSilentDuration(pctx.RemainingToHardStop))
 	}
 	fmt.Fprintf(&b, "Same-host congestion: %s\n", pctx.HostCongestion.FormatDetail())
-	if pctx.KeepWaitingCount >= 2 || pctx.HostCongestion.StalledOrQueued() > 0 {
+	if consecNum >= 2 || pctx.KeepWaitingCount >= 2 || pctx.HostCongestion.StalledOrQueued() > 0 {
 		var warnings []string
+		if consecNum >= 2 {
+			warnings = append(warnings, fmt.Sprintf("consecutive no-progress check #%d with no substantive new progress since %s", consecNum, firstNonEmptyTrimmed(pctx.LastProgressAt, "unknown")))
+		}
 		if pctx.KeepWaitingCount >= 2 {
 			warnings = append(warnings, fmt.Sprintf("already allowed %d time(s) with no reset of elapsed time", pctx.KeepWaitingCount))
 		}
@@ -2454,12 +2672,17 @@ func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, pctx taskStallProm
 	if effStallThreshold <= 0 {
 		effStallThreshold = h.effectiveTaskStallThreshold()
 	}
-	fmt.Fprintf(&b, "\n[Coordinator action — inspect BEFORE deciding (no blind keep-waiting): this sub-task has produced no real progress for %s (threshold %s).\n", formatCompactSilentDuration(pctx.Silent), formatCompactSilentDuration(effStallThreshold))
+	fmt.Fprintf(&b, "\n[Coordinator action — inspect BEFORE deciding (fixed %s check interval; no stepped backoff): this sub-task has produced no real progress for %s (consecutive check #%d).\n", formatCompactSilentDuration(effStallThreshold), formatCompactSilentDuration(pctx.Silent), consecNum)
 	b.WriteString("- First inspect actual progress (`task_status`, `task_read`, logs/workspace, or host process checks via `node_exec`) before taking action.\n")
-	fmt.Fprintf(&b, "- Call `task_keep_waiting` (`pebble task keep-waiting --id %s --reason \"<verified evidence>\"`, optional `extendMinutes`) ONLY if you verified concrete progress — `reason` is REQUIRED and blank/generic reasons are rejected. Keep-waiting extends monitoring without resetting cumulative trigger/allow counts or command/task durations, and suppresses the user confirmation card.\n", tk.ID)
-	b.WriteString("- If the task has already been allowed multiple times with no substantive progress, stop loss now (`task_cancel` or `task_send` steer) or re-dispatch instead of extending blindly.\n")
+	if consecNum >= 2 {
+		fmt.Fprintf(&b, "- ESCALATED PRESSURE (consecutive check #%d, %s without new progress): DO NOT blindly extend and keep waiting. Actively diagnose why it is stuck/slow and switch to a better approach — for example, do NOT keep a sub-task slot blocked synchronously watching external CI (`gh run watch` / polling); cancel or steer it to finish and schedule an async check (`wakeup_schedule`), diagnose slowness/deadlock, split the task, or stop-loss (`task_cancel`) and re-dispatch.\n", consecNum, formatCompactSilentDuration(pctx.Silent))
+		fmt.Fprintf(&b, "- Call `task_keep_waiting` (`pebble task keep-waiting --id %s --reason \"<verified evidence and why optimization is impossible>\"`) ONLY if you confirmed a better approach is genuinely impossible and continuing to wait is strictly necessary (default extends fixed %s; do not lengthen intervals). Explain briefly to the user why waiting is unavoidable (or reply ONLY `NO_REPLY` if no user update is needed).\n", tk.ID, formatCompactSilentDuration(effStallThreshold))
+	} else {
+		fmt.Fprintf(&b, "- If you verify concrete progress on a normal long-running task (e.g. compiling, running tests, waiting on external CI): call `task_keep_waiting` (`pebble task keep-waiting --id %s --reason \"<verified evidence>\"`, optional `extendMinutes`, default fixed %s — `reason` is REQUIRED and blank/generic reasons are rejected) and reply with ONLY `NO_REPLY` to stay completely silent (do NOT post a \"verified still running, extended 15m\" chat bubble to the user).\n", tk.ID, formatCompactSilentDuration(effStallThreshold))
+		b.WriteString("- Only post a visible update to the user if you actively intervene (steer/change approach/cancel/re-dispatch) or need user judgment.\n")
+	}
 	b.WriteString("- If same-host congestion shows other tasks on this host are also stalled/queued, treat it as possible host-wide congestion: stop/steer stuck tasks, pause dispatching new tasks to this host, and escalate to the user if needed.\n")
-	b.WriteString("- If user judgment is needed (or you cannot unblock it), reply with a brief 1-2 sentence diagnosis — Pebble will automatically present the interactive Keep Waiting / Stop / Re-dispatch card to the user with your diagnosis if the stall remains unresolved.]")
+	b.WriteString("- If user judgment is needed (or you cannot unblock it), omit `task_keep_waiting` and reply with a brief 1-2 sentence diagnosis — Pebble will automatically present the interactive Keep Waiting / Stop / Re-dispatch card to the user with your diagnosis if the stall remains unresolved.]")
 	return b.String()
 }
 
@@ -2474,15 +2697,33 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 	if h.isTaskHostedRemotely(latest) {
 		return
 	}
+	var preSnap taskStallSnapshot
+	if run != nil {
+		preSnap = run.stallCheckSnapshot()
+	}
+	var preLastAct time.Time
+	if !preSnap.lastProgressAt.IsZero() {
+		preLastAct = preSnap.lastProgressAt
+	} else if ts, parsed := parseTimestamp(latest.LastProgressAt); parsed {
+		preLastAct = ts
+	} else if ts, parsed := parseTimestamp(latest.StartedAt); parsed {
+		preLastAct = ts
+	} else if ts, parsed := parseTimestamp(latest.CreatedAt); parsed {
+		preLastAct = ts
+	}
+	if snoozedUntil, _ := effectiveTaskStallDeadlines(latest, preSnap, preLastAct, effStallThreshold); !snoozedUntil.IsZero() && now.Before(snoozedUntil) {
+		return
+	}
 	var (
-		episodeSeq   uint64
-		triggerCount int
-		nextMeta     *state.TaskStallMeta
-		snap         taskStallSnapshot
+		episodeSeq       uint64
+		triggerCount     int
+		consecutiveCount int
+		nextMeta         *state.TaskStallMeta
+		snap             taskStallSnapshot
 	)
 	if run != nil {
 		var transitioned bool
-		episodeSeq, triggerCount, nextMeta, transitioned = run.beginStallCoordinatorCheck(now)
+		episodeSeq, triggerCount, consecutiveCount, nextMeta, transitioned = run.beginStallCoordinatorCheck(now)
 		if !transitioned {
 			return
 		}
@@ -2493,11 +2734,21 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 			nextMeta = &state.TaskStallMeta{}
 		}
 		nextMeta.CheckCount++
+		nextMeta.ConsecutiveCheckCount++
 		triggerCount = nextMeta.CheckCount
+		consecutiveCount = nextMeta.ConsecutiveCheckCount
 	}
 	nextMeta = mergeTaskStallMeta(latest.StallMeta, nextMeta)
-	if nextMeta != nil && nextMeta.CheckCount > triggerCount {
-		triggerCount = nextMeta.CheckCount
+	if nextMeta != nil {
+		if nextMeta.CheckCount > triggerCount {
+			triggerCount = nextMeta.CheckCount
+		}
+		if nextMeta.ConsecutiveCheckCount > consecutiveCount {
+			consecutiveCount = nextMeta.ConsecutiveCheckCount
+		}
+	}
+	if consecutiveCount < 1 {
+		consecutiveCount = 1
 	}
 	stalledAtStr := now.UTC().Format(state.FixedWidthUTCFormat)
 	lastProgStr := latest.LastProgressAt
@@ -2532,6 +2783,7 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 		"commandDurationSec":     int(cmdElapsed.Seconds()),
 		"taskDurationSec":        int(taskElapsed.Seconds()),
 		"triggerCount":           triggerCount,
+		"consecutiveCheckCount":  consecutiveCount,
 		"keepWaitingCount":       keepWaitingCount,
 		"hostKey":                hostCong.HostKey,
 		"hostStalledQueuedCount": hostCong.StalledOrQueued(),
@@ -2550,25 +2802,61 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 	}
 	recentSummary := h.buildTaskStallRecentEventsSummary(latest.ID, run)
 	prompt := h.buildTaskStallSelfCheckPrompt(latest, taskStallPromptContext{
-		TriggerCount:        triggerCount,
-		KeepWaitingCount:    keepWaitingCount,
-		KeepWaitingHistory:  history,
-		Phase:               phase,
-		ActiveTool:          activeTool,
-		CurrentAction:       curAction,
-		LastProgressAt:      lastProgStr,
-		Silent:              silent,
-		CommandElapsed:      cmdElapsed,
-		TaskElapsed:         taskElapsed,
-		EffStallThreshold:   effStallThreshold,
-		RemainingToHardStop: hardStopAt.Sub(now),
-		HostCongestion:      hostCong,
-		RecentSummary:       recentSummary,
+		TriggerCount:          triggerCount,
+		ConsecutiveCheckCount: consecutiveCount,
+		KeepWaitingCount:      keepWaitingCount,
+		KeepWaitingHistory:    history,
+		Phase:                 phase,
+		ActiveTool:            activeTool,
+		CurrentAction:         curAction,
+		LastProgressAt:        lastProgStr,
+		Silent:                silent,
+		CommandElapsed:        cmdElapsed,
+		TaskElapsed:           taskElapsed,
+		EffStallThreshold:     effStallThreshold,
+		RemainingToHardStop:   hardStopAt.Sub(now),
+		HostCongestion:        hostCong,
+		RecentSummary:         recentSummary,
 	})
 	taskID := latest.ID
 	botID := latest.BotID
 	stageRef := TaskStageRef(latest)
 	wakeFn := func() {
+		if h.isClosed() || h.IsDraining() {
+			return
+		}
+		// Re-verify before waking Coordinator: if a concurrent keep-waiting,
+		// synced grace update, or fresh progress resolved this episode while
+		// queued, skip the redundant wake cleanly.
+		if curTk, curOK, curErr := h.store.GetBotTask(taskID); curErr == nil && curOK {
+			if curTk.Status != state.TaskStatusRunning || strings.TrimSpace(curTk.StalledAt) == "" || h.isTaskHostedRemotely(curTk) {
+				return
+			}
+			curRun := h.lookupTaskRun(taskID)
+			var curSnap taskStallSnapshot
+			if curRun != nil {
+				curSnap = curRun.stallCheckSnapshot()
+				if curSnap.stallEpisodeSeq != episodeSeq || curSnap.stallStage != taskStallStageCoordinatorCheck {
+					return
+				}
+			}
+			curLastAct := curSnap.lastProgressAt
+			if curLastAct.IsZero() {
+				if ts, parsed := parseTimestamp(curTk.LastProgressAt); parsed {
+					curLastAct = ts
+				} else if ts, parsed := parseTimestamp(curTk.StartedAt); parsed {
+					curLastAct = ts
+				}
+			}
+			if snoozedUntil, _ := effectiveTaskStallDeadlines(curTk, curSnap, curLastAct, effStallThreshold); !snoozedUntil.IsZero() && h.now().UTC().Before(snoozedUntil) {
+				if curRun != nil {
+					curRun.clearStaleStallWhileSnoozed(h.now().UTC())
+				}
+				lp := firstNonEmptyTrimmed(curTk.LastProgressAt, firstNonEmptyTrimmed(curTk.StartedAt, curTk.CreatedAt))
+				_ = h.store.UpdateBotTaskProgress(curTk.ID, lp, strings.TrimSpace(curTk.CurrentAction), "", "")
+				return
+			}
+		}
 		ctx := h.taskBaseCtx
 		if ctx == nil {
 			ctx = context.Background()
@@ -2671,6 +2959,24 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 		curAction = strings.TrimSpace(latest.CurrentAction)
 	}
 	effStallThreshold, _, phase := h.effectiveThresholdsForTask(snap, curAction, lastActivity, false, phase)
+	// Never pop an orange "May be stalled" user card while a valid keep-waiting
+	// grace deadline is active (even if the Coordinator recognized the active
+	// grace window and intentionally did not call task_keep_waiting a second time).
+	if snoozedUntil, _ := effectiveTaskStallDeadlines(latest, snap, lastActivity, effStallThreshold); !snoozedUntil.IsZero() && now.Before(snoozedUntil) {
+		if run != nil {
+			run.clearStaleStallWhileSnoozed(now)
+		}
+		lastProgStr := firstNonEmptyTrimmed(latest.LastProgressAt, firstNonEmptyTrimmed(latest.StartedAt, latest.CreatedAt))
+		_ = h.store.UpdateBotTaskProgress(latest.ID, lastProgStr, curAction, "", "")
+		if updated, uok, _ := h.store.GetBotTask(latest.ID); uok {
+			h.hydrateTaskLiveState(&updated)
+			h.broadcast(Event{Type: "task_updated", BotID: updated.BotID, Payload: updated})
+			if updated.RippleID != "" {
+				h.broadcastRippleUpdated(updated.RippleID)
+			}
+		}
+		return
+	}
 	diag := sanitizeCoordinatorDiagnosisForCard(diagnosis)
 	if diag == "" {
 		diag = h.buildTaskStallUserProgressSummary(latest.ID, run, phase, activeTool, curAction)
@@ -2783,10 +3089,11 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 			}
 		}
 		if !lastAct.IsZero() {
-			_, effThreshold, _ := h.effectiveThresholdsForTask(snap, firstNonEmptyTrimmed(curAction, snap.currentAction), lastAct, false, snap.phase)
+			effStall, effThreshold, _ := h.effectiveThresholdsForTask(snap, firstNonEmptyTrimmed(curAction, snap.currentAction), lastAct, false, snap.phase)
+			_, persistedHardStop := effectiveTaskStallDeadlines(latest, snap, lastAct, effStall)
 			effHardStop := lastAct.Add(effThreshold)
-			if !snap.hardStopDeadline.IsZero() && snap.hardStopDeadline.After(effHardStop) {
-				effHardStop = snap.hardStopDeadline
+			if !persistedHardStop.IsZero() && persistedHardStop.After(effHardStop) {
+				effHardStop = persistedHardStop
 			}
 			if now.Before(effHardStop) {
 				return
@@ -3105,7 +3412,7 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 	}
 	cmdElapsed, taskElapsed := resolveTaskCumulativeDurations(task, snap, now, silent)
 	effStall, effHardStop, _ := h.effectiveThresholdsForTask(snap, curAction, now, false, snap.phase)
-	snoozeDur := effStall
+	snoozeDur := h.effectiveTaskStallThreshold()
 	hardStopExt := effHardStop
 	extendMinutes := opts.ExtendMinutes
 	if extendMinutes > 0 {
@@ -3119,6 +3426,8 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 	}
 	snoozeUntil := now.Add(snoozeDur)
 	nextHardStop := now.Add(hardStopExt)
+	snoozeUntilStr := snoozeUntil.UTC().Format(state.FixedWidthUTCFormat)
+	nextHardStopStr := nextHardStop.UTC().Format(state.FixedWidthUTCFormat)
 	reasonNote := truncateRunesSummary(reasonTrimmed, 240)
 	recordedReason := reasonNote
 	if recordedReason == "" && source == "user" {
@@ -3156,6 +3465,12 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 		}
 		nextMeta.KeepWaitingCount++
 		nextMeta.LastKeepWaitingAt = nowStr
+		if snoozeUntilStr > nextMeta.SnoozedUntil {
+			nextMeta.SnoozedUntil = snoozeUntilStr
+		}
+		if nextHardStopStr > nextMeta.HardStopDeadline {
+			nextMeta.HardStopDeadline = nextHardStopStr
+		}
 		nextMeta.KeepWaitingHistory = append(nextMeta.KeepWaitingHistory, rec)
 		if len(nextMeta.KeepWaitingHistory) > maxKeepWaitingHistoryEntries {
 			nextMeta.KeepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), nextMeta.KeepWaitingHistory[len(nextMeta.KeepWaitingHistory)-maxKeepWaitingHistoryEntries:]...)

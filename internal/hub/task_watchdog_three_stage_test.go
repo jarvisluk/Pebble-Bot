@@ -263,7 +263,7 @@ func TestTaskWatchdogStage1EscalatesOnDiagnosisAndGraceExpiry(t *testing.T) {
 			t.Fatal("worker did not start")
 		}
 
-		clk.Advance(10 * time.Minute)
+		clk.Advance(15 * time.Minute)
 		h.CheckStalledTasksAt(clk.Now())
 
 		waitUntil(t, 3*time.Second, "stall card created with coordinator diagnosis", func() bool {
@@ -336,8 +336,8 @@ func TestTaskWatchdogStage1EscalatesOnDiagnosisAndGraceExpiry(t *testing.T) {
 			t.Fatal("worker did not start")
 		}
 
-		// At 10m: Coordinator self-check begins; NO user card yet!
-		clk.Advance(10 * time.Minute)
+		// At 15m: Coordinator self-check begins; NO user card yet!
+		clk.Advance(15 * time.Minute)
 		h.CheckStalledTasksAt(clk.Now())
 		select {
 		case <-coordEntered:
@@ -464,7 +464,7 @@ func TestTaskCancelClosedLoopNotifiesCoordinatorAcrossAllTaskTypes(t *testing.T)
 		t.Fatalf("SpawnTask wake: %v", err)
 	}
 	<-wakeCh
-	clk.Advance(11 * time.Minute)
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 8*time.Second, "wake task stall card created", func() bool {
 		cur, gErr := h.GetTask(tkWake.ID)
@@ -688,16 +688,16 @@ func TestTaskKeepWaitingExtendsHardStopAndTurnTimeout(t *testing.T) {
 		t.Fatal("expected deadline on pausable timeout")
 	}
 
-	// At T+12m: Stage 1 wakes Coordinator -> escalates to stall card.
-	clk.Advance(12 * time.Minute)
+	// At T+16m: Stage 1 wakes Coordinator -> escalates to stall card.
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
-	waitUntil(t, 3*time.Second, "stall card created at T+12m", func() bool {
+	waitUntil(t, 3*time.Second, "stall card created at T+16m", func() bool {
 		cur, gErr := h.GetTask(tk.ID)
 		return gErr == nil && cur.StallAlertCardID != ""
 	})
 
-	// At T+15m: user clicks "Keep waiting" -> snoozes next alert to T+25m AND extends hard stop to T+45m!
-	clk.Advance(3 * time.Minute) // now = T+15m
+	// At T+19m: user clicks "Keep waiting" -> snoozes next alert to T+34m AND extends hard stop to T+49m!
+	clk.Advance(3 * time.Minute) // now = T+19m
 	stalledTk, _ := h.GetTask(tk.ID)
 	if _, err := h.RespondChatCard(context.Background(), stalledTk.StallAlertCardID, ChatCardRespondRequest{ActionID: "keep_waiting"}); err != nil {
 		t.Fatalf("RespondChatCard(keep_waiting): %v", err)
@@ -709,24 +709,24 @@ func TestTaskKeepWaitingExtendsHardStopAndTurnTimeout(t *testing.T) {
 		t.Fatalf("expected underlying pausableDeadline extended by ~30m, before=%v after=%v diff=%v", beforeDL, afterDL, afterDL.Sub(beforeDL))
 	}
 
-	// At T+31m (past the original 30m hard stop, 16m after keep_waiting): MUST NOT auto-stop!
-	clk.Advance(16 * time.Minute) // now = T+31m
+	// At T+33m (past the original 30m hard stop, 14m after keep_waiting): MUST NOT auto-stop or re-alert!
+	clk.Advance(14 * time.Minute) // now = T+33m
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ := h.GetTask(tk.ID)
-	if cur.Status != state.TaskStatusRunning {
-		t.Fatalf("expected task to survive past original 30m ceiling after keep_waiting, got status=%q err=%q", cur.Status, cur.Error)
+	if cur.Status != state.TaskStatusRunning || cur.StalledAt != "" {
+		t.Fatalf("expected task to survive and stay snoozed at T+33m after keep_waiting, got status=%q stalledAt=%q err=%q", cur.Status, cur.StalledAt, cur.Error)
 	}
 
-	// At T+44m (1m before extended T+45m ceiling): still running!
-	clk.Advance(13 * time.Minute) // now = T+44m
+	// At T+48m (1m before extended T+49m ceiling): still running!
+	clk.Advance(15 * time.Minute) // now = T+48m
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ = h.GetTask(tk.ID)
 	if cur.Status != state.TaskStatusRunning {
-		t.Fatalf("expected task still running at T+44m before extended T+45m ceiling, got status=%q", cur.Status)
+		t.Fatalf("expected task still running at T+48m before extended T+49m ceiling, got status=%q", cur.Status)
 	}
 
-	// At T+46m (past extended T+45m ceiling with no progress): Stage 3 auto-stops and wakes Coordinator!
-	clk.Advance(2 * time.Minute) // now = T+46m
+	// At T+50m (past extended T+49m ceiling with no progress): Stage 3 auto-stops and wakes Coordinator!
+	clk.Advance(2 * time.Minute) // now = T+50m
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 8*time.Second, "task auto-stopped at extended hard-stop deadline", func() bool {
 		got, gErr := h.GetTask(tk.ID)
@@ -787,8 +787,8 @@ func TestTaskWatchdogStage3AutoStopsAfter30mAndWakesCoordinator(t *testing.T) {
 		t.Fatal("worker did not start")
 	}
 
-	// Stage 1 at 10m -> Coordinator self-check -> escalates to user stall card.
-	clk.Advance(10 * time.Minute)
+	// Stage 1 at 15m -> Coordinator self-check -> escalates to user stall card.
+	clk.Advance(15 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 3*time.Second, "stall card created at Stage 1", func() bool {
 		cur, gErr := h.GetTask(tk.ID)
@@ -798,7 +798,7 @@ func TestTaskWatchdogStage3AutoStopsAfter30mAndWakesCoordinator(t *testing.T) {
 	openCardID := stalledTk.StallAlertCardID
 
 	// Still silent at 29m: must NOT auto-stop yet!
-	clk.Advance(19 * time.Minute) // total 29m
+	clk.Advance(14 * time.Minute) // total 29m
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ := h.GetTask(tk.ID)
 	if cur.Status != state.TaskStatusRunning {

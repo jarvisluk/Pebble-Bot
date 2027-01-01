@@ -519,8 +519,15 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 			if strings.TrimSpace(tk.OriginHost) == "" {
 				tk.OriginHost = strings.TrimSpace(rec.OriginHost)
 			}
-			// Never overwrite an actively running local task with a stale remote snapshot.
-			if h.lookupTaskRun(tk.ID) != nil && !state.IsTaskTerminalStatus(tk.Status) {
+			// Never overwrite an actively running local task with a stale remote snapshot,
+			// but still merge any newer synced stall/grace metadata (e.g. from a peer
+			// forwarding or cross-host switch) so an active grace window is never lost.
+			if run := h.lookupTaskRun(tk.ID); run != nil && !state.IsTaskTerminalStatus(tk.Status) {
+				if tk.StallMeta != nil {
+					if mergedMeta := run.mergeSyncedStallMeta(tk.StallMeta, h.now().UTC()); mergedMeta != nil {
+						_ = h.store.UpdateBotTaskStallMeta(tk.ID, mergedMeta)
+					}
+				}
 				continue
 			}
 			prev, hadPrev, _ := h.store.GetBotTask(tk.ID)

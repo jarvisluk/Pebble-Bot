@@ -1315,7 +1315,7 @@
     "cardTaskRecoveryOfflineDesc": "The target device is offline. Review saved progress or re-dispatch once available.",
     "cardTaskRecoveryOfflineTitle": "Interrupted task could not auto-resume",
     "cardTaskStalledBadge": "May be stalled",
-    "cardTaskStalledDesc": "No new progress for over 10 minutes. Still running — choose whether to keep waiting, stop, or re-dispatch.",
+    "cardTaskStalledDesc": "No new progress for over 15 minutes. Still running — choose whether to keep waiting, stop, or re-dispatch.",
     "cardTaskStalledTitle": "Sub-bot has no new progress",
     "cardVaultErrExpired": "This save request has expired. Ask the bot to propose it again.",
     "cardVaultErrSystemProtected": "System-managed Vault items cannot be modified by bot proposals.",

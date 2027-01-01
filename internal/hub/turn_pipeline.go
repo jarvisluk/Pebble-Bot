@@ -2098,6 +2098,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 			SentTexts:             sentTexts,
 			AgentReplyTools:       agentReplyTools,
 			DelegatedToAsyncChild: !directUserTurn && crossBotUserHandoff && (lane.turnCrossBotUserHandled.Load() || hasCrossBotDelegationTool(tools)),
+			SilentStallAllow:      !directUserTurn && h.isSilentTaskStallAllow(opts, tools),
 		})
 		if dec.SuppressedLeakedTag {
 			h.LogDiag("warn", "turn", "Suppressed leaked internal control tag fragment from user-facing delivery", map[string]string{

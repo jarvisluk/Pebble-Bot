@@ -21,9 +21,11 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 	defer peerStore.Close()
 
 	t0 := "2027-01-01T04:00:00.000000000Z"
-	t1 := "2027-01-01T04:10:00.000000000Z"
-	t2 := "2027-01-01T04:11:00.000000000Z"
-	t3 := "2027-01-01T04:12:00.000000000Z"
+	t1 := "2027-01-01T04:15:00.000000000Z"
+	t2 := "2027-01-01T04:16:00.000000000Z"
+	t3 := "2027-01-01T04:17:00.000000000Z"
+	tSnooze := "2027-01-01T04:31:00.000000000Z"
+	tHardStop := "2027-01-01T04:46:00.000000000Z"
 
 	// Owner node ("predator-a0c1") creates running routine task and advances keep-waiting to 3.
 	ownerTask := BotTask{
@@ -49,13 +51,17 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 		t.Fatalf("UpdateBotTaskProgress: %v", err)
 	}
 	ownerMeta := &TaskStallMeta{
-		CheckCount:        2,
-		KeepWaitingCount:  3,
-		ActionStartedAt:   t0,
-		LastKeepWaitingAt: t2,
+		CheckCount:            2,
+		ConsecutiveCheckCount: 2,
+		ProgressEpoch:         1,
+		KeepWaitingCount:      3,
+		ActionStartedAt:       t0,
+		LastKeepWaitingAt:     t2,
+		SnoozedUntil:          tSnooze,
+		HardStopDeadline:      tHardStop,
 		KeepWaitingHistory: []TaskKeepWaitingRecord{
-			{At: t1, Source: "coordinator", ExtendMinutes: 10, Reason: "gh run watch step 1 active"},
-			{At: t2, Source: "coordinator", ExtendMinutes: 10, Reason: "gh run watch step 2 active"},
+			{At: t1, Source: "coordinator", ExtendMinutes: 15, Reason: "gh run watch step 1 active"},
+			{At: t2, Source: "coordinator", ExtendMinutes: 15, Reason: "gh run watch step 2 active"},
 		},
 	}
 	if err := newStore.UpdateBotTaskStallMeta(ownerTask.ID, ownerMeta); err != nil {
@@ -70,18 +76,20 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 	}
 
 	// Simulate peer node ("mbp") that had a stale/buggy stalled snapshot with a
-	// slightly ahead clock (t3 > t2) and KeepWaitingCount=0.
+	// slightly ahead clock (t3 > t2) and KeepWaitingCount=0 (older epoch 0).
 	peerInitial := ownerTask
 	peerInitial.StalledAt = t3
 	peerInitial.StallAlertCardID = "card_stale_peer"
 	peerInitial.UpdatedAt = t3
-	peerInitial.StallMeta = &TaskStallMeta{CheckCount: 4, KeepWaitingCount: 0}
+	peerInitial.StallMeta = &TaskStallMeta{CheckCount: 4, ConsecutiveCheckCount: 4, ProgressEpoch: 0, KeepWaitingCount: 0}
 	if _, err := peerStore.CreateBotTask(peerInitial); err != nil {
 		t.Fatalf("CreateBotTask(peer): %v", err)
 	}
 
 	// Round 1: Owner -> Peer must clear StalledAt/StallAlertCardID and merge StallMeta
-	// monotonically (KeepWaitingCount=3, CheckCount=max(4,2)=4) even though peer had t3 > t2.
+	// monotonically (KeepWaitingCount=3, CheckCount=max(4,2)=4, ProgressEpoch=1 ->
+	// ConsecutiveCheckCount=2, SnoozedUntil=tSnooze, HardStopDeadline=tHardStop)
+	// even though peer had t3 > t2 and older epoch's ConsecutiveCheckCount=4.
 	changed, err := peerStore.UpsertSyncedBotTask(ownerGot)
 	if err != nil {
 		t.Fatalf("round 1 owner->peer UpsertSyncedBotTask: %v", err)
@@ -96,11 +104,18 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 	if peerAfterR1.StalledAt != "" || peerAfterR1.StallAlertCardID != "" {
 		t.Fatalf("expected stalled state cleared on peer, got stalledAt=%q card=%q", peerAfterR1.StalledAt, peerAfterR1.StallAlertCardID)
 	}
-	if peerAfterR1.StallMeta == nil || peerAfterR1.StallMeta.KeepWaitingCount != 3 || peerAfterR1.StallMeta.CheckCount != 4 || len(peerAfterR1.StallMeta.KeepWaitingHistory) != 2 {
+	if peerAfterR1.StallMeta == nil ||
+		peerAfterR1.StallMeta.KeepWaitingCount != 3 ||
+		peerAfterR1.StallMeta.CheckCount != 4 ||
+		peerAfterR1.StallMeta.ProgressEpoch != 1 ||
+		peerAfterR1.StallMeta.ConsecutiveCheckCount != 2 ||
+		peerAfterR1.StallMeta.SnoozedUntil != tSnooze ||
+		peerAfterR1.StallMeta.HardStopDeadline != tHardStop ||
+		len(peerAfterR1.StallMeta.KeepWaitingHistory) != 2 {
 		t.Fatalf("unexpected peer StallMeta after R1: %+v", peerAfterR1.StallMeta)
 	}
 
-	// Round 1 reverse: Peer -> Owner merges CheckCount=4 monotonically without losing KeepWaitingCount=3.
+	// Round 1 reverse: Peer -> Owner merges CheckCount=4 monotonically without losing KeepWaitingCount=3 or SnoozedUntil.
 	changedRev, err := newStore.UpsertSyncedBotTask(peerAfterR1)
 	if err != nil {
 		t.Fatalf("round 1 peer->owner UpsertSyncedBotTask: %v", err)
@@ -109,7 +124,8 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 		t.Fatal("round 1 peer->owner expected changed=true to merge CheckCount=4")
 	}
 
-	// Also simulate an older heterogeneous peer sending a snapshot that omits StallMeta altogether.
+	// Simulate an older heterogeneous peer sending a snapshot that omits StallMeta altogether
+	// OR omits the newly added SnoozedUntil/ProgressEpoch/ConsecutiveCheckCount fields.
 	legacySnapshot := peerAfterR1
 	legacySnapshot.StallMeta = nil
 	if changedLegacy, err := newStore.UpsertSyncedBotTask(legacySnapshot); err != nil {
@@ -117,9 +133,22 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 	} else if changedLegacy {
 		t.Fatal("legacy snapshot omitting StallMeta must not overwrite/oscillate new node")
 	}
+	legacyPartial := peerAfterR1
+	legacyPartial.StallMeta = &TaskStallMeta{
+		CheckCount:         4,
+		KeepWaitingCount:   3,
+		ActionStartedAt:    t0,
+		LastKeepWaitingAt:  t2,
+		KeepWaitingHistory: peerAfterR1.StallMeta.KeepWaitingHistory,
+	}
+	if changedPartial, err := newStore.UpsertSyncedBotTask(legacyPartial); err != nil {
+		t.Fatalf("legacy partial StallMeta upsert: %v", err)
+	} else if changedPartial {
+		t.Fatal("legacy partial StallMeta omitting new fields must not overwrite/oscillate new node")
+	}
 	ownerAfterLegacy, _, _ := newStore.GetBotTaskFresh(ownerTask.ID)
-	if ownerAfterLegacy.StallMeta == nil || ownerAfterLegacy.StallMeta.KeepWaitingCount != 3 {
-		t.Fatalf("legacy nil StallMeta wiped owner StallMeta: %+v", ownerAfterLegacy.StallMeta)
+	if ownerAfterLegacy.StallMeta == nil || ownerAfterLegacy.StallMeta.KeepWaitingCount != 3 || ownerAfterLegacy.StallMeta.SnoozedUntil != tSnooze || ownerAfterLegacy.StallMeta.ProgressEpoch != 1 {
+		t.Fatalf("legacy snapshot wiped owner StallMeta: %+v", ownerAfterLegacy.StallMeta)
 	}
 
 	// Rounds 2, 3, 4: Bidirectional sync must converge with changed=false on every round.
@@ -131,6 +160,35 @@ func TestUpsertSyncedBotTaskMergesStallMetaAndConvergesHeterogeneousNodes(t *tes
 		}
 		if ch, err := newStore.UpsertSyncedBotTask(bSnap); err != nil || ch {
 			t.Fatalf("round %d B->A expected changed=false err=nil, got changed=%v err=%v", round, ch, err)
+		}
+	}
+
+	// Progress epoch reset (e.g., real progress resumed on owner -> epoch=2, consecutive=0, snooze cleared)
+	// must propagate cleanly to peer and converge with zero oscillation on subsequent rounds.
+	resetMeta := CloneTaskStallMeta(ownerAfterLegacy.StallMeta)
+	resetMeta.ProgressEpoch = 2
+	resetMeta.ConsecutiveCheckCount = 0
+	resetMeta.SnoozedUntil = ""
+	resetMeta.HardStopDeadline = ""
+	if err := newStore.UpdateBotTaskStallMeta(ownerTask.ID, resetMeta); err != nil {
+		t.Fatalf("UpdateBotTaskStallMeta(reset): %v", err)
+	}
+	ownerResetSnap, _, _ := newStore.GetBotTaskFresh(ownerTask.ID)
+	if ch, err := peerStore.UpsertSyncedBotTask(ownerResetSnap); err != nil || !ch {
+		t.Fatalf("reset epoch propagation expected changed=true err=nil, got changed=%v err=%v", ch, err)
+	}
+	peerAfterReset, _, _ := peerStore.GetBotTaskFresh(ownerTask.ID)
+	if peerAfterReset.StallMeta == nil || peerAfterReset.StallMeta.ProgressEpoch != 2 || peerAfterReset.StallMeta.ConsecutiveCheckCount != 0 || peerAfterReset.StallMeta.SnoozedUntil != "" {
+		t.Fatalf("expected peer reset to epoch=2 consecutive=0 snooze='', got %+v", peerAfterReset.StallMeta)
+	}
+	for round := 2; round <= 4; round++ {
+		aSnap, _, _ := newStore.GetBotTaskFresh(ownerTask.ID)
+		bSnap, _, _ := peerStore.GetBotTaskFresh(ownerTask.ID)
+		if ch, err := peerStore.UpsertSyncedBotTask(aSnap); err != nil || ch {
+			t.Fatalf("post-reset round %d A->B expected changed=false, got changed=%v err=%v", round, ch, err)
+		}
+		if ch, err := newStore.UpsertSyncedBotTask(bSnap); err != nil || ch {
+			t.Fatalf("post-reset round %d B->A expected changed=false, got changed=%v err=%v", round, ch, err)
 		}
 	}
 }

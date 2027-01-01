@@ -346,7 +346,7 @@ export const de: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: 'Das Zielgerät ist offline. Prüfen Sie den Fortschritt oder starten Sie die Aufgabe später neu.',
   cardTaskRecoveryOfflineTitle: 'Aufgabe konnte nicht automatisch fortgesetzt werden',
   cardTaskStalledBadge: 'Möglicherweise blockiert',
-  cardTaskStalledDesc: 'Seit über 10 Minuten kein Fortschritt. Läuft noch – weiter warten, stoppen oder neu starten.',
+  cardTaskStalledDesc: 'Seit über 15 Minuten kein Fortschritt. Läuft noch – weiter warten, stoppen oder neu starten.',
   cardTaskStalledTitle: 'Unteraufgabe zeigt keinen Fortschritt',
   cardTaskStatusAutoAborted: 'Automatisch abgebrochen',
   cardTaskStatusCompleted: 'Abgeschlossen',

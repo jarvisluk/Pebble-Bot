@@ -346,7 +346,7 @@ export const fr: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: 'L’appareil cible est hors ligne. Consultez le résumé ou relancez dès qu’il est disponible.',
   cardTaskRecoveryOfflineTitle: 'Impossible de reprendre automatiquement la tâche',
   cardTaskStalledBadge: 'Peut-être bloqué',
-  cardTaskStalledDesc: 'Aucun progrès depuis plus de 10 min. Toujours en cours : attendre, arrêter ou relancer.',
+  cardTaskStalledDesc: 'Aucun progrès depuis plus de 15 min. Toujours en cours : attendre, arrêter ou relancer.',
   cardTaskStalledTitle: 'Sous-tâche sans nouveau progrès',
   cardTaskStatusAutoAborted: 'Arrêtée automatiquement',
   cardTaskStatusCompleted: 'Terminée',

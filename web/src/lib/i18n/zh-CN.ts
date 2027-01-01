@@ -346,7 +346,7 @@ export const zhCN: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: '目标设备当前离线，已保留中断前进度摘要，可在设备恢复后一键重派。',
   cardTaskRecoveryOfflineTitle: '设备离线 · 无法自动续跑',
   cardTaskStalledBadge: '疑似卡住',
-  cardTaskStalledDesc: '已连续超过 10 分钟无新进展，未自动强制中止。请选择继续等、中止或重派。',
+  cardTaskStalledDesc: '已连续超过 15 分钟无新进展，未自动强制中止。请选择继续等、中止或重派。',
   cardTaskStalledTitle: '子任务疑似卡住',
   cardTaskStatusAutoAborted: '已自动中止',
   cardTaskStatusCompleted: '已完成',

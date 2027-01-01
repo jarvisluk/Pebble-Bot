@@ -346,7 +346,7 @@ export const ru: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: 'Целевое устройство офлайн. Проверьте прогресс или перезапустите задачу, когда оно вернётся в сеть.',
   cardTaskRecoveryOfflineTitle: 'Не удалось автоматически возобновить задачу',
   cardTaskStalledBadge: 'Возможно, зависло',
-  cardTaskStalledDesc: 'Нет прогресса более 10 минут. Задача не прервана — подождите, остановите или перезапустите.',
+  cardTaskStalledDesc: 'Нет прогресса более 15 минут. Задача не прервана — подождите, остановите или перезапустите.',
   cardTaskStalledTitle: 'У подзадачи нет нового прогресса',
   cardTaskStatusAutoAborted: 'Авто-остановка',
   cardTaskStatusCompleted: 'Завершено',

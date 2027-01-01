@@ -346,7 +346,7 @@ export const ko: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: '대상 기기가 오프라인입니다. 중단 전 진행 요약을 확인하거나 복구 후 재실행하세요.',
   cardTaskRecoveryOfflineTitle: '기기 오프라인으로 자동 재개 불가',
   cardTaskStalledBadge: '정지 의심',
-  cardTaskStalledDesc: '10분 넘게 새 진행이 없습니다. 자동 종료하지 않았습니다. 계속 대기, 중지 또는 재실행을 선택하세요.',
+  cardTaskStalledDesc: '15분 넘게 새 진행이 없습니다. 자동 종료하지 않았습니다. 계속 대기, 중지 또는 재실행을 선택하세요.',
   cardTaskStalledTitle: '하위 작업에 새 진행이 없습니다',
   cardTaskStatusAutoAborted: '자동 중지됨',
   cardTaskStatusCompleted: '완료됨',

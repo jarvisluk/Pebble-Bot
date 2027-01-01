@@ -346,7 +346,7 @@ export const es: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: 'El dispositivo de destino está sin conexión. Revisa el progreso o relanza cuando vuelva.',
   cardTaskRecoveryOfflineTitle: 'No se pudo reanudar la tarea automáticamente',
   cardTaskStalledBadge: 'Posiblemente detenido',
-  cardTaskStalledDesc: 'Sin avances por más de 10 minutos. Sigue en marcha: elige seguir esperando, detener o relanzar.',
+  cardTaskStalledDesc: 'Sin avances por más de 15 minutos. Sigue en marcha: elige seguir esperando, detener o relanzar.',
   cardTaskStalledTitle: 'Subtarea sin nuevos avances',
   cardTaskStatusAutoAborted: 'Detenida automáticamente',
   cardTaskStatusCompleted: 'Completada',

@@ -199,7 +199,7 @@ func TestTaskWatchdogCumulativeDecisionContextAcrossRepeatedAllows(t *testing.T)
 
 	// Trigger #1 assertions
 	for _, want := range []string{
-		"Trigger: #1 (previously allowed 0 time(s) via keep-waiting)",
+		"Trigger: #1 (consecutive no-progress check #1; previously allowed 0 time(s) via keep-waiting)",
 		"Current command/action: gradle_assemble (command elapsed 35m, silent 30m; task elapsed 40m)",
 		"Last output: compiling :app:assembleRelease",
 		"Same-host congestion: 0 other task(s) stalled/queued",
@@ -212,7 +212,7 @@ func TestTaskWatchdogCumulativeDecisionContextAcrossRepeatedAllows(t *testing.T)
 
 	// Trigger #2 assertions (cumulative durations NOT reset!)
 	for _, want := range []string{
-		"Trigger: #2 (previously allowed 1 time(s) via keep-waiting)",
+		"Trigger: #2 (consecutive no-progress check #2; previously allowed 1 time(s) via keep-waiting)",
 		"Current command/action: gradle_assemble (command elapsed 56m, silent 51m; task elapsed 1h 1m)",
 		"Recent keep-waiting verification records:",
 		reasons[0],
@@ -224,9 +224,9 @@ func TestTaskWatchdogCumulativeDecisionContextAcrossRepeatedAllows(t *testing.T)
 
 	// Trigger #3 assertions (cumulative durations STILL not reset, both records echoed, risk signal present)
 	for _, want := range []string{
-		"Trigger: #3 (previously allowed 2 time(s) via keep-waiting)",
+		"Trigger: #3 (consecutive no-progress check #3; previously allowed 2 time(s) via keep-waiting)",
 		"Current command/action: gradle_assemble (command elapsed 1h 17m, silent 1h 12m; task elapsed 1h 22m)",
-		"Risk signal: already allowed 2 time(s)",
+		"already allowed 2 time(s)",
 		reasons[0],
 		reasons[1],
 		"pause dispatching new tasks to this host",
@@ -273,7 +273,7 @@ func TestTaskWatchdogSameHostCongestionIsolationAndSelfExclusion(t *testing.T) {
 
 	t0 := clk.Now().UTC()
 	t0Str := t0.Format(state.FixedWidthUTCFormat)
-	recentStr := t0.Add(9 * time.Minute).Format(state.FixedWidthUTCFormat)
+	recentStr := t0.Add(14 * time.Minute).Format(state.FixedWidthUTCFormat)
 
 	// Host A ("predator-a0c1"): target task + 1 simultaneously stalled peer + 1 queued peer + 1 healthy running peer.
 	target, err := st.CreateBotTask(state.BotTask{
@@ -389,8 +389,8 @@ func TestTaskWatchdogSameHostCongestionIsolationAndSelfExclusion(t *testing.T) {
 		t.Fatalf("CreateBotTask local stalled: %v", err)
 	}
 
-	// Advance 11m and check congestion directly + via CheckStalledTasksAt.
-	clk.Advance(11 * time.Minute)
+	// Advance 16m (>= unified 15m threshold) and check congestion directly + via CheckStalledTasksAt.
+	clk.Advance(16 * time.Minute)
 	now := clk.Now()
 
 	activeTasks, err := st.ListBotTasks("", state.TaskListFilter{

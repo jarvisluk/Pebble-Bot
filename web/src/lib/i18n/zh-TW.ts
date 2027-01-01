@@ -346,7 +346,7 @@ export const zhTW: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: '目標裝置目前離線，已保留中斷前進度摘要，可在裝置恢復後一鍵重派。',
   cardTaskRecoveryOfflineTitle: '裝置離線 · 無法自動續跑',
   cardTaskStalledBadge: '疑似卡住',
-  cardTaskStalledDesc: '已連續超過 10 分鐘無新進展，未自動強制中止。請選擇繼續等、中止或重派。',
+  cardTaskStalledDesc: '已連續超過 15 分鐘無新進展，未自動強制中止。請選擇繼續等、中止或重派。',
   cardTaskStalledTitle: '子任務疑似卡住',
   cardTaskStatusAutoAborted: '已自動中止',
   cardTaskStatusCompleted: '已完成',

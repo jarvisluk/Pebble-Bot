@@ -1371,7 +1371,7 @@
     "cardTaskRecoveryOfflineDesc": "目标设备当前离线，已保留中断前进度摘要，可在设备恢复后一键重派。",
     "cardTaskRecoveryOfflineTitle": "设备离线 · 无法自动续跑",
     "cardTaskStalledBadge": "疑似卡住",
-    "cardTaskStalledDesc": "已连续超过 10 分钟无新进展，未自动强制中止。请选择继续等、中止或重派。",
+    "cardTaskStalledDesc": "已连续超过 15 分钟无新进展，未自动强制中止。请选择继续等、中止或重派。",
     "cardTaskStalledTitle": "子任务疑似卡住",
     "cardVaultErrExpired": "该保存请求已过期，请让 Bot 重新发起。",
     "cardVaultErrSystemProtected": "系统托管的 Vault 条目不允许通过 Bot 提议修改。",

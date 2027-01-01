@@ -131,12 +131,12 @@ func TestTaskWatchdogEscalationDeduplicatesConcurrentPendingStallCards(t *testin
 	}
 
 	// Transition run to Stage 1 manually and race 8 concurrent escalateTaskStallToUserCard calls.
-	clk.Advance(11 * time.Minute)
+	clk.Advance(16 * time.Minute)
 	run := h.lookupTaskRun(tk.ID)
 	if run == nil {
 		t.Fatal("expected active local run")
 	}
-	ep, _, meta, ok := run.beginStallCoordinatorCheck(clk.Now())
+	ep, _, _, meta, ok := run.beginStallCoordinatorCheck(clk.Now())
 	if !ok {
 		t.Fatal("beginStallCoordinatorCheck failed")
 	}
@@ -289,9 +289,9 @@ func TestCrossNodeMeshLedgerKeepWaitingConvergenceAndCardSuppression(t *testing.
 		t.Fatal("owner task did not start")
 	}
 
-	// Owner hits 11m silence -> escalates to stall card -> syncs to peer.
-	ownerClk.Advance(11 * time.Minute)
-	peerClk.Advance(11 * time.Minute)
+	// Owner hits 16m silence (>= unified 15m threshold) -> escalates to stall card -> syncs to peer.
+	ownerClk.Advance(16 * time.Minute)
+	peerClk.Advance(16 * time.Minute)
 	ownerHub.CheckStalledTasksAt(ownerClk.Now())
 	waitUntil(t, 3*time.Second, "owner creates stall alert card", func() bool {
 		cur, gErr := ownerHub.GetTask(tk.ID)

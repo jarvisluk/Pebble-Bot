@@ -346,7 +346,7 @@ export const en: Record<string, string> = {
   cardTaskRecoveryOfflineDesc: 'The target device is offline. Review saved progress or re-dispatch once available.',
   cardTaskRecoveryOfflineTitle: 'Interrupted task could not auto-resume',
   cardTaskStalledBadge: 'May be stalled',
-  cardTaskStalledDesc: 'No new progress for over 10 minutes. Still running — choose whether to keep waiting, stop, or re-dispatch.',
+  cardTaskStalledDesc: 'No new progress for over 15 minutes. Still running — choose whether to keep waiting, stop, or re-dispatch.',
   cardTaskStalledTitle: 'Sub-bot has no new progress',
   cardTaskStatusAutoAborted: 'Auto-aborted',
   cardTaskStatusCompleted: 'Completed',

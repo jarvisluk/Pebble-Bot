@@ -1299,7 +1299,7 @@
     "cardTaskRecoveryOfflineDesc": "L’appareil cible est hors ligne. Consultez le résumé ou relancez dès qu’il est disponible.",
     "cardTaskRecoveryOfflineTitle": "Impossible de reprendre automatiquement la tâche",
     "cardTaskStalledBadge": "Peut-être bloqué",
-    "cardTaskStalledDesc": "Aucun progrès depuis plus de 10 min. Toujours en cours : attendre, arrêter ou relancer.",
+    "cardTaskStalledDesc": "Aucun progrès depuis plus de 15 min. Toujours en cours : attendre, arrêter ou relancer.",
     "cardTaskStalledTitle": "Sous-tâche sans nouveau progrès",
     "cardVaultErrExpired": "Cette demande d'enregistrement a expiré. Demandez au bot de la renvoyer.",
     "cardVaultErrSystemProtected": "Les éléments Vault gérés par le système ne peuvent pas être modifiés par les bots.",

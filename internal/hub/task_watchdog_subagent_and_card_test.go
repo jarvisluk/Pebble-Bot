@@ -152,7 +152,7 @@ func TestTaskWatchdogInternalSubagentAvoidsFalseStallAt11mAndCatchesRealDeadlock
 		t.Fatal("worker did not reach waiting state")
 	}
 
-	// At 11m and 25m: MUST NOT falsely report stalled while waiting on internal subagent!
+	// At 11m and 14m: MUST NOT falsely report stalled before unified 15m threshold!
 	clk.Advance(11 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ := h.GetTask(tk.ID)
@@ -160,15 +160,15 @@ func TestTaskWatchdogInternalSubagentAvoidsFalseStallAt11mAndCatchesRealDeadlock
 		t.Fatalf("expected NO false stall alert at 11m during subagent wait, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
 	}
 
-	clk.Advance(14 * time.Minute) // total 25m
+	clk.Advance(3 * time.Minute) // total 14m
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ = h.GetTask(tk.ID)
 	if cur.StalledAt != "" || cur.StallAlertCardID != "" {
-		t.Fatalf("expected NO false stall alert at 25m during subagent wait, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
+		t.Fatalf("expected NO false stall alert at 14m during subagent wait, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
 	}
 
-	// At 31m: genuine subagent deadlock MUST trigger Stage 1 with Phase: waiting_subagent -> user card!
-	clk.Advance(6 * time.Minute) // total 31m
+	// At 16m: unified 15m check triggers Stage 1 with Phase: waiting_subagent -> user card!
+	clk.Advance(2 * time.Minute) // total 16m
 	h.CheckStalledTasksAt(clk.Now())
 	select {
 	case wakePrompt := <-coordWakeCh:
@@ -176,7 +176,7 @@ func TestTaskWatchdogInternalSubagentAvoidsFalseStallAt11mAndCatchesRealDeadlock
 			t.Fatalf("expected coordinator wake prompt to report Phase: waiting_subagent, got:\n%s", wakePrompt)
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("timed out waiting for Stage 1 coordinator wake at 31m")
+		t.Fatal("timed out waiting for Stage 1 coordinator wake at 16m")
 	}
 
 	waitUntil(t, 15*time.Second, "stall card created with sanitized user-facing fields", func() bool {
@@ -212,7 +212,7 @@ func TestTaskWatchdogInternalSubagentAvoidsFalseStallAt11mAndCatchesRealDeadlock
 	}
 
 	// At 55m: still below 60m subagent hard-stop ceiling -> keeps running.
-	clk.Advance(24 * time.Minute) // total 55m
+	clk.Advance(39 * time.Minute) // total 55m
 	h.CheckStalledTasksAt(clk.Now())
 	cur, _ = h.GetTask(tk.ID)
 	if cur.Status != state.TaskStatusRunning {
@@ -322,8 +322,8 @@ func TestTaskWatchdogActiveChildTaskProgressPreventsParentFalseStall(t *testing.
 	}
 	h.restoreTaskRunningState(child.ID, "forge", state.TaskStatusWaitingApproval)
 
-	// Once child ALSO stops progressing for 11m, genuine stall IS detected!
-	clk.Advance(11 * time.Minute)
+	// Once child ALSO stops progressing for 16m, genuine stall IS detected!
+	clk.Advance(16 * time.Minute)
 	h.CheckStalledTasksAt(clk.Now())
 	waitUntil(t, 15*time.Second, "stalled parent and child both flagged after child goes silent", func() bool {
 		cCur, _ := h.GetTask(child.ID)

@@ -150,11 +150,18 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 	inTakenOverActive := cur.Status == TaskStatusPausedOffline && in.Status != TaskStatusPausedOffline &&
 		((strings.TrimSpace(in.OriginHost) != "" && !strings.EqualFold(strings.TrimSpace(in.OriginHost), strings.TrimSpace(cur.OriginHost))) ||
 			(strings.TrimSpace(in.DeviceID) != "" && !strings.EqualFold(strings.TrimSpace(in.DeviceID), strings.TrimSpace(cur.DeviceID))))
-	// Allow a keep-waiting count advance (e.g. from originHost under minor clock
-	// skew or heterogeneous old/new nodes) to clear stale stall flags and sync
-	// keepWaitingCount monotonically.
-	inKeepWaitingAdvance := in.StallMeta != nil && in.StallMeta.KeepWaitingCount > 0 &&
-		(cur.StallMeta == nil || in.StallMeta.KeepWaitingCount > cur.StallMeta.KeepWaitingCount)
+	// Allow a keep-waiting count, grace deadline, or progress-epoch advance
+	// (e.g. from originHost under minor clock skew or heterogeneous old/new
+	// nodes) to clear stale stall flags and sync stall state monotonically.
+	curEpoch := 0
+	if cur.StallMeta != nil {
+		curEpoch = cur.StallMeta.ProgressEpoch
+	}
+	inKeepWaitingAdvance := in.StallMeta != nil &&
+		((in.StallMeta.KeepWaitingCount > 0 && (cur.StallMeta == nil || in.StallMeta.KeepWaitingCount > cur.StallMeta.KeepWaitingCount)) ||
+			(in.StallMeta.ProgressEpoch > curEpoch) ||
+			(in.StallMeta.ProgressEpoch == curEpoch && strings.TrimSpace(in.StallMeta.SnoozedUntil) != "" &&
+				(cur.StallMeta == nil || strings.TrimSpace(in.StallMeta.SnoozedUntil) > strings.TrimSpace(cur.StallMeta.SnoozedUntil))))
 	// If local snapshot is strictly newer and incoming isn't moving a non-terminal task to terminal, skip.
 	if curUpd != "" && inUpd != "" && inUpd < curUpd && !(inTerm && !curTerm) && !inTakenOverActive && !inKeepWaitingAdvance {
 		return false, nil

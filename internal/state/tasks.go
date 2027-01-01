@@ -59,11 +59,15 @@ type TaskKeepWaitingRecord struct {
 	TaskDurationSec    int    `json:"taskDurationSec,omitempty"`
 }
 type TaskStallMeta struct {
-	CheckCount         int                     `json:"checkCount,omitempty"`
-	KeepWaitingCount   int                     `json:"keepWaitingCount,omitempty"`
-	ActionStartedAt    string                  `json:"actionStartedAt,omitempty"`
-	LastKeepWaitingAt  string                  `json:"lastKeepWaitingAt,omitempty"`
-	KeepWaitingHistory []TaskKeepWaitingRecord `json:"keepWaitingHistory,omitempty"`
+	CheckCount            int                     `json:"checkCount,omitempty"`
+	ConsecutiveCheckCount int                     `json:"consecutiveCheckCount,omitempty"`
+	ProgressEpoch         int                     `json:"progressEpoch,omitempty"`
+	KeepWaitingCount      int                     `json:"keepWaitingCount,omitempty"`
+	ActionStartedAt       string                  `json:"actionStartedAt,omitempty"`
+	LastKeepWaitingAt     string                  `json:"lastKeepWaitingAt,omitempty"`
+	SnoozedUntil          string                  `json:"snoozedUntil,omitempty"`
+	HardStopDeadline      string                  `json:"hardStopDeadline,omitempty"`
+	KeepWaitingHistory    []TaskKeepWaitingRecord `json:"keepWaitingHistory,omitempty"`
 }
 
 const maxTaskKeepWaitingHistoryEntries = 8
@@ -80,7 +84,15 @@ func CloneTaskStallMeta(m *TaskStallMeta) *TaskStallMeta {
 }
 
 func isEmptyTaskStallMeta(m *TaskStallMeta) bool {
-	return m == nil || (m.CheckCount == 0 && m.KeepWaitingCount == 0 && m.ActionStartedAt == "" && m.LastKeepWaitingAt == "" && len(m.KeepWaitingHistory) == 0)
+	return m == nil || (m.CheckCount == 0 &&
+		m.ConsecutiveCheckCount == 0 &&
+		m.ProgressEpoch == 0 &&
+		m.KeepWaitingCount == 0 &&
+		m.ActionStartedAt == "" &&
+		m.LastKeepWaitingAt == "" &&
+		m.SnoozedUntil == "" &&
+		m.HardStopDeadline == "" &&
+		len(m.KeepWaitingHistory) == 0)
 }
 
 // TaskStallMetaEqual reports whether two TaskStallMeta pointers represent the
@@ -93,17 +105,22 @@ func TaskStallMetaEqual(a, b *TaskStallMeta) bool {
 		return false
 	}
 	if a.CheckCount != b.CheckCount ||
+		a.ConsecutiveCheckCount != b.ConsecutiveCheckCount ||
+		a.ProgressEpoch != b.ProgressEpoch ||
 		a.KeepWaitingCount != b.KeepWaitingCount ||
 		a.ActionStartedAt != b.ActionStartedAt ||
-		a.LastKeepWaitingAt != b.LastKeepWaitingAt {
+		a.LastKeepWaitingAt != b.LastKeepWaitingAt ||
+		a.SnoozedUntil != b.SnoozedUntil ||
+		a.HardStopDeadline != b.HardStopDeadline {
 		return false
 	}
 	return slices.Equal(a.KeepWaitingHistory, b.KeepWaitingHistory)
 }
 
 // MergeTaskStallMeta deterministically merges two TaskStallMeta snapshots as a
-// commutative, idempotent monotonic lattice so cross-node sync converges in a
-// single round without losing keep-waiting counts or history.
+// commutative, associative, idempotent monotonic lattice so cross-node sync
+// converges in a single round without losing keep-waiting counts, grace
+// deadlines, consecutive stall check counts, or history.
 func MergeTaskStallMeta(a, b *TaskStallMeta) *TaskStallMeta {
 	if isEmptyTaskStallMeta(a) && isEmptyTaskStallMeta(b) {
 		return nil
@@ -126,6 +143,26 @@ func MergeTaskStallMeta(a, b *TaskStallMeta) *TaskStallMeta {
 	}
 	if b.LastKeepWaitingAt != "" && (out.LastKeepWaitingAt == "" || b.LastKeepWaitingAt > out.LastKeepWaitingAt) {
 		out.LastKeepWaitingAt = b.LastKeepWaitingAt
+	}
+	// Epoch-scoped tuple (ProgressEpoch, ConsecutiveCheckCount, SnoozedUntil, HardStopDeadline):
+	// higher ProgressEpoch reflects a newer real-progress reset and supersedes older epochs;
+	// within the same epoch, each field advances monotonically by max.
+	switch {
+	case b.ProgressEpoch > out.ProgressEpoch:
+		out.ProgressEpoch = b.ProgressEpoch
+		out.ConsecutiveCheckCount = b.ConsecutiveCheckCount
+		out.SnoozedUntil = b.SnoozedUntil
+		out.HardStopDeadline = b.HardStopDeadline
+	case b.ProgressEpoch == out.ProgressEpoch:
+		if b.ConsecutiveCheckCount > out.ConsecutiveCheckCount {
+			out.ConsecutiveCheckCount = b.ConsecutiveCheckCount
+		}
+		if b.SnoozedUntil != "" && (out.SnoozedUntil == "" || b.SnoozedUntil > out.SnoozedUntil) {
+			out.SnoozedUntil = b.SnoozedUntil
+		}
+		if b.HardStopDeadline != "" && (out.HardStopDeadline == "" || b.HardStopDeadline > out.HardStopDeadline) {
+			out.HardStopDeadline = b.HardStopDeadline
+		}
 	}
 	if len(a.KeepWaitingHistory) > 0 || len(b.KeepWaitingHistory) > 0 {
 		type histKey struct {

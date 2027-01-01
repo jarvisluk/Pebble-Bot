@@ -164,6 +164,8 @@ type activeTaskRun struct {
 	stallEpisodeSeq               uint64
 	stallCheckWakeAt              time.Time
 	stallCheckCount               int
+	consecutiveStallCheckCount    int
+	stallProgressEpoch            int
 	keepWaitingCount              int
 	lastKeepWaitingAt             time.Time
 	keepWaitingHistory            []state.TaskKeepWaitingRecord
@@ -1725,12 +1727,20 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 	run.setQueued(task.Status == state.TaskStatusQueued)
 	if task.StallMeta != nil {
 		run.stallCheckCount = task.StallMeta.CheckCount
+		run.consecutiveStallCheckCount = task.StallMeta.ConsecutiveCheckCount
+		run.stallProgressEpoch = task.StallMeta.ProgressEpoch
 		run.keepWaitingCount = task.StallMeta.KeepWaitingCount
 		if ts, ok := parseTimestamp(task.StallMeta.ActionStartedAt); ok {
 			run.actionStartedAt = ts
 		}
 		if ts, ok := parseTimestamp(task.StallMeta.LastKeepWaitingAt); ok {
 			run.lastKeepWaitingAt = ts
+		}
+		if ts, ok := parseTimestamp(task.StallMeta.SnoozedUntil); ok {
+			run.stallSnoozedUntil = ts
+		}
+		if ts, ok := parseTimestamp(task.StallMeta.HardStopDeadline); ok {
+			run.hardStopDeadline = ts
 		}
 		if len(task.StallMeta.KeepWaitingHistory) > 0 {
 			run.keepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), task.StallMeta.KeepWaitingHistory...)
