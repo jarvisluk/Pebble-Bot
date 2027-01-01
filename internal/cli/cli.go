@@ -850,9 +850,14 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 			restartMu.Unlock()
 			stop()
 		},
-		OnChange: func(st update.Status) { h.BroadcastUpdateStatus(st) },
+		OnChange: func(st update.Status) {
+			if httpSrv != nil {
+				httpSrv.OnUpdateStatusChanged(st)
+				return
+			}
+			h.BroadcastUpdateStatus(st)
+		},
 	})
-	upd.Start(serviceCtx)
 	httpErr := make(chan error, 1)
 	if httpSrv != nil && httpLn != nil {
 		httpSrv.SetScheduler(sched)
@@ -865,6 +870,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 			}
 		}()
 	}
+	upd.Start(serviceCtx)
 	if err := upd.ConfirmHealthy(); err != nil {
 		log.Printf("[update] confirm healthy warning: %v", err)
 	}

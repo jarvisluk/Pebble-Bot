@@ -411,6 +411,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
 			_, err := s.updateManager().UpdateConfig(patch)
+			if err == nil {
+				s.invalidateBootstrapSubCache("update")
+			}
 			return err
 		})
 		h.SetLocalUpdateStatusHook(func() *update.Status {
@@ -421,6 +424,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			cleanID := normalizePeerTargetID(hostID)
 			if s.isSelfPeerTarget(cleanID) {
 				_, err := s.updateManager().UpdateConfig(patch)
+				if err == nil {
+					s.invalidateBootstrapSubCache("update")
+				}
 				return err
 			}
 			var resp update.Status

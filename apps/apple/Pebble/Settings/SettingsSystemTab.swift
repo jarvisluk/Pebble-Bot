@@ -487,8 +487,8 @@ struct SettingsHostUpdateSection: View {
         let latest = st?.latest
         let checkedStr = formattedCheckedAt(st?.checkedAt)
         let autoCheck = st?.config.autoCheck ?? true
-        let autoApply = st?.config.autoApply ?? false
-        let autoFollowPeers = st?.config.autoFollowPeers ?? true
+        let autoApply = st?.config.effectiveAutoApply ?? true
+        let autoFollowPeers = st?.config.effectiveAutoFollowPeers ?? true
         let interval = st?.config.interval ?? "6h"
         let channel = st?.config.channel ?? "stable"
         let minClientVer = (latest?.compat?.minClientVersion ?? latest?.minClientVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

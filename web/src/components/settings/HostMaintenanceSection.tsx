@@ -713,7 +713,7 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   })();
 
   const autoCheck = hostUpdate?.config?.autoCheck ?? true;
-  const autoApply = hostUpdate?.config?.autoApply ?? false;
+  const autoApply = hostUpdate?.config?.autoApply ?? true;
   const autoFollowPeers = hostUpdate?.config?.autoFollowPeers ?? true;
   const interval = hostUpdate?.config?.interval || '6h';
   const channel = hostUpdate?.config?.channel || 'stable';

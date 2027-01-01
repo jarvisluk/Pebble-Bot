@@ -60,17 +60,18 @@ func (s *HTTPServer) updateManager() *update.Manager {
 			},
 		}
 	}
-	s.updater = update.NewManager(update.Options{StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks, OnChange: func(st update.Status) {
-		s.invalidateBootstrapSubCache("update")
-		zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) })
-		if st.State == update.StateAvailable && st.Latest != nil && strings.TrimSpace(st.Latest.Version) != "" {
-			s.notifyPeersAndNodesOfUpdate(st.Latest.Version)
-		} else if st.State == update.StateUpToDate && strings.TrimSpace(st.CurrentVersion) != "" {
-			s.notifyPeersAndNodesOfUpdate(st.CurrentVersion)
-		}
-	}})
+	s.updater = update.NewManager(update.Options{StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks, OnChange: s.OnUpdateStatusChanged})
 	s.updater.CleanupStalePendingArtifacts()
 	return s.updater
+}
+func (s *HTTPServer) OnUpdateStatusChanged(st update.Status) {
+	s.invalidateBootstrapSubCache("update")
+	zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) })
+	if st.State == update.StateAvailable && st.Latest != nil && strings.TrimSpace(st.Latest.Version) != "" {
+		s.notifyPeersAndNodesOfUpdate(st.Latest.Version)
+	} else if st.State == update.StateUpToDate && strings.TrimSpace(st.CurrentVersion) != "" {
+		s.notifyPeersAndNodesOfUpdate(st.CurrentVersion)
+	}
 }
 func toUpdateDrainStatus(a hub.DrainActivity) update.DrainStatus {
 	return update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs}
@@ -203,6 +204,7 @@ func (s *HTTPServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	st := s.updateManager().CheckNow(ctx, body.Channel, body.Proxy)
+	s.invalidateBootstrapSubCache("update")
 	if st.HasUpdate && st.Latest != nil && strings.TrimSpace(st.Latest.Version) != "" {
 		s.notifyPeersAndNodesOfUpdate(st.Latest.Version)
 	}
@@ -226,6 +228,7 @@ func (s *HTTPServer) handleUpdateConfig(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidateBootstrapSubCache("update")
 	writeJSON(w, http.StatusOK, st)
 }
 func isLoopbackDirectRequest(r *http.Request) bool {

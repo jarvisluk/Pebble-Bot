@@ -189,3 +189,61 @@ func TestAdaptiveBannerSingleLineButtonGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoApplyDefaultEnabledAcrossClients(t *testing.T) {
+	root := filepath.Join("..", "..")
+
+	// 1. Web HostMaintenanceSection must default autoApply to true when field is omitted.
+	webBytes, err := os.ReadFile(filepath.Join(root, "web/src/components/settings/HostMaintenanceSection.tsx"))
+	if err != nil {
+		t.Fatalf("read HostMaintenanceSection.tsx: %v", err)
+	}
+	webSrc := string(webBytes)
+	if !strings.Contains(webSrc, "hostUpdate?.config?.autoApply ?? true") {
+		t.Errorf("web/src/components/settings/HostMaintenanceSection.tsx: autoApply fallback must default to true")
+	}
+	if strings.Contains(webSrc, "hostUpdate?.config?.autoApply ?? false") {
+		t.Errorf("web/src/components/settings/HostMaintenanceSection.tsx: autoApply must not default to false")
+	}
+
+	// 2. Apple Models & SettingsSystemTab must default autoApply to true when field is omitted.
+	appleModelsBytes, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Models.swift"))
+	if err != nil {
+		t.Fatalf("read Models.swift: %v", err)
+	}
+	if !strings.Contains(string(appleModelsBytes), "var effectiveAutoApply: Bool { autoApply ?? true }") {
+		t.Errorf("apps/apple/Pebble/Models.swift: UpdateConfig.effectiveAutoApply must default to true")
+	}
+	appleSysBytes, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Settings/SettingsSystemTab.swift"))
+	if err != nil {
+		t.Fatalf("read SettingsSystemTab.swift: %v", err)
+	}
+	appleSysSrc := string(appleSysBytes)
+	if strings.Contains(appleSysSrc, "st?.config.autoApply ?? false") {
+		t.Errorf("apps/apple/Pebble/Settings/SettingsSystemTab.swift: autoApply must not default to false")
+	}
+	if !strings.Contains(appleSysSrc, "effectiveAutoApply ?? true") {
+		t.Errorf("apps/apple/Pebble/Settings/SettingsSystemTab.swift: must default autoApply to true via effectiveAutoApply")
+	}
+
+	// 3. Android Models & SystemSettingsTab must default autoApply to true when field is omitted.
+	androidModelsBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/data/Models.kt"))
+	if err != nil {
+		t.Fatalf("read Models.kt: %v", err)
+	}
+	androidModelsSrc := string(androidModelsBytes)
+	if !strings.Contains(androidModelsSrc, "val autoApply: Boolean = true") {
+		t.Errorf("apps/android/.../Models.kt: UpdateConfig.autoApply must default to true")
+	}
+	androidSysBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/settings/SystemSettingsTab.kt"))
+	if err != nil {
+		t.Fatalf("read SystemSettingsTab.kt: %v", err)
+	}
+	androidSysSrc := string(androidSysBytes)
+	if strings.Contains(androidSysSrc, "st?.config?.autoApply ?: false") {
+		t.Errorf("apps/android/.../SystemSettingsTab.kt: autoApply must not default to false")
+	}
+	if !strings.Contains(androidSysSrc, "st?.config?.autoApply ?: true") {
+		t.Errorf("apps/android/.../SystemSettingsTab.kt: autoApply fallback must default to true")
+	}
+}

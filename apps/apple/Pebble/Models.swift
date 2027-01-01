@@ -3462,6 +3462,8 @@ struct PendingChatInsert: Equatable { var seq: Int; var text: String; var botId:
 struct UpdateConfig: Codable, Equatable {
     var autoCheck: Bool; var autoApply: Bool? = nil; var autoFollowPeers: Bool? = nil
     var interval: String; var channel: String; var proxy: String?
+    var effectiveAutoApply: Bool { autoApply ?? true }
+    var effectiveAutoFollowPeers: Bool { autoFollowPeers ?? true }
 }
 struct UpdateCompatInfo: Codable, Equatable { var minClientVersion: String?; var minHubVersion: String?; var hardGate: Bool? }
 struct UpdateReleaseInfo: Codable, Equatable {
