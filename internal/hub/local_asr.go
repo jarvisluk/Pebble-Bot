@@ -158,6 +158,10 @@ type LocalWhisperManager struct {
 	httpClient     *http.Client
 	modelURLsFor   func(preset LocalASRPreset, mirrorURL string) []string
 	transcribeHook func(ctx context.Context, modelID string, req VoiceTranscribeRequest) (*VoiceTranscribeResult, error)
+	pathLookupMu   sync.Mutex
+	pathLookupEnv  string
+	pathLookupBin  string
+	pathLookupAt   time.Time
 }
 
 func NewLocalWhisperManager(rootDir string) *LocalWhisperManager {
@@ -230,12 +234,33 @@ func (m *LocalWhisperManager) runtimeBinaryPath() string {
 			return managed
 		}
 	}
+	const pathLookupCacheTTL = 30 * time.Second
+	pathEnv := os.Getenv("PATH")
+	now := time.Now()
+	if m != nil {
+		m.pathLookupMu.Lock()
+		if !m.pathLookupAt.IsZero() && m.pathLookupEnv == pathEnv && now.Sub(m.pathLookupAt) < pathLookupCacheTTL {
+			cached := m.pathLookupBin
+			m.pathLookupMu.Unlock()
+			return cached
+		}
+		m.pathLookupMu.Unlock()
+	}
+	found := ""
 	for _, cand := range []string{"whisper-server", "whisper-cpp-server"} {
 		if p, err := exec.LookPath(cand); err == nil && strings.TrimSpace(p) != "" {
-			return p
+			found = p
+			break
 		}
 	}
-	return ""
+	if m != nil {
+		m.pathLookupMu.Lock()
+		m.pathLookupEnv = pathEnv
+		m.pathLookupBin = found
+		m.pathLookupAt = now
+		m.pathLookupMu.Unlock()
+	}
+	return found
 }
 
 func (m *LocalWhisperManager) IsRuntimeInstalled() bool {

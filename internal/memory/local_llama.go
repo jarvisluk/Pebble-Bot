@@ -236,8 +236,14 @@ func (m *LocalLlamaManager) Status(activeModelID string) LocalEmbedStatus {
 	m.mu.Unlock()
 	zzSet(idleSec <= 0, &idleSec, DefaultLocalEmbedIdleSec)
 	rtInstalled, models := m.IsRuntimeInstalled(), make([]LocalEmbedModelInfo, 0, len(localEmbedPresetCatalog))
+	modelsDirExists := false
+	if m.rootDir != "" {
+		if info, err := os.Stat(m.modelsDir()); err == nil && info.IsDir() {
+			modelsDirExists = true
+		}
+	}
 	for _, p := range localEmbedPresetCatalog {
-		installed := m.isModelFilePresent(p)
+		installed := modelsDirExists && m.isModelFilePresent(p)
 		models = append(models, LocalEmbedModelInfo{ID: p.ID, Name: p.Name, Filename: p.Filename, SizeBytes: p.SizeBytes, Dims: p.Dims, ContextLen: p.ContextLen, Recommended: p.Recommended, Installed: installed, Active: installed && rtInstalled && activeModelID == p.ID})
 	}
 	return LocalEmbedStatus{Supported: supported || strings.TrimSpace(os.Getenv("PEBBLE_LLAMA_SERVER_BIN")) != "", Platform: asset.Platform, RuntimeTag: LlamaCppReleaseTag, RuntimeInstalled: rtInstalled, RuntimeBytes: asset.Size, Running: running, RunningModel: runningModel, IdleTimeoutSec: idleSec, Install: instCopy, Models: models}

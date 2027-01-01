@@ -152,8 +152,13 @@ func (s *Store) observeSQLiteOp(op string, isWrite bool, start time.Time, err er
 		updateAtomicMaxInt64(&s.telemetry.maxQueryMs, ms)
 	}
 
+	busy := isSQLiteBusyError(err)
+	slow := dur >= SlowSQLiteThreshold
+	if !busy && !slow {
+		return
+	}
 	now := time.Now().UTC()
-	if isSQLiteBusyError(err) {
+	if busy {
 		cnt := s.telemetry.busyErrors.Add(1)
 		shouldLog := false
 		s.telemetry.lastSlowMu.Lock()
@@ -164,16 +169,16 @@ func (s *Store) observeSQLiteOp(op string, isWrite bool, start time.Time, err er
 		s.telemetry.lastSlowMu.Unlock()
 		if shouldLog {
 			s.emitStorageDiag("warn", "sqlite_busy", fmt.Sprintf("SQLite busy on %s (%dms)", op, ms), map[string]string{
-				"db":        "state",
-				"op":        op,
+				"db":         "state",
+				"op":         op,
 				"durationMs": strconv.FormatInt(ms, 10),
-				"busyTotal": strconv.FormatUint(cnt, 10),
-				"error":     err.Error(),
+				"busyTotal":  strconv.FormatUint(cnt, 10),
+				"error":      err.Error(),
 			})
 		}
 	}
 
-	if dur >= SlowSQLiteThreshold {
+	if slow {
 		var slowCnt uint64
 		kind := "query"
 		if isWrite {

@@ -170,9 +170,10 @@ func NewRuntimeSampler(opts RuntimeSamplerOptions) *RuntimeSampler {
 	if opts.NowFn == nil {
 		opts.NowFn = func() time.Time { return time.Now().UTC() }
 	}
+	initCap := min(64, opts.TrendCapacity)
 	s := &RuntimeSampler{
 		opts: opts,
-		ring: make([]RuntimeSample, opts.TrendCapacity),
+		ring: make([]RuntimeSample, 0, initCap),
 	}
 	if s.opts.CollectFn == nil {
 		s.opts.CollectFn = func() RuntimeSample {
@@ -231,10 +232,14 @@ func (s *RuntimeSampler) SampleOnce() (RuntimeSample, []RuntimeAlert) {
 	s.latest = sample
 
 	if s.lastTrendAt.IsZero() || now.Sub(s.lastTrendAt) >= s.opts.TrendGranularity {
-		s.ring[s.ringHead] = sample
-		s.ringHead = (s.ringHead + 1) % len(s.ring)
-		if s.ringCount < len(s.ring) {
-			s.ringCount++
+		if len(s.ring) < s.opts.TrendCapacity {
+			s.ring = append(s.ring, sample)
+			s.ringCount = len(s.ring)
+			s.ringHead = len(s.ring) % s.opts.TrendCapacity
+		} else {
+			s.ring[s.ringHead] = sample
+			s.ringHead = (s.ringHead + 1) % len(s.ring)
+			s.ringCount = len(s.ring)
 		}
 		s.lastTrendAt = now
 	}
@@ -324,17 +329,18 @@ func (s *RuntimeSampler) Snapshot(includeTrend bool) RuntimeSamplerSnapshot {
 	alerts := append([]RuntimeAlert(nil), s.lastAlerts...)
 	dumps := append([]PprofDumpRecord(nil), s.pprofDumps...)
 	pprofDir := s.opts.PprofDir
-	capN := len(s.ring)
+	capN := s.opts.TrendCapacity
 	var trend []RuntimeSample
 	if includeTrend && s.ringCount > 0 {
-		trend = make([]RuntimeSample, 0, s.ringCount)
-		start := 0
-		if s.ringCount == len(s.ring) {
-			start = s.ringHead
-		}
-		for i := 0; i < s.ringCount; i++ {
-			idx := (start + i) % len(s.ring)
-			trend = append(trend, s.ring[idx])
+		if len(s.ring) < s.opts.TrendCapacity {
+			trend = append([]RuntimeSample(nil), s.ring...)
+		} else {
+			trend = make([]RuntimeSample, 0, len(s.ring))
+			start := s.ringHead
+			for i := 0; i < len(s.ring); i++ {
+				idx := (start + i) % len(s.ring)
+				trend = append(trend, s.ring[idx])
+			}
 		}
 	}
 	s.mu.RUnlock()
@@ -457,7 +463,7 @@ func CollectRuntimeSample(now time.Time) RuntimeSample {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	samples := []metrics.Sample{
+	samples := [8]metrics.Sample{
 		{Name: "/memory/classes/heap/objects:bytes"},
 		{Name: "/memory/classes/heap/unused:bytes"},
 		{Name: "/memory/classes/heap/free:bytes"},
@@ -467,7 +473,7 @@ func CollectRuntimeSample(now time.Time) RuntimeSample {
 		{Name: "/gc/gomemlimit:bytes"},
 		{Name: "/gc/pauses:seconds"},
 	}
-	metrics.Read(samples)
+	metrics.Read(samples[:])
 
 	getUint := func(idx int) uint64 {
 		if samples[idx].Value.Kind() == metrics.KindUint64 {

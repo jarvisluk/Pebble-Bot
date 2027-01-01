@@ -14,8 +14,8 @@ const maxSnapKqueueFDs, maxGlobalKqueueFDs, vnodeWatchMask = 512, 2048, syscall.
 
 var activeKqueueFDs atomic.Int64
 
-type kqueueWatcher struct {
-	mu           sync.RWMutex
+type diskWatcher struct {
+	mu           sync.Mutex
 	kq           int
 	fds          []int
 	symlinkFiles []trackedFile
@@ -23,7 +23,7 @@ type kqueueWatcher struct {
 	closed       bool
 }
 
-func newDiskWatcher(dirs []trackedDir, files []trackedFile) *kqueueWatcher {
+func newDiskWatcher(dirs []trackedDir, files []trackedFile) *diskWatcher {
 	var nonSymlinks, symlinks []trackedFile
 	for _, f := range files {
 		if f.isSymlink {
@@ -47,7 +47,7 @@ func newDiskWatcher(dirs []trackedDir, files []trackedFile) *kqueueWatcher {
 	}
 	syscall.CloseOnExec(kq)
 	fds, changes := make([]int, 0, len(dirs)+len(nonSymlinks)), make([]syscall.Kevent_t, 0, len(dirs)+len(nonSymlinks))
-	fail := func() *kqueueWatcher {
+	fail := func() *diskWatcher {
 		for _, fd := range fds {
 			_ = syscall.Close(fd)
 		}
@@ -83,28 +83,29 @@ func newDiskWatcher(dirs []trackedDir, files []trackedFile) *kqueueWatcher {
 			return fail()
 		}
 	}
-	w := &kqueueWatcher{kq: kq, fds: fds, symlinkFiles: symlinks}
-	runtime.SetFinalizer(w, (*kqueueWatcher).close)
+	w := &diskWatcher{kq: kq, fds: fds, symlinkFiles: symlinks}
+	runtime.SetFinalizer(w, (*diskWatcher).close)
 	return w
 }
-func (w *kqueueWatcher) isClean() bool {
+func (w *diskWatcher) isClean() bool {
 	if w == nil || w.dirty.Load() {
 		return false
 	}
-	w.mu.RLock()
-	if w.closed {
-		w.mu.RUnlock()
+	w.mu.Lock()
+	if w.closed || w.dirty.Load() {
+		w.mu.Unlock()
 		return false
 	}
 	var ev [1]syscall.Kevent_t
 	var zero syscall.Timespec
 	n, err := syscall.Kevent(w.kq, nil, ev[:], &zero)
-	symlinks := w.symlinkFiles
-	w.mu.RUnlock()
 	if err != nil || n > 0 {
 		w.dirty.Store(true)
+		w.mu.Unlock()
 		return false
 	}
+	symlinks := w.symlinkFiles
+	w.mu.Unlock()
 	for _, f := range symlinks {
 		if linfo, lerr := os.Lstat(f.absPath); lerr != nil || linfo.Mode()&os.ModeSymlink == 0 {
 			w.dirty.Store(true)
@@ -117,7 +118,7 @@ func (w *kqueueWatcher) isClean() bool {
 	}
 	return true
 }
-func (w *kqueueWatcher) close() {
+func (w *diskWatcher) close() {
 	if w == nil {
 		return
 	}

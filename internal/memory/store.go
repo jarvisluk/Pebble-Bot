@@ -50,7 +50,10 @@ type Store struct {
 	magpieCache                *magpieDetectCache
 	clock                      func() time.Time
 	recordAccessMu             sync.Mutex
-	recordAccessStmts          [17]*sql.Stmt
+	recordAccessStmts          [65]*sql.Stmt
+	accessBatchMu              sync.Mutex
+	accessBatchFlushing        bool
+	accessBatchPending         []*accessBatchItem
 	syncFlightMu               sync.Mutex
 	syncFlight                 *diskSyncFlight
 	nextSyncFlight             *diskSyncFlight

@@ -342,10 +342,16 @@ func (h *Hub) LocalASRCapabilities() (models []string, warm bool) {
 		warm = h.localWhisper.IsWarm("")
 	}
 	h.lanesMu.RLock()
-	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	var isCustom bool
+	var customBaseURL, customModel string
+	if h.cfg != nil && h.cfg.VoiceASR != nil {
+		isCustom = h.cfg.VoiceASR.EffectiveProvider() == config.VoiceASRProviderCustom
+		customBaseURL = strings.TrimSpace(h.cfg.VoiceASR.BaseURL)
+		customModel = strings.TrimSpace(h.cfg.VoiceASR.Model)
+	}
 	h.lanesMu.RUnlock()
-	if v != nil && v.EffectiveProvider() == config.VoiceASRProviderCustom && strings.TrimSpace(v.BaseURL) != "" {
-		customTag := cmp.Or(strings.TrimSpace(v.Model), "custom")
+	if isCustom && customBaseURL != "" {
+		customTag := cmp.Or(customModel, "custom")
 		found := false
 		for _, m := range models {
 			if strings.EqualFold(m, customTag) {

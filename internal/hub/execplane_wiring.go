@@ -69,9 +69,12 @@ type hubExecPlaneState struct {
 	localHarnessesCacheKey string
 	localHarnessesCachedAt time.Time
 	localHarnessesInFlight *localHarnessProbeFlight
-	installedBinsCache     []string
-	installedBinsCacheKey  string
-	installedBinsCachedAt  time.Time
+	installedBinsCache      []string
+	installedBinsCacheKey   string
+	installedBinsCachedAt   time.Time
+	localVirtualEng         *desktop.Engine
+	localVirtualSupported   bool
+	localVirtualCheckedAt   time.Time
 }
 
 func newHubExecPlaneState() *hubExecPlaneState {
@@ -104,6 +107,7 @@ func (h *Hub) closeExecPlane() {
 	clear(st.taskPlacements)
 	st.taskPlacementOrder, st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = nil, nil, "", time.Time{}
 	st.installedBinsCache, st.installedBinsCacheKey, st.installedBinsCachedAt = nil, "", time.Time{}
+	st.localVirtualEng, st.localVirtualSupported, st.localVirtualCheckedAt = nil, false, time.Time{}
 	st.mu.Unlock()
 }
 func (h *Hub) SetLocalHarnessProber(fn func(context.Context) []execplane.HarnessCap) {
@@ -341,6 +345,28 @@ func (h *Hub) detectInstalledBinsCached(st *hubExecPlaneState) []string {
 	st.mu.Unlock()
 	return detected
 }
+func (h *Hub) localVirtualSupportedCached(eng *desktop.Engine) bool {
+	if h == nil || eng == nil {
+		return false
+	}
+	st := h.execPlaneState()
+	now := time.Now()
+	st.mu.Lock()
+	if st.localVirtualEng == eng && !st.localVirtualCheckedAt.IsZero() && now.Sub(st.localVirtualCheckedAt) < localHarnessProbeTTL {
+		supported := st.localVirtualSupported
+		st.mu.Unlock()
+		return supported
+	}
+	st.mu.Unlock()
+	supported := eng.VirtualSupported()
+	st.mu.Lock()
+	st.localVirtualEng = eng
+	st.localVirtualSupported = supported
+	st.localVirtualCheckedAt = now
+	st.mu.Unlock()
+	return supported
+}
+
 // LocalNodeCapabilities returns the canonical set of node capabilities
 // advertised by this Hub when acting as a Mesh peer (used by PeerCard,
 // GET /api/cluster/status, and Mesh node_capabilities RPC).
@@ -376,7 +402,7 @@ func (h *Hub) LocalNodeCapabilities() []string {
 			caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
 		}
 		if allowDesktop {
-			if eng := h.LocalDesktopStatusEngine(); eng != nil && eng.VirtualSupported() {
+			if eng := h.LocalDesktopStatusEngine(); eng != nil && h.localVirtualSupportedCached(eng) {
 				caps = append(caps, protocol.CapNodeVirtualSlots)
 			}
 		}

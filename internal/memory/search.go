@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -103,7 +104,9 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 	}
 	s.ensureSearchTelemetry()
 	searchStart := time.Now()
-	candidates, vecActive, vecErr := s.retrieveCandidates(ctx, opts, query)
+	scratch := acquireSearchCandidateScratch()
+	defer releaseSearchCandidateScratch(scratch)
+	candidates, vecActive, vecErr := s.retrieveCandidatesWithScratch(ctx, opts, query, scratch)
 	if vecErr != "" && semantic != nil {
 		semantic.Error = vecErr
 	}
@@ -184,8 +187,99 @@ func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error)
 	zzSet(out == nil, &out, []Item{})
 	return out, rows.Err()
 }
+const (
+	candSlabChunk       = 16
+	maxPooledCandChunks = 8
+)
+
+type searchCandidateScratch struct {
+	cands      map[string]*searchCandidate
+	chunks     []*[candSlabChunk]searchCandidate
+	chunkIdx   int
+	slotIdx    int
+	usedChunks int
+}
+
+var searchCandidateScratchPool = sync.Pool{
+	New: func() any {
+		return &searchCandidateScratch{
+			cands: make(map[string]*searchCandidate, 64),
+		}
+	},
+}
+
+func acquireSearchCandidateScratch() *searchCandidateScratch {
+	sc := searchCandidateScratchPool.Get().(*searchCandidateScratch)
+	sc.chunkIdx = 0
+	sc.slotIdx = 0
+	sc.usedChunks = 0
+	return sc
+}
+
+func (sc *searchCandidateScratch) alloc() *searchCandidate {
+	if sc.usedChunks == 0 || sc.slotIdx >= candSlabChunk {
+		if sc.usedChunks > 0 {
+			sc.chunkIdx++
+		}
+		sc.slotIdx = 0
+		if sc.chunkIdx >= len(sc.chunks) {
+			sc.chunks = append(sc.chunks, new([candSlabChunk]searchCandidate))
+		}
+		sc.usedChunks = sc.chunkIdx + 1
+	}
+	c := &sc.chunks[sc.chunkIdx][sc.slotIdx]
+	sc.slotIdx++
+	return c
+}
+
+func releaseSearchCandidateScratch(sc *searchCandidateScratch) {
+	if sc == nil {
+		return
+	}
+	if len(sc.cands) > 512 {
+		sc.cands = make(map[string]*searchCandidate, 64)
+	} else {
+		clear(sc.cands)
+	}
+	for i := 0; i < sc.usedChunks; i++ {
+		if i < maxPooledCandChunks {
+			clear(sc.chunks[i][:])
+		}
+	}
+	if len(sc.chunks) > maxPooledCandChunks {
+		clear(sc.chunks[maxPooledCandChunks:])
+		sc.chunks = sc.chunks[:maxPooledCandChunks]
+	}
+	sc.chunkIdx = 0
+	sc.slotIdx = 0
+	sc.usedChunks = 0
+	searchCandidateScratchPool.Put(sc)
+}
+
 func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query string) (map[string]*searchCandidate, bool, string) {
-	cands := make(map[string]*searchCandidate, 64)
+	return s.retrieveCandidatesWithScratch(ctx, opts, query, nil)
+}
+
+func (s *Store) retrieveCandidatesWithScratch(ctx context.Context, opts SearchOpts, query string, scratch *searchCandidateScratch) (map[string]*searchCandidate, bool, string) {
+	var cands map[string]*searchCandidate
+	var allocCand func() *searchCandidate
+	if scratch != nil {
+		cands = scratch.cands
+		allocCand = scratch.alloc
+	} else {
+		cands = make(map[string]*searchCandidate, 64)
+		var slabChunk *[candSlabChunk]searchCandidate
+		slabPos := candSlabChunk
+		allocCand = func() *searchCandidate {
+			if slabPos >= candSlabChunk {
+				slabChunk = new([candSlabChunk]searchCandidate)
+				slabPos = 0
+			}
+			c := &slabChunk[slabPos]
+			slabPos++
+			return c
+		}
+	}
 	if snap, err := s.getOrLoadSearchCache(ctx); err == nil && snap != nil {
 		upsertCached := func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64) {
 			if cur, ok := cands[doc.docID]; ok {
@@ -196,7 +290,8 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 				}
 				return
 			}
-			cands[doc.docID] = &searchCandidate{
+			c := allocCand()
+			*c = searchCandidate{
 				docID:          doc.docID,
 				docType:        doc.docType,
 				kind:           doc.kind,
@@ -209,6 +304,7 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 				bestChunkID:    chunkID,
 				cacheDocIdx:    docIdx,
 			}
+			cands[doc.docID] = c
 		}
 		matcher := newDocFilterMatcher(opts)
 		uniHits := snap.searchUni(query, true, &matcher, 60, upsertCached)

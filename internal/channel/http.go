@@ -232,6 +232,10 @@ type HTTPServer struct {
 	lastMeshSync                                                                                                                                                               *MeshSyncSnapshot
 	httpLatencyOnce                                                                                                                                                            sync.Once
 	httpLatency                                                                                                                                                                *diaglog.LatencyRegistry
+	deskPoolStatsMu                                                                                                                                                            sync.Mutex
+	deskPoolStatsPool                                                                                                                                                          *desktop.EnginePool
+	deskPoolStatsVal                                                                                                                                                           desktop.EnginePoolRuntimeStats
+	deskPoolStatsAt                                                                                                                                                            time.Time
 	meshOnboard                                                                                                                                                                meshOnboardingState
 	intranetOnce                                                                                                                                                               sync.Once
 	intranetScanner                                                                                                                                                            *intranet.Scanner

@@ -38,8 +38,15 @@ func readProcessRSSBytes(pid int) uint64 {
 }
 
 func readSelfFDUsage() (openFDs int, maxFDs uint64) {
-	if entries, err := os.ReadDir("/proc/self/fd"); err == nil {
-		openFDs = len(entries)
+	if f, err := os.Open("/proc/self/fd"); err == nil {
+		if names, rerr := f.Readdirnames(-1); rerr == nil {
+			// Subtract 1 for the directory FD opened above.
+			openFDs = len(names) - 1
+			if openFDs < 0 {
+				openFDs = 0
+			}
+		}
+		_ = f.Close()
 	}
 	var rl syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl); err == nil {

@@ -26,7 +26,7 @@ type diskSyncSnapshot struct {
 	rootExists bool
 	dirs       []trackedDir
 	files      []trackedFile
-	watcher    *kqueueWatcher
+	watcher    *diskWatcher
 }
 
 func (d *diskSyncSnapshot) close() {
@@ -838,18 +838,29 @@ func (s *Store) loadExistingDocStates(ctx context.Context) (map[string]existingD
 }
 func buildRecordAccessSQL(n int) string {
 	var b strings.Builder
-	b.Grow(140 + n*8)
+	b.Grow(165 + n*10)
 	b.WriteString(`INSERT INTO memory_stats(doc_id, access_count, last_accessed_at) VALUES `)
 	for i := range n {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(`(?,1,?)`)
+		b.WriteString(`(?,?,?)`)
 	}
-	b.WriteString(` ON CONFLICT(doc_id) DO UPDATE SET access_count = memory_stats.access_count + 1, last_accessed_at = excluded.last_accessed_at`)
+	b.WriteString(` ON CONFLICT(doc_id) DO UPDATE SET access_count = memory_stats.access_count + excluded.access_count, last_accessed_at = excluded.last_accessed_at`)
 	return b.String()
 }
+
+type accessBatchItem struct {
+	docIDs  []string
+	now     string
+	done    chan struct{}
+	handoff chan struct{}
+}
+
 func (s *Store) recordAccessStmt(n int) (*sql.Stmt, error) {
+	if n <= 0 || n >= len(s.recordAccessStmts) {
+		return nil, nil
+	}
 	s.recordAccessMu.Lock()
 	defer s.recordAccessMu.Unlock()
 	if st := s.recordAccessStmts[n]; st != nil {
@@ -862,11 +873,15 @@ func (s *Store) recordAccessStmt(n int) (*sql.Stmt, error) {
 	s.recordAccessStmts[n] = st
 	return st, nil
 }
+
 func (s *Store) recordAccess(ctx context.Context, docIDs []string) {
 	if s == nil || s.db == nil || len(docIDs) == 0 {
 		return
 	}
-	var stackIDs [16]string
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	var stackIDs [32]string
 	unique := stackIDs[:0]
 	if len(docIDs) > len(stackIDs) {
 		unique = make([]string, 0, len(docIDs))
@@ -891,41 +906,197 @@ func (s *Store) recordAccess(ctx context.Context, docIDs []string) {
 		return
 	}
 	now := s.now().UTC().Format(time.RFC3339)
+	it := &accessBatchItem{
+		docIDs: unique,
+		now:    now,
+		done:   make(chan struct{}),
+	}
+
+	s.accessBatchMu.Lock()
+	if !s.accessBatchFlushing {
+		s.accessBatchFlushing = true
+		s.accessBatchMu.Unlock()
+		s.runAccessBatchLeader(ctx, []*accessBatchItem{it})
+		return
+	}
+	// Copy stack-backed slice before publishing to pending queue.
+	if len(unique) <= len(stackIDs) {
+		cp := make([]string, len(unique))
+		copy(cp, unique)
+		it.docIDs = cp
+	}
+	it.handoff = make(chan struct{}, 1)
+	s.accessBatchPending = append(s.accessBatchPending, it)
+	s.accessBatchMu.Unlock()
+
+	select {
+	case <-it.done:
+		return
+	case <-it.handoff:
+		batch := s.takeNextAccessBatch(it)
+		if len(batch) > 0 {
+			s.runAccessBatchLeader(context.Background(), batch)
+		} else {
+			s.releaseOrHandoffAccessBatch()
+		}
+		<-it.done
+	}
+}
+
+func (s *Store) takeNextAccessBatch(fallback *accessBatchItem) []*accessBatchItem {
+	s.accessBatchMu.Lock()
+	defer s.accessBatchMu.Unlock()
+	if len(s.accessBatchPending) == 0 {
+		return nil
+	}
+	found := false
+	for _, p := range s.accessBatchPending {
+		if p == fallback {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	const maxBatch = 64
+	n := len(s.accessBatchPending)
+	if n > maxBatch {
+		n = maxBatch
+	}
+	batch := make([]*accessBatchItem, n)
+	copy(batch, s.accessBatchPending[:n])
+	rem := copy(s.accessBatchPending, s.accessBatchPending[n:])
+	clear(s.accessBatchPending[rem:])
+	s.accessBatchPending = s.accessBatchPending[:rem]
+	return batch
+}
+
+func (s *Store) releaseOrHandoffAccessBatch() {
+	s.accessBatchMu.Lock()
+	if len(s.accessBatchPending) > 0 {
+		next := s.accessBatchPending[0]
+		select {
+		case next.handoff <- struct{}{}:
+		default:
+		}
+		s.accessBatchMu.Unlock()
+		return
+	}
+	s.accessBatchFlushing = false
+	s.accessBatchMu.Unlock()
+}
+
+func (s *Store) runAccessBatchLeader(ctx context.Context, batch []*accessBatchItem) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.commitAccessBatch(ctx, batch)
+	for _, it := range batch {
+		close(it.done)
+	}
+	s.releaseOrHandoffAccessBatch()
+}
+
+func (s *Store) commitAccessBatch(ctx context.Context, batch []*accessBatchItem) {
+	if len(batch) == 0 {
+		return
+	}
+	if len(batch) == 1 {
+		unique := batch[0].docIDs
+		now := batch[0].now
+		bumpCache := func() {
+			s.vecCacheMu.RLock()
+			snap := s.searchCache
+			s.vecCacheMu.RUnlock()
+			if snap != nil {
+				snap.bumpAccessCounts(unique)
+			}
+		}
+		if n := len(unique); n < len(s.recordAccessStmts) {
+			var stackArgs [96]any
+			args := stackArgs[:0]
+			if n*3 > len(stackArgs) {
+				args = make([]any, 0, n*3)
+			}
+			for _, id := range unique {
+				args = append(args, id, 1, now)
+			}
+			if st, err := s.recordAccessStmt(n); err == nil && st != nil {
+				if _, err := st.ExecContext(ctx, args...); err == nil {
+					bumpCache()
+					return
+				}
+			}
+		}
+		s.execAccessDeltaRows(ctx, unique, nil, now, bumpCache)
+		return
+	}
+
+	// Coalesce multiple overlapping recordAccess calls into a single SQLite write.
+	counts := make(map[string]int, len(batch[0].docIDs)*2)
+	order := make([]string, 0, len(batch[0].docIDs)*2)
+	now := batch[len(batch)-1].now
+	for _, it := range batch {
+		if it.now > now {
+			now = it.now
+		}
+		for _, id := range it.docIDs {
+			if counts[id] == 0 {
+				order = append(order, id)
+			}
+			counts[id]++
+		}
+	}
+	if len(order) == 0 {
+		return
+	}
 	bumpCache := func() {
 		s.vecCacheMu.RLock()
 		snap := s.searchCache
 		s.vecCacheMu.RUnlock()
 		if snap != nil {
-			snap.bumpAccessCounts(unique)
+			snap.bumpAccessCountDeltas(counts)
 		}
 	}
-	if n := len(unique); n <= 16 {
-		var stackArgs [32]any
+	if n := len(order); n < len(s.recordAccessStmts) {
+		var stackArgs [96]any
 		args := stackArgs[:0]
-		for _, id := range unique {
-			args = append(args, id, now)
+		if n*3 > len(stackArgs) {
+			args = make([]any, 0, n*3)
 		}
-		if st, err := s.recordAccessStmt(n); err == nil {
+		for _, id := range order {
+			args = append(args, id, counts[id], now)
+		}
+		if st, err := s.recordAccessStmt(n); err == nil && st != nil {
 			if _, err := st.ExecContext(ctx, args...); err == nil {
 				bumpCache()
 				return
 			}
 		}
 	}
+	s.execAccessDeltaRows(ctx, order, counts, now, bumpCache)
+}
+
+func (s *Store) execAccessDeltaRows(ctx context.Context, ids []string, counts map[string]int, now string, onSuccess func()) {
 	execBatch := func(execer interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
 	}, batch []string) error {
-		args := make([]any, 0, len(batch)*2)
+		args := make([]any, 0, len(batch)*3)
 		for _, id := range batch {
-			args = append(args, id, now)
+			delta := 1
+			if counts != nil {
+				delta = counts[id]
+			}
+			args = append(args, id, delta, now)
 		}
 		_, err := execer.ExecContext(ctx, buildRecordAccessSQL(len(batch)), args...)
 		return err
 	}
 	const maxBatch = 200
-	if len(unique) <= maxBatch {
-		if execBatch(s.db, unique) == nil {
-			bumpCache()
+	if len(ids) <= maxBatch {
+		if execBatch(s.db, ids) == nil {
+			onSuccess()
 		}
 		return
 	}
@@ -934,13 +1105,13 @@ func (s *Store) recordAccess(ctx context.Context, docIDs []string) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	for start := 0; start < len(unique); start += maxBatch {
-		end := min(start+maxBatch, len(unique))
-		if err := execBatch(tx, unique[start:end]); err != nil {
+	for start := 0; start < len(ids); start += maxBatch {
+		end := min(start+maxBatch, len(ids))
+		if err := execBatch(tx, ids[start:end]); err != nil {
 			return
 		}
 	}
 	if tx.Commit() == nil {
-		bumpCache()
+		onSuccess()
 	}
 }

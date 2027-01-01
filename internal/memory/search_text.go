@@ -308,7 +308,13 @@ func buildSnippetWithLowerTokens(text string, lowerTokens []string, maxRunes int
 	if isASCII {
 		if needsCollapse {
 			var b strings.Builder
-			b.Grow(len(trimmed))
+			growHint := len(trimmed)
+			stopAt := -1
+			if len(lowerTokens) == 0 && maxRunes > 0 && growHint > maxRunes+1 {
+				growHint = maxRunes + 1
+				stopAt = maxRunes + 1
+			}
+			b.Grow(growHint)
 			inSpace := false
 			for i := 0; i < len(trimmed); i++ {
 				c := trimmed[i]
@@ -320,6 +326,9 @@ func buildSnippetWithLowerTokens(text string, lowerTokens []string, maxRunes int
 				} else {
 					b.WriteByte(c)
 					inSpace = false
+				}
+				if stopAt > 0 && b.Len() >= stopAt {
+					break
 				}
 			}
 			clean = b.String()
@@ -352,7 +361,68 @@ func buildSnippetWithLowerTokens(text string, lowerTokens []string, maxRunes int
 		}
 		return clean[:maxRunes-3] + "..."
 	}
-	clean = strings.Join(strings.Fields(trimmed), " ")
+	// Single-pass Unicode whitespace collapse (avoids strings.Fields + strings.Join allocations).
+	var ub strings.Builder
+	if len(lowerTokens) == 0 && maxRunes > 0 {
+		ub.Grow(min(len(trimmed), (maxRunes+1)*4))
+		inSpace := false
+		runeCount := 0
+		truncated := false
+		cutByte := 0
+		cutLimit := max(0, maxRunes-3)
+		for _, r := range trimmed {
+			if unicode.IsSpace(r) {
+				if !inSpace && ub.Len() > 0 {
+					if runeCount == cutLimit {
+						cutByte = ub.Len()
+					}
+					ub.WriteByte(' ')
+					runeCount++
+					inSpace = true
+					if runeCount > maxRunes {
+						truncated = true
+						break
+					}
+				}
+				continue
+			}
+			if runeCount == cutLimit {
+				cutByte = ub.Len()
+			}
+			ub.WriteRune(r)
+			runeCount++
+			inSpace = false
+			if runeCount > maxRunes {
+				truncated = true
+				break
+			}
+		}
+		clean = strings.TrimRight(ub.String(), " ")
+		if clean == "" {
+			return ""
+		}
+		if !truncated {
+			return clean
+		}
+		if cutByte > len(clean) {
+			cutByte = len(clean)
+		}
+		return clean[:cutByte] + "..."
+	}
+	ub.Grow(len(trimmed))
+	inSpace := false
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) {
+			if !inSpace && ub.Len() > 0 {
+				ub.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		ub.WriteRune(r)
+		inSpace = false
+	}
+	clean = strings.TrimRight(ub.String(), " ")
 	if clean == "" {
 		return ""
 	}
@@ -504,9 +574,17 @@ func textNgramHashesPair(a, b string) []uint64 {
 	if b == "" {
 		return textNgramHashes(a)
 	}
-	out := make([]uint64, 0, 32)
-	out = appendTextNgramHashes(out, a)
-	out = appendTextNgramHashes(out, b)
+	return textNgramHashesPairInto(make([]uint64, 0, 32), a, b)
+}
+
+func textNgramHashesPairInto(dst []uint64, a, b string) []uint64 {
+	out := dst[:0]
+	if a = strings.TrimSpace(a); a != "" {
+		out = appendTextNgramHashes(out, a)
+	}
+	if b = strings.TrimSpace(b); b != "" {
+		out = appendTextNgramHashes(out, b)
+	}
 	if len(out) <= 1 {
 		return out
 	}

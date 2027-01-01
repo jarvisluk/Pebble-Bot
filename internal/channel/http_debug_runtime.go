@@ -159,12 +159,32 @@ func (s *HTTPServer) collectDesktopRuntimeSnapshot() DesktopRuntimeSnapshot {
 	}
 	s.v2ViewersMu.Unlock()
 	if pool := s.localDeskPool(); pool != nil {
-		snap.EnginePool = pool.RuntimeStats()
+		snap.EnginePool = s.cachedEnginePoolRuntimeStats(pool)
 	}
 	if br := s.DesktopMeshBridge(); br != nil {
 		snap.MeshBridge = br.Stats()
 	}
 	return snap
+}
+
+func (s *HTTPServer) cachedEnginePoolRuntimeStats(pool *desktop.EnginePool) desktop.EnginePoolRuntimeStats {
+	const cacheTTL = time.Second
+	now := time.Now()
+	s.deskPoolStatsMu.Lock()
+	if s.deskPoolStatsPool == pool && !s.deskPoolStatsAt.IsZero() && now.Sub(s.deskPoolStatsAt) < cacheTTL {
+		val := s.deskPoolStatsVal
+		s.deskPoolStatsMu.Unlock()
+		return val
+	}
+	s.deskPoolStatsMu.Unlock()
+
+	val := pool.RuntimeStats()
+	s.deskPoolStatsMu.Lock()
+	s.deskPoolStatsPool = pool
+	s.deskPoolStatsVal = val
+	s.deskPoolStatsAt = now
+	s.deskPoolStatsMu.Unlock()
+	return val
 }
 
 func (s *HTTPServer) collectStorageRuntimeSnapshot() StorageRuntimeSnapshot {
