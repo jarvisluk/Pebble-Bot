@@ -267,7 +267,87 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
+    private static var nextSyntheticEventNumber = 100
+
+    private static let syntheticMouseDrainMask: NSEvent.EventTypeMask = [
+        .leftMouseDown,
+        .leftMouseUp,
+        .leftMouseDragged,
+        .rightMouseDown,
+        .rightMouseUp,
+        .otherMouseDown,
+        .otherMouseUp,
+    ]
+
+    private func drainSyntheticMouseEvents() {
+        while NSApp.nextEvent(matching: Self.syntheticMouseDrainMask, until: nil, inMode: .default, dequeue: true) != nil {}
+    }
+
+    private func collectGestureRecognizers(in window: NSWindow) -> [NSGestureRecognizer] {
+        guard let root = window.contentView else { return [] }
+        var visitedObjects: Set<ObjectIdentifier> = []
+        var visitedRecognizers: Set<ObjectIdentifier> = []
+        var result: [NSGestureRecognizer] = []
+        let childContainersSel = NSSelectorFromString("_childGestureRecognizerContainers")
+        let recognizersSel = NSSelectorFromString("gestureRecognizers")
+
+        func appendRecognizers(_ list: [NSGestureRecognizer]) {
+            for gr in list {
+                let id = ObjectIdentifier(gr)
+                if visitedRecognizers.insert(id).inserted {
+                    result.append(gr)
+                }
+            }
+        }
+
+        func walk(_ obj: AnyObject) {
+            let oid = ObjectIdentifier(obj)
+            guard visitedObjects.insert(oid).inserted else { return }
+            if let view = obj as? NSView {
+                appendRecognizers(view.gestureRecognizers)
+                for subview in view.subviews {
+                    walk(subview)
+                }
+            } else if let nsObj = obj as? NSObject,
+                      nsObj.responds(to: recognizersSel),
+                      let grs = nsObj.perform(recognizersSel)?.takeUnretainedValue() as? [NSGestureRecognizer] {
+                appendRecognizers(grs)
+            }
+            if let nsObj = obj as? NSObject,
+               nsObj.responds(to: childContainersSel),
+               let children = nsObj.perform(childContainersSel)?.takeUnretainedValue() as? [AnyObject] {
+                for child in children {
+                    walk(child)
+                }
+            }
+        }
+
+        walk(root)
+        return result
+    }
+
+    @discardableResult
+    private func resetActiveGestureRecognizers(in window: NSWindow) -> Int {
+        var resetCount = 0
+        for gr in collectGestureRecognizers(in: window) where gr.state != .possible {
+            resetCount += 1
+            gr.state = .cancelled
+            gr.reset()
+            if gr.state != .possible {
+                let wasEnabled = gr.isEnabled
+                gr.isEnabled = false
+                gr.reset()
+                gr.isEnabled = wasEnabled
+            }
+        }
+        if resetCount > 0 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return resetCount
+    }
+
     private func makeHostedWindow<V: View>(width: CGFloat = 460, height: CGFloat = 760, @ViewBuilder content: () -> V) -> (NSWindow, NSHostingView<V>) {
+        drainSyntheticMouseEvents()
         let host = FirstMouseHostingView(rootView: content())
         host.frame = NSRect(x: 0, y: 0, width: width, height: height)
         let window = KeyableTestWindow(
@@ -276,12 +356,25 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        host.layoutSubtreeIfNeeded()
         return (window, host)
+    }
+
+    private func tearDownHostedWindow(_ window: NSWindow) {
+        drainSyntheticMouseEvents()
+        resetActiveGestureRecognizers(in: window)
+        window.makeFirstResponder(nil)
+        window.orderOut(nil)
+        window.close()
+        window.contentView = nil
+        drainSyntheticMouseEvents()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
 
     private func findSubviews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
@@ -293,53 +386,79 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         return result
     }
 
-    private var nextSyntheticEventNumber = 100
-
     private func dispatchLeftClick(in window: NSWindow, atWindowPoint point: NSPoint, clickCount: Int = 1, modifiers: NSEvent.ModifierFlags = []) {
-        // Drain any stale mouse events before dispatching.
-        while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged], until: nil, inMode: .default, dequeue: true) != nil {}
-        let downEventNumber = nextSyntheticEventNumber
-        let upEventNumber = nextSyntheticEventNumber + 1
-        nextSyntheticEventNumber += 2
-        let now = ProcessInfo.processInfo.systemUptime
+        drainSyntheticMouseEvents()
+        resetActiveGestureRecognizers(in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let downEventNumber = Self.nextSyntheticEventNumber
+        let upEventNumber = Self.nextSyntheticEventNumber + 1
+        Self.nextSyntheticEventNumber += 2
+        let downTimestamp = ProcessInfo.processInfo.systemUptime
         guard let down = NSEvent.mouseEvent(
             with: .leftMouseDown,
             location: point,
             modifierFlags: modifiers,
-            timestamp: now,
+            timestamp: downTimestamp,
             windowNumber: window.windowNumber,
             context: nil,
             eventNumber: downEventNumber,
             clickCount: clickCount,
             pressure: 1.0
-        ),
-        let up = NSEvent.mouseEvent(
-            with: .leftMouseUp,
-            location: point,
-            modifierFlags: modifiers,
-            timestamp: now + 0.02,
-            windowNumber: window.windowNumber,
-            context: nil,
-            eventNumber: upEventNumber,
-            clickCount: clickCount,
-            pressure: 0.0
         ) else {
-            XCTFail("Failed to synthesize mouse events")
+            XCTFail("Failed to synthesize mouseDown event")
             return
         }
+
         let hitView = window.contentView?.hitTest(point)
         if hitView is HubSelectableNSTextView {
             // NSTextView.mouseDown runs an internal modal nextEvent(matching: .leftMouseUp) tracking loop.
+            guard let up = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: point,
+                modifierFlags: modifiers,
+                timestamp: downTimestamp + 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: upEventNumber,
+                clickCount: clickCount,
+                pressure: 0.0
+            ) else {
+                XCTFail("Failed to synthesize mouseUp event")
+                return
+            }
             window.postEvent(up, atStart: false)
             window.sendEvent(down)
+            // Modal tracking consumes mouseUp directly from the queue without routing it through NSWindow gesture completion;
+            // reset any ancestor/SwiftUI recognizers left active so subsequent clicks are never swallowed.
+            drainSyntheticMouseEvents()
+            resetActiveGestureRecognizers(in: window)
         } else {
-            // Deliver through NSWindow event dispatch so NSHostingView's gesture bridge and NSView click bridges receive both down & up.
+            // Deliver mouseDown and mouseUp atomically in the same RunLoop turn so SwiftUI.AppKitGestureRecognizer
+            // completes Possible -> Began -> Ended -> Possible without mid-press timers or IPC leaving it stuck in Began.
             window.sendEvent(down)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            let upTimestamp = max(downTimestamp + 0.01, ProcessInfo.processInfo.systemUptime)
+            guard let up = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: point,
+                modifierFlags: modifiers,
+                timestamp: upTimestamp,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: upEventNumber,
+                clickCount: clickCount,
+                pressure: 0.0
+            ) else {
+                XCTFail("Failed to synthesize mouseUp event")
+                return
+            }
             window.sendEvent(up)
+            resetActiveGestureRecognizers(in: window)
         }
-        while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged], until: nil, inMode: .default, dequeue: true) != nil {}
+
+        drainSyntheticMouseEvents()
         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        resetActiveGestureRecognizers(in: window)
     }
 
     private func centerInWindow(of view: NSView) -> NSPoint {
@@ -382,7 +501,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         let textViews = findSubviews(ofType: HubSelectableNSTextView.self, in: host)
         XCTAssertFalse(textViews.isEmpty, "Expected HubSelectableNSTextView inside CollapsibleAssistantBody")
@@ -440,7 +559,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             .environment(hub)
             .environment(\.palette, Palette.dark)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         // Click in the blank right-hand area of the collapsed box (x=340, well clear of 80pt left column and bottom-right expand button).
         // Top of host in AppKit coordinates (origin bottom-left) is y = height - 16 - 40.
@@ -476,7 +595,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
             let rulePt = NSPoint(x: 120, y: 200 - 16 - 4)
             dispatchLeftClick(in: window, atWindowPoint: rulePt)
             XCTAssertEqual(tracker.count, 1, ".rule plain click must toggle collapsible body once on macOS")
@@ -498,7 +617,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
             // CodeCard header is at top of CollapsibleAssistantBody (y = 240 - 16 - 14).
             // Left side (x = 48) is language label / empty header bar; right side (x = 415) is Copy button.
             let headerNonButtonPt = NSPoint(x: 48, y: 240 - 16 - 14)
@@ -528,7 +647,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
             let detailsHeaderPt = NSPoint(x: 100, y: 200 - 16 - 18)
             dispatchLeftClick(in: window, atWindowPoint: detailsHeaderPt)
             XCTAssertEqual(tracker.count, 0, "DetailsBlockView summary button must NOT toggle collapsible body")
@@ -555,7 +674,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
             let tablePt = NSPoint(x: 60, y: 240 - 16 - 24)
             dispatchLeftClick(in: window, atWindowPoint: tablePt)
             XCTAssertEqual(tracker.count, 1, "TableBlockView plain click must toggle collapsible body once on macOS")
@@ -577,7 +696,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
             let mathPt = NSPoint(x: 50, y: 200 - 16 - 20)
             dispatchLeftClick(in: window, atWindowPoint: mathPt)
             XCTAssertEqual(tracker.count, 1, "MathBlockView plain click must toggle collapsible body once on macOS")
@@ -603,7 +722,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
             // Bottom-right corner of 240pt clamped box: x = 16 + 420 - 16 = 420, y = 320 - 16 - 240 + 10 = 74
             let expandBtnPt = NSPoint(x: 420, y: 320 - 16 - 240 + 10)
             dispatchLeftClick(in: window, atWindowPoint: expandBtnPt)
@@ -677,7 +796,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         guard let proseTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first else {
             XCTFail("Expected HubSelectableNSTextView inside CollabEntryRow")
@@ -1151,7 +1270,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(router)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         func sampleBubbleFillLuminance() -> Double {
             host.layoutSubtreeIfNeeded()
@@ -1226,7 +1345,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(router)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
 
             let expandPt = NSPoint(x: 420, y: 420 - 16 - 240 + 10)
             dispatchLeftClick(in: window, atWindowPoint: expandPt)
@@ -1260,7 +1379,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(router)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
 
             if let tv = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first {
                 tv.setSelectedRange(NSRange(location: 0, length: 12))
@@ -1294,7 +1413,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(router)
                 .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
 
             let expandPt = NSPoint(x: 420, y: 420 - 16 - 240 + 10)
             dispatchLeftClick(in: window, atWindowPoint: expandPt)
@@ -1344,7 +1463,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                     .environment(router)
                     .environment(\.palette, Palette.dark)
             }
-            defer { window.orderOut(nil) }
+            defer { tearDownHostedWindow(window) }
 
             if let tf = findSubviews(ofType: NSTextField.self, in: host).first {
                 window.makeFirstResponder(tf)
@@ -1360,6 +1479,95 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             dispatchLeftClick(in: window, atWindowPoint: expandPt)
             XCTAssertEqual(model.toggleCount, 1, "Expand button after form + secondary page return must toggle once")
             XCTAssertTrue(model.expanded, "Bubble must expand after form + secondary page return")
+        }
+    }
+
+    func testSyntheticClickRecoversFromStuckSwiftUIGestureRecognizer() {
+        final class Tracker {
+            var count = 0
+        }
+        let buttonPt = NSPoint(x: 80, y: 460 - 16 - 16)
+
+        // 1. Same-window recovery: an unmatched mouseDown leaves SwiftUI.AppKitGestureRecognizer in .began,
+        //    and dispatchLeftClick must reset it so the subsequent Button click is never swallowed.
+        do {
+            let tracker = Tracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 460) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button("BelowProseButton") { tracker.count += 1 }
+                            .frame(width: 200, height: 32)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                }
+                .frame(width: 460, height: 460, alignment: .topLeading)
+            }
+            defer { tearDownHostedWindow(window) }
+
+            let stuckEventNumber = Self.nextSyntheticEventNumber
+            Self.nextSyntheticEventNumber += 1
+            if let unmatchedDown = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: buttonPt,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: stuckEventNumber,
+                clickCount: 1,
+                pressure: 1.0
+            ) {
+                window.sendEvent(unmatchedDown)
+            }
+            XCTAssertTrue(
+                collectGestureRecognizers(in: window).contains { $0.state == .began },
+                "Expected unmatched mouseDown to leave a gesture recognizer in .began"
+            )
+
+            dispatchLeftClick(in: window, atWindowPoint: buttonPt)
+            XCTAssertEqual(tracker.count, 1, "dispatchLeftClick must recover from a stuck .began gesture recognizer")
+            XCTAssertTrue(
+                collectGestureRecognizers(in: window).allSatisfy { $0.state == .possible },
+                "All gesture recognizers must settle back to .possible after dispatchLeftClick"
+            )
+
+            // Leave a recognizer stuck again right before teardown to verify cross-window isolation.
+            let orphanEventNumber = Self.nextSyntheticEventNumber
+            Self.nextSyntheticEventNumber += 1
+            if let orphanDown = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: buttonPt,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: orphanEventNumber,
+                clickCount: 1,
+                pressure: 1.0
+            ) {
+                window.sendEvent(orphanDown)
+            }
+        }
+
+        // 2. Cross-window recovery: tearDownHostedWindow must clear AppKit's gesture environment so a fresh window's Button still fires.
+        do {
+            let tracker = Tracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 460) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button("BelowProseButton") { tracker.count += 1 }
+                            .frame(width: 200, height: 32)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                }
+                .frame(width: 460, height: 460, alignment: .topLeading)
+            }
+            defer { tearDownHostedWindow(window) }
+
+            dispatchLeftClick(in: window, atWindowPoint: buttonPt)
+            XCTAssertEqual(tracker.count, 1, "Fresh window Button click must not be blocked by previous window teardown")
         }
     }
 
@@ -1394,7 +1602,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         guard let tv = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first,
               let tf = findSubviews(ofType: NSTextField.self, in: host).first else {
@@ -1501,7 +1709,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(hub)
                 .environment(\.palette, Palette.dark)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         if let tf = findSubviews(ofType: NSTextField.self, in: host).first {
             window.makeFirstResponder(tf)
@@ -1652,7 +1860,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(router)
                 .environment(\.palette, Palette.dark)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         guard let userTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first else {
             XCTFail("Expected HubSelectableNSTextView inside collapsible user MessageBubble")
@@ -2566,7 +2774,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                 .environment(\.palette, Palette.dark)
                 .environment(\.hubCompact, false)
         }
-        defer { window.orderOut(nil) }
+        defer { tearDownHostedWindow(window) }
 
         // All NSTextView subviews inside multi-select rows must disable hit-testing so clicks pass to the full-row overlay.
         let textViews = findSubviews(ofType: HubSelectableNSTextView.self, in: host)
