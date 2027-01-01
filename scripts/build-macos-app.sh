@@ -199,6 +199,8 @@ if python3 "$ROOT/scripts/build-cache.py" fetch \
 fi
 
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+MEM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+MEM_GIB="$(( MEM_BYTES / 1073741824 ))"
 build_sidecar() {
   local stamp="$STAMP_DIR/go-pebble-$(printf '%s' "$SIDECAR_OUT" | tr '/ ' '__').stamp"
   if python3 "$ROOT/scripts/build-cache.py" fetch "${SIDECAR_CACHE_ARGS[@]}" \
@@ -233,10 +235,17 @@ build_xcode() {
   elif [ "$APP_CONFIG" = "Release" ] && [ "$WHOLE_MODULE" != "1" ]; then
     extra_args+=(SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-O)
   fi
-  local -a xcode_jobs_args=()
-  if [ -n "${PEBBLE_XCODE_JOBS:-}" ]; then
-    xcode_jobs_args=(-jobs "$PEBBLE_XCODE_JOBS")
+  local xcode_jobs="${PEBBLE_XCODE_JOBS:-}"
+  if [ -z "$xcode_jobs" ]; then
+    xcode_jobs=$(( NCPU / 2 ))
+    if [ "$xcode_jobs" -lt 1 ]; then xcode_jobs=1; fi
+    if [ "$MEM_GIB" -gt 0 ] && [ "$MEM_GIB" -le 16 ]; then
+      if [ "$xcode_jobs" -gt 4 ]; then xcode_jobs=4; fi
+    elif [ "$xcode_jobs" -gt 6 ]; then
+      xcode_jobs=6
+    fi
   fi
+  local -a xcode_jobs_args=(-jobs "$xcode_jobs")
   local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"; local cas_limit_bytes=$(( cas_limit_mb * 1024 * 1024 ))
   mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
   "$ROOT/scripts/heavy-slot.sh" --label macos-xcode -- nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" \
