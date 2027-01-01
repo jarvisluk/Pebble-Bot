@@ -33,6 +33,8 @@ APP_NAME="$(basename "$REMOTE_APP")"
 STAGING="${PARENT_DIR}/.${APP_NAME}.staging"; BACKUP="${PARENT_DIR}/.${APP_NAME}.prev"
 REMOTE_PEBBLE_BIN="${REMOTE_APP}/Contents/Resources/bin/pebble"
 # Pre-deploy health gates (load, disk, active pebble health / heavy tasks).
+BASELINE_JSON="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "for c in \"\$HOME/Library/Application Support/bot-hub/config/bots.json\" \"\$HOME/Library/Application Support/Pebble/config/bots.json\"; do if [ -f \"\$c\" ]; then $(printf '%q' "$REMOTE_PEBBLE_BIN") health --config \"\$c\" --no-harnesses --json 2>/dev/null && break; fi; done" || true)"
+BASELINE_JSON_B64="$(printf '%s' "$BASELINE_JSON" | base64 | tr -d '\n')"
 PRE_GATE_ARGS=(--target-dir "$PARENT_DIR" --url "$HEALTH_URL" --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json' --pebble-bin "$REMOTE_PEBBLE_BIN")
 if [ "$FORCE_DEPLOY" = "1" ] || [ "$FORCE_RESTART" = "1" ]; then
   PRE_GATE_ARGS+=(--force)
@@ -134,7 +136,7 @@ EOF
 echo "$REMOTE_OUTPUT"
 # Post-deploy 30s health verification; rollback backup on failure.
 if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
-  "python3 - post-deploy --url $(printf '%q' "$HEALTH_URL") --timeout-sec $(printf '%q' "$POST_DEPLOY_TIMEOUT_SEC") --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json' --pebble-bin $(printf '%q' "$REMOTE_PEBBLE_BIN")" \
+  "BASE_FILE=\$(mktemp); trap 'rm -f \"\$BASE_FILE\"' EXIT; if [ -n $(printf '%q' "$BASELINE_JSON_B64") ]; then printf '%s' $(printf '%q' "$BASELINE_JSON_B64") | base64 -d > \"\$BASE_FILE\" 2>/dev/null || : > \"\$BASE_FILE\"; fi; python3 - post-deploy --url $(printf '%q' "$HEALTH_URL") --timeout-sec $(printf '%q' "$POST_DEPLOY_TIMEOUT_SEC") --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json' --pebble-bin $(printf '%q' "$REMOTE_PEBBLE_BIN") --baseline-json \"\$BASE_FILE\"" \
   < "$ROOT/scripts/deploy_gate.py"; then
   echo "ERROR: post-deploy verification failed on $SSH_HOST; rolling back to $BACKUP" >&2
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$BACKUP" <<'EOF' || true

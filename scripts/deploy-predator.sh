@@ -46,6 +46,8 @@ if [ "$FORCE_DEPLOY" = "1" ]; then
 fi
 STAGING="${BIN_DIR}/.${BIN_NAME}.staging"; BACKUP="${BIN_DIR}/.${BIN_NAME}.prev"
 # Pre-deploy health gates (load, disk, active pebble health / heavy tasks).
+BASELINE_JSON="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "$(printf '%q' "$REMOTE_BIN") health --config $(printf '%q' "$REMOTE_CONFIG") --no-harnesses --json 2>/dev/null" || true)"
+BASELINE_JSON_B64="$(printf '%s' "$BASELINE_JSON" | base64 | tr -d '\n')"
 PRE_GATE_ARGS=(--target-dir "$BIN_DIR" --url "$HEALTH_URL" --config "$REMOTE_CONFIG" --pebble-bin "$REMOTE_BIN")
 if [ "$FORCE_DEPLOY" = "1" ] || [ "$FORCE_RESTART" = "1" ]; then
   PRE_GATE_ARGS+=(--force)
@@ -133,7 +135,7 @@ EOF
 cat "$REMOTE_OUT"
 # Post-deploy 30s verification (HTTP :3789 + pebble health --no-harnesses); rollback .pebble.prev on failure.
 if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
-  "python3 - post-deploy --url $(printf '%q' "$HEALTH_URL") --timeout-sec $(printf '%q' "$POST_DEPLOY_TIMEOUT_SEC") --config $(printf '%q' "$REMOTE_CONFIG") --pebble-bin $(printf '%q' "$REMOTE_BIN")" \
+  "BASE_FILE=\$(mktemp); trap 'rm -f \"\$BASE_FILE\"' EXIT; if [ -n $(printf '%q' "$BASELINE_JSON_B64") ]; then printf '%s' $(printf '%q' "$BASELINE_JSON_B64") | base64 -d > \"\$BASE_FILE\" 2>/dev/null || : > \"\$BASE_FILE\"; fi; python3 - post-deploy --url $(printf '%q' "$HEALTH_URL") --timeout-sec $(printf '%q' "$POST_DEPLOY_TIMEOUT_SEC") --config $(printf '%q' "$REMOTE_CONFIG") --pebble-bin $(printf '%q' "$REMOTE_BIN") --baseline-json \"\$BASE_FILE\"" \
   < "$ROOT/scripts/deploy_gate.py"; then
   echo "ERROR: post-deploy verification failed on $SSH_HOST; rolling back to $BACKUP" >&2
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_BIN" "$BACKUP" "$SERVICE_NAME" <<'EOF' || true
