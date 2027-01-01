@@ -380,6 +380,7 @@ type Hub struct {
 	onLocalSyncChange                                            func(kind, msgID string)
 	onMeshEventSync                                              func(peer mesh.PeerID, stats eventlog.ReconcileStats)
 	onLocalLiveEvent                                             func(evt Event)
+	internalWarmWakeForwarder                                    InternalWarmWakeForwarder
 	postExecSyncMu                                               sync.RWMutex
 	onPostExecSync                                               func(botID string)
 	runtimeBootstrapOnce                                         sync.Once

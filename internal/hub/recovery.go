@@ -608,7 +608,7 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 	}
 	var botMeta botInFlightMeta
 	zzIf(strings.TrimSpace(row.MetaJSON) != "" && row.MetaJSON != "{}", func() { _ = json.Unmarshal([]byte(row.MetaJSON), &botMeta) })
-	opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, NotifyUser: botMeta.NotifyUser, Stage: stageRef, displayText: row.DisplayText, asyncReply: botMeta.AsyncReply, replyDelivery: botMeta.ReplyDelivery}
+	opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, NotifyUser: botMeta.NotifyUser, Stage: stageRef, SkipWarmRoute: true, displayText: row.DisplayText, asyncReply: botMeta.AsyncReply, replyDelivery: botMeta.ReplyDelivery}
 	var revokeRestored func()
 	var restoredScopedTokenHash string
 	var restoredMeta botInFlightMeta

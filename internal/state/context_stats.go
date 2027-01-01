@@ -568,19 +568,133 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+func parseRotationTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, FixedWidthUTCFormat} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// FindPendingOrRecentSameSessionRotation checks whether the given (bot, session, reason)
+// already has either (a) an uncompleted pending rotation row or (b) a recently created
+// rotation row within the dedup window relative to now.
+func (s *Store) FindPendingOrRecentSameSessionRotation(botID, sessionID, reason string, within time.Duration, now time.Time) (rec ContextRotationRecord, isPending bool, found bool, err error) {
+	botID, sessionID, reason = strings.TrimSpace(botID), strings.TrimSpace(sessionID), strings.TrimSpace(reason)
+	if botID == "" || sessionID == "" || reason == "" {
+		return ContextRotationRecord{}, false, false, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	rows, qErr := s.db.Query(`
+		SELECT `+contextRotationSelectCols+`
+		FROM context_rotations
+		WHERE bot_id = ? AND new_session_id = ? AND reason = ?
+		ORDER BY created_at DESC
+		LIMIT 8
+	`, botID, sessionID, reason)
+	if qErr != nil {
+		return ContextRotationRecord{}, false, false, qErr
+	}
+	defer rows.Close()
+	var recent *ContextRotationRecord
+	for rows.Next() {
+		r, sErr := scanContextRotationRow(rows)
+		if sErr != nil {
+			return ContextRotationRecord{}, false, false, sErr
+		}
+		if r.ActualFirstTurnContextTokens == 0 && strings.TrimSpace(r.CompletedAt) == "" {
+			return r, true, true, nil
+		}
+		if recent == nil && within > 0 {
+			if ts, ok := parseRotationTimestamp(r.CreatedAt); ok {
+				age := now.Sub(ts)
+				if age >= -time.Minute && age <= within {
+					cp := r
+					recent = &cp
+				}
+			}
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		return ContextRotationRecord{}, false, false, rErr
+	}
+	if recent != nil {
+		return *recent, false, true, nil
+	}
+	return ContextRotationRecord{}, false, false, nil
+}
+
+// BackfillRotationByIDAndDivider atomically backfills one specific pending
+// rotation row by its ID (e.g. a pre-turn cross_host_superseded / model_switched
+// record owned by the completing turn) and updates its divider message.
+func (s *Store) BackfillRotationByIDAndDivider(rotationID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
+	rotationID, newSessionID = strings.TrimSpace(rotationID), strings.TrimSpace(newSessionID)
+	if rotationID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 {
+		return ChatMessage{}, false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRow(`
+		SELECT `+contextRotationSelectCols+`
+		FROM context_rotations
+		WHERE id = ?
+		  AND actual_first_turn_context_tokens = 0 AND completed_at = ''
+		LIMIT 1
+	`, rotationID)
+	rec, err := scanContextRotationRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	if rec.NewSessionID != "" && rec.NewSessionID != newSessionID {
+		return ChatMessage{}, false, nil
+	}
+	return s.completeBackfillRotationTx(tx, rec, newSessionID, actualFirstTurnContextTokens)
+}
+
 func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
-	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual"}, nil)
+	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual"}, nil, time.Time{})
 }
 func (s *Store) BackfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
+	return s.BackfillPendingRotationAndDividerForTurn(botID, newSessionID, actualFirstTurnContextTokens, time.Time{}, true)
+}
+
+// BackfillPendingRotationAndDividerForTurn reconciles an eligible pending
+// rotation for the completing turn while guarding against concurrent turns:
+//   - when allowCrossHost is false, pending cross_host_superseded rows are
+//     excluded so unrelated warm turns never corrupt a handoff divider's saved_tokens;
+//   - when turnStart is non-zero, any pending rotation created strictly after
+//     turnStart is skipped so an earlier concurrent turn never steals a later turn's rotation.
+func (s *Store) BackfillPendingRotationAndDividerForTurn(botID, newSessionID string, actualFirstTurnContextTokens int, turnStart time.Time, allowCrossHost bool) (ChatMessage, bool, error) {
+	sameSessionReasons := []string{"auto_compact", "model_switched", "harness_switched"}
+	if allowCrossHost {
+		sameSessionReasons = append(sameSessionReasons, "cross_host_superseded")
+	}
 	return s.backfillPendingRotationAndDivider(
 		botID,
 		newSessionID,
 		actualFirstTurnContextTokens,
 		[]string{"manual", "checkpoint_session", "pebble_compact"},
-		[]string{"auto_compact", "model_switched", "harness_switched", "cross_host_superseded"},
+		sameSessionReasons,
+		turnStart,
 	)
 }
-func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int, crossSessionReasons, sameSessionReasons []string) (ChatMessage, bool, error) {
+
+func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int, crossSessionReasons, sameSessionReasons []string, turnStart time.Time) (ChatMessage, bool, error) {
 	botID, newSessionID = strings.TrimSpace(botID), strings.TrimSpace(newSessionID)
 	if botID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 || (len(crossSessionReasons) == 0 && len(sameSessionReasons) == 0) {
 		return ChatMessage{}, false, nil
@@ -611,7 +725,7 @@ func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, ac
 		queryArgs = append(queryArgs, newSessionID)
 		branches = append(branches, `(reason IN (`+strings.Join(placeholders, ", ")+`) AND new_session_id = '' AND (old_session_id = '' OR old_session_id != ?))`)
 	}
-	row := tx.QueryRow(
+	rows, err := tx.Query(
 		`
 		SELECT `+contextRotationSelectCols+`
 		FROM context_rotations
@@ -619,17 +733,45 @@ func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, ac
 		  AND actual_first_turn_context_tokens = 0 AND completed_at = ''
 		  AND (`+strings.Join(branches, " OR ")+`)
 		ORDER BY created_at DESC
-		LIMIT 1
+		LIMIT 8
 	`,
 		queryArgs...,
 	)
-	rec, err := scanContextRotationRow(row)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ChatMessage{}, false, nil
-		}
 		return ChatMessage{}, false, err
 	}
+	var (
+		matched ContextRotationRecord
+		hasMatch bool
+	)
+	turnStartUTC := turnStart.UTC()
+	for rows.Next() {
+		cand, sErr := scanContextRotationRow(rows)
+		if sErr != nil {
+			_ = rows.Close()
+			return ChatMessage{}, false, sErr
+		}
+		if !turnStart.IsZero() {
+			if createdAt, ok := parseRotationTimestamp(cand.CreatedAt); ok && createdAt.After(turnStartUTC) {
+				continue
+			}
+		}
+		matched = cand
+		hasMatch = true
+		break
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return ChatMessage{}, false, rErr
+	}
+	_ = rows.Close()
+	if !hasMatch {
+		return ChatMessage{}, false, nil
+	}
+	return s.completeBackfillRotationTx(tx, matched, newSessionID, actualFirstTurnContextTokens)
+}
+
+func (s *Store) completeBackfillRotationTx(tx *sql.Tx, rec ContextRotationRecord, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
 	rec.NewSessionID = newSessionID
 	rec.ActualFirstTurnContextTokens = actualFirstTurnContextTokens
 	if rec.Reason != "manual" {

@@ -2,10 +2,14 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1070,4 +1074,261 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 	}
 
 	return writeSuccess(status, raw)
+}
+
+func newInternalWarmWakeClientMsgID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "iwake_" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("iwake_%d", time.Now().UTC().UnixNano())
+}
+
+// forwardInternalWarmWake routes internal Hub background wakeups (task stall
+// checks, task completion wakes, ripple wakes, routine notifications, deferred
+// wakeups, etc.) to the bot's warm/sticky remote host using the exact same
+// ResolveExecutionRoute + candidate selection policy as HTTP /api/bots/{id}/message.
+//
+// When no remote warm candidate is eligible or all candidates fail pre-transmit,
+// it returns handled=false so Hub seamlessly falls back to local execution.
+func (s *HTTPServer) forwardInternalWarmWake(ctx context.Context, botID, prompt string, opts hub.SendOptions, async bool) (*harness.TurnResult, hub.SendReceipt, bool, error) {
+	if s == nil || s.hub == nil {
+		return nil, hub.SendReceipt{}, false, nil
+	}
+	if ctx == nil {
+		ctx = s.hub.TurnContext()
+	}
+	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{
+		IsHostOffline: s.isPeerKnownOffline,
+	})
+	candidates, stickyOfflineProbe := collectWarmRouteCandidates(route, s.hub.HostID())
+	if len(candidates) == 0 {
+		return nil, hub.SendReceipt{}, false, nil
+	}
+
+	cid := strings.TrimSpace(opts.ClientMsgID)
+	if async && cid == "" {
+		cid = newInternalWarmWakeClientMsgID()
+	}
+	fwdReq := messageReq{
+		Message:        prompt,
+		Hop:            opts.Hop,
+		Source:         strings.TrimSpace(opts.Source),
+		Async:          async,
+		Mode:           opts.DeliveryMode,
+		ClientMsgID:    cid,
+		TaskID:         strings.TrimSpace(opts.TaskID),
+		Stage:          opts.Stage,
+		ModelFallback:  state.CloneModelFallbackInfo(opts.ModelFallback),
+		InternalWakeup: true,
+	}
+	bodyBytes, err := json.Marshal(fwdReq)
+	if err != nil {
+		return nil, hub.SendReceipt{}, false, nil
+	}
+
+	parseSuccess := func(peerID, reason string, status int, raw []byte) (*harness.TurnResult, hub.SendReceipt, bool, error) {
+		log.Printf("[warm-route] internal wake routed bot=%s source=%s -> %s (async=%v reason=%s idle=%ds warmTtl=%ds stickyTtl=%ds status=%d)",
+			botID, fwdReq.Source, peerID, async, reason, route.IdleSec, route.WarmTTLSec, route.StickyTTLSec, status)
+		if status < 200 || status >= 300 {
+			var errPayload struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(raw, &errPayload)
+			msg := strings.TrimSpace(errPayload.Error)
+			if msg == "" {
+				msg = fmt.Sprintf("warm host %q rejected internal wake (status %d)", peerID, status)
+			}
+			return nil, hub.SendReceipt{}, true, errors.New(msg)
+		}
+		if async {
+			var respPayload struct {
+				MessageID    string `json:"messageId"`
+				ClientMsgID  string `json:"clientMsgId"`
+				AppliedMode  string `json:"appliedMode"`
+				QueueItemID  int64  `json:"queueItemId"`
+				Deduplicated bool   `json:"deduplicated"`
+			}
+			_ = json.Unmarshal(raw, &respPayload)
+			return nil, hub.SendReceipt{
+				MessageID:    respPayload.MessageID,
+				ClientMsgID:  cmp.Or(respPayload.ClientMsgID, cid),
+				AppliedMode:  respPayload.AppliedMode,
+				QueueItemID:  respPayload.QueueItemID,
+				Deduplicated: respPayload.Deduplicated,
+			}, true, nil
+		}
+		var turnRes harness.TurnResult
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &turnRes)
+		}
+		if strings.TrimSpace(turnRes.BotID) == "" {
+			turnRes.BotID = botID
+		}
+		return &turnRes, hub.SendReceipt{}, true, nil
+	}
+
+	trySyncedClientMsgReceipt := func(peerID string) (hub.SendReceipt, bool) {
+		if !async || cid == "" || s.hub == nil || s.hub.Store() == nil {
+			return hub.SendReceipt{}, false
+		}
+		msgUID, ok := s.hub.Store().FindMessageByClientMsgID(botID, cid)
+		if !ok || msgUID == "" {
+			return hub.SendReceipt{}, false
+		}
+		log.Printf("[warm-route] internal wake confirmed synced receipt bot=%s source=%s target=%s clientMsgId=%s messageId=%s",
+			botID, fwdReq.Source, peerID, cid, msgUID)
+		return hub.SendReceipt{
+			MessageID:    msgUID,
+			ClientMsgID:  cid,
+			AppliedMode:  hub.AppliedDeliveryStarted,
+			Deduplicated: true,
+		}, true
+	}
+
+	missedPeers := 0
+	for i, hostID := range candidates {
+		peer, ok := s.findPeerHost(hostID)
+		if !ok {
+			missedPeers++
+			log.Printf("[warm-route] internal wake findPeerHost_miss bot=%s source=%s target=%s routeReason=%s stickyHost=%s",
+				botID, fwdReq.Source, hostID, route.Reason, route.StickyHostID)
+			continue
+		}
+		reason := route.Reason
+		if stickyOfflineProbe && i == 0 {
+			reason = "sticky_offline_probe"
+		} else if i > 0 {
+			reason = "device_order_fallback"
+		}
+
+		doAttempt := func(parentCtx context.Context, timeout time.Duration, bounded bool) (status int, raw []byte, sent, reused bool, callErr error) {
+			var (
+				callCtx context.Context
+				cancel  context.CancelFunc
+			)
+			if bounded {
+				callCtx, cancel = context.WithTimeout(parentCtx, timeout)
+			} else {
+				callCtx, cancel = context.WithCancel(parentCtx)
+			}
+			defer cancel()
+
+			cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, timeout)
+			if derr != nil {
+				return 0, nil, false, false, derr
+			}
+			defer cleanup()
+
+			var wroteReq, connReused atomic.Bool
+			trace := newWarmRouteTrace(&wroteReq, &connReused)
+			endpoint := base + "/api/bots/" + url.PathEscape(botID) + "/message"
+			httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+			if rerr != nil {
+				return 0, nil, false, false, rerr
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			httpReq.Header.Set(headerPeerForwarded, "1")
+			setPeerProtocolHeaders(httpReq.Header)
+			if cid != "" {
+				httpReq.Header.Set(HeaderIdempotencyKey, cid)
+			}
+			if tok != "" {
+				httpReq.Header.Set("Authorization", "Bearer "+tok)
+			}
+			resp, herr := cli.Do(httpReq)
+			if herr != nil {
+				return 0, nil, wroteReq.Load(), connReused.Load(), herr
+			}
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, warmRouteMaxRespBodyBytes))
+			_ = resp.Body.Close()
+			if readErr != nil {
+				return resp.StatusCode, nil, true, connReused.Load(), readErr
+			}
+			return resp.StatusCode, body, true, connReused.Load(), nil
+		}
+
+		confirmSamePeer := func() (*harness.TurnResult, hub.SendReceipt, bool, error) {
+			if !async || cid == "" || ctx.Err() != nil {
+				return nil, hub.SendReceipt{}, false, nil
+			}
+			for attempt := 0; attempt < warmRouteAsyncConfirmMaxAttempts; attempt++ {
+				s.evictPeerHTTP(peer)
+				if attempt > 0 {
+					backoff := s.warmConfirmBackoff()
+					select {
+					case <-ctx.Done():
+						return nil, hub.SendReceipt{}, false, nil
+					case <-time.After(backoff):
+					}
+				}
+				if receipt, ok := trySyncedClientMsgReceipt(peer.ID); ok {
+					return nil, receipt, true, nil
+				}
+				if ctx.Err() != nil {
+					return nil, hub.SendReceipt{}, false, nil
+				}
+				rStatus, rRaw, _, _, rErr := doAttempt(ctx, s.warmConfirmTimeout(), true)
+				if rErr == nil && rStatus < 500 && rStatus != http.StatusNotFound && !isUpstreamAuthStatus(rStatus) {
+					return parseSuccess(peer.ID, reason, rStatus, rRaw)
+				}
+				if receipt, ok := trySyncedClientMsgReceipt(peer.ID); ok {
+					return nil, receipt, true, nil
+				}
+				if rErr == nil && (rStatus == http.StatusNotFound || isUpstreamAuthStatus(rStatus) || isPeerDrainingResponse(rStatus, rRaw)) {
+					break
+				}
+			}
+			return nil, hub.SendReceipt{}, false, nil
+		}
+
+		timeout := warmRouteSyncDialTimeout
+		if async {
+			timeout = s.warmAsyncTimeout()
+		}
+		status, raw, sent, reused, callErr := doAttempt(ctx, timeout, async)
+		if callErr != nil && sent && reused && isStaleKeepAliveConnErr(callErr) && ctx.Err() == nil {
+			log.Printf("[warm-route] internal wake stale keep-alive conn closed bot=%s source=%s target=%s; retrying once on fresh conn: %v",
+				botID, fwdReq.Source, peer.ID, callErr)
+			s.evictPeerHTTP(peer)
+			status, raw, sent, _, callErr = doAttempt(ctx, timeout, async)
+		}
+		if callErr != nil {
+			if !sent {
+				log.Printf("[warm-route] internal wake forward failed before transmit bot=%s source=%s target=%s reason=%s: %v",
+					botID, fwdReq.Source, peer.ID, reason, callErr)
+				continue
+			}
+			log.Printf("[warm-route] internal wake ambiguous post-transmit failure bot=%s source=%s target=%s reason=%s: %v",
+				botID, fwdReq.Source, peer.ID, reason, callErr)
+			if receipt, ok := trySyncedClientMsgReceipt(peer.ID); ok {
+				return nil, receipt, true, nil
+			}
+			if res, receipt, confirmed, cerr := confirmSamePeer(); confirmed {
+				return res, receipt, true, cerr
+			}
+			return nil, hub.SendReceipt{}, true, fmt.Errorf("internal wake forwarded to warm host %q ended with an uncertain outcome: %w", peer.ID, callErr)
+		}
+		if status == http.StatusNotFound || isUpstreamAuthStatus(status) || isPeerDrainingResponse(status, raw) {
+			log.Printf("[warm-route] internal wake target rejected pre-exec bot=%s source=%s target=%s status=%d",
+				botID, fwdReq.Source, peer.ID, status)
+			continue
+		}
+		if status >= 500 {
+			log.Printf("[warm-route] internal wake target returned 5xx post-exec bot=%s source=%s target=%s status=%d",
+				botID, fwdReq.Source, peer.ID, status)
+			if receipt, ok := trySyncedClientMsgReceipt(peer.ID); ok {
+				return nil, receipt, true, nil
+			}
+			if res, receipt, confirmed, cerr := confirmSamePeer(); confirmed {
+				return res, receipt, true, cerr
+			}
+			return nil, hub.SendReceipt{}, true, fmt.Errorf("warm host %q returned status %d for internal wake", peer.ID, status)
+		}
+		return parseSuccess(peer.ID, reason, status, raw)
+	}
+
+	log.Printf("[warm-route] internal wake local fallback bot=%s source=%s (reason=all_candidates_failed routeReason=%s stickyHost=%s candidates=%d missedPeers=%d)",
+		botID, fwdReq.Source, route.Reason, route.StickyHostID, len(candidates), missedPeers)
+	return nil, hub.SendReceipt{}, false, nil
 }
