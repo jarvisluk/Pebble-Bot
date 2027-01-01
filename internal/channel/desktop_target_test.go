@@ -558,3 +558,34 @@ func TestHandleDesktopStatePeerVirtualScreensLifecycleSync(t *testing.T) {
 		t.Fatalf("expected fleetPeerObs.VirtualScreens cleared after release, got %+v", obsSlots)
 	}
 }
+
+func TestHandleDesktopStateRejectsInvalidLocalVirtualSlot(t *testing.T) {
+	t.Parallel()
+	s, h := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "tok"},
+		"bots": [{"id": "a", "name": "A"}]
+	}`)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/desktop/state?target=virtual:../bad%20slot", nil)
+	s.handleDesktopState(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid virtual slot, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid virtual screen slot") {
+		t.Fatalf("expected invalid virtual screen slot error, got %s", rec.Body.String())
+	}
+	if h.PeekLocalDesktopPool() != nil {
+		t.Fatal("invalid slot probe must not eagerly initialize local desktop EnginePool")
+	}
+
+	recValid := httptest.NewRecorder()
+	reqValid := httptest.NewRequest(http.MethodGet, "/api/desktop/state?target=virtual:idle_slot-1", nil)
+	s.handleDesktopState(recValid, reqValid)
+	if recValid.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid unstarted virtual slot, got %d: %s", recValid.Code, recValid.Body.String())
+	}
+	if h.PeekLocalDesktopPool() != nil {
+		t.Fatal("valid unstarted slot probe must not eagerly initialize local desktop EnginePool")
+	}
+}

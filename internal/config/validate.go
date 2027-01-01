@@ -327,6 +327,14 @@ func isDeskSlotValid(s string) bool {
 	return len(s) >= 1 && len(s) <= 64 && isASCIIAlphaNumDashUnderscore(s)
 }
 
+func ValidateVirtualSlot(slot string) error {
+	s := strings.TrimSpace(slot)
+	if !isDeskSlotValid(s) {
+		return fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", s)
+	}
+	return nil
+}
+
 func isNodeIDValid(s string) bool {
 	if len(s) == 0 {
 		return false

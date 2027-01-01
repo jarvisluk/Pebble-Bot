@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"context"
 	"encoding/base64"
@@ -89,6 +90,9 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		eng = a.desktopStatusEngine()
 	} else {
 		if strings.TrimSpace(slotArgs.Slot) != "" && action == "desktop_status" {
+			if err := config.ValidateVirtualSlot(slotArgs.Slot); err != nil {
+				return jsonOut(nil, err)
+			}
 			a.deskMu.Lock()
 			pool := a.desk
 			a.deskMu.Unlock()

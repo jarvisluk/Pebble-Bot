@@ -1643,6 +1643,9 @@ func (s *HTTPServer) getOrCreatePeerDesktopStateEntryLocked(slot string) (*peerD
 
 func (s *HTTPServer) computePeerDesktopState(ctx context.Context, slot string) (peerDesktopStateSnap, error) {
 	if cleanSlot := strings.TrimSpace(slot); cleanSlot != "" {
+		if err := config.ValidateVirtualSlot(cleanSlot); err != nil {
+			return peerDesktopStateSnap{}, err
+		}
 		pool := s.peekLocalDeskPool()
 		if pool == nil || pool.PeekSlot(cleanSlot) == nil {
 			statusEng := s.localDeskStatusEngine()
@@ -1687,6 +1690,9 @@ func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fres
 	// Reject invalid/arbitrary slots before touching the cache so unbounded
 	// caller-supplied keys can never grow peerDesktopStateCache.
 	if slot != "" {
+		if err := config.ValidateVirtualSlot(slot); err != nil {
+			return peerDesktopStateSnap{}, err
+		}
 		pool := s.peekLocalDeskPool()
 		if pool == nil || pool.PeekSlot(slot) == nil {
 			return s.computePeerDesktopState(ctx, slot)

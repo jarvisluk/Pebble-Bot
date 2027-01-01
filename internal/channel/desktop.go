@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/cluster"
+	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
@@ -780,21 +781,23 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 			virtualScreens = s.buildLocalVirtualScreenEntries(selfHostID, nil)
 		}
 		if spec.IsVirtualSlot() {
-			pool := s.peekLocalDeskPool()
-			if pool == nil || pool.PeekSlot(spec.VirtualSlot) == nil {
-				st = desktop.HostStatus{
-					Platform:   runtime.GOOS,
-					Supported:  statusEng != nil && statusEng.VirtualSupported(),
-					Virtual:    true,
-					PowerState: string(desktop.PowerStopped),
-				}
-			} else if eng := pool.PeekSlot(spec.VirtualSlot); eng != nil {
-				var lp *desktop.HostStatus
-				stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
-				lp, err = eng.Status(stCtx)
-				stCancel()
-				if lp != nil {
-					st = *lp
+			if err = config.ValidateVirtualSlot(spec.VirtualSlot); err == nil {
+				pool := s.peekLocalDeskPool()
+				if pool == nil || pool.PeekSlot(spec.VirtualSlot) == nil {
+					st = desktop.HostStatus{
+						Platform:   runtime.GOOS,
+						Supported:  statusEng != nil && statusEng.VirtualSupported(),
+						Virtual:    true,
+						PowerState: string(desktop.PowerStopped),
+					}
+				} else if eng := pool.PeekSlot(spec.VirtualSlot); eng != nil {
+					var lp *desktop.HostStatus
+					stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+					lp, err = eng.Status(stCtx)
+					stCancel()
+					if lp != nil {
+						st = *lp
+					}
 				}
 			}
 		} else {
