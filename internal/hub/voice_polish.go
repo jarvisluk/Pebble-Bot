@@ -71,6 +71,30 @@ func (h *Hub) resolveVoicePolishTargetLocked(override *config.BackgroundModelCon
 	return resolvedBackgroundTarget{provider: config.BackgroundModelProviderHarness}, false, false
 }
 
+// ResolveVoicePolishTarget resolves the effective voice polish target
+// (optionally overlaid with an unsaved draft patch, or inheriting backgroundModel).
+func (h *Hub) ResolveVoicePolishTarget(override *BackgroundModelConfigPatch) (ResolvedBackgroundTargetInfo, error) {
+	if h == nil {
+		return ResolvedBackgroundTargetInfo{}, nil
+	}
+	if override != nil {
+		if err := rejectBackgroundModelPatchEnvRefs(*override); err != nil {
+			return ResolvedBackgroundTargetInfo{}, stringsReplaceError(err, "backgroundModel.", "voicePolishModel.")
+		}
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	var merged *config.BackgroundModelConfig
+	if override != nil {
+		merged = mergeBackgroundModelExpanded(h.cfg.VoicePolishModel, *override)
+		if err := config.ValidateVoicePolishModelConfig(merged); err != nil {
+			return ResolvedBackgroundTargetInfo{}, err
+		}
+	}
+	target, _, _ := h.resolveVoicePolishTargetLocked(merged)
+	return h.resolveEffectiveHarnessTargetLocked(target, ""), nil
+}
+
 func (h *Hub) VoicePolishModelConfig() RedactedVoicePolishModelConfig {
 	h.lanesMu.RLock()
 	vp := config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel)

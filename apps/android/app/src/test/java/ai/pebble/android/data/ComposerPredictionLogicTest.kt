@@ -655,6 +655,7 @@ class ComposerPredictionLogicTest {
         assertEquals("skipped", skippedBusy.status)
         assertNull(skippedBusy.prediction)
         assertTrue(isTransientComposerPredictionSkip(skippedBusy))
+        assertTrue(isTransientComposerPredictionSkip(ComposerPredictionTriggerResp(status = "skipped", reason = "peer_unreachable")))
 
         val skippedDismissedJson = """{"status":"skipped","reason":"dismissed"}"""
         val skippedDismissed = HubJson.decodeFromString<ComposerPredictionTriggerResp>(skippedDismissedJson)

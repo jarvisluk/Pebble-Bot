@@ -1454,6 +1454,32 @@ func (s *HTTPServer) handleTriggerComposerPrediction(w http.ResponseWriter, r *h
 			return
 		}
 	}
+	if isPeerForwardedRequest(r) {
+		if target, err := s.hub.ResolveBackgroundModelTarget(botID, nil); err == nil && target.Configured && target.Provider == config.BackgroundModelProviderHarness && strings.TrimSpace(target.Harness) != "" {
+			if installed, ready := s.hub.LocalBackgroundHarnessReady(r.Context(), target.Harness); !installed || !ready {
+				writeJSON(w, http.StatusOK, hub.ComposerPredictionTriggerResult{Status: "skipped", Reason: "harness_unavailable"})
+				return
+			}
+		}
+	} else {
+		pf, err := s.hub.PreflightComposerPrediction(botID, req.SessionID)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, hub.ErrBotNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		if pf.Done {
+			writeJSON(w, http.StatusOK, pf.Result)
+			return
+		}
+		if fwdRes, handled := s.tryForwardComposerPredictionTrigger(r.Context(), r, botID, req.SessionID, pf); handled {
+			writeJSON(w, http.StatusOK, fwdRes)
+			return
+		}
+	}
 	res, err := s.hub.TriggerComposerPrediction(botID, req.SessionID)
 	if err != nil {
 		status := http.StatusInternalServerError

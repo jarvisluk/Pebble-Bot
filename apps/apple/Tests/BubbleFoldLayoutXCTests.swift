@@ -2193,6 +2193,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         ))
 
         // 7. Silence-first: pending interactive prompts/cards suppress both resolve & trigger; clearForBots clears targeted bot
+        XCTAssertTrue(ComposerPredictionLogic.isRetryableSkipReason("peer_unreachable"))
         XCTAssertFalse(ComposerPredictionLogic.isRetryableSkipReason("active_background_tasks"))
         XCTAssertFalse(ComposerPredictionLogic.isRetryableSkipReason("pending_interaction"))
         XCTAssertFalse(ComposerPredictionLogic.isRetryableSkipReason("transitional_reply"))
