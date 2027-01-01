@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -387,13 +388,21 @@ func TestRecordSlowAPI_LogsSlowNonStreamingOnly(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	slowHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bots", nil))
+	rec2 := httptest.NewRecorder()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		slowHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bots", nil))
+	}()
+	go func() {
+		defer wg.Done()
+		slowHandler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/events", nil))
+	}()
+	wg.Wait()
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status=%d, want 201", rec.Code)
 	}
-
-	rec2 := httptest.NewRecorder()
-	slowHandler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/events", nil))
 
 	res := s.diagLogs().Query(diaglog.QueryFilter{Category: "perf", Level: "warn"})
 	if len(res.Entries) != 1 {

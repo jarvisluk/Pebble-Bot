@@ -532,7 +532,7 @@ func TestRequestCrossBotApprovalPausesSubTaskTurnTimeout(t *testing.T) {
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 	baseCtx, group := harness.WithTurnTimeoutPauseGroup(context.Background())
-	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 600*time.Millisecond)
+	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 200*time.Millisecond)
 	defer cancelTurn()
 	taskID := "tsk_cross_bot_pause"
 	run := &activeTaskRun{botID: "ops"}
@@ -564,7 +564,7 @@ func TestRequestCrossBotApprovalPausesSubTaskTurnTimeout(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailNowIf(t, aprID == "", "expected pending cross-bot approval")
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 	tbMustf(t, turnCtx.Err(), "expected sub-task turn timeout to stay paused while waiting on cross-bot approval, got %v")
 	tbMustf(t, tbDrop1(h.ReplyApproval(aprID, "allow_once", "", "")), "ReplyApproval failed: %v")
 	tbMustf(t, <-errCh, "RequestCrossBotApproval failed: %v")
