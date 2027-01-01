@@ -47,12 +47,12 @@ func TestSQLiteStepStoreBoundedCacheEviction(t *testing.T) {
 		t.Fatalf("LoadSteps(tsk-3): %v", err)
 	}
 
-	st.mu.Lock()
+	st.cacheMu.Lock()
 	stepsLen := len(st.stepsCache)
 	_, has1 := st.stepsCache["tsk-1"]
 	_, has2 := st.stepsCache["tsk-2"]
 	_, has3 := st.stepsCache["tsk-3"]
-	st.mu.Unlock()
+	st.cacheMu.Unlock()
 	if stepsLen != 2 {
 		t.Fatalf("stepsCache len = %d, want 2", stepsLen)
 	}
@@ -73,12 +73,12 @@ func TestSQLiteStepStoreBoundedCacheEviction(t *testing.T) {
 		t.Fatalf("LoadCompletedStep(tsk-3): ok=%v err=%v", ok, err)
 	}
 
-	st.mu.Lock()
+	st.cacheMu.Lock()
 	compLen := len(st.completedCache)
 	_, ch1 := st.completedCache["tsk-1"]
 	_, ch2 := st.completedCache["tsk-2"]
 	_, ch3 := st.completedCache["tsk-3"]
-	st.mu.Unlock()
+	st.cacheMu.Unlock()
 	if compLen != 2 {
 		t.Fatalf("completedCache len = %d, want 2", compLen)
 	}
@@ -94,11 +94,11 @@ func TestSQLiteStepStoreBoundedCacheEviction(t *testing.T) {
 	if len(ids) != 4 {
 		t.Fatalf("ListTaskIDs len = %d, want 4", len(ids))
 	}
-	st.mu.Lock()
+	st.cacheMu.Lock()
 	valid := st.taskIDsValid
 	knownLen := len(st.knownTaskIDs)
 	cacheLen := len(st.taskIDsCache)
-	st.mu.Unlock()
+	st.cacheMu.Unlock()
 	if valid || knownLen != 0 || cacheLen != 0 {
 		t.Fatalf("expected taskIDsCache unpopulated above limit, got valid=%v knownLen=%d cacheLen=%d", valid, knownLen, cacheLen)
 	}
@@ -173,11 +173,11 @@ func TestSQLiteStepStorePruneTerminalRecords(t *testing.T) {
 	}
 
 	// Caches for old-done must be invalidated.
-	st.mu.Lock()
+	st.cacheMu.Lock()
 	_, inSteps := st.stepsCache["old-done"]
 	_, inComp := st.completedCache["old-done"]
 	taskIDsValid := st.taskIDsValid
-	st.mu.Unlock()
+	st.cacheMu.Unlock()
 	if inSteps || inComp || taskIDsValid {
 		t.Fatalf("expected old-done caches invalidated, got inSteps=%v inComp=%v taskIDsValid=%v", inSteps, inComp, taskIDsValid)
 	}

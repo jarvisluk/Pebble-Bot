@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"container/list"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -74,11 +76,55 @@ type cachedCompletedStep struct {
 	ok  bool
 }
 
+type lruOrder struct {
+	ll    list.List
+	index map[string]*list.Element
+}
+
+func (o *lruOrder) touch(key string) {
+	if o.index == nil {
+		o.index = make(map[string]*list.Element)
+	}
+	if el, ok := o.index[key]; ok {
+		o.ll.MoveToBack(el)
+		return
+	}
+	o.index[key] = o.ll.PushBack(key)
+}
+
+func (o *lruOrder) remove(key string) {
+	if o.index == nil {
+		return
+	}
+	if el, ok := o.index[key]; ok {
+		o.ll.Remove(el)
+		delete(o.index, key)
+	}
+}
+
+func (o *lruOrder) evictOldest() (string, bool) {
+	el := o.ll.Front()
+	if el == nil {
+		return "", false
+	}
+	key := el.Value.(string)
+	o.ll.Remove(el)
+	delete(o.index, key)
+	return key, true
+}
+
+func (o *lruOrder) reset() {
+	o.ll.Init()
+	o.index = nil
+}
+
 type SQLiteStepStore struct {
 	db                    *sql.DB
 	conn                  *sql.Conn
 	isMemory              bool
-	mu                    sync.Mutex
+	dbMu                  sync.Mutex // guards conn, prepared statements, and DB transactions
+	cacheMu               sync.Mutex // guards in-memory caches; lock order is strictly dbMu -> cacheMu
+	busyRetries           atomic.Int64
 	clock                 func() time.Time
 	stmtCurrentLease      *sql.Stmt
 	stmtLoadCompletedStep *sql.Stmt
@@ -90,14 +136,22 @@ type SQLiteStepStore struct {
 	stmtInsertStep        *sql.Stmt
 	stmtListTaskIDs       *sql.Stmt
 	stepsCache            map[string][]StepRecord
-	stepsCacheOrder       []string
+	stepsCacheOrder       lruOrder
 	completedCache        map[string]map[uint64]cachedCompletedStep
-	completedCacheOrder   []string
+	completedCacheOrder   lruOrder
 	taskIDsCache          []string
 	taskIDsValid          bool
 	knownTaskIDs          map[string]struct{}
 	maxCachedTasks        int
 	maxTaskIDsCache       int
+}
+
+// BusyRetries returns the total number of SQLITE_BUSY retries attempted by beginImmediateLocked.
+func (s *SQLiteStepStore) BusyRetries() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.busyRetries.Load()
 }
 
 func cloneStepRecordSlice(in []StepRecord) []StepRecord {
@@ -147,40 +201,18 @@ func (s *SQLiteStepStore) taskIDsCacheLimit() int {
 	return defaultMaxTaskIDsCache
 }
 
-func touchCacheOrder(order []string, key string) []string {
-	n := len(order)
-	if n > 0 && order[n-1] == key {
-		return order
-	}
-	for i := 0; i < n; i++ {
-		if order[i] == key {
-			copy(order[i:], order[i+1:])
-			order[n-1] = key
-			return order
-		}
-	}
-	return append(order, key)
-}
-
-func removeCacheOrder(order []string, key string) []string {
-	for i := 0; i < len(order); i++ {
-		if order[i] == key {
-			return append(order[:i], order[i+1:]...)
-		}
-	}
-	return order
-}
-
 func (s *SQLiteStepStore) putStepsCacheLocked(taskID string, steps []StepRecord) {
 	if s.stepsCache == nil {
 		s.stepsCache = make(map[string][]StepRecord)
 	}
 	s.stepsCache[taskID] = steps
-	s.stepsCacheOrder = touchCacheOrder(s.stepsCacheOrder, taskID)
+	s.stepsCacheOrder.touch(taskID)
 	limit := s.cachedTaskLimit()
-	for len(s.stepsCache) > limit && len(s.stepsCacheOrder) > 0 {
-		evictID := s.stepsCacheOrder[0]
-		s.stepsCacheOrder = s.stepsCacheOrder[1:]
+	for len(s.stepsCache) > limit {
+		evictID, ok := s.stepsCacheOrder.evictOldest()
+		if !ok {
+			break
+		}
 		delete(s.stepsCache, evictID)
 	}
 }
@@ -195,11 +227,13 @@ func (s *SQLiteStepStore) putCompletedCacheLocked(taskID string, stepSeq uint64,
 		s.completedCache[taskID] = bySeq
 	}
 	bySeq[stepSeq] = entry
-	s.completedCacheOrder = touchCacheOrder(s.completedCacheOrder, taskID)
+	s.completedCacheOrder.touch(taskID)
 	limit := s.cachedTaskLimit()
-	for len(s.completedCache) > limit && len(s.completedCacheOrder) > 0 {
-		evictID := s.completedCacheOrder[0]
-		s.completedCacheOrder = s.completedCacheOrder[1:]
+	for len(s.completedCache) > limit {
+		evictID, ok := s.completedCacheOrder.evictOldest()
+		if !ok {
+			break
+		}
 		delete(s.completedCache, evictID)
 	}
 }
@@ -219,7 +253,7 @@ func (s *SQLiteStepStore) applyAppendedStepCacheLocked(record StepRecord, logSeq
 				s.putStepsCacheLocked(record.TaskID, append(cached, rec))
 			} else {
 				delete(s.stepsCache, record.TaskID)
-				s.stepsCacheOrder = removeCacheOrder(s.stepsCacheOrder, record.TaskID)
+				s.stepsCacheOrder.remove(record.TaskID)
 			}
 		}
 	}
@@ -346,15 +380,17 @@ func (s *SQLiteStepStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	s.mu.Lock()
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	s.cacheMu.Lock()
 	s.stepsCache = nil
-	s.stepsCacheOrder = nil
+	s.stepsCacheOrder.reset()
 	s.completedCache = nil
-	s.completedCacheOrder = nil
+	s.completedCacheOrder.reset()
 	s.taskIDsCache = nil
 	s.taskIDsValid = false
 	s.knownTaskIDs = nil
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	for _, st := range []*sql.Stmt{
 		s.stmtCurrentLease,
 		s.stmtLoadCompletedStep,
@@ -403,6 +439,12 @@ func isSQLiteBusyErr(err error) bool {
 }
 func (s *SQLiteStepStore) beginImmediateLocked(ctx context.Context) error {
 	var beginErr error
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for attempt := 0; attempt < 25; attempt++ {
 		if _, beginErr = s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); beginErr == nil {
 			return nil
@@ -410,17 +452,30 @@ func (s *SQLiteStepStore) beginImmediateLocked(ctx context.Context) error {
 		if !isSQLiteBusyErr(beginErr) || ctx.Err() != nil {
 			return beginErr
 		}
+		s.busyRetries.Add(1)
+		wait := time.Duration(attempt+1) * 5 * time.Millisecond
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 	return beginErr
 }
-func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func() error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func() error, onCommit ...func()) error {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -440,6 +495,11 @@ func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func() error) 
 		return err
 	}
 	committed = true
+	for _, hook := range onCommit {
+		if hook != nil {
+			hook()
+		}
+	}
 	return nil
 }
 func (s *SQLiteStepStore) queryLeaseLocked(ctx context.Context, taskID string) (Lease, bool, error) {
@@ -463,8 +523,8 @@ func (s *SQLiteStepStore) CurrentLease(ctx context.Context, taskID string) (Leas
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return Lease{}, false, fmt.Errorf("task id is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	return s.queryLeaseLocked(ctx, taskID)
 }
 func (s *SQLiteStepStore) AcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error) {
@@ -567,80 +627,82 @@ func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) err
 	if record.EventKind == "" {
 		return fmt.Errorf("event kind is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = s.conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-	}()
-	if err := s.beginImmediateLocked(ctx); err != nil {
-		return err
-	}
-	now := s.now()
-	cur, exists, err := s.queryLeaseLocked(ctx, record.TaskID)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		if record.LeaseEpoch != 0 {
-			return fmt.Errorf("%w: task %q has no lease for epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch)
-		}
-	} else {
-		if record.LeaseEpoch != cur.Epoch {
-			return fmt.Errorf("%w: task %q write epoch %d != current epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch, cur.Epoch)
-		}
-		if !cur.Active {
-			return fmt.Errorf("%w: task %q lease epoch %d is no longer active", ErrStaleLease, record.TaskID, record.LeaseEpoch)
-		}
-		if !now.Before(cur.ExpiresAt) {
-			return fmt.Errorf("%w: task %q lease epoch %d has expired", ErrStaleLease, record.TaskID, record.LeaseEpoch)
-		}
-		if record.OwnerPeer != "" && cur.OwnerPeer != "" && record.OwnerPeer != cur.OwnerPeer {
-			return fmt.Errorf("%w: task %q write owner %q != lease owner %q", ErrStaleLease, record.TaskID, record.OwnerPeer, cur.OwnerPeer)
-		}
-	}
-	createdAt := record.CreatedAt
-	zzIf(createdAt.IsZero(), func() { createdAt = now })
-	res, err := s.stmtInsertStep.ExecContext(
-		ctx,
-		record.TaskID, int64(record.StepSeq), string(record.EventKind), record.StepKind, string(record.State), string(record.Status), int64(record.LeaseEpoch), record.OwnerPeer, record.IdempotencyKey, string(record.Payload), record.Error, formatTimeUTC(createdAt),
+	var (
+		logSeq    int64
+		logSeqOK  bool
+		createdAt time.Time
 	)
-	if err != nil {
-		return err
-	}
-	logSeq, idErr := res.LastInsertId()
-	if _, err := s.conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return err
-	}
-	committed = true
-	s.applyAppendedStepCacheLocked(record, logSeq, idErr == nil && logSeq > 0, createdAt)
-	return nil
+	return s.withImmediateTx(ctx, func() error {
+		now := s.now()
+		cur, exists, err := s.queryLeaseLocked(ctx, record.TaskID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if record.LeaseEpoch != 0 {
+				return fmt.Errorf("%w: task %q has no lease for epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+			}
+		} else {
+			if record.LeaseEpoch != cur.Epoch {
+				return fmt.Errorf("%w: task %q write epoch %d != current epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch, cur.Epoch)
+			}
+			if !cur.Active {
+				return fmt.Errorf("%w: task %q lease epoch %d is no longer active", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+			}
+			if !now.Before(cur.ExpiresAt) {
+				return fmt.Errorf("%w: task %q lease epoch %d has expired", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+			}
+			if record.OwnerPeer != "" && cur.OwnerPeer != "" && record.OwnerPeer != cur.OwnerPeer {
+				return fmt.Errorf("%w: task %q write owner %q != lease owner %q", ErrStaleLease, record.TaskID, record.OwnerPeer, cur.OwnerPeer)
+			}
+		}
+		createdAt = record.CreatedAt
+		zzIf(createdAt.IsZero(), func() { createdAt = now })
+		res, err := s.stmtInsertStep.ExecContext(
+			ctx,
+			record.TaskID, int64(record.StepSeq), string(record.EventKind), record.StepKind, string(record.State), string(record.Status), int64(record.LeaseEpoch), record.OwnerPeer, record.IdempotencyKey, string(record.Payload), record.Error, formatTimeUTC(createdAt),
+		)
+		if err != nil {
+			return err
+		}
+		id, idErr := res.LastInsertId()
+		logSeq = id
+		logSeqOK = idErr == nil && id > 0
+		return nil
+	}, func() {
+		s.cacheMu.Lock()
+		s.applyAppendedStepCacheLocked(record, logSeq, logSeqOK, createdAt)
+		s.cacheMu.Unlock()
+	})
 }
 func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return StepResult{}, false, fmt.Errorf("task id is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.cacheMu.Lock()
 	if bySeq := s.completedCache[taskID]; bySeq != nil {
 		if entry, hit := bySeq[stepSeq]; hit {
-			s.completedCacheOrder = touchCacheOrder(s.completedCacheOrder, taskID)
+			s.completedCacheOrder.touch(taskID)
 			if !entry.ok {
+				s.cacheMu.Unlock()
 				return StepResult{}, false, nil
 			}
-			return cloneStepResult(entry.res), true, nil
+			res := cloneStepResult(entry.res)
+			s.cacheMu.Unlock()
+			return res, true, nil
 		}
 	}
+	s.cacheMu.Unlock()
+
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	var stepKind, statusStr, payloadStr, errText string
 	var leaseEpoch int64
 	err := s.stmtLoadCompletedStep.QueryRowContext(ctx, taskID, int64(stepSeq), string(EventStepCompleted)).Scan(&stepKind, &statusStr, &leaseEpoch, &payloadStr, &errText)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.cacheMu.Lock()
 		s.putCompletedCacheLocked(taskID, stepSeq, cachedCompletedStep{})
+		s.cacheMu.Unlock()
 		return StepResult{}, false, nil
 	}
 	if err != nil {
@@ -662,7 +724,9 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 		Replayed:   true,
 		LeaseEpoch: uint64(leaseEpoch),
 	}
+	s.cacheMu.Lock()
 	s.putCompletedCacheLocked(taskID, stepSeq, cachedCompletedStep{res: cloneStepResult(res), ok: true})
+	s.cacheMu.Unlock()
 	return res, true, nil
 }
 func (s *SQLiteStepStore) loadStepsFromDBLocked(ctx context.Context, taskID string) ([]StepRecord, error) {
@@ -699,17 +763,24 @@ func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepR
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.cacheMu.Lock()
 	if cached, hit := s.stepsCache[taskID]; hit {
-		s.stepsCacheOrder = touchCacheOrder(s.stepsCacheOrder, taskID)
-		return cloneStepRecordSlice(cached), nil
+		s.stepsCacheOrder.touch(taskID)
+		cp := cloneStepRecordSlice(cached)
+		s.cacheMu.Unlock()
+		return cp, nil
 	}
+	s.cacheMu.Unlock()
+
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	out, err := s.loadStepsFromDBLocked(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
+	s.cacheMu.Lock()
 	s.putStepsCacheLocked(taskID, cloneStepRecordSlice(out))
+	s.cacheMu.Unlock()
 	return out, nil
 }
 
@@ -720,17 +791,24 @@ func (s *SQLiteStepStore) LoadStepsReadOnly(ctx context.Context, taskID string) 
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.cacheMu.Lock()
 	if cached, hit := s.stepsCache[taskID]; hit {
-		s.stepsCacheOrder = touchCacheOrder(s.stepsCacheOrder, taskID)
-		return cached[:len(cached):len(cached)], nil
+		s.stepsCacheOrder.touch(taskID)
+		view := cached[:len(cached):len(cached)]
+		s.cacheMu.Unlock()
+		return view, nil
 	}
+	s.cacheMu.Unlock()
+
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	out, err := s.loadStepsFromDBLocked(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
+	s.cacheMu.Lock()
 	s.putStepsCacheLocked(taskID, out)
+	s.cacheMu.Unlock()
 	return out[:len(out):len(out)], nil
 }
 
@@ -738,16 +816,21 @@ func (s *SQLiteStepStore) loadStepsReadOnly(ctx context.Context, taskID string) 
 	return s.LoadStepsReadOnly(ctx, taskID)
 }
 func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.cacheMu.Lock()
 	if s.taskIDsValid {
 		if len(s.taskIDsCache) == 0 {
+			s.cacheMu.Unlock()
 			return nil, nil
 		}
 		cp := make([]string, len(s.taskIDsCache))
 		copy(cp, s.taskIDsCache)
+		s.cacheMu.Unlock()
 		return cp, nil
 	}
+	s.cacheMu.Unlock()
+
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	rows, err := s.stmtListTaskIDs.QueryContext(ctx)
 	if err != nil {
 		return nil, err
@@ -764,6 +847,7 @@ func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	s.cacheMu.Lock()
 	if len(ids) <= s.taskIDsCacheLimit() {
 		known := make(map[string]struct{}, len(ids))
 		cp := make([]string, len(ids))
@@ -779,6 +863,7 @@ func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 		s.knownTaskIDs = nil
 		s.taskIDsValid = false
 	}
+	s.cacheMu.Unlock()
 	return ids, nil
 }
 
@@ -806,8 +891,8 @@ func (s *SQLiteStepStore) PruneTerminalRecords(ctx context.Context, cutoff time.
 	var totalDeleted int64
 	var prunedTaskIDs []string
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
 	nowStr := formatTimeUTC(s.now())
 	committed := false
 	defer func() {
@@ -912,15 +997,17 @@ func (s *SQLiteStepStore) PruneTerminalRecords(ctx context.Context, cutoff time.
 	committed = true
 
 	if len(prunedTaskIDs) > 0 {
+		s.cacheMu.Lock()
 		for _, tid := range prunedTaskIDs {
 			delete(s.stepsCache, tid)
-			s.stepsCacheOrder = removeCacheOrder(s.stepsCacheOrder, tid)
+			s.stepsCacheOrder.remove(tid)
 			delete(s.completedCache, tid)
-			s.completedCacheOrder = removeCacheOrder(s.completedCacheOrder, tid)
+			s.completedCacheOrder.remove(tid)
 		}
 		s.taskIDsValid = false
 		s.taskIDsCache = nil
 		s.knownTaskIDs = nil
+		s.cacheMu.Unlock()
 	}
 
 	if !s.isMemory {
