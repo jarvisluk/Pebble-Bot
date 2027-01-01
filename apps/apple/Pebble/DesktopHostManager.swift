@@ -59,7 +59,6 @@ final class DesktopHostManager {
     @ObservationIgnored private var stderrHandle: FileHandle?
     @ObservationIgnored private var controlURL = ""; @ObservationIgnored private var controlToken = ""
     @ObservationIgnored private var sseTask: Task<Void, Never>?
-    @ObservationIgnored private let jsonDecoder = JSONDecoder()
     @ObservationIgnored private var starting = false; var isStarting: Bool { starting }; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; @ObservationIgnored private var intentionallyStopped = false; @ObservationIgnored private var launchGeneration: UInt64 = 0; @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]; @ObservationIgnored private var recoveryTask: Task<Void, Never>?; @ObservationIgnored private var localErrorRetryAttempt = 0; @ObservationIgnored private var daemonCrashRetryAttempt = 0; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
     private func cancelRecoveryTask() {
         recoveryTask?.cancel()
@@ -191,7 +190,7 @@ final class DesktopHostManager {
             while true {
                 let chunk = handle.availableData; if chunk.isEmpty { break }; buf.append(chunk)
                 if let nl = buf.firstIndex(of: 0x0A) {
-                    let lineData = buf[..<nl]; if let hs = try? JSONDecoder().decode(DaemonHandshake.self, from: lineData) { await MainActor.run { [weak self] in guard let self, self.launchGeneration == gen else { return }; self.onHandshake(hs) }; break }; buf.removeSubrange(...nl)
+                    let lineData = buf[..<nl]; if let hs = try? SharedJSONCodec.decode(DaemonHandshake.self, from: lineData) { await MainActor.run { [weak self] in guard let self, self.launchGeneration == gen else { return }; self.onHandshake(hs) }; break }; buf.removeSubrange(...nl)
                 }
             }
         }

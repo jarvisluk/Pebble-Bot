@@ -266,6 +266,27 @@ enum AttachmentPickerTests {
         expectEqual(validMove?.updatedSourceDraft, "look vs [Image #1]", "cross-bot move removes token and renumbers source draft")
         expectEqual(validMove?.updatedTargetDraft, "check [Image #1] [Image #2] ", "cross-bot move appends image token to target draft")
 
+        let dragLock = NSLock()
+        var dragMismatches = 0
+        DispatchQueue.concurrentPerform(iterations: 200) { idx in
+            let payload = HubComposerImageDragPayload(
+                sourceBotId: "bot-\(idx % 4)",
+                sourceDraftKey: "bot:bot-\(idx % 4)",
+                attachmentId: "att-\(idx)",
+                filename: "img-\(idx).png",
+                mimeType: "image/png"
+            )
+            guard let data = payload.encodedData(),
+                  let decoded = HubComposerImageDragPayload.decode(data),
+                  decoded == payload else {
+                dragLock.lock()
+                dragMismatches += 1
+                dragLock.unlock()
+                return
+            }
+        }
+        expectEqual(dragMismatches, 0, "concurrent HubComposerImageDragPayload encode/decode is thread-safe")
+
         if failed > 0 { fputs("AttachmentPickerTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("AttachmentPickerTests: all \(passed) assertions passed")
     }
 }

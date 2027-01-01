@@ -437,15 +437,18 @@ private fun AudioLevelBarsHost(
     inactiveColor: androidx.compose.ui.graphics.Color,
 ) {
     if (audioLevelFlow != null) {
-        val level by audioLevelFlow.collectAsState()
+        val levelState = audioLevelFlow.collectAsState()
+        val levelProvider = remember(levelState) { { levelState.value } }
         AudioLevelBars(
-            levelProvider = { level },
+            levelProvider = levelProvider,
             activeColor = activeColor,
             inactiveColor = inactiveColor,
         )
     } else {
+        val levelState = rememberUpdatedState(fallbackLevel)
+        val levelProvider = remember(levelState) { { levelState.value } }
         AudioLevelBars(
-            levelProvider = { fallbackLevel },
+            levelProvider = levelProvider,
             activeColor = activeColor,
             inactiveColor = inactiveColor,
         )

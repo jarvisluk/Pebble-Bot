@@ -255,12 +255,20 @@ struct HubComposerImageDragPayload: Codable, Equatable, Sendable {
     let filename: String
     let mimeType: String
 
+    private static let codecLock = NSLock()
+    private static let sharedEncoder = JSONEncoder()
+    private static let sharedDecoder = JSONDecoder()
+
     func encodedData() -> Data? {
-        try? JSONEncoder().encode(self)
+        Self.codecLock.lock()
+        defer { Self.codecLock.unlock() }
+        return try? Self.sharedEncoder.encode(self)
     }
 
     static func decode(_ data: Data) -> HubComposerImageDragPayload? {
-        try? JSONDecoder().decode(HubComposerImageDragPayload.self, from: data)
+        codecLock.lock()
+        defer { codecLock.unlock() }
+        return try? sharedDecoder.decode(HubComposerImageDragPayload.self, from: data)
     }
 
     func canDropOnBot(targetBotId: String) -> Bool {

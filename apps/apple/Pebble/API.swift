@@ -28,6 +28,8 @@ struct HubError: LocalizedError, Equatable {
     static let codeOwnerAuthInvalidPIN = "owner_auth_invalid_pin"
     static let codeOwnerAuthDeviceVerificationRequired = "owner_auth_device_verification_required"
     static let codeOwnerAuthUntrustedCaller = "owner_auth_untrusted_caller"
+    private static let duplicateDecoderLock = NSLock()
+    private static let duplicateDecoder = JSONDecoder()
 
     var message: String; var unauthorized = false; var status = 0; var code = ""; var detail: String? = nil; var peerId: String? = nil; var retryable: Bool? = nil; var retryAfterSec: Int? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil; var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
     var isOwnerAuthError: Bool {
@@ -111,7 +113,10 @@ struct HubError: LocalizedError, Equatable {
         let fallbackMsg = (status == 401 && defaultUnauthorizedMessage != nil) ? defaultUnauthorizedMessage! : "HTTP \(status)"
         var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
         if status == 409 && effectiveCode == Self.codeVaultDuplicateDetected {
-            if let decoded = try? JSONDecoder().decode(VaultDuplicateDetectedPayload.self, from: data), !decoded.candidates.isEmpty {
+            Self.duplicateDecoderLock.lock()
+            let decoded = try? Self.duplicateDecoder.decode(VaultDuplicateDetectedPayload.self, from: data)
+            Self.duplicateDecoderLock.unlock()
+            if let decoded, !decoded.candidates.isEmpty {
                 vaultDuplicate = decoded
             }
         }

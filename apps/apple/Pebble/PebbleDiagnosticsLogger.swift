@@ -625,7 +625,7 @@ public final class ClientDiagnosticsLogger {
             }
             if let crashURL, fm.fileExists(atPath: crashURL.path) {
                 if let data = try? Data(contentsOf: crashURL),
-                   let decoded = try? JSONDecoder().decode(DiagCrashRecord.self, from: data) {
+                   let decoded = try? SharedJSONCodec.decode(DiagCrashRecord.self, from: data) {
                     crashRecord = decoded
                 }
                 try? fm.removeItem(at: crashURL)
@@ -877,10 +877,9 @@ public final class ClientDiagnosticsLogger {
         guard let data = try? Data(contentsOf: url), !data.isEmpty,
               let text = String(data: data, encoding: .utf8) else { return [] }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        let decoder = JSONDecoder()
         var out: [DiagLogEntry] = []
         for line in lines.suffix(limit) {
-            if let d = line.data(using: .utf8), let entry = try? decoder.decode(DiagLogEntry.self, from: d) {
+            if let d = line.data(using: .utf8), let entry = try? SharedJSONCodec.decode(DiagLogEntry.self, from: d) {
                 out.append(entry)
             }
         }

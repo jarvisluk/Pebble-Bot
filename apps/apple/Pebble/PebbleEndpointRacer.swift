@@ -331,15 +331,21 @@ public final class PebbleLANRouteCache: @unchecked Sendable {
         self.maxEntries = max(1, maxEntries)
     }
 
+    private static let codecLock = NSLock()
+    private static let sharedDecoder = JSONDecoder()
+    private static let sharedEncoder = JSONEncoder()
+
     private func ensureLoadedLocked() {
         guard !loaded else { return }
         loaded = true
-        guard let data = userDefaults.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([String: PebbleCachedEndpointRoute].self, from: data) else {
+        guard let data = userDefaults.data(forKey: defaultsKey) else {
             entries = [:]
             return
         }
-        entries = decoded
+        Self.codecLock.lock()
+        let decoded = try? Self.sharedDecoder.decode([String: PebbleCachedEndpointRoute].self, from: data)
+        Self.codecLock.unlock()
+        entries = decoded ?? [:]
     }
 
     private func persistLocked() {
@@ -347,7 +353,10 @@ public final class PebbleLANRouteCache: @unchecked Sendable {
             userDefaults.removeObject(forKey: defaultsKey)
             return
         }
-        if let data = try? JSONEncoder().encode(entries) {
+        Self.codecLock.lock()
+        let data = try? Self.sharedEncoder.encode(entries)
+        Self.codecLock.unlock()
+        if let data {
             userDefaults.set(data, forKey: defaultsKey)
         }
     }

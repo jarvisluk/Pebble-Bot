@@ -33,13 +33,20 @@ enum LocalOwnerAuthOutcome: Sendable, Equatable {
 }
 
 enum OwnerAuthProofBuilder {
-    static func formatVerifiedAtRFC3339(_ date: Date) -> String {
-        let unixSec = Int64(date.timeIntervalSince1970)
-        let canonical = Date(timeIntervalSince1970: TimeInterval(unixSec))
+    private static let rfc3339Lock = NSLock()
+    private static let rfc3339Formatter: ISO8601DateFormatter = {
         let fmt = ISO8601DateFormatter()
         fmt.timeZone = TimeZone(secondsFromGMT: 0)
         fmt.formatOptions = [.withInternetDateTime]
-        return fmt.string(from: canonical)
+        return fmt
+    }()
+
+    static func formatVerifiedAtRFC3339(_ date: Date) -> String {
+        let unixSec = Int64(date.timeIntervalSince1970)
+        let canonical = Date(timeIntervalSince1970: TimeInterval(unixSec))
+        rfc3339Lock.lock()
+        defer { rfc3339Lock.unlock() }
+        return rfc3339Formatter.string(from: canonical)
     }
 
     static func computeOnDeviceProof(
