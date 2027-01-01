@@ -51,6 +51,9 @@ type Store struct {
 	bgCancel                   context.CancelFunc
 	bgWG                       sync.WaitGroup
 	bgEmbedActive, closed      bool
+	backfillErrMu              sync.RWMutex
+	lastBackfillErr            string
+	lastBackfillErrAt          time.Time
 	magpieCache                *magpieDetectCache
 	clock                      func() time.Time
 	recordAccessMu             sync.Mutex

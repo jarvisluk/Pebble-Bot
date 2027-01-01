@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -48,6 +51,7 @@ type LocalASRPreset struct {
 	Repo        string
 	Filename    string
 	SizeBytes   int64
+	SHA256      string
 	Languages   string
 	Recommended bool
 }
@@ -158,6 +162,7 @@ type LocalWhisperManager struct {
 	httpClient     *http.Client
 	modelURLsFor   func(preset LocalASRPreset, mirrorURL string) []string
 	transcribeHook func(ctx context.Context, modelID string, req VoiceTranscribeRequest) (*VoiceTranscribeResult, error)
+	startupTimeout time.Duration
 	pathLookupMu   sync.Mutex
 	pathLookupEnv  string
 	pathLookupBin  string
@@ -319,12 +324,38 @@ func (m *LocalWhisperManager) InstalledModelIDs() []string {
 	return out
 }
 
+func (m *LocalWhisperManager) isProcAliveLocked() bool {
+	if m.cmd == nil || m.procDone == nil {
+		return false
+	}
+	select {
+	case <-m.procDone:
+		return false
+	default:
+		return true
+	}
+}
+
+func (m *LocalWhisperManager) clearProcStateLocked() {
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
+	m.idleTimerGen++
+	m.procGen++
+	m.activeReqs = 0
+	m.cmd = nil
+	m.procDone = nil
+	m.runningModel = ""
+	m.endpoint = ""
+}
+
 func (m *LocalWhisperManager) IsWarm(modelID string) bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
-	running, runningModel := m.cmd != nil && m.procDone != nil, m.runningModel
+	running, runningModel := m.isProcAliveLocked(), m.runningModel
 	m.mu.Unlock()
 	if !running {
 		return false
@@ -349,7 +380,12 @@ func (m *LocalWhisperManager) Status(activeModelID string) LocalASRStatus {
 	} else {
 		activeModelID = strings.ToLower(strings.TrimSpace(activeModelID))
 	}
-	running, runningModel, idleSec := m.cmd != nil && m.procDone != nil, m.runningModel, int(m.idleTimeout/time.Second)
+	running := m.isProcAliveLocked()
+	runningModel := ""
+	if running {
+		runningModel = m.runningModel
+	}
+	idleSec := int(m.idleTimeout / time.Second)
 	var instCopy *LocalASRInstallState
 	if m.installState != nil {
 		cp := *m.installState
@@ -415,7 +451,7 @@ func (m *LocalWhisperManager) defaultModelURLs(preset LocalASRPreset, mirrorURL 
 	return urls
 }
 
-func (m *LocalWhisperManager) StartInstall(baseCtx context.Context, modelID, mirrorURL string, onDone func(modelID string, err error)) (LocalASRStatus, error) {
+func (m *LocalWhisperManager) StartInstall(baseCtx context.Context, modelID, mirrorURL string, onDone func(modelID string, err error) error) (LocalASRStatus, error) {
 	if m == nil || m.rootDir == "" {
 		return LocalASRStatus{}, ErrLocalASRUnsupported
 	}
@@ -469,7 +505,9 @@ func (m *LocalWhisperManager) StartInstall(baseCtx context.Context, modelID, mir
 			err = ctx.Err()
 		}
 		if onDone != nil {
-			onDone(preset.ID, err)
+			if actErr := onDone(preset.ID, err); err == nil && actErr != nil {
+				err = fmt.Errorf("activate local ASR model %s: %w", preset.ID, actErr)
+			}
 		}
 		m.mu.Lock()
 		m.installCancel = nil
@@ -508,7 +546,7 @@ func (m *LocalWhisperManager) runInstall(ctx context.Context, preset LocalASRPre
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := m.downloadFile(ctx, rawURL, partPath, preset.SizeBytes); err != nil {
+		if err := m.downloadFile(ctx, rawURL, partPath, preset.SizeBytes, preset.SHA256); err != nil {
 			_ = os.Remove(partPath)
 			lastErr = err
 			continue
@@ -525,7 +563,33 @@ func (m *LocalWhisperManager) runInstall(ctx context.Context, preset LocalASRPre
 	return errors.New("no download URLs available for local ASR model")
 }
 
-func (m *LocalWhisperManager) downloadFile(ctx context.Context, rawURL, dstPath string, fallbackTotal int64) error {
+func isValidWhisperModelMagic(head []byte) bool {
+	if len(head) < 4 {
+		return false
+	}
+	switch string(head[:4]) {
+	case "lmgg", "ggml", "fmgg", "ggmf", "tjgg", "ggjt", "GGUF", "FUGG":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractHeaderSHA256(hdr http.Header) string {
+	for _, key := range []string{"X-Linked-Etag", "X-Checksum-Sha256", "ETag"} {
+		raw := strings.TrimSpace(hdr.Get(key))
+		raw = strings.TrimPrefix(raw, "W/")
+		raw = strings.Trim(raw, "\"'")
+		if len(raw) == 64 {
+			if _, err := hex.DecodeString(raw); err == nil {
+				return strings.ToLower(raw)
+			}
+		}
+	}
+	return ""
+}
+
+func (m *LocalWhisperManager) downloadFile(ctx context.Context, rawURL, dstPath string, fallbackTotal int64, expectedSHA string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -538,6 +602,10 @@ func (m *LocalWhisperManager) downloadFile(ctx context.Context, rawURL, dstPath 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("download %s: HTTP %d", rawURL, resp.StatusCode)
 	}
+	wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA))
+	if wantSHA == "" {
+		wantSHA = extractHeaderSHA256(resp.Header)
+	}
 	total := resp.ContentLength
 	if total <= 0 {
 		total = fallbackTotal
@@ -547,6 +615,9 @@ func (m *LocalWhisperManager) downloadFile(ctx context.Context, rawURL, dstPath 
 		return err
 	}
 	defer f.Close()
+	hasher := sha256.New()
+	var magicBuf [4]byte
+	magicLen := 0
 	buf := make([]byte, 64*1024)
 	var done int64
 	for {
@@ -555,9 +626,15 @@ func (m *LocalWhisperManager) downloadFile(ctx context.Context, rawURL, dstPath 
 			if done+int64(n) > maxLocalASRModelDownloadCap {
 				return errors.New("local ASR model exceeds maximum download size")
 			}
-			if _, wErr := f.Write(buf[:n]); wErr != nil {
+			chunk := buf[:n]
+			if magicLen < len(magicBuf) {
+				copied := copy(magicBuf[magicLen:], chunk)
+				magicLen += copied
+			}
+			if _, wErr := f.Write(chunk); wErr != nil {
 				return wErr
 			}
+			_, _ = hasher.Write(chunk)
 			done += int64(n)
 			m.mu.Lock()
 			if m.installState != nil && m.installState.Active {
@@ -574,6 +651,21 @@ func (m *LocalWhisperManager) downloadFile(ctx context.Context, rawURL, dstPath 
 		}
 		if rErr != nil {
 			return rErr
+		}
+	}
+	if done == 0 {
+		return errors.New("downloaded local ASR model is empty")
+	}
+	if resp.ContentLength > 0 && done != resp.ContentLength {
+		return fmt.Errorf("downloaded local ASR model truncated: got %d of %d bytes", done, resp.ContentLength)
+	}
+	if !isValidWhisperModelMagic(magicBuf[:magicLen]) {
+		return errors.New("downloaded local ASR model failed integrity check: invalid GGML/GGUF header")
+	}
+	if wantSHA != "" {
+		gotSHA := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			return fmt.Errorf("downloaded local ASR model sha256 mismatch: got %s, want %s", gotSHA, wantSHA)
 		}
 	}
 	return f.Sync()
@@ -658,14 +750,7 @@ func (m *LocalWhisperManager) StopServer() bool {
 	m.mu.Lock()
 	cmd := m.cmd
 	done := m.procDone
-	if m.idleTimer != nil {
-		m.idleTimer.Stop()
-		m.idleTimer = nil
-	}
-	m.cmd = nil
-	m.procDone = nil
-	m.runningModel = ""
-	m.endpoint = ""
+	m.clearProcStateLocked()
 	m.mu.Unlock()
 	if cmd == nil || cmd.Process == nil {
 		return false
@@ -722,20 +807,24 @@ func (m *LocalWhisperManager) acquireEndpoint(ctx context.Context, modelID strin
 		return "", nil, errors.New("local ASR manager closed")
 	}
 	if m.cmd != nil && m.procDone != nil && m.runningModel == preset.ID && m.endpoint != "" {
-		ep := m.endpoint
-		m.activeReqs++
-		if m.idleTimer != nil {
-			m.idleTimer.Stop()
-			m.idleTimer = nil
+		if m.isProcAliveLocked() {
+			ep, gen := m.endpoint, m.procGen
+			m.activeReqs++
+			if m.idleTimer != nil {
+				m.idleTimer.Stop()
+				m.idleTimer = nil
+			}
+			m.mu.Unlock()
+			m.procMu.Unlock()
+			return ep, m.makeReleaseFunc(gen), nil
 		}
-		m.mu.Unlock()
-		m.procMu.Unlock()
-		return ep, m.releaseLease, nil
+		m.clearProcStateLocked()
 	}
+	hasOtherCmd := m.cmd != nil
 	m.mu.Unlock()
 
 	// Stop existing process if switching model.
-	if m.cmd != nil {
+	if hasOtherCmd {
 		m.procMu.Unlock()
 		m.StopServer()
 		m.procMu.Lock()
@@ -762,12 +851,29 @@ func (m *LocalWhisperManager) acquireEndpoint(ctx context.Context, modelID strin
 		return "", nil, fmt.Errorf("start whisper-server: %w", err)
 	}
 	go func() {
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
+		m.mu.Lock()
+		wasCurrent := m.cmd == cmd
+		intentional := m.closed || !wasCurrent
+		if wasCurrent {
+			m.clearProcStateLocked()
+		}
 		close(done)
+		m.mu.Unlock()
+		if wasCurrent {
+			if !intentional {
+				log.Printf("[local-asr] whisper-server exited unexpectedly (model=%s): %v", preset.ID, waitErr)
+			}
+			m.emitStatus(true)
+		}
 	}()
 
 	ep := fmt.Sprintf("http://127.0.0.1:%d", port)
-	if err := waitForLocalWhisperReady(ctx, ep, done); err != nil {
+	timeout := m.startupTimeout
+	if timeout <= 0 {
+		timeout = localASRServerStartupTO
+	}
+	if err := waitForLocalWhisperReady(ctx, ep, done, timeout); err != nil {
 		_ = cmd.Process.Kill()
 		<-done
 		m.procMu.Unlock()
@@ -775,33 +881,58 @@ func (m *LocalWhisperManager) acquireEndpoint(ctx context.Context, modelID strin
 	}
 
 	m.mu.Lock()
+	select {
+	case <-done:
+		m.mu.Unlock()
+		m.procMu.Unlock()
+		return "", nil, errors.New("whisper-server exited during startup")
+	default:
+	}
+	if m.closed {
+		m.mu.Unlock()
+		_ = cmd.Process.Kill()
+		<-done
+		m.procMu.Unlock()
+		return "", nil, errors.New("local ASR manager closed")
+	}
 	m.cmd = cmd
 	m.procDone = done
 	m.procGen++
+	gen := m.procGen
 	m.runningModel = preset.ID
 	m.endpoint = ep
-	m.activeReqs++
+	m.activeReqs = 1
 	m.lastUsedAt = time.Now()
 	m.mu.Unlock()
 	m.procMu.Unlock()
 	m.emitStatus(true)
-	return ep, m.releaseLease, nil
+	return ep, m.makeReleaseFunc(gen), nil
 }
 
-func (m *LocalWhisperManager) releaseLease() {
-	m.mu.Lock()
-	if m.activeReqs > 0 {
-		m.activeReqs--
+func (m *LocalWhisperManager) makeReleaseFunc(gen uint64) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if m.procGen == gen {
+				if m.activeReqs > 0 {
+					m.activeReqs--
+				}
+				if m.activeReqs == 0 && m.isProcAliveLocked() {
+					m.lastUsedAt = time.Now()
+					m.armIdleTimerLocked()
+				}
+			}
+			m.mu.Unlock()
+		})
 	}
-	if m.activeReqs == 0 && m.cmd != nil {
-		m.lastUsedAt = time.Now()
-		m.armIdleTimerLocked()
-	}
-	m.mu.Unlock()
 }
 
-func waitForLocalWhisperReady(ctx context.Context, baseURL string, done <-chan struct{}) error {
-	deadline := time.Now().Add(localASRServerStartupTO)
+func waitForLocalWhisperReady(ctx context.Context, baseURL string, done <-chan struct{}, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = localASRServerStartupTO
+	}
+	deadline := time.Now().Add(timeout)
 	cli := &http.Client{Timeout: 2 * time.Second}
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()

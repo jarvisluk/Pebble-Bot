@@ -26,6 +26,8 @@ import (
 var (
 	tailcatDERPInitialReprobeDelay = 60 * time.Second
 	tailcatDERPReprobeInterval     = 5 * time.Minute
+	tailcatRetryInitialDelay       = 2 * time.Second
+	tailcatRetryMaxDelay           = 60 * time.Second
 	tailcatProbeBetterDERPFn       = tunnel.ProbeBetterDERPRegion
 	tailcatListenHandleFn          = tunnel.ListenHandle
 )
@@ -38,11 +40,13 @@ func viaTailcat(r *http.Request) bool { v, _ := r.Context().Value(viaTailcatKey)
 
 type tailcatServe struct {
 	mu               sync.Mutex
+	gen              uint64
 	state, link, err string
 	srv              *http.Server
 	handle           *tunnel.TailcatHandle
 	stop             func()
 	reprobeCancel    context.CancelFunc
+	retryCancel      context.CancelFunc
 }
 
 func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
@@ -63,6 +67,36 @@ func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
 func (s *HTTPServer) startTailcat(handler http.Handler) {
 	s.cfgMu.RLock()
 	enabled := s.cfg.TailcatEnabled()
+	s.cfgMu.RUnlock()
+	t := &s.tailcat
+	t.mu.Lock()
+	if !enabled {
+		if t.retryCancel != nil {
+			t.retryCancel()
+			t.retryCancel = nil
+		}
+		t.gen++
+		t.state = "disabled"
+		t.mu.Unlock()
+		return
+	}
+	if t.state == "connecting" || t.state == "ready" {
+		t.mu.Unlock()
+		return
+	}
+	if t.retryCancel != nil {
+		t.retryCancel()
+		t.retryCancel = nil
+	}
+	t.gen++
+	gen := t.gen
+	t.mu.Unlock()
+	s.launchTailcatAttempt(gen, handler, 0)
+}
+
+func (s *HTTPServer) launchTailcatAttempt(gen uint64, handler http.Handler, attempt int) {
+	s.cfgMu.RLock()
+	enabled := s.cfg.TailcatEnabled()
 	var derpMapURL string
 	if s.cfg.Tailcat != nil {
 		derpMapURL = s.cfg.Tailcat.DERPMapURL
@@ -70,12 +104,7 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 	s.cfgMu.RUnlock()
 	t := &s.tailcat
 	t.mu.Lock()
-	if !enabled {
-		t.state = "disabled"
-		t.mu.Unlock()
-		return
-	}
-	if t.state == "connecting" || t.state == "ready" {
+	if !enabled || t.gen != gen || s.serverBaseContext().Err() != nil {
 		t.mu.Unlock()
 		return
 	}
@@ -92,7 +121,7 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 		identity := filepath.Join(filepath.Dir(s.hub.Config().StateFile), "tailcat-identity.json")
 		handle, err := tailcatListenHandleFn(s.serverBaseContext(), identity, derpMapURL)
 		t.mu.Lock()
-		if t.state != "connecting" || t.srv != srv {
+		if t.gen != gen || t.state != "connecting" || t.srv != srv {
 			t.mu.Unlock()
 			if handle != nil {
 				_ = handle.Close()
@@ -100,9 +129,10 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 			return
 		}
 		if err != nil {
-			t.state, t.err, t.srv, t.handle = "error", err.Error(), nil, nil
+			t.state, t.err, t.link, t.srv, t.handle, t.stop = "error", err.Error(), "", nil, nil, nil
 			t.mu.Unlock()
-			log.Printf("[tailcat] %v", err)
+			log.Printf("[tailcat] start failed (attempt=%d): %v", attempt+1, err)
+			s.scheduleTailcatRetry(gen, handler, attempt+1)
 			return
 		}
 		reprobeCtx, reprobeCancel := context.WithCancel(s.serverBaseContext())
@@ -123,9 +153,108 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 			reprobeCancel()
 		}
 		log.Printf("[tailcat] ready; open the Web UI (Remote Access) for the link / QR code")
-		if err := srv.Serve(handle.TCPListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("[tailcat] serve: %v", err)
+		s.serveTailcatHandle(gen, handler, srv, handle, "initial")
+	}()
+}
+
+func (s *HTTPServer) serveTailcatHandle(gen uint64, handler http.Handler, srv *http.Server, handle *tunnel.TailcatHandle, label string) {
+	err := srv.Serve(handle.TCPListener)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("[tailcat] serve (%s): %v", label, err)
+	}
+	t := &s.tailcat
+	t.mu.Lock()
+	stillCurrent := t.gen == gen && t.srv == srv
+	var reprobeCancel context.CancelFunc
+	if stillCurrent {
+		errMsg := "tailcat listener exited"
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errMsg = err.Error()
 		}
+		reprobeCancel = t.reprobeCancel
+		t.state = "error"
+		t.err = errMsg
+		t.link = ""
+		t.srv = nil
+		t.handle = nil
+		t.stop = nil
+		t.reprobeCancel = nil
+	}
+	t.mu.Unlock()
+	if !stillCurrent {
+		return
+	}
+	if reprobeCancel != nil {
+		reprobeCancel()
+	}
+	if handle != nil {
+		_ = handle.Close()
+	}
+	s.invalidateMeshEntryLinksCache()
+	s.scheduleTailcatRetry(gen, handler, 1)
+}
+
+func tailcatBackoffDelay(attempt int) time.Duration {
+	base := tailcatRetryInitialDelay
+	if base <= 0 {
+		base = 2 * time.Second
+	}
+	maxDelay := tailcatRetryMaxDelay
+	if maxDelay <= 0 {
+		maxDelay = 60 * time.Second
+	}
+	shift := attempt - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 10 {
+		shift = 10
+	}
+	delay := base << shift
+	if delay <= 0 || delay > maxDelay {
+		delay = maxDelay
+	}
+	return delay
+}
+
+func (s *HTTPServer) scheduleTailcatRetry(gen uint64, handler http.Handler, attempt int) {
+	if s == nil {
+		return
+	}
+	baseCtx := s.serverBaseContext()
+	if baseCtx.Err() != nil {
+		return
+	}
+	s.cfgMu.RLock()
+	enabled := s.cfg.TailcatEnabled()
+	s.cfgMu.RUnlock()
+	if !enabled {
+		return
+	}
+	delay := tailcatBackoffDelay(attempt)
+	t := &s.tailcat
+	t.mu.Lock()
+	if t.gen != gen || t.state != "error" {
+		t.mu.Unlock()
+		return
+	}
+	if t.retryCancel != nil {
+		t.retryCancel()
+	}
+	rctx, rcancel := context.WithCancel(baseCtx)
+	t.retryCancel = rcancel
+	t.mu.Unlock()
+	log.Printf("[tailcat] scheduling reconnect attempt %d in %s", attempt, delay)
+	go func() {
+		defer rcancel()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-rctx.Done():
+			return
+		case <-timer.C:
+		}
+		s.launchTailcatAttempt(gen, handler, attempt)
 	}()
 }
 
@@ -196,6 +325,7 @@ func (s *HTTPServer) rotateTailcatHandle(ctx context.Context, handler http.Handl
 		return false
 	}
 	oldSrv, oldStop := t.srv, t.stop
+	gen := t.gen
 	t.srv = newSrv
 	t.handle = newHandle
 	t.link = newHandle.Link
@@ -211,11 +341,7 @@ func (s *HTTPServer) rotateTailcatHandle(ctx context.Context, handler http.Handl
 		}
 	}
 	s.invalidateMeshEntryLinksCache()
-	go func() {
-		if err := newSrv.Serve(newHandle.TCPListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("[tailcat] serve (rotated): %v", err)
-		}
-	}()
+	go s.serveTailcatHandle(gen, handler, newSrv, newHandle, "rotated")
 	go func() {
 		if oldSrv != nil {
 			sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -232,9 +358,13 @@ func (s *HTTPServer) rotateTailcatHandle(ctx context.Context, handler http.Handl
 }
 func (t *tailcatServe) shutdown(ctx context.Context) {
 	t.mu.Lock()
-	srv, stop, reprobeCancel := t.srv, t.stop, t.reprobeCancel
-	t.srv, t.stop, t.handle, t.reprobeCancel, t.state, t.link, t.err = nil, nil, nil, nil, "disabled", "", ""
+	srv, stop, reprobeCancel, retryCancel := t.srv, t.stop, t.reprobeCancel, t.retryCancel
+	t.gen++
+	t.srv, t.stop, t.handle, t.reprobeCancel, t.retryCancel, t.state, t.link, t.err = nil, nil, nil, nil, nil, "disabled", "", ""
 	t.mu.Unlock()
+	if retryCancel != nil {
+		retryCancel()
+	}
 	if reprobeCancel != nil {
 		reprobeCancel()
 	}

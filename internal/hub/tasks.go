@@ -4451,10 +4451,18 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if isRemoteAgentTask(task.Kind, task.DeviceID) && isRemoteOfflineTaskError(errMsg) {
 				hostID := firstNonEmptyTrimmed(task.DeviceID, firstNonEmptyTrimmed(task.OriginHost, "remote"))
 				hostName := h.resolveDeviceDisplayName(hostID)
-				if paused, deps, changed := h.pauseTaskForOfflineHost(task, hostID, hostName); changed {
+				paused, deps, changed := h.pauseTaskForOfflineHost(task, hostID, hostName)
+				if changed {
 					postCleanup = append(postCleanup, func() {
-						h.wakeMainBotsForOfflineHost(hostID, hostName, []state.BotTask{paused}, deps)
+						if paused.Kind == state.TaskKindRoutine && strings.TrimSpace(paused.RoutineID) != "" {
+							h.handleInterruptedRoutineForOfflineHost(paused, hostID, hostName)
+						} else {
+							h.wakeMainBotsForOfflineHost(hostID, hostName, []state.BotTask{paused}, deps)
+						}
 					})
+					return
+				}
+				if paused.Status == state.TaskStatusPausedOffline {
 					return
 				}
 			}

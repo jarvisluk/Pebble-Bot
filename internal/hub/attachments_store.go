@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -33,8 +34,9 @@ var (
 	ErrUploadOffsetInvalid = errors.New("chunked upload offset mismatch")
 	ErrUploadHashMismatch  = errors.New("chunked upload sha256 mismatch")
 	ErrUploadInterrupted   = errors.New("upload stream interrupted before completion")
-	ErrUploadTimeout       = errors.New("upload timed out")
-	ErrUploadEmpty         = errors.New("attachment is empty")
+	ErrUploadTimeout           = errors.New("upload timed out")
+	ErrUploadEmpty             = errors.New("attachment is empty")
+	ErrAttachmentStorageFailed = errors.New("attachment storage failed")
 )
 
 type AttachmentExpiredError struct {
@@ -266,23 +268,53 @@ func (h *Hub) finalizeInboundTempFile(ctx context.Context, botID, filename, tmpP
 	}
 	meta := inspectAttachmentFile(storagePath, safeName, mimeType, kind)
 	zzIf(storageMediaID != attID, func() { meta.MediaFileID = storageMediaID })
-	blobHash, now := h.putFileIntoEventLogBlob(ctx, storagePath, mimeType), time.Now().UTC()
+	cleanupMovedFile := func() {
+		if movedTmp && !dedupHit {
+			if rerr := os.Remove(storagePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				log.Printf("[attachments] cleanup orphaned media file %s failed: %v", storagePath, rerr)
+			}
+			h.removeMediaThumbs(storageMediaID)
+		}
+	}
+	blobHash, blobErr := h.putFileIntoEventLogBlob(ctx, storagePath, mimeType)
+	if blobErr != nil {
+		cleanupMovedFile()
+		log.Printf("[attachments] store eventlog blob failed bot=%s att=%s: %v", botID, attID, blobErr)
+		h.LogDiag("error", "storage", fmt.Sprintf("attachment blob store failed (%s): %v", attID, blobErr), map[string]string{
+			"botId": botID,
+			"attId": attID,
+			"err":   blobErr.Error(),
+		})
+		return InboundAttachment{}, movedTmp, fmt.Errorf("%w: store attachment blob: %v", ErrAttachmentStorageFailed, blobErr)
+	}
+	now := time.Now().UTC()
 	rec := state.AttachmentRecord{ID: attID, BotID: botID, BlobHash: blobHash, SHA256: shaHex, Filename: safeName, Kind: kind, MimeType: mimeType, Size: size, Status: state.AttachmentStatusStaged, OriginHost: h.localOriginHostID(), OriginPeer: h.localOriginPeerID(), Meta: meta, CreatedAt: now.Format(time.RFC3339Nano), UpdatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(stagedAttachmentTTL).Format(time.RFC3339Nano)}
-	zzIf(h.store != nil, func() { _ = h.store.UpsertAttachment(rec) })
+	if h.store != nil {
+		if err := h.store.UpsertAttachment(rec); err != nil {
+			cleanupMovedFile()
+			log.Printf("[attachments] persist attachment metadata failed bot=%s att=%s: %v", botID, attID, err)
+			h.LogDiag("error", "storage", fmt.Sprintf("attachment metadata persist failed (%s): %v", attID, err), map[string]string{
+				"botId": botID,
+				"attId": attID,
+				"err":   err.Error(),
+			})
+			return InboundAttachment{}, movedTmp, fmt.Errorf("%w: persist attachment metadata: %v", ErrAttachmentStorageFailed, err)
+		}
+	}
 	att := h.cacheAndBuildInboundAttachment(rec, storagePath, dedupHit)
 	return att, movedTmp, nil
 }
-func (h *Hub) putFileIntoEventLogBlob(ctx context.Context, filePath, mimeType string) string {
+func (h *Hub) putFileIntoEventLogBlob(ctx context.Context, filePath, mimeType string) (string, error) {
 	evLog := h.EventLog()
 	if evLog == nil {
-		return ""
+		return "", nil
 	}
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	ref, err := evLog.PutBlobFromFile(ctx, mimeType, filePath)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return ref.Hex()
+	return ref.Hex(), nil
 }
 func (h *Hub) cacheAndBuildInboundAttachment(rec state.AttachmentRecord, storagePath string, deduplicated bool) InboundAttachment {
 	media, hAtt := rec.ToMessageMedia(), harness.Attachment{ID: rec.ID, Kind: rec.Kind, Name: rec.Filename, MimeType: rec.MimeType, Path: storagePath, Size: rec.Size, BlobHash: rec.BlobHash, OriginPeerID: rec.OriginPeer, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary}
@@ -316,11 +348,19 @@ func (h *Hub) CheckInboundAttachmentByHash(ctx context.Context, botID, sha256Hex
 	attID, meta := generateMediaID(ext), existing.Meta
 	meta.MediaFileID = storageID
 	blobHash := existing.BlobHash
-	zzIf(blobHash == "", func() { blobHash = h.putFileIntoEventLogBlob(ctx, storagePath, existing.MimeType) })
+	if blobHash == "" {
+		var blobErr error
+		blobHash, blobErr = h.putFileIntoEventLogBlob(ctx, storagePath, existing.MimeType)
+		if blobErr != nil {
+			log.Printf("[attachments] store deduplicated attachment blob failed bot=%s att=%s: %v", botID, attID, blobErr)
+			return AttachmentHashCheckResult{}, fmt.Errorf("%w: store attachment blob: %v", ErrAttachmentStorageFailed, blobErr)
+		}
+	}
 	now := time.Now().UTC()
 	rec := state.AttachmentRecord{ID: attID, BotID: botID, BlobHash: blobHash, SHA256: cleanSHA, Filename: safeName, Kind: existing.Kind, MimeType: existing.MimeType, Size: info.Size(), Status: state.AttachmentStatusStaged, OriginHost: h.localOriginHostID(), OriginPeer: h.localOriginPeerID(), Meta: meta, CreatedAt: now.Format(time.RFC3339Nano), UpdatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(stagedAttachmentTTL).Format(time.RFC3339Nano)}
 	if err := h.store.UpsertAttachment(rec); err != nil {
-		return AttachmentHashCheckResult{}, err
+		log.Printf("[attachments] persist deduplicated attachment metadata failed bot=%s att=%s: %v", botID, attID, err)
+		return AttachmentHashCheckResult{}, fmt.Errorf("%w: persist attachment metadata: %v", ErrAttachmentStorageFailed, err)
 	}
 	att := h.cacheAndBuildInboundAttachment(rec, storagePath, true)
 	return AttachmentHashCheckResult{Hit: true, Attachment: &att}, nil
@@ -381,10 +421,17 @@ func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia
 	return media, atts, nil
 }
 func (h *Hub) commitInboundAttachments(mediaIDs []string, sessionID, messageUID string) {
-	if len(mediaIDs) == 0 {
+	if len(mediaIDs) == 0 || h.store == nil {
 		return
 	}
-	zzIf(h.store != nil, func() { _ = h.store.CommitAttachments(mediaIDs, sessionID, messageUID) })
+	if err := h.store.CommitAttachments(mediaIDs, sessionID, messageUID); err != nil {
+		log.Printf("[attachments] commit attachments failed session=%s msg=%s count=%d: %v", sessionID, messageUID, len(mediaIDs), err)
+		h.LogDiag("warn", "storage", fmt.Sprintf("commit attachments failed (count=%d): %v", len(mediaIDs), err), map[string]string{
+			"sessionId": sessionID,
+			"msgUid":    messageUID,
+			"err":       err.Error(),
+		})
+	}
 }
 // AttachmentOriginHost returns the origin host recorded for an attachment, if any.
 func (h *Hub) AttachmentOriginHost(botID, attID string) (string, bool) {
@@ -454,11 +501,19 @@ func (h *Hub) removeUnreferencedMediaFile(storageID string) {
 		return
 	}
 	if h.store != nil {
-		if refs, err := h.store.CountStorageMediaRefs(storageID); err == nil && refs > 0 {
+		refs, err := h.store.CountStorageMediaRefs(storageID)
+		if err != nil {
+			log.Printf("[attachments] count media refs failed (%s); preserving file: %v", storageID, err)
+			return
+		}
+		if refs > 0 {
 			return
 		}
 	}
-	_ = os.Remove(filepath.Join(h.mediaDir, storageID))
+	mediaPath := filepath.Join(h.mediaDir, storageID)
+	if err := os.Remove(mediaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("[attachments] remove media file %s failed: %v", mediaPath, err)
+	}
 	h.removeMediaThumbs(storageID)
 }
 func (h *Hub) ListBotAttachments(botID, sessionID string, limit int) ([]state.AttachmentRecord, error) {
@@ -698,9 +753,18 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 	}
 	cleaned := 0
 	if h.store != nil {
-		if expired, err := h.store.ListExpiredStagedAttachments(now, 200); err == nil {
+		expired, err := h.store.ListExpiredStagedAttachments(now, 200)
+		if err != nil {
+			log.Printf("[attachments-gc] list expired staged attachments failed: %v", err)
+			h.LogDiag("warn", "storage", fmt.Sprintf("attachment GC list expired failed: %v", err), map[string]string{
+				"err": err.Error(),
+			})
+		} else {
 			for _, rec := range expired {
-				_ = h.store.DeleteAttachment(rec.ID)
+				if err := h.store.DeleteAttachment(rec.ID); err != nil {
+					log.Printf("[attachments-gc] delete expired attachment %s failed: %v", rec.ID, err)
+					continue
+				}
 				h.inboundAttsMu.Lock()
 				delete(h.inboundAtts, rec.ID)
 				h.inboundAttsMu.Unlock()
@@ -725,24 +789,59 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 	}
 	h.chunkUploadsMu.Unlock()
 	for _, p := range expiredUploads {
-		_ = os.Remove(p)
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[attachments-gc] remove expired upload %s failed: %v", p, err)
+			continue
+		}
 		cleaned++
 	}
-	if entries, err := os.ReadDir(h.uploadStagingDir()); err == nil {
+	stagingDir := h.uploadStagingDir()
+	if entries, err := os.ReadDir(stagingDir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[attachments-gc] read staging dir %s failed: %v", stagingDir, err)
+		}
+	} else {
 		for _, ent := range entries {
-			if info, ierr := ent.Info(); ierr == nil && now.Sub(info.ModTime()) > chunkedUploadTTL {
-				_ = os.RemoveAll(filepath.Join(h.uploadStagingDir(), ent.Name()))
+			info, ierr := ent.Info()
+			if ierr != nil {
+				if !errors.Is(ierr, os.ErrNotExist) {
+					log.Printf("[attachments-gc] stat staging entry %s failed: %v", ent.Name(), ierr)
+				}
+				continue
+			}
+			if now.Sub(info.ModTime()) > chunkedUploadTTL {
+				target := filepath.Join(stagingDir, ent.Name())
+				if rerr := os.RemoveAll(target); rerr != nil {
+					log.Printf("[attachments-gc] remove stale staging entry %s failed: %v", target, rerr)
+					continue
+				}
 				cleaned++
 			}
 		}
 	}
-	if entries, err := os.ReadDir(h.runAttachmentsRootDir()); err == nil {
+	runAttsDir := h.runAttachmentsRootDir()
+	if entries, err := os.ReadDir(runAttsDir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[attachments-gc] read run-attachments dir %s failed: %v", runAttsDir, err)
+		}
+	} else {
 		for _, ent := range entries {
 			if !strings.HasPrefix(ent.Name(), "task-") {
 				continue
 			}
-			if info, ierr := ent.Info(); ierr == nil && now.Sub(info.ModTime()) > runAttachmentStaleTTL {
-				_ = os.RemoveAll(filepath.Join(h.runAttachmentsRootDir(), ent.Name()))
+			info, ierr := ent.Info()
+			if ierr != nil {
+				if !errors.Is(ierr, os.ErrNotExist) {
+					log.Printf("[attachments-gc] stat run-attachment entry %s failed: %v", ent.Name(), ierr)
+				}
+				continue
+			}
+			if now.Sub(info.ModTime()) > runAttachmentStaleTTL {
+				target := filepath.Join(runAttsDir, ent.Name())
+				if rerr := os.RemoveAll(target); rerr != nil {
+					log.Printf("[attachments-gc] remove stale run-attachment entry %s failed: %v", target, rerr)
+					continue
+				}
 				cleaned++
 			}
 		}
@@ -753,7 +852,7 @@ func (h *Hub) startAttachmentGCLoop() {
 	if h == nil {
 		return
 	}
-	go func() {
+	h.GoBackground(func() {
 		h.RunAttachmentGC(time.Now().UTC())
 		ticker := time.NewTicker(attachmentGCInterval)
 		defer ticker.Stop()
@@ -764,9 +863,14 @@ func (h *Hub) startAttachmentGCLoop() {
 			case now := <-ticker.C:
 				h.RunAttachmentGC(now.UTC())
 				if evLog := h.EventLog(); evLog != nil {
-					_, _ = evLog.RunMaintenance(h.bgCtx)
+					if _, err := evLog.RunMaintenance(h.bgCtx); err != nil && !errors.Is(err, context.Canceled) {
+						log.Printf("[attachments-gc] eventlog maintenance failed: %v", err)
+						h.LogDiag("warn", "storage", fmt.Sprintf("eventlog maintenance failed: %v", err), map[string]string{
+							"err": err.Error(),
+						})
+					}
 				}
 			}
 		}
-	}()
+	})
 }

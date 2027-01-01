@@ -75,6 +75,7 @@ type Host struct {
 	activeURL, activeToken, status, statusState, statusError string
 	joinCompat                                               *compat.Report
 	initialSyncWarning                                       string
+	localSessionGen                                          uint64
 	stop                                                     func()
 	localEmbed                                               *memory.LocalLlamaManager
 	browseLANFn                                              func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
