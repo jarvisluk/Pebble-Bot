@@ -352,6 +352,7 @@ func TestHandleDesktopTargetsListsOnlyPhysicalMachinesAndActiveMachineVirtualScr
 		Name    string `json:"name"`
 		HostID  string `json:"hostId"`
 		Slot    string `json:"slot"`
+		Local   bool   `json:"local"`
 		Virtual bool   `json:"virtual"`
 	}
 	type virtualEntry struct {
@@ -384,7 +385,7 @@ func TestHandleDesktopTargetsListsOnlyPhysicalMachinesAndActiveMachineVirtualScr
 
 	targets, machines := fetchTargets()
 	for _, tgt := range targets {
-		if tgt.Virtual || strings.Contains(tgt.ID, ":virtual:") || strings.HasPrefix(tgt.ID, "virtual:") {
+		if (tgt.Virtual && !tgt.Local) || tgt.Slot != "" || strings.Contains(tgt.ID, ":virtual:") || strings.HasPrefix(tgt.ID, "virtual:") {
 			t.Fatalf("top-level targets must contain only physical machines, found virtual target: %+v", tgt)
 		}
 	}
@@ -434,7 +435,7 @@ func TestHandleDesktopTargetsListsOnlyPhysicalMachinesAndActiveMachineVirtualScr
 
 	targets, machines = fetchTargets()
 	for _, tgt := range targets {
-		if tgt.Virtual || strings.Contains(tgt.ID, ":virtual:") || strings.HasPrefix(tgt.ID, "virtual:") {
+		if (tgt.Virtual && !tgt.Local) || tgt.Slot != "" || strings.Contains(tgt.ID, ":virtual:") || strings.HasPrefix(tgt.ID, "virtual:") {
 			t.Fatalf("top-level targets must never include virtual screens even when active, got %+v", tgt)
 		}
 	}

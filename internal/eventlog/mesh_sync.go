@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,9 +67,10 @@ func WithEventSyncHook(fn func(peer mesh.PeerID, stats ReconcileStats)) MeshSync
 }
 
 type eventSyncFlight struct {
-	done  chan struct{}
-	stats ReconcileStats
-	err   error
+	done    chan struct{}
+	waiters atomic.Int32
+	stats   ReconcileStats
+	err     error
 }
 
 type peerSuppressedStall struct {
@@ -542,6 +544,7 @@ func (m *MeshSync) SyncEventLog(ctx context.Context, peer mesh.PeerID) (Reconcil
 	for attempt := 0; attempt < 2; attempt++ {
 		m.syncFlightsMu.Lock()
 		if f, ok := m.syncFlights[peer]; ok {
+			f.waiters.Add(1)
 			m.syncFlightsMu.Unlock()
 			select {
 			case <-ctx.Done():

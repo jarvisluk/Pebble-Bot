@@ -176,9 +176,18 @@ func TestMeshSyncWaiterDeadlineExceededRespectsBackoff(t *testing.T) {
 		errCh <- err
 	}()
 
-	// Let the waiter block on <-f.done, then simulate leader finishing with DeadlineExceeded
-	// after recording per-peer error backoff.
-	time.Sleep(25 * time.Millisecond)
+	// Wait until the waiter joins the in-flight sync, then simulate leader finishing
+	// with DeadlineExceeded after recording per-peer error backoff.
+	waitDeadline := time.Now().Add(3 * time.Second)
+	pollTick := time.NewTicker(time.Millisecond)
+	for f.waiters.Load() < 1 {
+		if time.Now().After(waitDeadline) {
+			pollTick.Stop()
+			t.Fatal("timed out waiting for SyncEventLog waiter to join in-flight sync")
+		}
+		<-pollTick.C
+	}
+	pollTick.Stop()
 	syncA.recordSyncOutcome(peerB, ReconcileStats{}, context.DeadlineExceeded)
 	f.err = context.DeadlineExceeded
 	syncA.syncFlightsMu.Lock()
