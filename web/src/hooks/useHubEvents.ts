@@ -187,6 +187,17 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       };
       if (m.role === 'user' || m.role === 'context_rotation') {
         bubbleExpandStore.clearPendingCarryover(m.botId);
+        if (m.role === 'user' && !m.steered && liveTurnHandoffCancelsRef.current.has(m.botId)) {
+          const heldLt = liveTurnStore.getLiveTurn(m.botId);
+          if (heldLt && !(heldLt.afterMessageId || '').trim()) {
+            cancelLiveTurnHandoff(m.botId);
+            pendingTurnChunksRef.current.delete(m.botId);
+            const durableAssistant = findDurableAssistantForLiveTurn(cur.msgsMapRef?.current[m.botId], heldLt);
+            bubbleExpandStore.carryoverLiveTurn(m.botId, heldLt, durableAssistant?.id);
+            cur.setToolMap((tm) => { if (!(m.botId in tm)) return tm; const copy = { ...tm }; delete copy[m.botId]; return copy; });
+            liveTurnStore.update((prev) => clearLiveTurn(prev, m.botId));
+          }
+        }
       }
       if (m.role === 'agent_reply') {
         const lt = liveTurnStore.getLiveTurn(m.botId);
@@ -361,8 +372,26 @@ export function useHubEvents(opts: UseHubEventsOpts) {
           liveTurnStore.update((prev) => clearLiveTurn(prev, st.id));
         }
       } else if (st.liveTurn) {
+        const wasInHandoff = liveTurnHandoffCancelsRef.current.has(st.id);
         cancelLiveTurnHandoff(st.id);
-        const nextLive = st.liveTurn as LiveTurnFromStatus; const prevTurnId = liveTurnStore.getLiveTurn(st.id)?.turnId || ''; liveTurnStore.update((prev) => mergeLiveTurnFromStatus(prev, st.id, nextLive)); if (prevTurnId && nextLive.turnId && prevTurnId !== nextLive.turnId && !nextLive.lastTool) { cur.setToolMap((tm) => { if (!(st.id in tm)) return tm; const copy = { ...tm }; delete copy[st.id]; return copy; }); } if (nextLive.lastTool) { cur.setToolMap((prev) => prev[st.id] === nextLive.lastTool ? prev : { ...prev, [st.id]: nextLive.lastTool! }); }
+        const nextLive = st.liveTurn as LiveTurnFromStatus;
+        const prevTurnId = liveTurnStore.getLiveTurn(st.id)?.turnId || '';
+        liveTurnStore.update((prev) => {
+          const base = wasInHandoff && !nextLive.turnId ? clearLiveTurn(prev, st.id) : prev;
+          return mergeLiveTurnFromStatus(base, st.id, nextLive);
+        });
+        if (prevTurnId && nextLive.turnId && prevTurnId !== nextLive.turnId && !nextLive.lastTool) { cur.setToolMap((tm) => { if (!(st.id in tm)) return tm; const copy = { ...tm }; delete copy[st.id]; return copy; }); }
+        if (nextLive.lastTool) { cur.setToolMap((prev) => prev[st.id] === nextLive.lastTool ? prev : { ...prev, [st.id]: nextLive.lastTool! }); }
+      } else {
+        cancelLiveTurnHandoff(st.id);
+        pendingTurnChunksRef.current.delete(st.id);
+        const activeLt = liveTurnStore.getLiveTurn(st.id);
+        if (activeLt) {
+          const durableAssistant = findDurableAssistantForLiveTurn(cur.msgsMapRef?.current[st.id], activeLt);
+          bubbleExpandStore.carryoverLiveTurn(st.id, activeLt, durableAssistant?.id);
+          liveTurnStore.update((prev) => clearLiveTurn(prev, st.id));
+          cur.setToolMap((tm) => { if (!(st.id in tm)) return tm; const copy = { ...tm }; delete copy[st.id]; return copy; });
+        }
       }
     });
     on('live_usage', ({ payload: p }: { payload?: { botId?: string; sessionId?: string; contextTokens?: number; contextWindowTokens?: number; }; }) => {
@@ -390,16 +419,48 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         return copy;
       });
     });
-    on('tool_use', ({ payload: p }: { payload?: ToolUsePayload; }) => { if (!p?.botId) return; if (hasTerminalReplyForBotTurn(p.botId, p)) return; cancelLiveTurnHandoff(p.botId); flushPendingTurnChunks(p.botId); const nextTool = p.tool || ''; optsRef.current.setToolMap((prev) => (prev[p.botId!] === nextTool ? prev : { ...prev, [p.botId!]: nextTool })); liveTurnStore.update((prev) => applyToolUseEvent(prev, p.botId!, p)); }); on('turn_chunk', ({ payload: p }: { payload?: TurnChunkPayload; }) => { if (!p?.botId || !p.turnId) return; if (!p.chunk && !p.interimText && !(p.segmentSeq && p.segmentSeq > 0)) return; if (hasTerminalReplyForBotTurn(p.botId, p)) return; cancelLiveTurnHandoff(p.botId); const bid = p.botId; const queue = pendingTurnChunksRef.current; const existing = queue.get(bid); if (existing && existing.length > 0) { const last = existing[existing.length - 1]; const segAdvanced = typeof p.segmentSeq === 'number' && p.segmentSeq > (typeof last.segmentSeq === 'number' ? last.segmentSeq : 0); const orderAdvanced = typeof p.interimOrder === 'number' && p.interimOrder > (typeof last.interimOrder === 'number' ? last.interimOrder : 0); if (last.turnId !== p.turnId || segAdvanced || orderAdvanced) { queue.delete(bid); if (queue.size === 0) { cancelTurnChunkFlush(); } lastTurnChunkFlushAtRef.current = performance.now(); liveTurnStore.update((prev) => applyTurnChunkBatch(applyTurnChunkBatch(prev, bid, existing), bid, [p])); return; } existing.push(p); } else { queue.set(bid, [p]); } scheduleTurnChunkFlush(); });
+    on('tool_use', ({ payload: p }: { payload?: ToolUsePayload; }) => {
+      if (!p?.botId) return;
+      if (hasTerminalReplyForBotTurn(p.botId, p)) return;
+      const wasInHandoff = liveTurnHandoffCancelsRef.current.has(p.botId);
+      cancelLiveTurnHandoff(p.botId);
+      const curLt = liveTurnStore.getLiveTurn(p.botId);
+      const incomingTurnId = (p.turnId || '').trim();
+      const switchedTurn = Boolean(curLt && ((wasInHandoff && !incomingTurnId) || (incomingTurnId && curLt.turnId && curLt.turnId !== incomingTurnId) || (p.afterMessageId && curLt.afterMessageId && p.afterMessageId !== curLt.afterMessageId)));
+      if (switchedTurn) {
+        pendingTurnChunksRef.current.delete(p.botId);
+      } else {
+        flushPendingTurnChunks(p.botId);
+      }
+      const nextTool = p.tool || '';
+      optsRef.current.setToolMap((prev) => (prev[p.botId!] === nextTool ? prev : { ...prev, [p.botId!]: nextTool }));
+      liveTurnStore.update((prev) => {
+        const base = wasInHandoff && !incomingTurnId ? clearLiveTurn(prev, p.botId!) : prev;
+        return applyToolUseEvent(base, p.botId!, p);
+      });
+    });
+    on('turn_chunk', ({ payload: p }: { payload?: TurnChunkPayload; }) => { if (!p?.botId || !p.turnId) return; if (!p.chunk && !p.interimText && !(p.segmentSeq && p.segmentSeq > 0)) return; if (hasTerminalReplyForBotTurn(p.botId, p)) return; cancelLiveTurnHandoff(p.botId); const bid = p.botId; const queue = pendingTurnChunksRef.current; const existing = queue.get(bid); if (existing && existing.length > 0) { const last = existing[existing.length - 1]; const segAdvanced = typeof p.segmentSeq === 'number' && p.segmentSeq > (typeof last.segmentSeq === 'number' ? last.segmentSeq : 0); const orderAdvanced = typeof p.interimOrder === 'number' && p.interimOrder > (typeof last.interimOrder === 'number' ? last.interimOrder : 0); if (last.turnId !== p.turnId || segAdvanced || orderAdvanced) { queue.delete(bid); if (queue.size === 0) { cancelTurnChunkFlush(); } lastTurnChunkFlushAtRef.current = performance.now(); liveTurnStore.update((prev) => applyTurnChunkBatch(last.turnId !== p.turnId ? prev : applyTurnChunkBatch(prev, bid, existing), bid, [p])); return; } existing.push(p); } else { queue.set(bid, [p]); } scheduleTurnChunkFlush(); });
     on('turn_plan', ({ payload: p }: { payload?: TurnPlanPayload; }) => { if (!p?.botId || !p.turnId || !p.plan) return; if (hasTerminalReplyForBotTurn(p.botId, p)) return; flushPendingTurnChunks(p.botId); liveTurnStore.update((prev) => applyTurnPlanEvent(prev, p.botId!, p)); });
     on('turn_retry', ({ payload: p }: { payload?: TurnRetryPayload; }) => { if (!p?.botId || !p.turnId) return; if (hasTerminalReplyForBotTurn(p.botId, p)) return; flushPendingTurnChunks(p.botId); liveTurnStore.update((prev) => applyTurnRetryEvent(prev, p.botId!, p)); });
     on('turn_steered', ({ payload: p }: { payload?: TurnSteeredPayload; }) => {
       if (!p?.botId || p.taskId) return;
+      const nextAfterId = (p.afterMessageId || p.messageId || '').trim() || undefined;
+      if (hasTerminalReplyForBotTurn(p.botId, { turnId: p.turnId, sessionId: p.sessionId, turn: p.turn, afterMessageId: nextAfterId })) return;
+      const wasInHandoff = liveTurnHandoffCancelsRef.current.has(p.botId);
       cancelLiveTurnHandoff(p.botId);
-      flushPendingTurnChunks(p.botId);
-      const prevTurnId = liveTurnStore.getLiveTurn(p.botId)?.turnId || '';
-      liveTurnStore.update((prev) => applyTurnSteeredEvent(prev, p.botId!, p));
-      if (p.turnId && prevTurnId && p.turnId !== prevTurnId) {
+      const curLt = liveTurnStore.getLiveTurn(p.botId);
+      const prevTurnId = curLt?.turnId || '';
+      const switchedTurn = Boolean(curLt && ((wasInHandoff && !(p.turnId || '').trim()) || (p.turnId && prevTurnId && p.turnId !== prevTurnId) || (nextAfterId && curLt.afterMessageId && nextAfterId !== curLt.afterMessageId)));
+      if (switchedTurn) {
+        pendingTurnChunksRef.current.delete(p.botId);
+      } else {
+        flushPendingTurnChunks(p.botId);
+      }
+      liveTurnStore.update((prev) => {
+        const base = wasInHandoff && !(p.turnId || '').trim() ? clearLiveTurn(prev, p.botId!) : prev;
+        return applyTurnSteeredEvent(base, p.botId!, p);
+      });
+      if (switchedTurn) {
         optsRef.current.setToolMap((tm) => {
           if (!(p.botId! in tm)) return tm;
           const copy = { ...tm };

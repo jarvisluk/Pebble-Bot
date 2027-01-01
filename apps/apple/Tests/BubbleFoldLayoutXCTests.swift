@@ -3290,4 +3290,111 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertEqual(hub.liveTurns["alpha"]?.textOffset, 17)
         XCTAssertEqual(hub.liveTurns["alpha"]?.interimOffset, 7)
     }
+
+    func testLiveTurnCrossTurnIsolationDuringHandoffToolUseAndSteer() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true)]
+        hub.msgs["alpha"] = [
+            ChatMessage(id: "u_1", botId: "alpha", sessionId: "ses_iso", turn: 1, role: "user", text: "status?")
+        ]
+
+        // 1. Turn 1 streams prose, then bot_status(busy=false) arrives ahead of durable reply -> handoff grace.
+        let turn1 = LiveTurn(
+            turnId: "ses_iso:1:1000",
+            sessionId: "ses_iso",
+            turn: 1,
+            startedAt: 1000,
+            afterMessageId: "u_1",
+            text: "Dispatching background check now.",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Dispatching background check now."
+        )
+        hub.setLiveTurn("alpha", turn1)
+        hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: false)))
+        XCTAssertNotNil(hub.liveTurns["alpha"], "Turn 1 should be held during handoff grace")
+        XCTAssertNotNil(hub.liveTurnHandoffTasks["alpha"], "handoff task should be active")
+
+        // 2. Turn 2 begins with bot_status(busy=true, liveTurn=nil) -> must clear Turn 1's held prose/timer immediately.
+        hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: nil)))
+        XCTAssertNil(hub.liveTurns["alpha"], "bot_status(busy=true, liveTurn=nil) must clear held Turn 1 liveTurn")
+        XCTAssertNil(hub.liveTurnHandoffTasks["alpha"], "handoff task must be cancelled on new busy status")
+
+        // 3. Re-enter handoff grace for Turn 1, then Turn 2 starts directly with a minimal tool_use (empty turnId).
+        // Must NOT merge Turn 2's tool_use into Turn 1's held prose or startedAt timer.
+        hub.setLiveTurn("alpha", turn1)
+        hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: false)))
+        XCTAssertNotNil(hub.liveTurnHandoffTasks["alpha"])
+        hub.handleEvent(.toolUse(SSEToolUsePayload(botId: "alpha", tool: "task_spawn", seq: 1, turnId: nil, startedAt: 9000)))
+        XCTAssertEqual(hub.liveTurns["alpha"]?.lastTool, "task_spawn")
+        XCTAssertNil(hub.liveTurns["alpha"]?.text, "minimal tool_use after handoff must not inherit Turn 1 text")
+        XCTAssertNil(hub.liveTurns["alpha"]?.interimText, "minimal tool_use after handoff must not inherit Turn 1 interimText")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.startedAt, 9000, "new turn must not inherit Turn 1 startedAt timer")
+
+        // 4. turn_steered moving anchor from u_1 -> u_2 even with empty/matching turnId must reset prose & timer.
+        hub.setLiveTurn("alpha", turn1)
+        hub.handleEvent(.turnSteered(SSETurnSteeredPayload(
+            botId: "alpha",
+            taskId: nil,
+            messageId: "u_2",
+            sessionId: "ses_iso",
+            turn: 1,
+            turnId: "ses_iso:1:1000",
+            afterMessageId: "u_2",
+            startedAt: 15000
+        )))
+        XCTAssertEqual(hub.liveTurns["alpha"]?.afterMessageId, "u_2")
+        XCTAssertNil(hub.liveTurns["alpha"]?.text, "turn_steered to new afterMessageId must clear previous prose")
+        XCTAssertNil(hub.liveTurns["alpha"]?.interimText, "turn_steered to new afterMessageId must clear previous interimText")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.startedAt, 15000, "turn_steered to new afterMessageId must reset timer")
+
+        // 5. hasTerminalAssistantReplyForTurn must NOT drop Turn 2 or post-steer :s1 events before u_2 lands in msgs.
+        let unnumberedTurn1Reply = ChatMessage(
+            id: "a_1_unnum",
+            botId: "alpha",
+            sessionId: "ses_iso",
+            turn: nil,
+            role: "assistant",
+            text: "Turn 1 reply",
+            durationMs: 800
+        )
+        let preSteerCheckpointReply = ChatMessage(
+            id: "a_1_ckpt",
+            botId: "alpha",
+            sessionId: "ses_iso",
+            turn: 1,
+            role: "assistant",
+            text: "Pre-steer reply",
+            durationMs: 800
+        )
+        XCTAssertFalse(
+            hasTerminalAssistantReplyForTurn(
+                messages: [hub.msgs["alpha"]![0], unnumberedTurn1Reply],
+                turn: 2,
+                sessionId: "ses_iso",
+                afterMessageId: "u_2_not_yet_landed",
+                turnId: "ses_iso:2:2000"
+            ),
+            "unnumbered Turn 1 reply must not drop Turn 2 events before u_2 lands"
+        )
+        XCTAssertFalse(
+            hasTerminalAssistantReplyForTurn(
+                messages: [hub.msgs["alpha"]![0], preSteerCheckpointReply],
+                turn: 1,
+                sessionId: "ses_iso",
+                afterMessageId: "u_2_steer_not_yet_landed",
+                turnId: "ses_iso:1:2000:s1"
+            ),
+            "pre-steer checkpoint assistant reply must not drop post-steer :s1 events before u_2 lands"
+        )
+
+        // 6. Stale bot_status(busy=true, liveTurn=turn1) after Turn 1 terminal reply clears stale active liveTurn too.
+        hub.msgs["alpha"] = [
+            ChatMessage(id: "u_1", botId: "alpha", sessionId: "ses_iso", turn: 1, role: "user", text: "status?"),
+            preSteerCheckpointReply
+        ]
+        hub.setLiveTurn("alpha", turn1)
+        hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn1)))
+        XCTAssertNil(hub.liveTurns["alpha"], "stale bot_status for finished turn must clear matching active liveTurn")
+    }
 }

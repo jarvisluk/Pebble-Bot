@@ -10,13 +10,16 @@ import ai.pebble.android.data.SseObserveAction
 import ai.pebble.android.data.coalesceChunkBatch
 import ai.pebble.android.data.hasTerminalAssistantReplyForEventPayload
 import ai.pebble.android.data.hasTerminalAssistantReplyForTurn
+import ai.pebble.android.data.isSameLiveTurnIdentity
 import ai.pebble.android.data.isTerminalAssistantMessage
 import ai.pebble.android.data.mergeChunkWithUtf16Offset
 import ai.pebble.android.data.mergeLiveTurnStatus
 import ai.pebble.android.data.optNonNegIntField
 import ai.pebble.android.data.reconcileBotsAgainstTerminalReplies
+import ai.pebble.android.data.reduceToolUseEvent
 import ai.pebble.android.data.reduceTurnChunkBatch
 import ai.pebble.android.data.reduceTurnChunkEvent
+import ai.pebble.android.data.reduceTurnSteeredEvent
 import ai.pebble.android.data.shouldConvergeBotIdleOnDurableReply
 import ai.pebble.android.data.strField
 import kotlinx.serialization.json.JsonObject
@@ -355,5 +358,71 @@ class LiveTurnReconnectAndOffsetTest {
         assertEquals(70004, merged?.textOffset)
         assertEquals(newerTail, merged?.interimText)
         assertEquals(70004, merged?.interimOffset)
+    }
+
+    @Test
+    fun crossTurnIdentityIsolationResetsProseAndTimerAcrossAnchorTurnAndHandoffBoundaries() {
+        val turn1 = LiveTurn(
+            turnId = "s1:1:1000",
+            sessionId = "s1",
+            turn = 1,
+            startedAt = 1000L,
+            afterMessageId = "u1",
+            text = "Dispatching background check now.",
+            segmentSeq = 1L,
+            interimKind = "prose",
+            interimText = "Dispatching background check now.",
+        )
+
+        // Handoff guard rejects empty turnId from merging into held Turn 1.
+        assertFalse(isSameLiveTurnIdentity(turn1, "", "s1", null, null, currentInHandoff = true))
+
+        // tool_use anchored to u2 (even without turnId) resets prose and startedAt timer.
+        val afterTool = reduceToolUseEvent(
+            existing = turn1,
+            p = jsonObj("""{"botId":"alpha","tool":"task_spawn","seq":1,"afterMessageId":"u2","startedAt":9000}"""),
+            nowMs = 9000L,
+        )
+        assertEquals("u2", afterTool.afterMessageId)
+        assertEquals("task_spawn", afterTool.lastTool)
+        assertEquals("", afterTool.text.orEmpty())
+        assertTrue(afterTool.interimText.isNullOrEmpty())
+        assertEquals(9000L, afterTool.startedAt)
+
+        // turn_steered moving anchor u1 -> u2 even with matching turnId resets prose and timer.
+        val afterSteer = reduceTurnSteeredEvent(
+            existing = turn1,
+            p = jsonObj("""{"botId":"alpha","messageId":"u2","sessionId":"s1","turn":1,"turnId":"s1:1:1000","afterMessageId":"u2","startedAt":15000}"""),
+            nowMs = 15000L,
+        )
+        assertNotNull(afterSteer)
+        assertEquals("u2", afterSteer?.afterMessageId)
+        assertTrue(afterSteer?.text.isNullOrEmpty())
+        assertTrue(afterSteer?.interimText.isNullOrEmpty())
+        assertEquals(15000L, afterSteer?.startedAt)
+
+        // Post-steer :s1 event must not be dropped by pre-steer checkpoint before u2 lands.
+        val u1 = ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1, text = "status?")
+        val ckpt = ChatMessage(id = "a1_ckpt", role = "assistant", sessionId = "s1", turn = 1, text = "Pre-steer", durationMs = 800.0)
+        assertFalse(
+            hasTerminalAssistantReplyForTurn(
+                messages = listOf(u1, ckpt),
+                sessionId = "s1",
+                turn = 1,
+                afterMessageId = "u2_not_yet_landed",
+                turnId = "s1:1:2000:s1",
+            ),
+        )
+        // Unnumbered Turn 1 reply must not drop Turn 2 events before u2 lands.
+        val unnum = ChatMessage(id = "a1_unnum", role = "assistant", sessionId = "s1", turn = null, text = "Turn 1", durationMs = 800.0)
+        assertFalse(
+            hasTerminalAssistantReplyForTurn(
+                messages = listOf(u1, unnum),
+                sessionId = "s1",
+                turn = 2,
+                afterMessageId = "u2_not_yet_landed",
+                turnId = "s1:2:2000",
+            ),
+        )
     }
 }

@@ -922,19 +922,54 @@ export interface TurnIdentityRef {
   afterMessageId?: string;
 }
 
+function parseTurnSteerEpochFromId(turnId?: string): number {
+  if (!turnId) return 0;
+  const idx = turnId.lastIndexOf(':s');
+  if (idx < 0 || idx + 2 >= turnId.length) return 0;
+  let n = 0;
+  for (let i = idx + 2; i < turnId.length; i += 1) {
+    const code = turnId.charCodeAt(i);
+    if (code < 48 || code > 57) return 0;
+    n = n * 10 + (code - 48);
+  }
+  return n;
+}
+
+function parseTurnIdentityFromId(turnId?: string): { sessionId: string; turn: number } | null {
+  const raw = (turnId || '').trim();
+  if (!raw) return null;
+  const first = raw.indexOf(':');
+  if (first <= 0) return null;
+  const second = raw.indexOf(':', first + 1);
+  if (second <= first + 1) return null;
+  const sid = raw.slice(0, first);
+  const turnNum = Number(raw.slice(first + 1, second));
+  if (!Number.isInteger(turnNum) || turnNum <= 0) return null;
+  return { sessionId: sid, turn: turnNum };
+}
+
 export function hasTerminalAssistantReplyForTurn(
   msgsList: ReadonlyArray<ChatMessage> | undefined,
   turnRef: TurnIdentityRef | undefined | null,
 ): boolean {
   if (!msgsList || msgsList.length === 0 || !turnRef) return false;
   const afterId = (turnRef.afterMessageId || '').trim();
-  const ltTurn =
+  let ltTurn =
     typeof turnRef.turn === 'number' && Number.isFinite(turnRef.turn) && turnRef.turn > 0
       ? turnRef.turn
       : 0;
-  const ltSid = (turnRef.sessionId || '').trim();
+  let ltSid = (turnRef.sessionId || '').trim();
+  if ((!ltSid || ltTurn <= 0) && turnRef.turnId) {
+    const parsed = parseTurnIdentityFromId(turnRef.turnId);
+    if (parsed) {
+      if (!ltSid) ltSid = parsed.sessionId;
+      if (ltTurn <= 0) ltTurn = parsed.turn;
+    }
+  }
   if (!afterId && ltTurn <= 0) return false;
+  const incomingSteerEpoch = parseTurnSteerEpochFromId(turnRef.turnId);
   let unnumberedCandidateIdx = -1;
+  let steeredTurnCandidateIdx = -1;
   let anchorIdx = -1;
   for (let i = msgsList.length - 1; i >= 0; i -= 1) {
     const m = msgsList[i];
@@ -948,13 +983,25 @@ export function hasTerminalAssistantReplyForTurn(
     if (ltTurn > 0 && m.turn && m.turn > 0 && m.turn < ltTurn && sameOrUnscopedSession) {
       break;
     }
+    if (!afterId && incomingSteerEpoch > 0 && m.role === 'user' && m.steered && sameOrUnscopedSession && (ltTurn <= 0 || !m.turn || m.turn === ltTurn)) {
+      break;
+    }
     if (isTerminalAssistantMessage(m) && sameOrUnscopedSession) {
       if (ltTurn > 0 && m.turn && m.turn > 0) {
-        if (m.turn === ltTurn) return true;
+        if (m.turn === ltTurn) {
+          if (incomingSteerEpoch > 0 && afterId) {
+            if (steeredTurnCandidateIdx < 0) steeredTurnCandidateIdx = i;
+          } else {
+            return true;
+          }
+        }
       } else if (afterId && unnumberedCandidateIdx < 0) {
         unnumberedCandidateIdx = i;
       }
     }
+  }
+  if (steeredTurnCandidateIdx >= 0) {
+    return anchorIdx >= 0 && steeredTurnCandidateIdx > anchorIdx;
   }
   return unnumberedCandidateIdx >= 0 && anchorIdx >= 0 && unnumberedCandidateIdx > anchorIdx;
 }

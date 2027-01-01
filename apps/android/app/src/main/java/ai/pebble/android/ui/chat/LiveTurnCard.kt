@@ -973,7 +973,7 @@ internal fun LiveTurnCard(
             val expandLabel = remember(store.langRevision) { store.t("expand") }
             val collapseLabel = remember(store.langRevision) { store.t("collapse") }
             visibleTimeline.forEach { item ->
-                key(item.id) {
+                key(resolvedExpandKey, item.id) {
                     when (item) {
                         is LiveTimelineItem.Segment -> {
                             if (item.kind == "thought") {

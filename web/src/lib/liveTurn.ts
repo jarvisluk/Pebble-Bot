@@ -735,7 +735,10 @@ export function isStaleLiveTurnEvent(
   incomingSessionId?: string,
   incomingTurn?: number
 ): boolean {
-  if (!existing || !existing.turnId || !incomingTurnId || existing.turnId === incomingTurnId) {
+  if (!existing) return false;
+  const curTurnId = existing.turnId.trim();
+  const inTurnId = incomingTurnId.trim();
+  if (curTurnId && inTurnId && curTurnId === inTurnId) {
     return false;
   }
   const curTurn = num(existing.turn, 0);
@@ -746,19 +749,54 @@ export function isStaleLiveTurnEvent(
     existing.sessionId === incomingSessionId;
   if (curTurn > 0 && incTurn > 0 && sameSession) {
     if (incTurn < curTurn) return true;
-    if (incTurn === curTurn) {
-      return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId);
+    if (incTurn === curTurn && curTurnId && inTurnId) {
+      return parseTurnSteerEpoch(inTurnId) < parseTurnSteerEpoch(curTurnId);
     }
     return false;
   }
-  if (sameSession) {
-    const curPrefix = turnIdSessionTurnPrefix(existing.turnId);
-    const incPrefix = turnIdSessionTurnPrefix(incomingTurnId);
+  if (sameSession && curTurnId && inTurnId) {
+    const curPrefix = turnIdSessionTurnPrefix(curTurnId);
+    const incPrefix = turnIdSessionTurnPrefix(inTurnId);
     if (curPrefix && curPrefix === incPrefix) {
-      return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId);
+      return parseTurnSteerEpoch(inTurnId) < parseTurnSteerEpoch(curTurnId);
     }
   }
   return false;
+}
+
+export function isSameLiveTurnIdentity(
+  existing: LiveTurnState | undefined,
+  incomingTurnId: string,
+  incomingSessionId?: string,
+  incomingTurn?: number,
+  incomingAfterMessageId?: string,
+  currentInHandoff = false
+): boolean {
+  if (!existing) return false;
+  const curTurnId = existing.turnId.trim();
+  const inTurnId = incomingTurnId.trim();
+  if (currentInHandoff && (!curTurnId || !inTurnId)) {
+    return false;
+  }
+  if (curTurnId && inTurnId && curTurnId !== inTurnId) {
+    return false;
+  }
+  const curSid = (existing.sessionId || '').trim();
+  const inSid = (incomingSessionId || '').trim();
+  if (curSid && inSid && curSid !== inSid) {
+    return false;
+  }
+  const curTurn = num(existing.turn, 0);
+  const inTurn = num(incomingTurn, 0);
+  if (curTurn > 0 && inTurn > 0 && curTurn !== inTurn) {
+    return false;
+  }
+  const curAfter = (existing.afterMessageId || '').trim();
+  const inAfter = (incomingAfterMessageId || '').trim();
+  if (curAfter && inAfter && curAfter !== inAfter) {
+    return false;
+  }
+  return true;
 }
 
 export function applyTurnSteeredEvent(
@@ -775,7 +813,7 @@ export function applyTurnSteeredEvent(
   if (existing && nextTurnId && isStaleLiveTurnEvent(existing, nextTurnId, p.sessionId, p.turn)) {
     return map;
   }
-  if (existing && (!nextTurnId || existing.turnId === nextTurnId || existing.turnId === '')) {
+  if (existing && isSameLiveTurnIdentity(existing, nextTurnId, p.sessionId, p.turn, nextAfterId)) {
     const turnId = nextTurnId || existing.turnId;
     const sessionId = p.sessionId ?? existing.sessionId;
     const turn = p.turn ?? existing.turn;
@@ -838,7 +876,7 @@ export function mergeLiveTurnFromStatus(
   if (isStaleLiveTurnEvent(existing, live.turnId, live.sessionId, live.turn)) {
     return map;
   }
-  if (existing && (existing.turnId === live.turnId || existing.turnId === '')) {
+  if (existing && isSameLiveTurnIdentity(existing, live.turnId, live.sessionId, live.turn, live.afterMessageId)) {
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(live.startedAt, nowMs);
     const incomingSteps = Array.isArray(live.steps) || Array.isArray(live.tools) ? stepsFromStatus(live, startedAt) : [];
     const steps = mergeStepsMonotonic(existing.steps, incomingSteps);
@@ -940,6 +978,8 @@ export function hydrateLiveTurnsFromBots(
       next = clearLiveTurn(next, b.id);
     } else if (b.liveTurn?.turnId) {
       next = mergeLiveTurnFromStatus(next, b.id, b.liveTurn, nowMs);
+    } else {
+      next = clearLiveTurn(next, b.id);
     }
   }
   for (const id of Object.keys(next)) {
@@ -962,7 +1002,7 @@ export function applyToolUseEvent(
   if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
     return map;
   }
-  const sameTurn = Boolean(existing && (turnId === '' || existing.turnId === '' || turnId === existing.turnId));
+  const sameTurn = isSameLiveTurnIdentity(existing, turnId, p.sessionId, p.turn, p.afterMessageId);
   const hasExplicitSeq = typeof p.seq === 'number' && Number.isFinite(p.seq) && p.seq > 0;
   const seq = hasExplicitSeq
     ? (p.seq as number)
@@ -1076,7 +1116,7 @@ export function applyTurnChunkState(
   if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
     return existing;
   }
-  if (existing && (existing.turnId === turnId || existing.turnId === '')) {
+  if (existing && isSameLiveTurnIdentity(existing, turnId, p.sessionId, p.turn, p.afterMessageId)) {
     const mergedText = mergeChunkByOffset(existing.text, existing.textOffset, chunk, p.textOffset);
     const text = mergedText.text;
     const textOffset = mergedText.offset;
@@ -1360,7 +1400,7 @@ export function applyTurnPlanEvent(
   if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
     return map;
   }
-  if (existing && (existing.turnId === turnId || existing.turnId === '')) {
+  if (existing && isSameLiveTurnIdentity(existing, turnId, p.sessionId, p.turn, p.afterMessageId)) {
     const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
     if (existing.turnId === turnId && afterMessageId === existing.afterMessageId && plansEqual(existing.plan, plan)) {
       return map;
@@ -1412,7 +1452,7 @@ export function applyTurnRetryEvent(
   if (isStaleLiveTurnEvent(existing, turnId, p.sessionId, p.turn)) {
     return map;
   }
-  if (existing && (existing.turnId === turnId || existing.turnId === '')) {
+  if (existing && isSameLiveTurnIdentity(existing, turnId, p.sessionId, p.turn, p.afterMessageId)) {
     const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
     if (existing.turnId === turnId && afterMessageId === existing.afterMessageId && retriesEqual(existing.retry, retry)) {
       return map;

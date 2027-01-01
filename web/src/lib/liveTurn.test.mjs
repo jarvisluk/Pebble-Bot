@@ -806,3 +806,59 @@ test('sliding-window >64KB textOffset deduplicates replays and prevents stale st
   assert.equal(staleStatus[BOT].text.endsWith('NEW!'), true);
   assert.equal(staleStatus[BOT].textOffset, 70004);
 });
+
+test('cross-turn isolation: busy without liveTurn clears old buffer and anchor/turn change resets prose and timer', () => {
+  let map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 's1:1:1000',
+    sessionId: 's1',
+    turn: 1,
+    startedAt: 1000,
+    afterMessageId: 'u1',
+    text: 'Turn 1 prose',
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: 'Turn 1 prose',
+  });
+
+  // hydrateLiveTurnsFromBots with busy=true and liveTurn omitted must clear stale previous turn
+  const hydrated = hydrateLiveTurnsFromBots(map, [{ id: BOT, busy: true, compacting: false, liveTurn: undefined }]);
+  assert.equal(hydrated[BOT], undefined);
+
+  // tool_use with different afterMessageId (even if turnId omitted) must reset text and timer
+  const afterTool = applyToolUseEvent(
+    map,
+    BOT,
+    {
+      botId: BOT,
+      tool: 'task_spawn',
+      afterMessageId: 'u2',
+      startedAt: 9000,
+    },
+    9000,
+  );
+  assert.equal(afterTool[BOT].afterMessageId, 'u2');
+  assert.equal(afterTool[BOT].text, '');
+  assert.equal(afterTool[BOT].interimText, '');
+  assert.equal(afterTool[BOT].startedAt, 9000);
+  assert.equal(afterTool[BOT].lastTool, 'task_spawn');
+
+  // turn_steered changing afterMessageId u1 -> u2 even with matching/empty turnId must clear pre-steer prose and timer
+  const afterSteer = applyTurnSteeredEvent(
+    map,
+    BOT,
+    {
+      botId: BOT,
+      messageId: 'u2',
+      sessionId: 's1',
+      turn: 1,
+      turnId: 's1:1:1000',
+      afterMessageId: 'u2',
+      startedAt: 15000,
+    },
+    15000,
+  );
+  assert.equal(afterSteer[BOT].afterMessageId, 'u2');
+  assert.equal(afterSteer[BOT].text, '');
+  assert.equal(afterSteer[BOT].interimText, '');
+  assert.equal(afterSteer[BOT].startedAt, 15000);
+});

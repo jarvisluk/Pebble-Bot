@@ -567,3 +567,173 @@ func TestRemoteLiveTakeoverNormalizesTargetsDeviceIDAndTargetName(t *testing.T) 
 		}
 	}
 }
+
+func TestRemoteLiveBotStatusNilLiveTurnDoesNotClonePreviousTurn(t *testing.T) {
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+
+	t1Ms := baseNow.UnixMilli()
+	h.ApplyRemoteLiveBotState(RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		LiveTurn: &LiveTurnStatus{
+			TurnID:         "sess-1:1:1000",
+			SessionID:      "sess-1",
+			Turn:           1,
+			StartedAt:      t1Ms,
+			AfterMessageID: "msg-u1",
+			Text:           "Turn 1 reply body",
+			SegmentSeq:     1,
+			InterimKind:    "prose",
+			InterimText:    "Turn 1 reply body",
+		},
+		UpdatedAt: t1Ms,
+	})
+
+	// Next turn begins on remote host: bot_status(busy=true, liveTurn=nil) arrives before startLiveTurn.
+	// Must NOT clone Turn 1's LiveTurn text or startedAt onto the new turn!
+	t2Ms := baseNow.Add(2 * time.Second).UnixMilli()
+	clockNanos.Store(baseNow.Add(2 * time.Second).UnixNano())
+	h.ApplyRemoteLiveBotState(RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		LiveTurn:   nil,
+		UpdatedAt:  t2Ms,
+	})
+
+	sts, err := h.Status("alpha")
+	if err != nil || len(sts) != 1 {
+		t.Fatalf("Status(alpha): err=%v len=%d", err, len(sts))
+	}
+	if !sts[0].Busy {
+		t.Fatalf("expected busy=true during turn 2 startup, got %+v", sts[0])
+	}
+	if sts[0].LiveTurn != nil {
+		t.Fatalf("bot_status(busy=true, liveTurn=nil) must NOT clone previous turn's LiveTurn, got %+v", sts[0].LiveTurn)
+	}
+}
+
+func TestRemoteLiveTurnSteeredAndStaleEventIsolation(t *testing.T) {
+	h, initialNow := newTestRemoteLiveHub(t, "node-b")
+	baseNow := *initialNow
+	var clockNanos atomic.Int64
+	clockNanos.Store(baseNow.UnixNano())
+	h.setNowFunc(func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() })
+
+	t1Ms := baseNow.UnixMilli()
+	h.ApplyRemoteLiveBotState(RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		LiveTurn: &LiveTurnStatus{
+			TurnID:         "sess-1:1:1000",
+			SessionID:      "sess-1",
+			Turn:           1,
+			StartedAt:      t1Ms,
+			AfterMessageID: "msg-u1",
+			Text:           "Turn 1 reply body",
+			SegmentSeq:     1,
+			InterimKind:    "prose",
+			InterimText:    "Turn 1 reply body",
+		},
+		UpdatedAt: t1Ms,
+	})
+
+	// Steer event advances to new anchor msg-u2 and epoch s1 -> must reset remote LiveTurn text/timer.
+	t2Ms := baseNow.Add(5 * time.Second).UnixMilli()
+	clockNanos.Store(baseNow.Add(5 * time.Second).UnixNano())
+	steerPayload, _ := json.Marshal(TurnSteeredPayload{
+		BotID:          "alpha",
+		MessageID:      "msg-u2",
+		SessionID:      "sess-1",
+		Turn:           1,
+		TurnID:         "sess-1:1:2000:s1",
+		AfterMessageID: "msg-u2",
+		StartedAt:      t2Ms,
+	})
+	h.ApplyRemoteLiveEvent("node-a", "turn_steered", "alpha", steerPayload)
+
+	sts, err := h.Status("alpha")
+	if err != nil || len(sts) != 1 || sts[0].LiveTurn == nil {
+		t.Fatalf("Status(alpha) after turn_steered: err=%v sts=%+v", err, sts)
+	}
+	if sts[0].LiveTurn.TurnID != "sess-1:1:2000:s1" || sts[0].LiveTurn.AfterMessageID != "msg-u2" {
+		t.Fatalf("expected updated turn_steered identity, got %+v", sts[0].LiveTurn)
+	}
+	if sts[0].LiveTurn.Text != "" || sts[0].LiveTurn.InterimText != "" {
+		t.Fatalf("turn_steered must clear pre-steer prose, got %+v", sts[0].LiveTurn)
+	}
+	if sts[0].LiveTurn.StartedAt != t2Ms {
+		t.Fatalf("turn_steered must reset StartedAt=%d, got %d", t2Ms, sts[0].LiveTurn.StartedAt)
+	}
+
+	// Delayed pre-steer chunk and tool_use must be dropped and never clobber post-steer LiveTurn.
+	staleChunk, _ := json.Marshal(map[string]any{
+		"botId":          "alpha",
+		"turnId":         "sess-1:1:1000",
+		"sessionId":      "sess-1",
+		"turn":           1,
+		"afterMessageId": "msg-u1",
+		"chunk":          "stale pre-steer chunk",
+		"segmentSeq":     1,
+		"interimKind":    "prose",
+		"interimText":    "stale pre-steer chunk",
+	})
+	h.ApplyRemoteLiveEvent("node-a", "turn_chunk", "alpha", staleChunk)
+
+	staleTool, _ := json.Marshal(map[string]any{
+		"botId":          "alpha",
+		"turnId":         "sess-1:1:1000",
+		"sessionId":      "sess-1",
+		"turn":           1,
+		"afterMessageId": "msg-u1",
+		"tool":           "bash",
+		"seq":            1,
+	})
+	h.ApplyRemoteLiveEvent("node-a", "tool_use", "alpha", staleTool)
+
+	sts, _ = h.Status("alpha")
+	if sts[0].LiveTurn.TurnID != "sess-1:1:2000:s1" || sts[0].LiveTurn.Text != "" || sts[0].LiveTurn.ToolCount != 0 {
+		t.Fatalf("stale pre-steer events must not clobber post-steer LiveTurn, got %+v", sts[0].LiveTurn)
+	}
+
+	// Turn 2 starts -> delayed Turn 1 bot_status must not regress Turn 2.
+	t3Ms := baseNow.Add(8 * time.Second).UnixMilli()
+	clockNanos.Store(baseNow.Add(8 * time.Second).UnixNano())
+	h.ApplyRemoteLiveBotState(RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		LiveTurn: &LiveTurnStatus{
+			TurnID:         "sess-1:2:3000",
+			SessionID:      "sess-1",
+			Turn:           2,
+			StartedAt:      t3Ms,
+			AfterMessageID: "msg-u3",
+		},
+		UpdatedAt: t3Ms,
+	})
+	h.ApplyRemoteLiveBotState(RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		LiveTurn: &LiveTurnStatus{
+			TurnID:         "sess-1:1:2000:s1",
+			SessionID:      "sess-1",
+			Turn:           1,
+			StartedAt:      t2Ms,
+			AfterMessageID: "msg-u2",
+			Text:           "late turn 1 snapshot",
+		},
+		UpdatedAt: t3Ms + 100,
+	})
+	sts, _ = h.Status("alpha")
+	if sts[0].LiveTurn == nil || sts[0].LiveTurn.TurnID != "sess-1:2:3000" || sts[0].LiveTurn.Text != "" {
+		t.Fatalf("delayed turn 1 bot_status must not regress active turn 2, got %+v", sts[0].LiveTurn)
+	}
+}

@@ -6,6 +6,7 @@ import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.handleEvent
+import ai.pebble.android.data.hasTerminalAssistantReplyForTurn
 import ai.pebble.android.data.reconcileLiveTurnWithDurableMessages
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
@@ -191,5 +192,101 @@ class LiveTurnReconnectStoreTest {
         )
         assertEquals("Start 中文🎉", store.liveTurns["alpha"]?.text)
         assertEquals("Start 中文🎉", store.liveTurns["alpha"]?.interimText)
+    }
+
+    @Test
+    fun crossTurnIsolationClearsStaleProseAcrossHandoffToolUseAndSteer() {
+        val store = newStore(BotStatus(id = "alpha", name = "Alpha", busy = true))
+        store.msgs["alpha"] = listOf(
+            ChatMessage(id = "u1", botId = "alpha", sessionId = "s1", turn = 1, role = "user", text = "status?")
+        )
+        val turn1 = LiveTurn(
+            turnId = "s1:1:1000",
+            sessionId = "s1",
+            turn = 1,
+            startedAt = 1000L,
+            afterMessageId = "u1",
+            text = "Dispatching background check now.",
+            segmentSeq = 1L,
+            interimKind = "prose",
+            interimText = "Dispatching background check now.",
+        )
+        store.liveTurns["alpha"] = turn1
+
+        // 1. bot_status(busy=false) ahead of durable reply -> enters handoff grace.
+        store.handleEvent(
+            type = "bot_status",
+            p = jsonObj("""{"id":"alpha","name":"Alpha","busy":false}"""),
+            url = "http://localhost:3789",
+            tok = "tok",
+            seq = store.connSeq,
+        )
+        assertTrue(store.liveTurns.containsKey("alpha"))
+        assertTrue(store.liveTurnHandoffJobs["alpha"]?.isActive == true)
+
+        // 2. Next turn begins with bot_status(busy=true, liveTurn=null) -> must clear held Turn 1 immediately.
+        store.handleEvent(
+            type = "bot_status",
+            p = jsonObj("""{"id":"alpha","name":"Alpha","busy":true}"""),
+            url = "http://localhost:3789",
+            tok = "tok",
+            seq = store.connSeq,
+        )
+        assertNull(store.liveTurns["alpha"])
+
+        // 3. Re-enter handoff grace, then Turn 2 begins with minimal tool_use (empty turnId).
+        store.liveTurns["alpha"] = turn1
+        store.handleEvent(
+            type = "bot_status",
+            p = jsonObj("""{"id":"alpha","name":"Alpha","busy":false}"""),
+            url = "http://localhost:3789",
+            tok = "tok",
+            seq = store.connSeq,
+        )
+        store.handleEvent(
+            type = "tool_use",
+            p = jsonObj("""{"botId":"alpha","tool":"task_spawn","seq":1,"startedAt":9000}"""),
+            url = "http://localhost:3789",
+            tok = "tok",
+            seq = store.connSeq,
+        )
+        assertEquals("task_spawn", store.liveTurns["alpha"]?.lastTool)
+        assertEquals("", store.liveTurns["alpha"]?.text.orEmpty())
+        assertTrue(store.liveTurns["alpha"]?.interimText.isNullOrEmpty())
+        assertEquals(9000L, store.liveTurns["alpha"]?.startedAt)
+
+        // 4. turn_steered moving anchor u1 -> u2 even with matching turnId resets prose & timer.
+        store.liveTurns["alpha"] = turn1
+        store.handleEvent(
+            type = "turn_steered",
+            p = jsonObj("""{"botId":"alpha","messageId":"u2","sessionId":"s1","turn":1,"turnId":"s1:1:1000","afterMessageId":"u2","startedAt":15000}"""),
+            url = "http://localhost:3789",
+            tok = "tok",
+            seq = store.connSeq,
+        )
+        assertEquals("u2", store.liveTurns["alpha"]?.afterMessageId)
+        assertTrue(store.liveTurns["alpha"]?.text.isNullOrEmpty())
+        assertTrue(store.liveTurns["alpha"]?.interimText.isNullOrEmpty())
+        assertEquals(15000L, store.liveTurns["alpha"]?.startedAt)
+
+        // 5. Post-steer :s1 event must NOT be dropped by pre-steer checkpoint assistant message before u2 lands.
+        val ckpt = ChatMessage(
+            id = "a1_ckpt",
+            botId = "alpha",
+            sessionId = "s1",
+            turn = 1,
+            role = "assistant",
+            text = "Pre-steer reply",
+            durationMs = 800.0,
+        )
+        assertFalse(
+            hasTerminalAssistantReplyForTurn(
+                messages = listOf(store.msgs["alpha"]!![0], ckpt),
+                sessionId = "s1",
+                turn = 1,
+                afterMessageId = "u2_not_yet_landed",
+                turnId = "s1:1:2000:s1",
+            )
+        )
     }
 }

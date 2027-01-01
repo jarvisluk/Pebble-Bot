@@ -1114,11 +1114,18 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 		}
 		next := incoming.Clone()
 		if cur != nil && strings.EqualFold(cur.state.OriginHost, origin) && cur.state.LiveTurn != nil {
-			cur.materializeText()
-			if next.LiveTurn == nil && next.Busy && !next.Compacting {
-				next.LiveTurn = cur.state.LiveTurn.clone()
-			} else if next.LiveTurn != nil && cur.state.LiveTurn.TurnID != "" && cur.state.LiveTurn.TurnID == next.LiveTurn.TurnID {
-				next.LiveTurn.MergeMonotonicFrom(cur.state.LiveTurn)
+			if next.LiveTurn != nil {
+				if isStaleRemoteLiveTurnEvent(cur.state.LiveTurn, next.LiveTurn.TurnID, next.LiveTurn.SessionID, next.LiveTurn.Turn) {
+					cur.expiresAt = now.Add(remoteBotLiveTTL)
+					h.remoteLiveMu.Unlock()
+					return
+				}
+				cur.materializeText()
+				if cur.state.LiveTurn.TurnID != "" &&
+					cur.state.LiveTurn.TurnID == next.LiveTurn.TurnID &&
+					!isDifferentRemoteLiveTurn(cur.state.LiveTurn, next.LiveTurn.TurnID, next.LiveTurn.SessionID, next.LiveTurn.Turn, next.LiveTurn.AfterMessageID) {
+					next.LiveTurn.MergeMonotonicFrom(cur.state.LiveTurn)
+				}
 			}
 		} else if cur != nil {
 			cur.materializeText()
@@ -1537,15 +1544,7 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 		h.applyRemoteLiveUsage(origin, botID, rawPayload)
 
 	case "turn_steered":
-		bid := strings.TrimSpace(botID)
-		if bid == "" || h.isLocalBotActive(bid) {
-			return
-		}
-		if _, ok := h.GetBot(bid); !ok {
-			return
-		}
-		h.touchRemoteBotLiveTTL(bid, origin)
-		h.BroadcastLocalSSE(eventType, bid, rawPayload)
+		h.applyRemoteTurnSteered(origin, botID, rawPayload)
 
 	case "composer_prediction":
 		var pred ComposerPrediction
@@ -1983,11 +1982,102 @@ func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {
 	h.remoteLiveMu.Unlock()
 }
 
-func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string, turn int, startedAt int64, afterMessageID string, now time.Time) (*remoteLiveBotEntry, bool) {
+func parseRemoteTurnSteerEpoch(turnID string) int {
+	idx := strings.LastIndex(turnID, ":s")
+	if idx < 0 || idx+2 >= len(turnID) {
+		return 0
+	}
+	n := 0
+	for i := idx + 2; i < len(turnID); i++ {
+		ch := turnID[i]
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}
+
+func remoteTurnIDSessionTurnPrefix(turnID string) string {
+	first := strings.IndexByte(turnID, ':')
+	if first <= 0 {
+		return ""
+	}
+	secondOff := strings.IndexByte(turnID[first+1:], ':')
+	if secondOff <= 0 {
+		return ""
+	}
+	return turnID[:first+1+secondOff+1]
+}
+
+func isStaleRemoteLiveTurnEvent(cur *LiveTurnStatus, incomingTurnID, incomingSessionID string, incomingTurn int) bool {
+	if cur == nil {
+		return false
+	}
+	curTurnID := strings.TrimSpace(cur.TurnID)
+	inTurnID := strings.TrimSpace(incomingTurnID)
+	if curTurnID != "" && inTurnID != "" && curTurnID == inTurnID {
+		return false
+	}
+	curSess := strings.TrimSpace(cur.SessionID)
+	inSess := strings.TrimSpace(incomingSessionID)
+	sameSession := curSess == "" || inSess == "" || curSess == inSess
+	if !sameSession {
+		return false
+	}
+	if cur.Turn > 0 && incomingTurn > 0 {
+		if incomingTurn < cur.Turn {
+			return true
+		}
+		if incomingTurn == cur.Turn && curTurnID != "" && inTurnID != "" {
+			return parseRemoteTurnSteerEpoch(inTurnID) < parseRemoteTurnSteerEpoch(curTurnID)
+		}
+		return false
+	}
+	if curTurnID != "" && inTurnID != "" {
+		curPrefix := remoteTurnIDSessionTurnPrefix(curTurnID)
+		inPrefix := remoteTurnIDSessionTurnPrefix(inTurnID)
+		if curPrefix != "" && curPrefix == inPrefix {
+			return parseRemoteTurnSteerEpoch(inTurnID) < parseRemoteTurnSteerEpoch(curTurnID)
+		}
+	}
+	return false
+}
+
+func isDifferentRemoteLiveTurn(cur *LiveTurnStatus, incomingTurnID, incomingSessionID string, incomingTurn int, incomingAfterMsgID string) bool {
+	if cur == nil {
+		return true
+	}
+	curTurnID := strings.TrimSpace(cur.TurnID)
+	inTurnID := strings.TrimSpace(incomingTurnID)
+	if curTurnID != "" && inTurnID != "" && curTurnID != inTurnID {
+		return true
+	}
+	curSess := strings.TrimSpace(cur.SessionID)
+	inSess := strings.TrimSpace(incomingSessionID)
+	if curSess != "" && inSess != "" && curSess != inSess {
+		return true
+	}
+	if cur.Turn > 0 && incomingTurn > 0 && cur.Turn != incomingTurn {
+		return true
+	}
+	curAfter := strings.TrimSpace(cur.AfterMessageID)
+	inAfter := strings.TrimSpace(incomingAfterMsgID)
+	if curAfter != "" && inAfter != "" && curAfter != inAfter {
+		return true
+	}
+	return false
+}
+
+func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string, turn int, startedAt int64, afterMessageID string, now time.Time) (*remoteLiveBotEntry, bool, bool) {
 	if h.remoteLiveBots == nil {
 		h.remoteLiveBots = make(map[string]*remoteLiveBotEntry)
 	}
 	entry := h.remoteLiveBots[botID]
+	if entry != nil && entry.state.LiveTurn != nil && isStaleRemoteLiveTurnEvent(entry.state.LiveTurn, turnID, sessionID, turn) {
+		entry.expiresAt = now.Add(remoteBotLiveTTL)
+		return entry, false, true
+	}
 	newlyBusy := entry == nil || !entry.state.Busy
 	if entry == nil {
 		entry = &remoteLiveBotEntry{
@@ -2007,7 +2097,7 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 	}
 	entry.expiresAt = now.Add(remoteBotLiveTTL)
 	lt := entry.state.LiveTurn
-	if lt == nil || (turnID != "" && lt.TurnID != "" && lt.TurnID != turnID) {
+	if isDifferentRemoteLiveTurn(lt, turnID, sessionID, turn, afterMessageID) {
 		lt = &LiveTurnStatus{
 			TurnID:         turnID,
 			SessionID:      sessionID,
@@ -2034,7 +2124,7 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 			lt.AfterMessageID = afterMessageID
 		}
 	}
-	return entry, newlyBusy
+	return entry, newlyBusy, false
 }
 
 func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessage) {
@@ -2059,7 +2149,11 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 		h.remoteLiveMu.Unlock()
 		return
 	}
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	entry, newlyBusy, stale := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	if stale {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	if entry.state.LiveTurn.ApplyToolUseDelta(p, now.UnixMilli()) {
 		entry.clearInterimBuffer()
 	}
@@ -2095,7 +2189,11 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 		h.remoteLiveMu.Unlock()
 		return
 	}
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	entry, newlyBusy, stale := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	if stale {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	entry.state.LiveTurn.applyTurnChunkDeltaWithHooks(p, entry.appendLiveText, entry.appendInterimText, entry.clearInterimBuffer, entry.currentTextUTF16Len, entry.currentInterimUTF16Len)
 	h.remoteLiveMu.Unlock()
 
@@ -2129,7 +2227,11 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 		h.remoteLiveMu.Unlock()
 		return
 	}
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	entry, newlyBusy, stale := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	if stale {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	entry.state.LiveTurn.ApplyTurnPlanDelta(p)
 	h.remoteLiveMu.Unlock()
 
@@ -2163,7 +2265,11 @@ func (h *Hub) applyRemoteTurnRetry(origin, botID string, rawPayload json.RawMess
 		h.remoteLiveMu.Unlock()
 		return
 	}
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	entry, newlyBusy, stale := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
+	if stale {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	entry.state.LiveTurn.ApplyTurnRetryDelta(p)
 	h.remoteLiveMu.Unlock()
 
@@ -2173,6 +2279,59 @@ func (h *Hub) applyRemoteTurnRetry(origin, botID string, rawPayload json.RawMess
 		}
 	}
 	h.BroadcastLocalSSE("turn_retry", bid, rawPayload)
+}
+
+func (h *Hub) applyRemoteTurnSteered(origin, botID string, rawPayload json.RawMessage) {
+	var p TurnSteeredPayload
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		bid := strings.TrimSpace(botID)
+		if bid == "" || h.isLocalBotActive(bid) {
+			return
+		}
+		if _, ok := h.GetBot(bid); !ok {
+			return
+		}
+		h.touchRemoteBotLiveTTL(bid, origin)
+		h.BroadcastLocalSSE("turn_steered", bid, rawPayload)
+		return
+	}
+	bid := strings.TrimSpace(p.BotID)
+	if bid == "" {
+		bid = strings.TrimSpace(botID)
+	}
+	if bid == "" || h.isLocalBotActive(bid) {
+		return
+	}
+	if _, ok := h.GetBot(bid); !ok {
+		return
+	}
+	if strings.TrimSpace(p.TaskID) != "" {
+		h.BroadcastLocalSSE("turn_steered", bid, rawPayload)
+		return
+	}
+	nextTurnID := strings.TrimSpace(p.TurnID)
+	nextAfterID := cmp.Or(strings.TrimSpace(p.AfterMessageID), strings.TrimSpace(p.MessageID))
+	now := h.now()
+	startedAt := p.StartedAt
+	if startedAt <= 0 {
+		startedAt = now.UnixMilli()
+	}
+	h.remoteLiveMu.Lock()
+	if h.isRemoteTurnSettledLocked(bid, origin, nextTurnID, p.SessionID, p.Turn, now) {
+		h.remoteLiveMu.Unlock()
+		return
+	}
+	if nextTurnID != "" || nextAfterID != "" {
+		_, _, stale := h.ensureRemoteLiveTurnLocked(bid, origin, nextTurnID, p.SessionID, p.Turn, startedAt, nextAfterID, now)
+		if stale {
+			h.remoteLiveMu.Unlock()
+			return
+		}
+	} else if entry := h.remoteLiveBots[bid]; entry != nil && strings.EqualFold(entry.state.OriginHost, origin) {
+		entry.expiresAt = now.Add(remoteBotLiveTTL)
+	}
+	h.remoteLiveMu.Unlock()
+	h.BroadcastLocalSSE("turn_steered", bid, rawPayload)
 }
 
 func (h *Hub) applyRemoteLiveUsage(origin, botID string, rawPayload json.RawMessage) {

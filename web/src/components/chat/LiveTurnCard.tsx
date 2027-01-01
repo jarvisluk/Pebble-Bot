@@ -805,11 +805,12 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
         {visibleTimeline.length > 0 && (
           <div className="live-timeline">
             {visibleTimeline.map((item) => {
+              const itemKey = `${liveTurnKey}:${item.id}`;
               if (item.kind === 'thought') {
                 if (!showThinking) return null;
                 return (
                   <LiveThoughtItem
-                    key={item.id}
+                    key={itemKey}
                     text={item.text}
                     isActive={item.isActive}
                     lang={lang}
@@ -817,11 +818,11 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
                 );
               }
               if (item.kind === 'tool_burst') {
-                return <LiveToolBurstItem key={item.id} steps={item.steps} lang={lang} />;
+                return <LiveToolBurstItem key={itemKey} steps={item.steps} lang={lang} />;
               }
               return (
                 <LiveProseItem
-                  key={item.id}
+                  key={itemKey}
                   seq={item.seq}
                   expandKey={liveProseExpandKey(liveTurnKey, item.id)}
                   text={item.text}

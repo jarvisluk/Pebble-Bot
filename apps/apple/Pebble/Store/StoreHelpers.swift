@@ -2988,29 +2988,63 @@ func isStaleLiveTurnEvent(
     incomingSessionId: String?,
     incomingTurn: Int?
 ) -> Bool {
-    guard !current.turnId.isEmpty,
-          !incomingTurnId.isEmpty,
-          current.turnId != incomingTurnId else {
+    let curTurnId = fastTrimWhitespace(current.turnId)
+    let inTurnId = fastTrimWhitespace(incomingTurnId)
+    if !curTurnId.isEmpty && !inTurnId.isEmpty && curTurnId == inTurnId {
         return false
     }
-    let curSession = current.sessionId ?? ""
-    let inSession = incomingSessionId ?? ""
+    let curSession = fastTrimWhitespace(current.sessionId ?? "")
+    let inSession = fastTrimWhitespace(incomingSessionId ?? "")
     let sameSession = curSession.isEmpty || inSession.isEmpty || curSession == inSession
     guard sameSession else { return false }
     if let curTurn = current.turn, curTurn > 0,
        let inTurn = incomingTurn, inTurn > 0 {
         if inTurn < curTurn { return true }
-        if inTurn == curTurn {
-            return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(current.turnId)
+        if inTurn == curTurn && !curTurnId.isEmpty && !inTurnId.isEmpty {
+            return parseTurnSteerEpoch(inTurnId) < parseTurnSteerEpoch(curTurnId)
         }
         return false
     }
-    if let curPrefix = turnIdSessionTurnPrefix(current.turnId),
-       let inPrefix = turnIdSessionTurnPrefix(incomingTurnId),
+    if !curTurnId.isEmpty && !inTurnId.isEmpty,
+       let curPrefix = turnIdSessionTurnPrefix(curTurnId),
+       let inPrefix = turnIdSessionTurnPrefix(inTurnId),
        curPrefix == inPrefix {
-        return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(current.turnId)
+        return parseTurnSteerEpoch(inTurnId) < parseTurnSteerEpoch(curTurnId)
     }
     return false
+}
+func isSameLiveTurnIdentity(
+    current: LiveTurn,
+    incomingTurnId: String,
+    incomingSessionId: String?,
+    incomingTurn: Int?,
+    incomingAfterMessageId: String?,
+    currentInHandoff: Bool = false
+) -> Bool {
+    let curTurnId = fastTrimWhitespace(current.turnId)
+    let inTurnId = fastTrimWhitespace(incomingTurnId)
+    if currentInHandoff && (curTurnId.isEmpty || inTurnId.isEmpty) {
+        return false
+    }
+    if !curTurnId.isEmpty && !inTurnId.isEmpty && curTurnId != inTurnId {
+        return false
+    }
+    let curSid = fastTrimWhitespace(current.sessionId ?? "")
+    let inSid = fastTrimWhitespace(incomingSessionId ?? "")
+    if !curSid.isEmpty && !inSid.isEmpty && curSid != inSid {
+        return false
+    }
+    let curTurn = current.turn ?? 0
+    let inTurn = incomingTurn ?? 0
+    if curTurn > 0 && inTurn > 0 && curTurn != inTurn {
+        return false
+    }
+    let curAfter = fastTrimWhitespace(current.afterMessageId ?? "")
+    let inAfter = fastTrimWhitespace(incomingAfterMessageId ?? "")
+    if !curAfter.isEmpty && !inAfter.isEmpty && curAfter != inAfter {
+        return false
+    }
+    return true
 }
 func liveTurnHasOutput(_ live: LiveTurn?) -> Bool {
     guard let live else { return false }
@@ -3201,35 +3235,73 @@ func isTurnFinalAssistantMessage(_ m: ChatMessage) -> Bool {
         || !(m.tools ?? []).isEmpty
 }
 
+func parseTurnIdentityFromTurnId(_ turnId: String?) -> (sessionId: String, turn: Int)? {
+    guard let raw = turnId.map(fastTrimWhitespace), !raw.isEmpty else { return nil }
+    guard let first = raw.firstIndex(of: ":"), first > raw.startIndex else { return nil }
+    let afterFirst = raw.index(after: first)
+    guard afterFirst < raw.endIndex,
+          let second = raw[afterFirst...].firstIndex(of: ":"),
+          second > afterFirst else { return nil }
+    let sid = String(raw[..<first])
+    guard let turnNum = Int(raw[afterFirst..<second]), turnNum > 0 else { return nil }
+    return (sid, turnNum)
+}
+
 func hasTerminalAssistantReplyForTurn(
     messages: [ChatMessage],
     turn: Int?,
     sessionId: String?,
-    afterMessageId: String? = nil
+    afterMessageId: String? = nil,
+    turnId: String? = nil
 ) -> Bool {
     guard !messages.isEmpty else { return false }
-    let targetTurn = turn ?? 0
-    let targetSid = fastTrimWhitespace(sessionId ?? "")
+    var targetTurn = turn ?? 0
+    var targetSid = fastTrimWhitespace(sessionId ?? "")
+    if (targetSid.isEmpty || targetTurn <= 0), let parsed = parseTurnIdentityFromTurnId(turnId) {
+        if targetSid.isEmpty { targetSid = parsed.sessionId }
+        if targetTurn <= 0 { targetTurn = parsed.turn }
+    }
     let afterId = fastTrimWhitespace(afterMessageId ?? "")
     guard targetTurn > 0 || !afterId.isEmpty else { return false }
+    let incomingSteerEpoch = parseTurnSteerEpoch(turnId ?? "")
+    var anchorIdx = -1
+    var unnumberedCandidateIdx = -1
+    var steeredTurnCandidateIdx = -1
     for idx in stride(from: messages.count - 1, through: 0, by: -1) {
         let m = messages[idx]
-        if !afterId.isEmpty && m.id == afterId { return false }
-        if m.role == "context_rotation" { return false }
+        if !afterId.isEmpty && m.id == afterId {
+            anchorIdx = idx
+            break
+        }
+        if m.role == "context_rotation" { break }
         let mSid = fastTrimWhitespace(m.sessionId ?? "")
         let sameOrUnscopedSession = targetSid.isEmpty || mSid.isEmpty || mSid == targetSid
         let mTurn = m.turn ?? 0
         if targetTurn > 0 && mTurn > 0 && mTurn < targetTurn && sameOrUnscopedSession {
-            return false
+            break
+        }
+        if afterId.isEmpty && incomingSteerEpoch > 0 && m.role == "user" && m.steered == true && sameOrUnscopedSession && (targetTurn <= 0 || mTurn <= 0 || mTurn == targetTurn) {
+            break
         }
         if isTurnFinalAssistantMessage(m) && sameOrUnscopedSession {
-            if targetTurn > 0 {
-                if mTurn == targetTurn { return true }
-                if mTurn <= 0 && !afterId.isEmpty { return true }
-            } else if !afterId.isEmpty {
-                return true
+            if targetTurn > 0 && mTurn > 0 {
+                if mTurn == targetTurn {
+                    if incomingSteerEpoch > 0 && !afterId.isEmpty {
+                        if steeredTurnCandidateIdx < 0 { steeredTurnCandidateIdx = idx }
+                    } else {
+                        return true
+                    }
+                }
+            } else if !afterId.isEmpty && unnumberedCandidateIdx < 0 {
+                unnumberedCandidateIdx = idx
             }
         }
+    }
+    if steeredTurnCandidateIdx >= 0 {
+        return anchorIdx >= 0 && steeredTurnCandidateIdx > anchorIdx
+    }
+    if unnumberedCandidateIdx >= 0 {
+        return anchorIdx >= 0 && unnumberedCandidateIdx > anchorIdx
     }
     return false
 }

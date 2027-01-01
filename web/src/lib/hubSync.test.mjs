@@ -359,3 +359,48 @@ test('useHubEvents and useHubData wire reconnect cursor floor, durable reconcili
   assert.ok(dataSrc.includes('convergeBotBusyForDurableMessages('), 'loadMessages must converge stale busy without gating on !bot.busy');
   assert.ok(dataSrc.includes('reconcileBotStatusesAgainstMessages('), 'loadBots must reconcile stale busy bots against cached messages');
 });
+
+test('hasTerminalAssistantReplyForTurn does not drop post-steer :s1 events before steered anchor lands', () => {
+  const u1 = { id: 'u1', botId: 'bot1', role: 'user', sessionId: 's1', turn: 1, text: 'first', createdAt: '2026-12-31T10:00:00Z' };
+  const preSteerCkpt = {
+    id: 'a1_ckpt',
+    botId: 'bot1',
+    role: 'assistant',
+    sessionId: 's1',
+    turn: 1,
+    text: 'Pre-steer reply',
+    durationMs: 900,
+    createdAt: '2026-12-31T10:00:03Z',
+  };
+  // Before steered user message u2 lands in messages, post-steer :s1 turn events must NOT be dropped.
+  assert.equal(
+    hasTerminalAssistantReplyForTurn([u1, preSteerCkpt], {
+      turnId: 's1:1:2000:s1',
+      sessionId: 's1',
+      turn: 1,
+      afterMessageId: 'u2',
+    }),
+    false,
+  );
+  // Once u2 and a post-steer terminal reply land, stale :s1 replays ARE blocked.
+  const u2 = { id: 'u2', botId: 'bot1', role: 'user', sessionId: 's1', turn: 1, steered: true, text: 'steer', createdAt: '2026-12-31T10:00:05Z' };
+  const postSteerReply = {
+    id: 'a1_post',
+    botId: 'bot1',
+    role: 'assistant',
+    sessionId: 's1',
+    turn: 1,
+    text: 'Post-steer reply',
+    durationMs: 1200,
+    createdAt: '2026-12-31T10:00:08Z',
+  };
+  assert.equal(
+    hasTerminalAssistantReplyForTurn([u1, preSteerCkpt, u2, postSteerReply], {
+      turnId: 's1:1:2000:s1',
+      sessionId: 's1',
+      turn: 1,
+      afterMessageId: 'u2',
+    }),
+    true,
+  );
+});

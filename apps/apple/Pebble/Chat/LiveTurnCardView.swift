@@ -740,6 +740,7 @@ struct LiveTurnCardView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(visibleItems) { item in
                                 timelineItemView(item, expanded: expanded, turnId: live.turnId)
+                                    .id("\(live.turnId)|\(item.id)")
                             }
                         }
                     }

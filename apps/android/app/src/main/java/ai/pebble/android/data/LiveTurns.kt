@@ -382,28 +382,68 @@ internal fun isStaleLiveTurnEvent(
     incomingSessionId: String?,
     incomingTurn: Int?,
 ): Boolean {
-    if (existing == null || existing.turnId.isEmpty() || incomingTurnId.isEmpty() || existing.turnId == incomingTurnId) {
+    if (existing == null) return false
+    val curTurnId = existing.turnId.trim()
+    val inTurnId = incomingTurnId.trim()
+    if (curTurnId.isNotEmpty() && inTurnId.isNotEmpty() && curTurnId == inTurnId) {
         return false
     }
-    val curSession = existing.sessionId.orEmpty()
-    val inSession = incomingSessionId.orEmpty()
+    val curSession = existing.sessionId?.trim().orEmpty()
+    val inSession = incomingSessionId?.trim().orEmpty()
     val sameSession = curSession.isEmpty() || inSession.isEmpty() || curSession == inSession
     if (!sameSession) return false
     val curTurn = existing.turn ?: 0
     val inTurn = incomingTurn ?: 0
     if (curTurn > 0 && inTurn > 0) {
         if (inTurn < curTurn) return true
-        if (inTurn == curTurn) {
-            return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId)
+        if (inTurn == curTurn && curTurnId.isNotEmpty() && inTurnId.isNotEmpty()) {
+            return parseTurnSteerEpoch(inTurnId) < parseTurnSteerEpoch(curTurnId)
         }
         return false
     }
-    val curPrefix = turnIdSessionTurnPrefix(existing.turnId)
-    val inPrefix = turnIdSessionTurnPrefix(incomingTurnId)
-    if (curPrefix.isNotEmpty() && curPrefix == inPrefix) {
-        return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId)
+    if (curTurnId.isNotEmpty() && inTurnId.isNotEmpty()) {
+        val curPrefix = turnIdSessionTurnPrefix(curTurnId)
+        val inPrefix = turnIdSessionTurnPrefix(inTurnId)
+        if (curPrefix.isNotEmpty() && curPrefix == inPrefix) {
+            return parseTurnSteerEpoch(inTurnId) < parseTurnSteerEpoch(curTurnId)
+        }
     }
     return false
+}
+
+internal fun isSameLiveTurnIdentity(
+    existing: LiveTurn?,
+    incomingTurnId: String,
+    incomingSessionId: String?,
+    incomingTurn: Int?,
+    incomingAfterMessageId: String?,
+    currentInHandoff: Boolean = false,
+): Boolean {
+    if (existing == null) return false
+    val curTurnId = existing.turnId.trim()
+    val inTurnId = incomingTurnId.trim()
+    if (currentInHandoff && (curTurnId.isEmpty() || inTurnId.isEmpty())) {
+        return false
+    }
+    if (curTurnId.isNotEmpty() && inTurnId.isNotEmpty() && curTurnId != inTurnId) {
+        return false
+    }
+    val curSid = existing.sessionId?.trim().orEmpty()
+    val inSid = incomingSessionId?.trim().orEmpty()
+    if (curSid.isNotEmpty() && inSid.isNotEmpty() && curSid != inSid) {
+        return false
+    }
+    val curTurn = existing.turn ?: 0
+    val inTurn = incomingTurn ?: 0
+    if (curTurn > 0 && inTurn > 0 && curTurn != inTurn) {
+        return false
+    }
+    val curAfter = existing.afterMessageId?.trim().orEmpty()
+    val inAfter = incomingAfterMessageId?.trim().orEmpty()
+    if (curAfter.isNotEmpty() && inAfter.isNotEmpty() && curAfter != inAfter) {
+        return false
+    }
+    return true
 }
 
 internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): LiveTurn? {
@@ -412,7 +452,7 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
         return existing
     }
     val normalized = liveTurnStateFromStatus(incoming)
-    if (existing == null || existing.turnId != normalized.turnId) {
+    if (existing == null || !isSameLiveTurnIdentity(existing, normalized.turnId, normalized.sessionId, normalized.turn, normalized.afterMessageId)) {
         return normalized
     }
     val existingSteps = existing.steps.orEmpty()
@@ -529,10 +569,11 @@ internal fun reduceToolUseEvent(
     val turnId = p.strField("turnId")
     val inSessionId = p.strField("sessionId").ifEmpty { null }
     val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
+    val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
     if (existing != null && isStaleLiveTurnEvent(existing, turnId, inSessionId, inTurn)) {
         return existing
     }
-    val sameTurn = existing != null && (turnId.isEmpty() || existing.turnId.isEmpty() || turnId == existing.turnId)
+    val sameTurn = existing != null && isSameLiveTurnIdentity(existing, turnId, inSessionId, inTurn, inAfterMessageId)
     val rawSeq = p.numField("seq", 0L)
     val order = p.numField("order", 0L)
     val prevSteps = if (sameTurn) existing.steps.orEmpty() else emptyList()
@@ -548,7 +589,6 @@ internal fun reduceToolUseEvent(
     val inInterimOffset = p.optNonNegIntField("interimOffset")
     val inSegments = p.segmentsField("segments")
     val inPlan = p.planField("plan")
-    val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
     if (sameTurn) {
         val nextSteps: List<LiveTurnStep> = when {
             tool.isEmpty() -> prevSteps
@@ -649,7 +689,7 @@ internal fun reduceTurnChunkEvent(
     if (isStaleLiveTurnEvent(existing, turnId, inSessionId, inTurn)) {
         return existing
     }
-    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
+    return if (existing != null && isSameLiveTurnIdentity(existing, turnId, inSessionId, inTurn, inAfterMessageId)) {
         val (merged, mergedTextOffset) = if (chunk.isNotEmpty()) {
             mergeChunkWithUtf16Offset(
                 existing = existing.text.orEmpty(),
@@ -718,13 +758,18 @@ internal fun reduceTurnPlanEvent(
     val turnId = p.strField("turnId")
     val plan = p.planField("plan") ?: return existing
     if (turnId.isEmpty()) return existing
+    val inSessionId = p.strField("sessionId").ifEmpty { null }
+    val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
+    if (isStaleLiveTurnEvent(existing, turnId, inSessionId, inTurn)) {
+        return existing
+    }
     val startedAt = p.positiveNumField("startedAt", nowMs)
     val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
-    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
+    return if (existing != null && isSameLiveTurnIdentity(existing, turnId, inSessionId, inTurn, inAfterMessageId)) {
         existing.copy(
             turnId = turnId,
-            sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
-            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
+            sessionId = inSessionId ?: existing.sessionId,
+            turn = inTurn ?: existing.turn,
             startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
             afterMessageId = inAfterMessageId ?: existing.afterMessageId,
             plan = plan,
@@ -732,8 +777,8 @@ internal fun reduceTurnPlanEvent(
     } else {
         LiveTurn(
             turnId = turnId,
-            sessionId = p.strField("sessionId").ifEmpty { null },
-            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
+            sessionId = inSessionId,
+            turn = inTurn,
             startedAt = startedAt,
             afterMessageId = inAfterMessageId,
             plan = plan,
@@ -748,14 +793,19 @@ internal fun reduceTurnRetryEvent(
 ): LiveTurn? {
     val turnId = p.strField("turnId")
     if (turnId.isEmpty()) return existing
+    val inSessionId = p.strField("sessionId").ifEmpty { null }
+    val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
+    if (isStaleLiveTurnEvent(existing, turnId, inSessionId, inTurn)) {
+        return existing
+    }
     val retry = p.retryField("retry")
     val startedAt = p.positiveNumField("startedAt", nowMs)
     val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
-    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
+    return if (existing != null && isSameLiveTurnIdentity(existing, turnId, inSessionId, inTurn, inAfterMessageId)) {
         existing.copy(
             turnId = turnId,
-            sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
-            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
+            sessionId = inSessionId ?: existing.sessionId,
+            turn = inTurn ?: existing.turn,
             startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
             afterMessageId = inAfterMessageId ?: existing.afterMessageId,
             retry = retry,
@@ -763,8 +813,8 @@ internal fun reduceTurnRetryEvent(
     } else if (retry != null) {
         LiveTurn(
             turnId = turnId,
-            sessionId = p.strField("sessionId").ifEmpty { null },
-            turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
+            sessionId = inSessionId,
+            turn = inTurn,
             startedAt = startedAt,
             afterMessageId = inAfterMessageId,
             retry = retry,
@@ -1454,7 +1504,7 @@ internal fun reduceTurnSteeredEvent(
         return existing
     }
     val startedAt = p.positiveNumField("startedAt", nowMs)
-    if (existing != null && (nextTurnId.isEmpty() || existing.turnId == nextTurnId || existing.turnId.isEmpty())) {
+    if (existing != null && isSameLiveTurnIdentity(existing, nextTurnId, inSessionId, inTurn, nextAfterId)) {
         return existing.copy(
             turnId = nextTurnId.ifEmpty { existing.turnId },
             sessionId = inSessionId ?: existing.sessionId,
@@ -1474,13 +1524,13 @@ internal fun reduceTurnSteeredEvent(
 
 internal fun PebbleStore.applyTurnSteeredEvent(botId: String, p: JsonObject) {
     if (p.strField("taskId").isNotEmpty()) return
-    val prevTurnId = liveTurns[botId]?.turnId.orEmpty()
-    val next = reduceTurnSteeredEvent(liveTurns[botId], p) ?: return
-    if (next != liveTurns[botId]) {
+    val prev = liveTurns[botId]
+    val next = reduceTurnSteeredEvent(prev, p) ?: return
+    if (next != prev) {
         liveTurns[botId] = next
     }
-    if (prevTurnId.isNotEmpty() && next.turnId.isNotEmpty() && prevTurnId != next.turnId) {
-        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prevTurnId, botId))
+    if (prev != null && !isSameLiveTurnIdentity(prev, next.turnId, next.sessionId, next.turn, next.afterMessageId)) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prev.turnId, botId))
         tools.remove(botId)
     }
 }
@@ -1586,7 +1636,7 @@ internal fun reduceTurnChunkBatch(
                     if (aid.isNotEmpty()) batchAfterMsgId = aid
                 }
                 val effKind = inKind.ifEmpty { "prose" }
-                cur = if (cur != null && (cur.turnId == turnId || cur.turnId.isEmpty())) {
+                cur = if (cur != null && isSameLiveTurnIdentity(cur, turnId, inSessionId, inTurn, batchAfterMsgId)) {
                     val (merged, mergedTextOff) = mergeChunkWithUtf16Offset(
                         existing = cur.text.orEmpty(),
                         existingOffset = cur.textOffset,
