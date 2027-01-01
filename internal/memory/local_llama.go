@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bot-hub/internal/fetchutil"
+	"bot-hub/internal/runtimeenv"
 	"bytes"
 	"cmp"
 	"context"
@@ -235,8 +236,14 @@ func (m *LocalLlamaManager) Status(activeModelID string) LocalEmbedStatus {
 	m.mu.Unlock()
 	zzSet(idleSec <= 0, &idleSec, DefaultLocalEmbedIdleSec)
 	rtInstalled, models := m.IsRuntimeInstalled(), make([]LocalEmbedModelInfo, 0, len(localEmbedPresetCatalog))
+	modelsDirExists := false
+	if m.rootDir != "" {
+		if info, err := os.Stat(m.modelsDir()); err == nil && info.IsDir() {
+			modelsDirExists = true
+		}
+	}
 	for _, p := range localEmbedPresetCatalog {
-		installed := m.isModelFilePresent(p)
+		installed := modelsDirExists && m.isModelFilePresent(p)
 		models = append(models, LocalEmbedModelInfo{ID: p.ID, Name: p.Name, Filename: p.Filename, SizeBytes: p.SizeBytes, Dims: p.Dims, ContextLen: p.ContextLen, Recommended: p.Recommended, Installed: installed, Active: installed && rtInstalled && activeModelID == p.ID})
 	}
 	return LocalEmbedStatus{Supported: supported || strings.TrimSpace(os.Getenv("PEBBLE_LLAMA_SERVER_BIN")) != "", Platform: asset.Platform, RuntimeTag: LlamaCppReleaseTag, RuntimeInstalled: rtInstalled, RuntimeBytes: asset.Size, Running: running, RunningModel: runningModel, IdleTimeoutSec: idleSec, Install: instCopy, Models: models}
@@ -686,18 +693,31 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 		m.procMu.Unlock()
 		return "", nil, fmt.Errorf("start llama-server: %w", err)
 	}
+	doneProc := runtimeenv.RegisterManagedProcess("llama_server", preset.ID, cmd.Process.Pid)
 	done := make(chan struct{})
 	go func() {
-		_ = cmd.Wait()
-		close(done)
+		waitErr := cmd.Wait()
 		m.mu.Lock()
+		intentional := m.closed || m.cmd != cmd
 		if m.cmd == cmd {
 			m.clearProcStateLocked()
 			m.mu.Unlock()
+			if intentional {
+				doneProc(nil)
+			} else {
+				doneProc(waitErr)
+			}
+			close(done)
 			m.emitStatus(true)
 			return
 		}
 		m.mu.Unlock()
+		if intentional {
+			doneProc(nil)
+		} else {
+			doneProc(waitErr)
+		}
+		close(done)
 	}()
 	ep, timeout := fmt.Sprintf("http://127.0.0.1:%d", port), m.startupTimeout
 	zzSet(timeout <= 0, &timeout, llamaServerStartupTimeout)

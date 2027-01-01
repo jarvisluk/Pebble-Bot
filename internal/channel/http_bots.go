@@ -664,17 +664,19 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Source = src
-	if s.tryForwardWarmBotMessage(w, r, botID, req) {
+	forwarded, placementOutcome := s.tryForwardWarmBotMessageWithOutcome(w, r, botID, req)
+	if forwarded {
 		return
 	}
 	opts := hub.SendOptions{
-		Source:        src,
-		MediaIDs:      req.MediaIDs,
-		DeliveryMode:  req.Mode,
-		ClientMsgID:   req.ClientMsgID,
-		ReplyTo:       req.ReplyTo,
-		ForwardedFrom: req.ForwardedFrom,
-		SkipWarmRoute: true,
+		Source:           src,
+		MediaIDs:         req.MediaIDs,
+		DeliveryMode:     req.Mode,
+		ClientMsgID:      req.ClientMsgID,
+		ReplyTo:          req.ReplyTo,
+		ForwardedFrom:    req.ForwardedFrom,
+		SkipWarmRoute:    true,
+		PlacementOutcome: placementOutcome,
 	}
 	trustedPeerInternalWake := req.InternalWakeup && isPeerForwardedRequest(r) && canPrincipalProxyPeer(p)
 	if trustedPeerInternalWake {

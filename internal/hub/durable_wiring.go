@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/durable"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
@@ -166,8 +167,24 @@ func (h *Hub) AttachEventLog(evLog *eventlog.Log) {
 	}
 	zzIf(h.durableOwnsLog && h.durableEventLog != nil && h.durableEventLog != evLog, func() { _ = h.durableEventLog.Close() })
 	h.durableEventLog, h.durableOwnsLog = evLog, false
+	h.attachEventLogDiagHookLocked(evLog)
 	h.ensureDurableLocked()
 	h.rebuildDurableEngineLocked()
+}
+func (h *Hub) attachEventLogDiagHookLocked(evLog *eventlog.Log) {
+	if h == nil || evLog == nil {
+		return
+	}
+	evLog.SetStorageDiagHook(func(level, event, msg string, fields map[string]string) {
+		f := make(map[string]string, len(fields)+1)
+		for k, v := range fields {
+			f[k] = v
+		}
+		if event != "" {
+			f["event"] = event
+		}
+		h.LogDiag(level, diaglog.CategoryStorage, msg, f)
+	})
 }
 func (h *Hub) OpenEventLog(dbPath string, privKey ed25519.PrivateKey, opts ...eventlog.Option) (*eventlog.Log, error) {
 	if h == nil {
@@ -188,6 +205,7 @@ func (h *Hub) OpenEventLog(dbPath string, privKey ed25519.PrivateKey, opts ...ev
 	}
 	zzIf(h.durableOwnsLog && h.durableEventLog != nil, func() { _ = h.durableEventLog.Close() })
 	h.durableEventLog, h.durableOwnsLog = evLog, true
+	h.attachEventLogDiagHookLocked(evLog)
 	h.ensureDurableLocked()
 	h.rebuildDurableEngineLocked()
 	return evLog, nil

@@ -16,11 +16,15 @@ import (
 const maxSearchCacheDocs = 10000
 
 type SearchCacheStatsSnapshot struct {
-	Hits          int64 `json:"hits"`
-	Misses        int64 `json:"misses"`
-	Rebuilds      int64 `json:"rebuilds"`
-	Invalidations int64 `json:"invalidations"`
-	LastRebuildMs int64 `json:"lastRebuildMs"`
+	Hits           int64 `json:"hits"`
+	Misses         int64 `json:"misses"`
+	Rebuilds       int64 `json:"rebuilds"`
+	Invalidations  int64 `json:"invalidations"`
+	LastRebuildMs  int64 `json:"lastRebuildMs"`
+	DocsCached     int   `json:"docsCached"`
+	ChunksCached   int   `json:"chunksCached"`
+	EstimatedBytes int64 `json:"estimatedBytes"`
+	Overflow       bool  `json:"overflow,omitempty"`
 }
 
 type searchCacheCounters struct {
@@ -50,13 +54,23 @@ func (s *Store) SearchCacheStats() SearchCacheStatsSnapshot {
 	if c == nil {
 		return SearchCacheStatsSnapshot{}
 	}
-	return SearchCacheStatsSnapshot{
+	snap := SearchCacheStatsSnapshot{
 		Hits:          c.hits.Load(),
 		Misses:        c.misses.Load(),
 		Rebuilds:      c.rebuilds.Load(),
 		Invalidations: c.invalidations.Load(),
 		LastRebuildMs: c.lastRebuildMs.Load(),
 	}
+	s.vecCacheMu.RLock()
+	sc := s.searchCache
+	snap.Overflow = s.searchCacheOverflow
+	s.vecCacheMu.RUnlock()
+	if sc != nil {
+		snap.DocsCached = len(sc.docs)
+		snap.ChunksCached = len(sc.chunks)
+		snap.EstimatedBytes = sc.estimatedBytes
+	}
+	return snap
 }
 
 type cachedSearchChunk struct {
@@ -83,19 +97,42 @@ type memTriPosting struct {
 	fieldMask        uint8
 }
 type searchCacheSnapshot struct {
-	docs         []cachedSearchDoc
-	docNgrams    []atomic.Pointer[[]uint64]
-	ngramOnce    sync.Once
-	ngramIdx     *ngramIndex
-	chunks       []cachedSearchChunk
-	docIdxByID   map[string]int32
-	chunkByID    map[string]string
-	uniPostings  map[string][]memUniPosting
-	triPostings  map[uint64][]memTriPosting
-	avgChunkLen  float64
-	totalChunks  int
-	accessMu     sync.RWMutex
-	accessCounts map[string]int
+	docs           []cachedSearchDoc
+	docNgrams      []atomic.Pointer[[]uint64]
+	ngramOnce      sync.Once
+	ngramIdx       *ngramIndex
+	chunks         []cachedSearchChunk
+	docIdxByID     map[string]int32
+	chunkByID      map[string]string
+	uniPostings    map[string][]memUniPosting
+	triPostings    map[uint64][]memTriPosting
+	avgChunkLen    float64
+	totalChunks    int
+	estimatedBytes int64
+	accessMu       sync.RWMutex
+	accessCounts   map[string]int
+}
+
+func estimateSearchCacheBytes(docs []cachedSearchDoc, chunks []cachedSearchChunk, uniPostings map[string][]memUniPosting, triPostings map[uint64][]memTriPosting) int64 {
+	var total int64
+	for i := range docs {
+		d := &docs[i]
+		total += 512 // struct + slice/map metadata overhead
+		total += int64(len(d.item.ID) + len(d.item.Path) + len(d.item.Title) + len(d.item.Text) + len(d.item.Why))
+		total += int64(len(d.defaultSnippet) + len(d.lowerTitle) + len(d.lowerTags) + len(d.lowerBody))
+	}
+	for i := range chunks {
+		c := &chunks[i]
+		total += 96
+		total += int64(len(c.chunkID) + len(c.text) + len(c.lowerText))
+	}
+	for k, pl := range uniPostings {
+		total += 64 + int64(len(k)) + int64(len(pl))*16
+	}
+	for _, pl := range triPostings {
+		total += 48 + int64(len(pl))*12
+	}
+	return total
 }
 
 func (snap *searchCacheSnapshot) getDocNgramHashes(docIdx int32) []uint64 {
@@ -540,7 +577,8 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 		}
 		_ = stRows.Close()
 	}
-	return &searchCacheSnapshot{docs: docs, docNgrams: make([]atomic.Pointer[[]uint64], len(docs)), chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), accessCounts: accessCounts}, false, nil
+	estBytes := estimateSearchCacheBytes(docs, chunks, uniPostings, triPostings)
+	return &searchCacheSnapshot{docs: docs, docNgrams: make([]atomic.Pointer[[]uint64], len(docs)), chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), estimatedBytes: estBytes, accessCounts: accessCounts}, false, nil
 }
 func (snap *searchCacheSnapshot) getNgramIndex() *ngramIndex {
 	snap.ngramOnce.Do(func() {
@@ -701,6 +739,18 @@ func (snap *searchCacheSnapshot) bumpAccessCounts(docIDs []string) {
 	}
 	snap.accessMu.Unlock()
 }
+func (snap *searchCacheSnapshot) bumpAccessCountDeltas(deltas map[string]int) {
+	if snap == nil || len(deltas) == 0 {
+		return
+	}
+	snap.accessMu.Lock()
+	for id, delta := range deltas {
+		if delta > 0 {
+			snap.accessCounts[id] += delta
+		}
+	}
+	snap.accessMu.Unlock()
+}
 func (snap *searchCacheSnapshot) fillAccessCounts(cands map[string]*searchCandidate) {
 	if snap == nil || len(cands) == 0 {
 		return
@@ -748,6 +798,26 @@ func (snap *searchCacheSnapshot) hydrateCandidates(cands []*searchCandidate) {
 		}
 	}
 }
+type uniChunkHit struct {
+	chunkIdx, docIdx int32
+	score            float64
+	matched          int
+}
+
+type searchUniScratch struct {
+	slab    []uniChunkHit
+	byChunk map[int32]int32
+}
+
+var searchUniScratchPool = sync.Pool{
+	New: func() any {
+		return &searchUniScratch{
+			slab:    make([]uniChunkHit, 0, 128),
+			byChunk: make(map[int32]int32, 128),
+		}
+	},
+}
+
 func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matcher *docFilterMatcher, limit int, upsert func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64)) int {
 	rawTokens := extractSearchTokens(query)
 	if len(rawTokens) == 0 || snap.totalChunks == 0 || !requireAll && len(rawTokens) == 1 {
@@ -786,12 +856,21 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 	const k1 = 1.2
 	const b = 0.75
 	N := float64(snap.totalChunks)
-	type chunkHit struct {
-		chunkIdx, docIdx int32
-		score            float64
-		matched          int
-	}
-	evalGroup := func(subs []string) ([]chunkHit, bool) {
+	sc := searchUniScratchPool.Get().(*searchUniScratch)
+	defer func() {
+		if cap(sc.slab) > 4096 {
+			sc.slab = make([]uniChunkHit, 0, 128)
+		} else {
+			sc.slab = sc.slab[:0]
+		}
+		if len(sc.byChunk) > 1024 {
+			sc.byChunk = make(map[int32]int32, 128)
+		} else {
+			clear(sc.byChunk)
+		}
+		searchUniScratchPool.Put(sc)
+	}()
+	evalGroup := func(subs []string) ([]uniChunkHit, bool) {
 		if len(subs) == 1 {
 			pl := snap.uniPostings[subs[0]]
 			if len(pl) == 0 {
@@ -799,15 +878,16 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			}
 			df := float64(len(pl))
 			idf := math.Log((N-df+0.5)/(df+0.5) + 1.0)
-			slab := make([]chunkHit, 0, min(len(pl), 128))
+			slab := sc.slab[:0]
 			for _, p := range pl {
 				if !matcher.matches(&snap.docs[p.docIdx].meta) {
 					continue
 				}
 				tf, dl := 2.0*float64(p.tfTitle)+1.5*float64(p.tfTags)+float64(p.tfText), float64(snap.chunks[p.chunkIdx].tokenLen)
-				sc := idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
-				slab = append(slab, chunkHit{chunkIdx: p.chunkIdx, docIdx: p.docIdx, score: sc, matched: 1})
+				scVal := idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
+				slab = append(slab, uniChunkHit{chunkIdx: p.chunkIdx, docIdx: p.docIdx, score: scVal, matched: 1})
 			}
+			sc.slab = slab
 			return slab, len(slab) > 0
 		}
 		pls := make([][]memUniPosting, 0, len(subs))
@@ -819,7 +899,8 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			pls = append(pls, pl)
 		}
 		slices.SortFunc(pls, func(a, b []memUniPosting) int { return cmp.Compare(len(a), len(b)) })
-		byChunk, slab := make(map[int32]int32, min(len(pls[0])*2, 128)), make([]chunkHit, 0, min(len(pls[0])*2, 128))
+		clear(sc.byChunk)
+		byChunk, slab := sc.byChunk, sc.slab[:0]
 		for listIdx, pl := range pls {
 			df := float64(len(pl))
 			idf := math.Log((N-df+0.5)/(df+0.5) + 1.0)
@@ -839,11 +920,12 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 					continue
 				}
 				tf, dl := 2.0*float64(p.tfTitle)+1.5*float64(p.tfTags)+float64(p.tfText), float64(snap.chunks[p.chunkIdx].tokenLen)
-				sc := idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
+				scVal := idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
 				byChunk[p.chunkIdx] = int32(len(slab))
-				slab = append(slab, chunkHit{chunkIdx: p.chunkIdx, docIdx: p.docIdx, score: sc, matched: 1})
+				slab = append(slab, uniChunkHit{chunkIdx: p.chunkIdx, docIdx: p.docIdx, score: scVal, matched: 1})
 			}
 			if len(slab) == 0 {
+				sc.slab = slab
 				return nil, false
 			}
 		}
@@ -853,6 +935,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 				out = append(out, h)
 			}
 		}
+		sc.slab = out
 		return out, len(out) > 0
 	}
 	if requireAll {
@@ -875,7 +958,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			return 0
 		}
 		if len(qualified) > limit {
-			slices.SortFunc(qualified, func(a, b chunkHit) int { return cmp.Compare(b.score, a.score) })
+			slices.SortFunc(qualified, func(a, b uniChunkHit) int { return cmp.Compare(b.score, a.score) })
 			qualified = qualified[:limit]
 		}
 		for _, h := range qualified {
@@ -885,7 +968,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		return len(qualified)
 	}
 	byChunk := make(map[int32]int32, 64)
-	var slab []chunkHit
+	var slab []uniChunkHit
 	for _, g := range groups {
 		ghits, ok := evalGroup(g.subs)
 		if !ok {
@@ -904,7 +987,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		return 0
 	}
 	if len(slab) > limit {
-		slices.SortFunc(slab, func(a, b chunkHit) int { return cmp.Compare(b.score, a.score) })
+		slices.SortFunc(slab, func(a, b uniChunkHit) int { return cmp.Compare(b.score, a.score) })
 		slab = slab[:limit]
 	}
 	for _, h := range slab {

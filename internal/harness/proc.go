@@ -185,6 +185,10 @@ func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets [
 		}
 		return nil, fmt.Errorf("start %s: %w", cur.Path, err)
 	}
+	doneProc := func(error) {}
+	if p.cmd != nil && p.cmd.Process != nil {
+		doneProc = runtimeenv.RegisterManagedProcess("harness", filepath.Base(p.cmd.Path), p.cmd.Process.Pid)
+	}
 	go func() {
 		r := bufio.NewReaderSize(stdout, 64*1024)
 		for {
@@ -243,7 +247,13 @@ func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets [
 		}
 		p.killMu.Lock()
 		p.reaped, p.waitErr = reaped, waitErr
+		killedNow := p.killed
 		p.killMu.Unlock()
+		if killedNow {
+			doneProc(nil)
+		} else {
+			doneProc(waitErr)
+		}
 		if p.stderrRedactor != nil {
 			_ = p.stderrRedactor.Flush()
 		}

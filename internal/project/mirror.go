@@ -20,66 +20,24 @@ const (
 	DefaultStaleTmpPackThreshold = 10 * time.Minute
 )
 
-// CleanStaleTmpPacks removes stale temporary pack files (tmp_pack_*) from a
-// bare repository's objects/pack directory whose modification time is at least
-// maxAge old (or all tmp_pack_* files when maxAge <= 0).
+// CleanStaleTmpPacks removes stale temporary pack files (objects/pack/tmp_*)
+// and quarantine directories (objects/tmp_objdir-*) from a bare repository
+// whose modification time is at least maxAge old (or all when maxAge <= 0)
+// and that are not currently held open by any live process.
 func CleanStaleTmpPacks(bareRepoPath string, maxAge time.Duration) (int, int64) {
-	return cleanStaleTmpPacksAt(bareRepoPath, maxAge, time.Now(), nil)
+	return cleanMirrorTmpArtifactsAt(context.Background(), bareRepoPath, maxAge, time.Now(), nil, nil)
 }
 
 func snapshotTmpPackNames(bareRepoPath string) map[string]struct{} {
-	packDir := filepath.Join(strings.TrimSpace(bareRepoPath), "objects", "pack")
-	entries, err := os.ReadDir(packDir)
-	if err != nil {
-		return nil
-	}
-	var out map[string]struct{}
-	for _, de := range entries {
-		if strings.HasPrefix(de.Name(), "tmp_pack_") {
-			if out == nil {
-				out = make(map[string]struct{})
-			}
-			out[de.Name()] = struct{}{}
-		}
-	}
-	return out
+	return SnapshotMirrorTmpArtifacts(bareRepoPath).packFiles
 }
 
 func cleanStaleTmpPacksAt(bareRepoPath string, maxAge time.Duration, now time.Time, skip map[string]struct{}) (int, int64) {
-	packDir := filepath.Join(strings.TrimSpace(bareRepoPath), "objects", "pack")
-	entries, err := os.ReadDir(packDir)
-	if err != nil {
-		return 0, 0
-	}
-	var removed int
-	var reclaimed int64
-	for _, de := range entries {
-		name := de.Name()
-		if !strings.HasPrefix(name, "tmp_pack_") {
-			continue
-		}
-		if skip != nil {
-			if _, keep := skip[name]; keep {
-				continue
-			}
-		}
-		fullPath := filepath.Join(packDir, name)
-		info, lerr := os.Lstat(fullPath)
-		if lerr != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if maxAge > 0 && now.Sub(info.ModTime()) < maxAge {
-			continue
-		}
-		if rmErr := os.Remove(fullPath); rmErr == nil {
-			removed++
-			reclaimed += info.Size()
-		}
-	}
-	return removed, reclaimed
+	return cleanMirrorTmpArtifactsAt(context.Background(), bareRepoPath, maxAge, now, skip, nil)
 }
 
-// CleanStaleTmpPacks removes stale tmp_pack_* files from the mirror for projectID.
+// CleanStaleTmpPacks removes stale temporary pack files and quarantine object
+// directories from the mirror for projectID.
 func (m *MirrorManager) CleanStaleTmpPacks(projectID string, maxAge time.Duration) (int, int64) {
 	if m == nil {
 		return 0, 0
@@ -91,6 +49,45 @@ func (m *MirrorManager) CleanStaleTmpPacks(projectID string, maxAge time.Duratio
 	unlock := m.lockProject(projectID)
 	defer unlock()
 	return CleanStaleTmpPacks(mirrorPath, maxAge)
+}
+
+// CleanAllStaleTmpArtifacts sweeps all bare mirrors under m.mirrorsDir for
+// stale temporary pack files and quarantine directories. Mirrors currently
+// locked by an active git operation are skipped without blocking.
+func (m *MirrorManager) CleanAllStaleTmpArtifacts(maxAge time.Duration) (int, int64) {
+	if m == nil || strings.TrimSpace(m.mirrorsDir) == "" || m.mirrorsDir == "." {
+		return 0, 0
+	}
+	entries, err := os.ReadDir(m.mirrorsDir)
+	if err != nil {
+		return 0, 0
+	}
+	var (
+		totalRemoved   int
+		totalReclaimed int64
+	)
+	for _, de := range entries {
+		if !de.IsDir() || !strings.HasSuffix(de.Name(), ".git") {
+			continue
+		}
+		projectID := strings.TrimSuffix(de.Name(), ".git")
+		if ValidateProjectID(projectID) != nil {
+			continue
+		}
+		mirrorPath, perr := m.MirrorPath(projectID)
+		if perr != nil {
+			continue
+		}
+		unlock, acquired := m.TryLockProject(projectID)
+		if !acquired {
+			continue
+		}
+		removed, reclaimed := CleanStaleTmpPacks(mirrorPath, maxAge)
+		unlock()
+		totalRemoved += removed
+		totalReclaimed += reclaimed
+	}
+	return totalRemoved, totalReclaimed
 }
 
 type mirrorInspectCacheKey struct {
@@ -273,6 +270,23 @@ func (m *MirrorManager) MirrorsDir() string { return m.mirrorsDir }
 func (m *MirrorManager) LockProject(projectID string) func() {
 	return m.lockProject(projectID)
 }
+
+// TryLockProject attempts to acquire the per-project mirror mutex without
+// blocking. Returns (unlock, true) when acquired, or (nil, false) if busy.
+func (m *MirrorManager) TryLockProject(projectID string) (func(), bool) {
+	m.mu.Lock()
+	pm, ok := m.locks[projectID]
+	if !ok {
+		pm = &sync.Mutex{}
+		m.locks[projectID] = pm
+	}
+	m.mu.Unlock()
+	if !pm.TryLock() {
+		return nil, false
+	}
+	return pm.Unlock, true
+}
+
 func (m *MirrorManager) lockProject(projectID string) func() {
 	m.mu.Lock()
 	pm, ok := m.locks[projectID]
@@ -415,6 +429,29 @@ func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string
 	return m.mirrorRefsDigestTracked(projectID, mirrorPath, ns, false)
 }
 
+// MirrorPrefixRefsDigest computes a deterministic digest of refs under a
+// specific prefix (such as "refs/nodes/<nodeID>") in projectID's bare mirror.
+func (m *MirrorManager) MirrorPrefixRefsDigest(ctx context.Context, projectID, prefix string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	cleanPrefix := strings.TrimRight(strings.TrimSpace(prefix), "/")
+	if cleanPrefix == "" {
+		return "", false
+	}
+	mirrorPath, err := m.MirrorPath(projectID)
+	if err != nil {
+		return "", false
+	}
+	if digest, ok := computeRefsDigestFast(mirrorPath, []string{cleanPrefix}); ok {
+		return digest, true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return mirrorPrefixDigest(ctx, mirrorPath, cleanPrefix), true
+}
+
 type UpstreamFetchResult struct {
 	ProjectID     string `json:"projectId"`
 	UpstreamURL   string `json:"upstreamUrl"`
@@ -484,6 +521,7 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 			authEnv.cleanup()
 		}
 	}()
+	preTmp := SnapshotMirrorTmpArtifacts(mirrorPath)
 	if _, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets, "fetch", "--prune", "--no-tags", UpstreamRemoteName, "+refs/heads/*:refs/upstream/heads/*", "+refs/tags/*:refs/upstream/tags/*"); err != nil {
 		if authCfg.ForceHTTPURL == "" && isLikelySSHRewriteError(err) {
 			if _, _, isHTTP := httpInsteadOfOverride(effectiveURL); isHTTP {
@@ -500,6 +538,7 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 		}
 	}
 	if err != nil {
+		_, _ = CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)
 		return nil, newError(ErrCodeUpstreamSyncFailed, fmt.Sprintf("fetch upstream for project %q failed: %s", projectID, err.Error()), err)
 	}
 	defaultBranch := detectUpstreamDefaultBranch(ctx, mirrorPath, authEnv, effectiveURL)

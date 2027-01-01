@@ -69,9 +69,12 @@ type hubExecPlaneState struct {
 	localHarnessesCacheKey string
 	localHarnessesCachedAt time.Time
 	localHarnessesInFlight *localHarnessProbeFlight
-	installedBinsCache     []string
-	installedBinsCacheKey  string
-	installedBinsCachedAt  time.Time
+	installedBinsCache      []string
+	installedBinsCacheKey   string
+	installedBinsCachedAt   time.Time
+	localVirtualEng         *desktop.Engine
+	localVirtualSupported   bool
+	localVirtualCheckedAt   time.Time
 }
 
 func newHubExecPlaneState() *hubExecPlaneState {
@@ -104,6 +107,7 @@ func (h *Hub) closeExecPlane() {
 	clear(st.taskPlacements)
 	st.taskPlacementOrder, st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = nil, nil, "", time.Time{}
 	st.installedBinsCache, st.installedBinsCacheKey, st.installedBinsCachedAt = nil, "", time.Time{}
+	st.localVirtualEng, st.localVirtualSupported, st.localVirtualCheckedAt = nil, false, time.Time{}
 	st.mu.Unlock()
 }
 func (h *Hub) SetLocalHarnessProber(fn func(context.Context) []execplane.HarnessCap) {
@@ -341,6 +345,28 @@ func (h *Hub) detectInstalledBinsCached(st *hubExecPlaneState) []string {
 	st.mu.Unlock()
 	return detected
 }
+func (h *Hub) localVirtualSupportedCached(eng *desktop.Engine) bool {
+	if h == nil || eng == nil {
+		return false
+	}
+	st := h.execPlaneState()
+	now := time.Now()
+	st.mu.Lock()
+	if st.localVirtualEng == eng && !st.localVirtualCheckedAt.IsZero() && now.Sub(st.localVirtualCheckedAt) < localHarnessProbeTTL {
+		supported := st.localVirtualSupported
+		st.mu.Unlock()
+		return supported
+	}
+	st.mu.Unlock()
+	supported := eng.VirtualSupported()
+	st.mu.Lock()
+	st.localVirtualEng = eng
+	st.localVirtualSupported = supported
+	st.localVirtualCheckedAt = now
+	st.mu.Unlock()
+	return supported
+}
+
 // LocalNodeCapabilities returns the canonical set of node capabilities
 // advertised by this Hub when acting as a Mesh peer (used by PeerCard,
 // GET /api/cluster/status, and Mesh node_capabilities RPC).
@@ -376,7 +402,7 @@ func (h *Hub) LocalNodeCapabilities() []string {
 			caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
 		}
 		if allowDesktop {
-			if eng := h.LocalDesktopStatusEngine(); eng != nil && eng.VirtualSupported() {
+			if eng := h.LocalDesktopStatusEngine(); eng != nil && h.localVirtualSupportedCached(eng) {
 				caps = append(caps, protocol.CapNodeVirtualSlots)
 			}
 		}
@@ -460,7 +486,7 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	allowAgent := !localPermsKnown || slices.Contains(localPerms, node.PermAgent)
 	allowExec := !localPermsKnown || slices.Contains(localPerms, node.PermExec)
 	allowDesktop := !localPermsKnown || slices.Contains(localPerms, node.PermDesktop)
-	return execplane.PeerCapability{PeerID: "local", Name: name, Version: protocol.AppVersion, ProtocolVersion: protocol.CurrentProtocol, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, RestrictWorkspaces: h.RestrictWorkspaces(), HasDesktop: !isClientOnly && allowDesktop && (h.LocalDesktopStatusEngine() != nil || hasDesktopAllow), HasShell: !isClientOnly && allowExec, HasAgent: !isClientOnly && allowAgent && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, HasASR: !isClientOnly && len(asrModels) > 0, ASRModels: asrModels, ASRWarm: asrWarm, CPUCores: compute.CPUCores, MemoryGB: compute.MemoryGB, HasDiscreteGPU: compute.HasDiscreteGPU, GPUName: compute.GPUName, GPUMemoryGB: compute.GPUMemoryGB, ComputeScore: compute.ComputeScore, OS: compute.OS, Arch: compute.Arch, SlotCap: compute.SlotCap, Load1m: compute.Load1m, InstalledBins: installedBins, Permissions: localPerms, PermsKnown: localPermsKnown, MaxPermissionMode: h.localNodeMaxPermissionMode(), Capabilities: h.LocalNodeCapabilities(), ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
+	return execplane.PeerCapability{PeerID: "local", Name: name, Version: protocol.AppVersion, ProtocolVersion: protocol.CurrentProtocol, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, RestrictWorkspaces: h.RestrictWorkspaces(), HasDesktop: !isClientOnly && allowDesktop && (h.LocalDesktopStatusEngine() != nil || hasDesktopAllow), HasShell: !isClientOnly && allowExec, HasAgent: !isClientOnly && allowAgent && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, HasASR: !isClientOnly && len(asrModels) > 0, ASRModels: asrModels, ASRWarm: asrWarm, CPUCores: compute.CPUCores, MemoryGB: compute.MemoryGB, AvailableMemoryMB: compute.AvailableMemoryMB, HasDiscreteGPU: compute.HasDiscreteGPU, GPUName: compute.GPUName, GPUMemoryGB: compute.GPUMemoryGB, ComputeScore: compute.ComputeScore, OS: compute.OS, Arch: compute.Arch, SlotCap: compute.SlotCap, Load1m: compute.Load1m, InstalledBins: installedBins, Permissions: localPerms, PermsKnown: localPermsKnown, MaxPermissionMode: h.localNodeMaxPermissionMode(), Capabilities: h.LocalNodeCapabilities(), ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
 }
 
 type execPlanePeersCtxKey struct{}

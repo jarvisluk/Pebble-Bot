@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,12 +15,27 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-const maxReceivePackHeaderBytes, maxReceivePackStatusBytes, maxUploadPackBodyBytes, maxPktLineLen = 4 << 20, 1 << 20, 16 << 20, 65520
+const (
+	maxReceivePackHeaderBytes     = 4 << 20
+	maxReceivePackStatusBytes     = 1 << 20
+	maxUploadPackBodyBytes        = 16 << 20
+	maxPktLineLen                 = 65520
+	receivePack413FastRejectTTL   = 5 * time.Minute
+	maxReceivePack413CacheSize    = 256
+	receivePackEOFGraceBeforeKill = 1 * time.Second
+)
+
+type receivePack413Key struct {
+	projectID   string
+	commandsHex string
+	mirrorEpoch uint64
+}
 
 var (
 	validGitProtocolRe   = regexp.MustCompile(`^version=[012](:version=[012])*$`)
@@ -50,6 +67,8 @@ type SmartHTTPHandler struct {
 	authorize     func(r *http.Request, projectID, service string) (SmartHTTPAuth, error)
 	onPush        func(projectID, nodeID string, updatedRefs []RefUpdate)
 	infoRefsCache *infoRefsCache
+	recent413Mu   sync.Mutex
+	recent413     map[receivePack413Key]time.Time
 }
 
 func NewSmartHTTPHandler(opts SmartHTTPOptions) *SmartHTTPHandler {
@@ -65,7 +84,82 @@ func NewSmartHTTPHandler(opts SmartHTTPOptions) *SmartHTTPHandler {
 		authorize:     opts.Authorize,
 		onPush:        opts.OnPush,
 		infoRefsCache: newInfoRefsCache(defaultInfoRefsCacheMaxEntries),
+		recent413:     make(map[receivePack413Key]time.Time),
 	}
+}
+
+func fingerprintReceivePackCommands(commands []RefUpdate) string {
+	if len(commands) == 0 {
+		return ""
+	}
+	lines := make([]string, len(commands))
+	for i, c := range commands {
+		lines[i] = c.OldSHA + " " + c.NewSHA + " " + c.Ref
+	}
+	sort.Strings(lines)
+	sum := sha256.New()
+	for _, l := range lines {
+		_, _ = sum.Write([]byte(l))
+		_, _ = sum.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func (h *SmartHTTPHandler) shouldFastReject413(projectID, cmdFP string, epoch uint64, now time.Time) bool {
+	if h == nil || cmdFP == "" {
+		return false
+	}
+	key := receivePack413Key{projectID: projectID, commandsHex: cmdFP, mirrorEpoch: epoch}
+	h.recent413Mu.Lock()
+	defer h.recent413Mu.Unlock()
+	if h.recent413 == nil {
+		return false
+	}
+	exp, ok := h.recent413[key]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(h.recent413, key)
+		return false
+	}
+	return true
+}
+
+func (h *SmartHTTPHandler) recordRecent413(projectID, cmdFP string, epoch uint64, now time.Time) {
+	if h == nil || cmdFP == "" {
+		return
+	}
+	key := receivePack413Key{projectID: projectID, commandsHex: cmdFP, mirrorEpoch: epoch}
+	h.recent413Mu.Lock()
+	if h.recent413 == nil {
+		h.recent413 = make(map[receivePack413Key]time.Time)
+	}
+	if len(h.recent413) >= maxReceivePack413CacheSize {
+		for k, exp := range h.recent413 {
+			if now.After(exp) {
+				delete(h.recent413, k)
+			}
+		}
+		if len(h.recent413) >= maxReceivePack413CacheSize {
+			clear(h.recent413)
+		}
+	}
+	h.recent413[key] = now.Add(receivePack413FastRejectTTL)
+	h.recent413Mu.Unlock()
+}
+
+func (h *SmartHTTPHandler) clearRecent413ForProject(projectID string) {
+	if h == nil {
+		return
+	}
+	h.recent413Mu.Lock()
+	for k := range h.recent413 {
+		if k.projectID == projectID {
+			delete(h.recent413, k)
+		}
+	}
+	h.recent413Mu.Unlock()
 }
 func (h *SmartHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	projectID, subPath, ok := h.parseRoute(r.URL.Path)
@@ -275,6 +369,19 @@ type limitedBodyReader struct {
 	exceeded  bool
 }
 
+type readErrRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (rr *readErrRecorder) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && rr.err == nil {
+		rr.err = err
+	}
+	return n, err
+}
+
 func (l *limitedBodyReader) Read(p []byte) (int, error) {
 	if l.remaining <= 0 {
 		var probe [1]byte
@@ -336,6 +443,7 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 	}
 	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", "upload-pack", "--stateless-rpc", mirrorPath}
 	cmd := exec.CommandContext(r.Context(), "git", args...)
+	ConfigureGitProcessGroup(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
 	cmd.Stdin = bytes.NewReader(reqBytes)
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -404,6 +512,13 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	cmdFP := fingerprintReceivePackCommands(commands)
+	mirrorEpoch := h.mirrors.mirrorCacheEpoch(projectID)
+	if h.shouldFastReject413(projectID, cmdFP, mirrorEpoch, time.Now()) {
+		_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
+		http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
 	unlock, unlocked := h.mirrors.lockProject(projectID), false
 	releaseLock := func() {
 		if !unlocked {
@@ -427,8 +542,8 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	}
 	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "receive.denyNonFastForwards=false", "-c", "receive.denyDeletes=false", "receive-pack", "--stateless-rpc", mirrorPath}
 	cmd := exec.CommandContext(runCtx, "git", args...)
+	ConfigureGitProcessGroup(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
-	configureReceivePackCmd(cmd)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -437,43 +552,75 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	stdoutWriter := &boundedGitWriter{limit: maxReceivePackStatusBytes}
 	var stderrBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = stdoutWriter, &stderrBuf
-	preTmpPacks := snapshotTmpPackNames(mirrorPath)
+	preTmp := SnapshotMirrorTmpArtifacts(mirrorPath)
 	if err := cmd.Start(); err != nil {
 		_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	bodyReadErr := &readErrRecorder{r: bodyReader}
 	copyErrCh := make(chan error, 1)
+	var killTimerMu sync.Mutex
+	var killTimer *time.Timer
 	go func() {
 		bufPtr := smartHTTPCopyBufPool.Get().(*[]byte)
-		_, cErr := io.CopyBuffer(stdinPipe, io.MultiReader(bytes.NewReader(rawHeader), bodyReader), *bufPtr)
+		_, cErr := io.CopyBuffer(stdinPipe, io.MultiReader(bytes.NewReader(rawHeader), bodyReadErr), *bufPtr)
 		smartHTTPCopyBufPool.Put(bufPtr)
-		if _ = stdinPipe.Close(); errors.Is(cErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
-			cancel()
+		_ = stdinPipe.Close()
+		if errors.Is(cErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+			// Give git-receive-pack a brief window after stdin EOF to reap its
+			// child git-index-pack and clean its quarantine directory before SIGKILL.
+			killTimerMu.Lock()
+			killTimer = time.AfterFunc(receivePackEOFGraceBeforeKill, cancel)
+			killTimerMu.Unlock()
 			copyErrCh <- ErrPayloadTooLarge
 			return
+		}
+		if bodyReadErr.err != nil {
+			cancel()
 		}
 		copyErrCh <- cErr
 	}()
 	copyErr, waitErr := <-copyErrCh, cmd.Wait()
+	killTimerMu.Lock()
+	if killTimer != nil {
+		killTimer.Stop()
+	}
+	killTimerMu.Unlock()
 	payloadExceeded := errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded)
-	if waitErr == nil && !payloadExceeded {
+	clientAborted := !payloadExceeded && (r.Context().Err() != nil || bodyReadErr.err != nil)
+	if waitErr == nil && !payloadExceeded && !clientAborted {
 		h.mirrors.InvalidateInspectCache(projectID)
 		h.infoRefsCache.Invalidate(mirrorPath)
+		h.clearRecent413ForProject(projectID)
 	}
-	if payloadExceeded || copyErr != nil || waitErr != nil {
+	if payloadExceeded {
+		h.recordRecent413(projectID, cmdFP, mirrorEpoch, time.Now())
+	}
+	if payloadExceeded || clientAborted || copyErr != nil || waitErr != nil {
 		// Kill any remaining process-group children (e.g. git index-pack) before
-		// removing tmp_pack_* files created during this aborted receive-pack run.
+		// removing tmp_objdir-* quarantine dirs or tmp_pack_* files created
+		// during this aborted receive-pack run (still holding per-project lock).
 		cancel()
-		removed, reclaimed := cleanStaleTmpPacksAt(mirrorPath, 0, time.Now(), preTmpPacks)
+		removed, reclaimed := CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)
 		staleRemoved, staleReclaimed := CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 		if totalRemoved := removed + staleRemoved; totalRemoved > 0 {
-			log.Printf("[projects] receive-pack aborted for %q (413=%v); cleaned %d orphan tmp_pack_* file(s) (%d bytes)", projectID, payloadExceeded, totalRemoved, reclaimed+staleReclaimed)
+			log.Printf("[projects] receive-pack aborted for %q (413=%v); cleaned %d orphan mirror tmp artifact(s) (%d bytes)", projectID, payloadExceeded, totalRemoved, reclaimed+staleReclaimed)
 		}
 	}
 	releaseLock()
 	if payloadExceeded {
 		http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+	if clientAborted {
+		msg := "client aborted git-receive-pack upload"
+		if bodyReadErr.err != nil {
+			msg = bodyReadErr.err.Error()
+		} else if ctxErr := r.Context().Err(); ctxErr != nil {
+			msg = ctxErr.Error()
+		}
+		http.Error(w, msg, http.StatusRequestTimeout)
 		return
 	}
 	stdoutWriter.mu.Lock()

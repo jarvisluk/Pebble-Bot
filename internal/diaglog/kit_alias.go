@@ -22,6 +22,9 @@ const (
 	CategoryDesktop   = kit.CategoryDesktop
 	CategorySpeedtest = kit.CategorySpeedtest
 	CategoryMesh      = kit.CategoryMesh
+	CategoryRuntime   = kit.CategoryRuntime
+	CategoryStorage   = kit.CategoryStorage
+	CategoryMemory    = kit.CategoryMemory
 )
 
 type (
@@ -40,17 +43,22 @@ type (
 	SpeedtestConfig   = kit.SpeedtestConfig
 	SpeedtestHandler  = kit.SpeedtestHandler
 	TelemetryFunc     = kit.TelemetryFunc
+	LatencyStats      = kit.LatencyStats
+	LatencyBuckets    = kit.LatencyBuckets
+	LatencyRegistry   = kit.LatencyRegistry
 )
 
 var (
-	NewStore          = kit.NewStore
-	NormalizeLevel    = kit.NormalizeLevel
-	NormalizeSource   = kit.NormalizeSource
+	NewStore            = kit.NewStore
+	NormalizeLevel      = kit.NormalizeLevel
+	NormalizeSource     = kit.NormalizeSource
 	NewHTTPHandler      = kit.NewHTTPHandler
 	NewSpeedtestHandler = kit.NewSpeedtestHandler
-	CloneEntryWithPeer = kit.CloneEntryWithPeer
-	CloneEntryWithHub  = kit.CloneEntryWithHub
-	DedupeEntries     = kit.DedupeEntries
-	MergeSources      = kit.MergeSources
-	Emit              = kit.Emit
+	NewLatencyBuckets   = kit.NewLatencyBuckets
+	NewLatencyRegistry  = kit.NewLatencyRegistry
+	CloneEntryWithPeer  = kit.CloneEntryWithPeer
+	CloneEntryWithHub   = kit.CloneEntryWithHub
+	DedupeEntries       = kit.DedupeEntries
+	MergeSources        = kit.MergeSources
+	Emit                = kit.Emit
 )

@@ -166,7 +166,18 @@ func (s *meshProjectRPCServer) authorizePeerPerm(requiredPerm string) error {
 
 func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
+	rpcStart := time.Now()
+	rpcKind := "project_rpc"
+	rpcErr := false
+	defer func() {
+		if s != nil && s.hub != nil {
+			s.hub.ObserveMeshRPC(rpcKind, time.Since(rpcStart), rpcErr)
+		}
+	}()
 	writeResp := func(res node.Result) {
+		if !res.OK {
+			rpcErr = true
+		}
 		if wd, ok := stream.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			_ = wd.SetWriteDeadline(time.Now().Add(meshProjectRPCFrameIOTimeout))
 		}
@@ -194,6 +205,9 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 	execCtx, cancel := context.WithTimeout(ctx, meshProjectRPCMaxServerExecTimeout)
 	defer cancel()
 	action := strings.TrimSpace(req.Action)
+	if action != "" {
+		rpcKind = "project_rpc:" + action
+	}
 	var res node.Result
 	switch action {
 	case "project_probe", "project_context", "project_attach", "project_sync", "project_checkout":

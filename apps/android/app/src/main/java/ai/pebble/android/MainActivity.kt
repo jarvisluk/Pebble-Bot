@@ -1,5 +1,5 @@
 package ai.pebble.android
-import android.app.Application; import android.content.BroadcastReceiver; import android.content.ComponentCallbacks2; import android.content.Context; import android.content.Intent; import android.content.IntentFilter; import android.graphics.Color; import android.os.Bundle; import android.view.KeyEvent; import androidx.activity.ComponentActivity; import androidx.activity.SystemBarStyle; import androidx.activity.compose.setContent; import androidx.activity.enableEdgeToEdge; import androidx.compose.foundation.isSystemInDarkTheme; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.key; import androidx.core.content.ContextCompat; import androidx.core.view.WindowCompat; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.RootScaffold; import ai.pebble.android.ui.nav.applyDeepLinkAppearance; import ai.pebble.android.ui.nav.dispatchConnectedDeepLink; import ai.pebble.android.ui.nav.isCompactViewport; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.theme.PebbleTheme; import coil3.ImageLoader; import coil3.PlatformContext; import coil3.SingletonImageLoader; import coil3.network.okhttp.OkHttpNetworkFetcherFactory; import java.lang.ref.WeakReference; import java.util.Locale; import kotlinx.coroutines.launch; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import android.app.Application; import android.content.BroadcastReceiver; import android.content.ComponentCallbacks2; import android.content.Context; import android.content.Intent; import android.content.IntentFilter; import android.graphics.Color; import android.os.Bundle; import android.os.Debug; import android.view.KeyEvent; import androidx.activity.ComponentActivity; import androidx.activity.SystemBarStyle; import androidx.activity.compose.setContent; import androidx.activity.enableEdgeToEdge; import androidx.compose.foundation.isSystemInDarkTheme; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.key; import androidx.core.content.ContextCompat; import androidx.core.view.WindowCompat; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.RootScaffold; import ai.pebble.android.ui.nav.applyDeepLinkAppearance; import ai.pebble.android.ui.nav.dispatchConnectedDeepLink; import ai.pebble.android.ui.nav.isCompactViewport; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.theme.PebbleTheme; import coil3.ImageLoader; import coil3.PlatformContext; import coil3.SingletonImageLoader; import coil3.network.okhttp.OkHttpNetworkFetcherFactory; import java.lang.ref.WeakReference; import java.util.Locale; import kotlinx.coroutines.launch; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 class PebbleApplication : Application(), SingletonImageLoader.Factory {
     private val storeLazy = lazy { PebbleStore(this) }
     val store: PebbleStore
@@ -15,8 +15,38 @@ class PebbleApplication : Application(), SingletonImageLoader.Factory {
             start()
         }
     }
+    private fun reportMemoryPressure(reason: String, trimLevel: Int) {
+        runCatching {
+            val rt = Runtime.getRuntime()
+            val jvmUsedBytes = (rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)
+            val jvmMaxBytes = rt.maxMemory().coerceAtLeast(0L)
+            val nativeAllocatedBytes = Debug.getNativeHeapAllocatedSize().coerceAtLeast(0L)
+            val jvmUsedMB = String.format(Locale.US, "%.1f", jvmUsedBytes / (1024.0 * 1024.0))
+            val jvmMaxMB = String.format(Locale.US, "%.1f", jvmMaxBytes / (1024.0 * 1024.0))
+            val nativeMB = String.format(Locale.US, "%.1f", nativeAllocatedBytes / (1024.0 * 1024.0))
+            val level = if (trimLevel == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) "info" else "warn"
+            ClientDiagnosticsLogger.log(
+                level = level,
+                category = "memory",
+                message = "Android memory pressure ($reason, trimLevel=$trimLevel): jvm=${jvmUsedMB}/${jvmMaxMB}MB native=${nativeMB}MB",
+                fields = mapOf(
+                    "reason" to reason,
+                    "trimLevel" to trimLevel.toString(),
+                    "jvmUsedBytes" to jvmUsedBytes.toString(),
+                    "jvmMaxBytes" to jvmMaxBytes.toString(),
+                    "jvmUsedMB" to jvmUsedMB,
+                    "jvmMaxMB" to jvmMaxMB,
+                    "nativeHeapAllocatedBytes" to nativeAllocatedBytes.toString(),
+                    "nativeHeapAllocatedMB" to nativeMB,
+                ),
+            )
+        }
+    }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            reportMemoryPressure(reason = "onTrimMemory", trimLevel = level)
+        }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
             runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
             if (storeLazy.isInitialized()) {
@@ -26,6 +56,7 @@ class PebbleApplication : Application(), SingletonImageLoader.Factory {
     }
     override fun onLowMemory() {
         super.onLowMemory()
+        reportMemoryPressure(reason = "onLowMemory", trimLevel = ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
         if (storeLazy.isInitialized()) {
             store.trimMemory(aggressive = true)

@@ -81,6 +81,7 @@ type clusterHostView struct {
 	ASRWarm             bool                    `json:"asrWarm,omitempty"`
 	CPUCores            int                     `json:"cpuCores,omitempty"`
 	MemoryGB            int                     `json:"memoryGb,omitempty"`
+	AvailableMemoryMB   int                     `json:"availableMemoryMb,omitempty"`
 	HasDiscreteGPU      bool                    `json:"hasDiscreteGpu,omitempty"`
 	GPUName             string                  `json:"gpuName,omitempty"`
 	GPUMemoryGB         int                     `json:"gpuMemoryGb,omitempty"`
@@ -588,6 +589,7 @@ type peerProbeResult struct {
 	asrWarm            bool
 	cpuCores           int
 	memoryGB           int
+	availableMemoryMB  int
 	hasDiscreteGPU     bool
 	gpuName            string
 	gpuMemoryGB        int
@@ -667,6 +669,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			ASRWarm             bool                    `json:"asrWarm"`
 			CPUCores            int                     `json:"cpuCores"`
 			MemoryGB            int                     `json:"memoryGb"`
+			AvailableMemoryMB   int                     `json:"availableMemoryMb"`
 			HasDiscreteGPU      bool                    `json:"hasDiscreteGpu"`
 			GPUName             string                  `json:"gpuName"`
 			GPUMemoryGB         int                     `json:"gpuMemoryGb"`
@@ -792,6 +795,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			res.asrWarm = h.ASRWarm
 			res.cpuCores = h.CPUCores
 			res.memoryGB = h.MemoryGB
+			res.availableMemoryMB = h.AvailableMemoryMB
 			res.hasDiscreteGPU = h.HasDiscreteGPU
 			res.gpuName = strings.TrimSpace(h.GPUName)
 			res.gpuMemoryGB = h.GPUMemoryGB
@@ -907,7 +911,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, VirtualScreens: append([]cluster.PeerVirtualScreen(nil), pr.virtualScreens...), PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore, SlotCap: pr.slotCap, Load1m: pr.load1m}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, VirtualScreens: append([]cluster.PeerVirtualScreen(nil), pr.virtualScreens...), PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, AvailableMemoryMB: pr.availableMemoryMB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore, SlotCap: pr.slotCap, Load1m: pr.load1m}
 		if obs.PriorityTier == "" && strings.TrimSpace(p.PriorityTier) != "" {
 			obs.PriorityTier = strings.TrimSpace(p.PriorityTier)
 		}
@@ -1027,6 +1031,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				ASRWarm:           obs.ASRWarm,
 				CPUCores:          obs.CPUCores,
 				MemoryGB:          obs.MemoryGB,
+				AvailableMemoryMB: obs.AvailableMemoryMB,
 				HasDiscreteGPU:    obs.HasDiscreteGPU,
 				GPUName:           obs.GPUName,
 				GPUMemoryGB:       obs.GPUMemoryGB,
@@ -1743,6 +1748,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		ASRWarm:             slow.localCap.ASRWarm,
 		CPUCores:            slow.localCap.CPUCores,
 		MemoryGB:            slow.localCap.MemoryGB,
+		AvailableMemoryMB:   slow.localCap.AvailableMemoryMB,
 		HasDiscreteGPU:      slow.localCap.HasDiscreteGPU,
 		GPUName:             slow.localCap.GPUName,
 		GPUMemoryGB:         slow.localCap.GPUMemoryGB,
@@ -1825,6 +1831,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			ASRWarm:             obs.ASRWarm,
 			CPUCores:            obs.CPUCores,
 			MemoryGB:            obs.MemoryGB,
+			AvailableMemoryMB:   obs.AvailableMemoryMB,
 			HasDiscreteGPU:      obs.HasDiscreteGPU,
 			GPUName:             obs.GPUName,
 			GPUMemoryGB:         obs.GPUMemoryGB,

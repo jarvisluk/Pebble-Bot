@@ -1,14 +1,57 @@
 package memory
 
 import (
+	"bot-hub/internal/diaglog"
 	"cmp"
 	"context"
 	"errors"
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+// SearchTelemetrySnapshot summarizes recall_memory latency quantiles, vector retrieval
+// latency, lexical-only fallback count, and empty-result rate.
+type SearchTelemetrySnapshot struct {
+	RecallLatency   diaglog.LatencyStats `json:"recallLatency"`
+	VectorLatency   diaglog.LatencyStats `json:"vectorLatency"`
+	VectorQueries   uint64               `json:"vectorQueries"`
+	VectorFallbacks uint64               `json:"vectorFallbacks"`
+	EmptyResults    uint64               `json:"emptyResults"`
+	EmptyResultRate float64              `json:"emptyResultRate"`
+}
+
+func (s *Store) ensureSearchTelemetry() {
+	s.searchTeleOnce.Do(func() {
+		s.recallLatency = diaglog.NewLatencyBuckets()
+		s.vectorLatency = diaglog.NewLatencyBuckets()
+	})
+}
+
+// SearchTelemetry returns a lock-free snapshot of recall_memory latency and quality metrics.
+func (s *Store) SearchTelemetry() SearchTelemetrySnapshot {
+	if s == nil {
+		return SearchTelemetrySnapshot{}
+	}
+	s.ensureSearchTelemetry()
+	recall := s.recallLatency.Snapshot()
+	vec := s.vectorLatency.Snapshot()
+	empty := s.recallEmptyResults.Load()
+	var emptyRate float64
+	if recall.Count > 0 {
+		emptyRate = float64(empty) / float64(recall.Count)
+	}
+	return SearchTelemetrySnapshot{
+		RecallLatency:   recall,
+		VectorLatency:   vec,
+		VectorQueries:   s.vectorQueries.Load(),
+		VectorFallbacks: s.vectorFallbacks.Load(),
+		EmptyResults:    empty,
+		EmptyResultRate: emptyRate,
+	}
+}
 
 type searchCandidate struct {
 	docID                  string
@@ -59,7 +102,11 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		}
 		return &ListResponse{Backend: BackendPebble, Installed: true, Available: true, Semantic: semantic, Counts: counts, Items: items}, nil
 	}
-	candidates, vecActive, vecErr := s.retrieveCandidates(ctx, opts, query)
+	s.ensureSearchTelemetry()
+	searchStart := time.Now()
+	scratch := acquireSearchCandidateScratch()
+	defer releaseSearchCandidateScratch(scratch)
+	candidates, vecActive, vecErr := s.retrieveCandidatesWithScratch(ctx, opts, query, scratch)
 	if vecErr != "" && semantic != nil {
 		semantic.Error = vecErr
 	}
@@ -99,6 +146,10 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		}
 	}
 	zzSet(items == nil, &items, []Item{})
+	s.recallLatency.Observe(time.Since(searchStart), false)
+	if len(items) == 0 {
+		s.recallEmptyResults.Add(1)
+	}
 	return &ListResponse{Backend: BackendPebble, Installed: true, Available: true, Semantic: semantic, Counts: counts, Items: items}, nil
 }
 func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error) {
@@ -136,8 +187,99 @@ func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error)
 	zzSet(out == nil, &out, []Item{})
 	return out, rows.Err()
 }
+const (
+	candSlabChunk       = 16
+	maxPooledCandChunks = 8
+)
+
+type searchCandidateScratch struct {
+	cands      map[string]*searchCandidate
+	chunks     []*[candSlabChunk]searchCandidate
+	chunkIdx   int
+	slotIdx    int
+	usedChunks int
+}
+
+var searchCandidateScratchPool = sync.Pool{
+	New: func() any {
+		return &searchCandidateScratch{
+			cands: make(map[string]*searchCandidate, 64),
+		}
+	},
+}
+
+func acquireSearchCandidateScratch() *searchCandidateScratch {
+	sc := searchCandidateScratchPool.Get().(*searchCandidateScratch)
+	sc.chunkIdx = 0
+	sc.slotIdx = 0
+	sc.usedChunks = 0
+	return sc
+}
+
+func (sc *searchCandidateScratch) alloc() *searchCandidate {
+	if sc.usedChunks == 0 || sc.slotIdx >= candSlabChunk {
+		if sc.usedChunks > 0 {
+			sc.chunkIdx++
+		}
+		sc.slotIdx = 0
+		if sc.chunkIdx >= len(sc.chunks) {
+			sc.chunks = append(sc.chunks, new([candSlabChunk]searchCandidate))
+		}
+		sc.usedChunks = sc.chunkIdx + 1
+	}
+	c := &sc.chunks[sc.chunkIdx][sc.slotIdx]
+	sc.slotIdx++
+	return c
+}
+
+func releaseSearchCandidateScratch(sc *searchCandidateScratch) {
+	if sc == nil {
+		return
+	}
+	if len(sc.cands) > 512 {
+		sc.cands = make(map[string]*searchCandidate, 64)
+	} else {
+		clear(sc.cands)
+	}
+	for i := 0; i < sc.usedChunks; i++ {
+		if i < maxPooledCandChunks {
+			clear(sc.chunks[i][:])
+		}
+	}
+	if len(sc.chunks) > maxPooledCandChunks {
+		clear(sc.chunks[maxPooledCandChunks:])
+		sc.chunks = sc.chunks[:maxPooledCandChunks]
+	}
+	sc.chunkIdx = 0
+	sc.slotIdx = 0
+	sc.usedChunks = 0
+	searchCandidateScratchPool.Put(sc)
+}
+
 func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query string) (map[string]*searchCandidate, bool, string) {
-	cands := make(map[string]*searchCandidate, 64)
+	return s.retrieveCandidatesWithScratch(ctx, opts, query, nil)
+}
+
+func (s *Store) retrieveCandidatesWithScratch(ctx context.Context, opts SearchOpts, query string, scratch *searchCandidateScratch) (map[string]*searchCandidate, bool, string) {
+	var cands map[string]*searchCandidate
+	var allocCand func() *searchCandidate
+	if scratch != nil {
+		cands = scratch.cands
+		allocCand = scratch.alloc
+	} else {
+		cands = make(map[string]*searchCandidate, 64)
+		var slabChunk *[candSlabChunk]searchCandidate
+		slabPos := candSlabChunk
+		allocCand = func() *searchCandidate {
+			if slabPos >= candSlabChunk {
+				slabChunk = new([candSlabChunk]searchCandidate)
+				slabPos = 0
+			}
+			c := &slabChunk[slabPos]
+			slabPos++
+			return c
+		}
+	}
 	if snap, err := s.getOrLoadSearchCache(ctx); err == nil && snap != nil {
 		upsertCached := func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64) {
 			if cur, ok := cands[doc.docID]; ok {
@@ -148,7 +290,8 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 				}
 				return
 			}
-			cands[doc.docID] = &searchCandidate{
+			c := allocCand()
+			*c = searchCandidate{
 				docID:          doc.docID,
 				docType:        doc.docType,
 				kind:           doc.kind,
@@ -161,6 +304,7 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 				bestChunkID:    chunkID,
 				cacheDocIdx:    docIdx,
 			}
+			cands[doc.docID] = c
 		}
 		matcher := newDocFilterMatcher(opts)
 		uniHits := snap.searchUni(query, true, &matcher, 60, upsertCached)
@@ -206,14 +350,29 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		}
 	}
 	vecActive, vecErr := false, ""
-	if _, embedClient := s.runtimeConfig(); embedClient != nil && embedClient.Ready() {
+	cfg, embedClient := s.runtimeConfig()
+	if embedClient != nil && embedClient.Ready() {
+		vecStart := time.Now()
 		if qVec, err := embedClient.EmbedQuery(ctx, query); err != nil {
+			s.vectorLatency.Observe(time.Since(vecStart), true)
+			s.vectorFallbacks.Add(1)
 			if !errors.Is(err, ErrLocalEmbedWarming) {
 				vecErr = err.Error()
 			}
 		} else if len(qVec) > 0 {
 			vecActive = s.runVectorScan(ctx, embedClient.Model(), qVec, opts, cands)
+			s.vectorLatency.Observe(time.Since(vecStart), !vecActive)
+			if vecActive {
+				s.vectorQueries.Add(1)
+			} else {
+				s.vectorFallbacks.Add(1)
+			}
+		} else {
+			s.vectorLatency.Observe(time.Since(vecStart), true)
+			s.vectorFallbacks.Add(1)
 		}
+	} else if cfg.Semantic.Enabled {
+		s.vectorFallbacks.Add(1)
 	}
 	return cands, vecActive, vecErr
 }

@@ -706,8 +706,59 @@ func (s *HTTPServer) pushPeerProjectMirror(ctx context.Context, peer config.Sync
 		return err
 	}
 	defer proxyCleanup()
-	return s.hub.PushProjectMirrorToPeer(ctx, gitBase, tok, projectID, refNamespace, sourceNodeID)
+	return s.hub.PushProjectMirrorToPeerID(ctx, peer.ID, gitBase, tok, projectID, refNamespace, sourceNodeID)
 }
+
+const (
+	standbyMirrorFirstBackoff  = 2 * time.Minute
+	standbyMirrorSecondBackoff = 5 * time.Minute
+	standbyMirrorMaxBackoff    = 15 * time.Minute
+)
+
+type standbyMirrorBackoffState struct {
+	failures    int
+	nextRetryAt time.Time
+}
+
+func (s *HTTPServer) shouldSkipStandbyMirrorPeer(peerID string, now time.Time) bool {
+	if s == nil || strings.TrimSpace(peerID) == "" {
+		return false
+	}
+	s.standbyMirrorBackoffMu.Lock()
+	defer s.standbyMirrorBackoffMu.Unlock()
+	st := s.standbyMirrorBackoffs[peerID]
+	return st != nil && !st.nextRetryAt.IsZero() && now.Before(st.nextRetryAt)
+}
+
+func (s *HTTPServer) recordStandbyMirrorPeerResult(peerID string, now time.Time, err error) {
+	if s == nil || strings.TrimSpace(peerID) == "" {
+		return
+	}
+	s.standbyMirrorBackoffMu.Lock()
+	defer s.standbyMirrorBackoffMu.Unlock()
+	if err == nil {
+		delete(s.standbyMirrorBackoffs, peerID)
+		return
+	}
+	if s.standbyMirrorBackoffs == nil {
+		s.standbyMirrorBackoffs = make(map[string]*standbyMirrorBackoffState)
+	}
+	st := s.standbyMirrorBackoffs[peerID]
+	if st == nil {
+		st = &standbyMirrorBackoffState{}
+		s.standbyMirrorBackoffs[peerID] = st
+	}
+	st.failures++
+	switch st.failures {
+	case 1:
+		st.nextRetryAt = now.Add(standbyMirrorFirstBackoff)
+	case 2:
+		st.nextRetryAt = now.Add(standbyMirrorSecondBackoff)
+	default:
+		st.nextRetryAt = now.Add(standbyMirrorMaxBackoff)
+	}
+}
+
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
 		return
@@ -717,9 +768,13 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 		return
 	}
 	selfHostID := s.selfHostID()
+	now := time.Now()
 	var wg sync.WaitGroup
 	for _, peer := range peers {
 		if strings.TrimSpace(peer.ID) == "" || peer.ID == selfHostID {
+			continue
+		}
+		if s.shouldSkipStandbyMirrorPeer(peer.ID, now) {
 			continue
 		}
 		wg.Add(1)
@@ -728,7 +783,8 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			_, _ = s.syncPeerProjectMirrors(ctx, p)
+			_, err := s.syncPeerProjectMirrors(ctx, p)
+			s.recordStandbyMirrorPeerResult(p.ID, time.Now(), err)
 		}(peer)
 	}
 	wg.Wait()

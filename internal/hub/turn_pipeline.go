@@ -99,6 +99,8 @@ type preparedTurn struct {
 	turnStart                  time.Time
 	harnessStart               time.Time
 	contextBuildMs             int64
+	queueWaitMs                int64
+	placementOutcome           string
 	buildMetrics               turnBuildMetrics
 	rotDec                     cachewindow.RotationDecision
 	rotDecRan                  bool
@@ -282,6 +284,15 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	}
 	pt.execStart = h.now()
 	pt.turnStart = pt.execStart
+	if !opts.EnqueuedAt.IsZero() {
+		if qw := pt.execStart.Sub(opts.EnqueuedAt).Milliseconds(); qw > 0 {
+			pt.queueWaitMs = qw
+		}
+	}
+	pt.placementOutcome = strings.TrimSpace(opts.PlacementOutcome)
+	if pt.placementOutcome == "" {
+		pt.placementOutcome = "local"
+	}
 	if rec.attachRunID != "" && attempt == 0 {
 		pt.restoredTurnStartUnknown = rec.restoredTurnStart.IsZero()
 		if !rec.restoredTurnStart.IsZero() {
@@ -1367,9 +1378,11 @@ func (h *Hub) emitTurnPerf(bot config.BotConfig, pt *preparedTurn, inv *turnInvo
 		"usedRunnerd":    strconv.FormatBool(inv.usedRunnerd),
 		"steps":          strconv.Itoa(steps),
 		"toolCalls":      strconv.Itoa(toolCallCount),
-		"contextBuildMs": strconv.FormatInt(pt.contextBuildMs, 10),
-		"harnessMs":      strconv.FormatInt(harnessMs, 10),
-		"totalMs":        strconv.FormatInt(totalMs, 10),
+		"contextBuildMs":   strconv.FormatInt(pt.contextBuildMs, 10),
+		"queueWaitMs":      strconv.FormatInt(pt.queueWaitMs, 10),
+		"placementOutcome": firstNonEmpty(strings.TrimSpace(pt.placementOutcome), "local"),
+		"harnessMs":        strconv.FormatInt(harnessMs, 10),
+		"totalMs":          strconv.FormatInt(totalMs, 10),
 	}
 	if modelName != "" {
 		fields["model"] = modelName

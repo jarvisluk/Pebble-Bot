@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/runtimeenv"
 	"bufio"
 	"bytes"
 	"context"
@@ -834,6 +835,10 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		return nil, fmt.Errorf("start codex: %w", err)
 	}
 	spawnMs := time.Since(spawnStart).Milliseconds()
+	doneProc := func(error) {}
+	if cmd != nil && cmd.Process != nil {
+		doneProc = runtimeenv.RegisterManagedProcess("harness", "codex", cmd.Process.Pid)
+	}
 	var killMu sync.Mutex
 	reaped, doneWatch := false, make(chan struct{})
 	go func() {
@@ -1035,6 +1040,11 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	killMu.Lock()
 	reaped = reapedNow
 	killMu.Unlock()
+	if ctx.Err() != nil {
+		doneProc(nil)
+	} else {
+		doneProc(waitErr)
+	}
 	close(doneWatch)
 	timing.applyTo(ctx, partial)
 	if ctx.Err() != nil {

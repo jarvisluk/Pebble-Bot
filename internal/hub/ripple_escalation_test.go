@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -185,10 +186,12 @@ func TestRippleStallWatchdogActualDurationAnomalousMembersAndEscalation(t *testi
 	tbMust(t, err)
 	defer store.Close()
 
+	var wakeRuns atomic.Int32
 	reg := harness.NewRegistry()
 	reg.Register(&taskTestHarness{
 		kind: "ripstallfake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			wakeRuns.Add(1)
 			return &harness.TurnResult{Text: "NO_REPLY"}, nil
 		},
 	})
@@ -281,7 +284,7 @@ func TestRippleStallWatchdogActualDurationAnomalousMembersAndEscalation(t *testi
 
 	// Wait for coordinator lane to settle before next tick.
 	waitCondition(t, 2*time.Second, "coordinator idle after alert #1", func() bool {
-		return !h.isBotLaneBusy("ops")
+		return wakeRuns.Load() >= 1 && !h.isBotLaneBusy("ops")
 	})
 
 	// +15m (only 5m since alert #1, < 15m escalation interval): must NOT spam.
@@ -296,7 +299,7 @@ func TestRippleStallWatchdogActualDurationAnomalousMembersAndEscalation(t *testi
 		"alert #2 should report #2 and actual 25m stall, got:\n%s", wPosts[1].Body)
 
 	waitCondition(t, 2*time.Second, "coordinator idle after alert #2", func() bool {
-		return !h.isBotLaneBusy("ops")
+		return wakeRuns.Load() >= 2 && !h.isBotLaneBusy("ops")
 	})
 
 	// +55m (30m since alert #2): Alert #3 escalates with TRUE cumulative duration 55m.
@@ -307,7 +310,7 @@ func TestRippleStallWatchdogActualDurationAnomalousMembersAndEscalation(t *testi
 		"alert #3 should report #3 and actual 55m stall, got:\n%s", wPosts[2].Body)
 
 	waitCondition(t, 2*time.Second, "coordinator idle after alert #3", func() bool {
-		return !h.isBotLaneBusy("ops")
+		return wakeRuns.Load() >= 3 && !h.isBotLaneBusy("ops")
 	})
 
 	// Real progress post arrives at +60m -> stall episode resets!

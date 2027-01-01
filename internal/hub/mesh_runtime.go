@@ -60,6 +60,7 @@ type MeshStatus struct {
 	LinuxFwmark          uint32                   `json:"linuxFwmark,omitempty"`
 	LinuxFwmarkError     string                   `json:"linuxFwmarkError,omitempty"`
 	IPv6DirectWarnings   []mesh.IPv6DirectWarning `json:"ipv6DirectWarnings,omitempty"`
+	Transport            *mesh.TransportStats     `json:"transport,omitempty"`
 	Error                string                   `json:"error,omitempty"`
 }
 
@@ -1004,6 +1005,8 @@ func (h *Hub) MeshStatus() MeshStatus {
 	st.Security = &MeshSecurityStatus{KEX: meshKEXName, PostQuantumKEX: true, IdentityAuth: meshIdentityAuthName, PQPubKeyFingerprint: mn.PQPublicKeyFingerprint()}
 	st.LinuxFwmark = mn.LinuxFwmark()
 	st.LinuxFwmarkError = mn.LinuxFwmarkError()
+	ts := mn.TransportStats()
+	st.Transport = &ts
 	if len(ipv6Warnings) > 0 {
 		st.IPv6DirectWarnings = ipv6Warnings
 	}

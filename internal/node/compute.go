@@ -17,24 +17,26 @@ import (
 )
 
 const (
-	computeCacheTTL = 5 * time.Minute
-	load1mCacheTTL  = 8 * time.Second
+	computeCacheTTL  = 5 * time.Minute
+	load1mCacheTTL   = 8 * time.Second
+	availMemCacheTTL = 5 * time.Second
 )
 
 // ComputeProfile summarizes a host's hardware capabilities for AI model
 // placement (local ASR & local vector embedding scheduling) and cross-machine
 // sub-task scatter scheduling.
 type ComputeProfile struct {
-	CPUCores       int     `json:"cpuCores,omitempty"`
-	MemoryGB       int     `json:"memoryGb,omitempty"`
-	HasDiscreteGPU bool    `json:"hasDiscreteGpu,omitempty"`
-	GPUName        string  `json:"gpuName,omitempty"`
-	GPUMemoryGB    int     `json:"gpuMemoryGb,omitempty"`
-	ComputeScore   int     `json:"computeScore,omitempty"`
-	OS             string  `json:"os,omitempty"`
-	Arch           string  `json:"arch,omitempty"`
-	SlotCap        int     `json:"slotCap,omitempty"`
-	Load1m         float64 `json:"load1m,omitempty"`
+	CPUCores          int     `json:"cpuCores,omitempty"`
+	MemoryGB          int     `json:"memoryGb,omitempty"`
+	AvailableMemoryMB int     `json:"availableMemoryMb,omitempty"`
+	HasDiscreteGPU    bool    `json:"hasDiscreteGpu,omitempty"`
+	GPUName           string  `json:"gpuName,omitempty"`
+	GPUMemoryGB       int     `json:"gpuMemoryGb,omitempty"`
+	ComputeScore      int     `json:"computeScore,omitempty"`
+	OS                string  `json:"os,omitempty"`
+	Arch              string  `json:"arch,omitempty"`
+	SlotCap           int     `json:"slotCap,omitempty"`
+	Load1m            float64 `json:"load1m,omitempty"`
 }
 
 var computeCache = struct {
@@ -125,6 +127,11 @@ func detectLoad1mUncached() float64 {
 	}
 }
 
+var availMemCache = struct {
+	mu      sync.Mutex
+	valMB   int
+	checked time.Time
+}{}
 // ComputeHostScore computes a deterministic priority score favoring plugged-in
 // hosts with discrete GPUs, larger memory, and more CPU cores.
 func ComputeHostScore(p ComputeProfile, onBattery bool, goos, goarch string) int {
@@ -181,6 +188,7 @@ func DetectComputeProfile(onBattery bool) ComputeProfile {
 		p.Arch = runtime.GOARCH
 		p.SlotCap = ComputeSlotCap(p.CPUCores, p.MemoryGB)
 		p.Load1m = DetectLoad1m()
+		p.AvailableMemoryMB = DetectAvailableMemoryMB()
 		p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
 		return p
 	}
@@ -196,8 +204,118 @@ func DetectComputeProfile(onBattery bool) ComputeProfile {
 	p.Arch = runtime.GOARCH
 	p.SlotCap = ComputeSlotCap(p.CPUCores, p.MemoryGB)
 	p.Load1m = DetectLoad1m()
+	p.AvailableMemoryMB = DetectAvailableMemoryMB()
 	p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
 	return p
+}
+
+// DetectAvailableMemoryMB returns a lightly cached (5s) snapshot of host
+// available physical memory in MiB for live node heartbeats.
+func DetectAvailableMemoryMB() int {
+	now := time.Now()
+	availMemCache.mu.Lock()
+	if !availMemCache.checked.IsZero() && now.Sub(availMemCache.checked) < availMemCacheTTL {
+		v := availMemCache.valMB
+		availMemCache.mu.Unlock()
+		return v
+	}
+	availMemCache.mu.Unlock()
+
+	mb := detectAvailableMemoryMBUncached()
+	availMemCache.mu.Lock()
+	availMemCache.valMB = mb
+	availMemCache.checked = time.Now()
+	availMemCache.mu.Unlock()
+	return mb
+}
+
+func detectAvailableMemoryMBUncached() int {
+	switch runtime.GOOS {
+	case "linux":
+		raw, err := os.ReadFile("/proc/meminfo")
+		if err != nil {
+			return 0
+		}
+		return parseLinuxMemAvailableMB(string(raw))
+	case "darwin":
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "vm_stat")
+		procutil.HideWindow(cmd)
+		out, err := cmd.Output()
+		if err != nil {
+			return 0
+		}
+		return parseDarwinVMStatAvailableMB(string(out))
+	}
+	return 0
+}
+
+func parseLinuxMemAvailableMB(meminfo string) int {
+	var availKB, freeKB, buffersKB, cachedKB int64
+	for _, line := range strings.Split(meminfo, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		v, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || v < 0 {
+			continue
+		}
+		switch fields[0] {
+		case "MemAvailable:":
+			availKB = v
+		case "MemFree:":
+			freeKB = v
+		case "Buffers:":
+			buffersKB = v
+		case "Cached:":
+			cachedKB = v
+		}
+	}
+	if availKB > 0 {
+		return int(availKB / 1024)
+	}
+	if sum := freeKB + buffersKB + cachedKB; sum > 0 {
+		return int(sum / 1024)
+	}
+	return 0
+}
+
+func parseDarwinVMStatAvailableMB(out string) int {
+	pageSize := int64(os.Getpagesize())
+	if pageSize <= 0 {
+		pageSize = 4096
+	}
+	var availPages int64
+	for _, line := range strings.Split(out, "\n") {
+		if idx := strings.Index(line, "page size of "); idx >= 0 {
+			rest := line[idx+len("page size of "):]
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				if ps, err := strconv.ParseInt(fields[0], 10, 64); err == nil && ps > 0 {
+					pageSize = ps
+				}
+			}
+			continue
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon < 0 {
+			continue
+		}
+		label := strings.TrimSpace(line[:colon])
+		switch label {
+		case "Pages free", "Pages inactive", "Pages speculative", "Pages purgeable":
+			valStr := strings.TrimSuffix(strings.TrimSpace(line[colon+1:]), ".")
+			if pages, err := strconv.ParseInt(valStr, 10, 64); err == nil && pages > 0 {
+				availPages += pages
+			}
+		}
+	}
+	if availPages <= 0 {
+		return 0
+	}
+	return int((availPages * pageSize) >> 20)
 }
 
 func detectComputeProfileUncached() ComputeProfile {

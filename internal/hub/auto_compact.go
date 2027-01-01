@@ -428,6 +428,7 @@ func (h *Hub) recordAutoCompactFailure(lane *botLane, sessionID, harnessKind str
 	if h.store != nil {
 		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sessionID, harnessKind, turnCount, now.UTC().Format(state.FixedWidthUTCFormat), 0, true, false)
 	}
+	h.telemetry.acFailed.Add(1)
 }
 
 // postTurnDividerTimestamp computes the CreatedAt timestamp for a post-turn
@@ -532,6 +533,10 @@ func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.
 		CompletedAt:                  completedAt,
 	}
 	h.rotationLedger().RecordPostTurnRotation(rec, sess.ID, sess.TurnCount, now)
+	h.telemetry.acSucceeded.Add(1)
+	if lowGain {
+		h.telemetry.acLowGain.Add(1)
+	}
 	if lane != nil {
 		lane.compact.recordSuccess(sess.ID, bot.Harness, sess.TurnCount, now, afterTokens, lowGain)
 	}
@@ -623,9 +628,14 @@ func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *c
 		return false
 	}
 	if h.autoCompactCooldownBlocked(lane, sessionID, bot.Harness, turnNum, actualContextTokens, h.now()) {
+		h.telemetry.acCooldownSkipped.Add(1)
 		return false
 	}
-	return h.enqueueAutoCompactJob(lane, sessionID, bot.Harness, actualContextTokens, time.Time{}, false, 0)
+	if h.enqueueAutoCompactJob(lane, sessionID, bot.Harness, actualContextTokens, time.Time{}, false, 0) {
+		h.telemetry.acTriggered.Add(1)
+		return true
+	}
+	return false
 }
 
 // resolveCompactRuntimeSession resolves and validates the active local runtime session for

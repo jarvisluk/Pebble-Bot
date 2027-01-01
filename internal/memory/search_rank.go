@@ -287,7 +287,7 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 	rows, err := s.readerDB().QueryContext(
 		ctx,
 		`
-		SELECT `+docSelectCols+`
+		SELECT doc_id, title, body
 		FROM memory_docs
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY updated_at DESC
@@ -299,29 +299,65 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 		return nil, err
 	}
 	defer rows.Close()
-	type scored struct {
-		item Item
-		sim  float64
+	type scoredID struct {
+		docID string
+		sim   float64
 	}
-	var hits []scored
+	var hits []scoredID
+	docHashes := make([]uint64, 0, 128)
 	for rows.Next() {
-		it, _, err := itemFromDocRow(rows)
-		if err != nil {
+		var docID, docTitle, docBody string
+		if rows.Scan(&docID, &docTitle, &docBody) != nil {
 			continue
 		}
-		if sim := jaccardHashes(targetHashes, textNgramHashesPair(it.Title, it.Text)); sim >= 0.45 {
-			it.Score = math.Round(sim*1000) / 1000
-			it.Snippet = buildSnippet(it.Text, "", 200)
-			hits = append(hits, scored{item: it, sim: sim})
+		docHashes = textNgramHashesPairInto(docHashes[:0], docTitle, docBody)
+		if sim := jaccardHashes(targetHashes, docHashes); sim >= 0.45 {
+			hits = append(hits, scoredID{docID: docID, sim: sim})
 		}
+	}
+	if len(hits) == 0 {
+		return nil, nil
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].sim > hits[j].sim })
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
-	out := make([]Item, len(hits))
+	ph := make([]string, len(hits))
+	idArgs := make([]any, len(hits))
 	for i, h := range hits {
-		out[i] = h.item
+		ph[i] = "?"
+		idArgs[i] = h.docID
+	}
+	hRows, hErr := s.readerDB().QueryContext(
+		ctx,
+		`
+		SELECT `+docSelectCols+`
+		FROM memory_docs
+		WHERE doc_id IN (`+strings.Join(ph, ",")+`)
+	`,
+		idArgs...,
+	)
+	if hErr != nil {
+		return nil, hErr
+	}
+	defer hRows.Close()
+	byID := make(map[string]Item, len(hits))
+	for hRows.Next() {
+		it, _, serr := itemFromDocRow(hRows)
+		if serr != nil {
+			continue
+		}
+		byID[it.ID] = it
+	}
+	out := make([]Item, 0, len(hits))
+	for _, h := range hits {
+		it, ok := byID[h.docID]
+		if !ok {
+			continue
+		}
+		it.Score = math.Round(h.sim*1000) / 1000
+		it.Snippet = buildSnippet(it.Text, "", 200)
+		out = append(out, it)
 	}
 	return out, nil
 }

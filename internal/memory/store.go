@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
@@ -49,7 +50,10 @@ type Store struct {
 	magpieCache                *magpieDetectCache
 	clock                      func() time.Time
 	recordAccessMu             sync.Mutex
-	recordAccessStmts          [17]*sql.Stmt
+	recordAccessStmts          [65]*sql.Stmt
+	accessBatchMu              sync.Mutex
+	accessBatchFlushing        bool
+	accessBatchPending         []*accessBatchItem
 	syncFlightMu               sync.Mutex
 	syncFlight                 *diskSyncFlight
 	nextSyncFlight             *diskSyncFlight
@@ -58,6 +62,12 @@ type Store struct {
 	dismissedLoaded            bool
 	dismissedSet               map[string]struct{}
 	dismissedRawCache          map[dismissedRawKey]bool
+	searchTeleOnce             sync.Once
+	recallLatency              *diaglog.LatencyBuckets
+	vectorLatency              *diaglog.LatencyBuckets
+	recallEmptyResults         atomic.Uint64
+	vectorQueries              atomic.Uint64
+	vectorFallbacks            atomic.Uint64
 }
 
 type dismissedRawKey struct {

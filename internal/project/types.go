@@ -54,6 +54,45 @@ func newError(code, msg string, cause error) error {
 	return &Error{Code: code, Message: msg, Err: cause}
 }
 
+func isHexOrDigitASCII(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func containsStandaloneHTTP413(lower string) bool {
+	if strings.Contains(lower, "request entity too large") ||
+		strings.Contains(lower, "payload too large") ||
+		strings.Contains(lower, "returned error: 413") ||
+		strings.Contains(lower, "http 413") ||
+		strings.Contains(lower, "status 413") ||
+		strings.Contains(lower, "status code 413") ||
+		strings.Contains(lower, "error: 413") ||
+		strings.Contains(lower, "exceeds maximum allowed size") {
+		return true
+	}
+	for i := 0; i <= len(lower)-3; i++ {
+		if lower[i:i+3] != "413" {
+			continue
+		}
+		beforeOK := i == 0 || !isHexOrDigitASCII(lower[i-1])
+		afterOK := i+3 == len(lower) || !isHexOrDigitASCII(lower[i+3])
+		if beforeOK && afterOK {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPayloadTooLargeError reports whether err indicates an HTTP 413 / payload-too-large rejection.
+func IsPayloadTooLargeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrPayloadTooLarge) || ErrorCode(err) == ErrCodePayloadTooLarge {
+		return true
+	}
+	return containsStandaloneHTTP413(strings.ToLower(err.Error()))
+}
+
 type RelayConfig struct {
 	Mode         string `json:"mode,omitempty"`
 	URL          string `json:"url,omitempty"`

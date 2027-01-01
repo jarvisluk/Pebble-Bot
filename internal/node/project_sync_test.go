@@ -697,3 +697,58 @@ func TestNodeProjectRPCRejectsOutsideWorkspacesAndPreventsEscalation(t *testing.
 	resOK := agent.execute(context.Background(), Command{Action: "project_probe", Args: probeOK})
 	tbFailIf(t, !resOK.OK, "project_probe(inside) failed: %+v", resOK)
 }
+
+func TestNodeWorkspaceSyncStatePush413BackoffAndChurnCooldown(t *testing.T) {
+	t.Parallel()
+	var st nodeWorkspaceSyncState
+	t0 := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)
+	d1 := "aaaa:clean"
+	d2 := "bbbb:clean"
+	d3 := "cccc:clean"
+
+	if st.shouldSuppressPush413(d1, t0) {
+		t.Fatal("expected initial push not suppressed")
+	}
+
+	// Attempt 1 -> 5m backoff.
+	st.recordPush413Failure(d1, t0)
+	if !st.shouldSuppressPush413(d1, t0.Add(4*time.Minute)) {
+		t.Fatal("expected suppression during 5m backoff")
+	}
+	if st.shouldSuppressPush413(d1, t0.Add(nodePush413FirstBackoff)) {
+		t.Fatal("expected retry allowed after 5m")
+	}
+
+	// Attempt 2 -> 30m backoff.
+	t1 := t0.Add(nodePush413FirstBackoff)
+	st.recordPush413Failure(d1, t1)
+	if !st.shouldSuppressPush413(d1, t1.Add(29*time.Minute)) {
+		t.Fatal("expected suppression during 30m backoff")
+	}
+
+	// Attempt 3 -> indefinite suppression for d1.
+	t2 := t1.Add(nodePush413SecondBackoff)
+	st.recordPush413Failure(d1, t2)
+	if !st.shouldSuppressPush413(d1, t2.Add(12*time.Hour)) {
+		t.Fatal("expected indefinite suppression after 3rd 413 for same digest")
+	}
+
+	// First digest change allows one probe; if it also fails, churn cooldown blocks d3.
+	if st.shouldSuppressPush413(d2, t2.Add(time.Second)) {
+		t.Fatal("expected first digest change to allow one probe")
+	}
+	t3 := t2.Add(2 * time.Second)
+	st.recordPush413Failure(d2, t3)
+	if !st.shouldSuppressPush413(d3, t3.Add(2*time.Minute)) {
+		t.Fatal("expected churn cooldown to suppress d3 after consecutive cross-digest 413")
+	}
+	if st.shouldSuppressPush413(d3, t3.Add(nodePush413ChurnFirstCooldown)) {
+		t.Fatal("expected d3 allowed after 5m churn cooldown")
+	}
+
+	// Explicit clear after success lifts suppression.
+	st.clearPush413Backoff()
+	if st.shouldSuppressPush413(d3, t3.Add(time.Second)) {
+		t.Fatal("expected clearPush413Backoff to lift suppression")
+	}
+}

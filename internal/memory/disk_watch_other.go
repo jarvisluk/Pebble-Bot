@@ -1,9 +1,9 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package memory
 
-type kqueueWatcher struct{}
+type diskWatcher struct{}
 
-func newDiskWatcher(dirs []trackedDir, files []trackedFile) *kqueueWatcher { return nil }
-func (w *kqueueWatcher) isClean() bool                                     { return false }
-func (w *kqueueWatcher) close()                                            {}
+func newDiskWatcher(dirs []trackedDir, files []trackedFile) *diskWatcher { return nil }
+func (w *diskWatcher) isClean() bool                                     { return false }
+func (w *diskWatcher) close()                                            {}

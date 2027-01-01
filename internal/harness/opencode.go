@@ -745,16 +745,26 @@ func (h *OpenCodeHarness) ensureObserved(ctx context.Context) (*ocServer, poolAc
 	}
 	srv := &ocServer{baseURL: base, password: pw, cmd: cmd, exited: exited, down: make(chan struct{}), resyncCh: make(chan struct{}), subs: make(map[string]*ocSub)}
 	if cmd != nil {
+		doneProc := func(error) {}
+		if cmd.Process != nil {
+			doneProc = runtimeenv.RegisterManagedProcess("harness", "opencode", cmd.Process.Pid)
+		}
 		go func() {
 			err := cmd.Wait()
-			close(exited)
-			srv.markDown()
 			h.mu.Lock()
+			intentional := h.closed || h.server != srv
 			if h.server == srv {
 				log.Printf("[opencode] server exited: %v", err)
 				h.resetLocked()
 			}
 			h.mu.Unlock()
+			if intentional {
+				doneProc(nil)
+			} else {
+				doneProc(err)
+			}
+			close(exited)
+			srv.markDown()
 		}()
 	}
 	cleanupFailedStart := func() {
@@ -1122,16 +1132,27 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	exited, srvTmpDir := make(chan struct{}), ""
 	zzSet(removeTmpDir, &srvTmpDir, tmpDir)
 	srv := &ocServer{baseURL: base, password: pw, cmd: cmd, exited: exited, down: make(chan struct{}), tempDir: srvTmpDir, resyncCh: make(chan struct{}), subs: make(map[string]*ocSub)}
+	doneProc := func(error) {}
+	if cmd != nil && cmd.Process != nil {
+		doneProc = runtimeenv.RegisterManagedProcess("harness", "opencode-iso", cmd.Process.Pid)
+	}
 	go func() {
-		_ = cmd.Wait()
-		close(exited)
-		srv.markDown()
+		waitErr := cmd.Wait()
 		h.mu.Lock()
+		_, stillTracked := h.isolated[srv]
 		delete(h.isolated, srv)
 		if srv.poolKey != "" && h.isoPool[srv.poolKey] == srv {
 			delete(h.isoPool, srv.poolKey)
 		}
+		intentional := h.closed || !stillTracked
 		h.mu.Unlock()
+		if intentional {
+			doneProc(nil)
+		} else {
+			doneProc(waitErr)
+		}
+		close(exited)
+		srv.markDown()
 	}()
 	cleanupServer := func(grace time.Duration) {
 		h.mu.Lock()

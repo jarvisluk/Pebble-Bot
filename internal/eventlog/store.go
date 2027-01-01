@@ -472,6 +472,14 @@ type Log struct {
 	entityListLive map[string][]EntityState
 	entityListAll  map[string][]EntityState
 	appendGC       *appendGroupCommitter
+
+	maintMu       sync.RWMutex
+	maintRuns     uint64
+	maintErrors   uint64
+	maintBusy     uint64
+	lastMaint     MaintenanceReport
+	diagHookMu    sync.RWMutex
+	diagHook      StorageDiagHook
 }
 
 type cachedEntityLookup struct {

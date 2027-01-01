@@ -23,6 +23,12 @@ const (
 	defaultNodeProjectDebounce          = 3 * time.Second
 	defaultNodeProjectReconcileInterval = 300 * time.Second
 	defaultNodeProjectWIPInterval       = 5 * time.Second
+	nodePush413FirstBackoff             = 5 * time.Minute
+	nodePush413SecondBackoff            = 30 * time.Minute
+	nodePush413ChurnFirstCooldown       = 5 * time.Minute
+	nodePush413ChurnSecondCooldown      = 15 * time.Minute
+	nodePush413ChurnMaxCooldown         = 30 * time.Minute
+	nodePush413ChurnResetWindow         = time.Hour
 	wipPollMetaKey                      = "\x00wip_poll_interval"
 	wipCleanDigest                      = "clean"
 )
@@ -78,6 +84,87 @@ type nodeWorkspaceSyncState struct {
 	lastSkippedFF                   []string
 	lastBusyOp                      string
 	fetchQueued                     bool
+	push413Digest                   string
+	push413Attempts                 int
+	push413ConsecAcross             int
+	push413NextRetryAt              time.Time
+	push413MinCooldownUntil         time.Time
+	push413LastFailAt               time.Time
+	push413Suppressed               bool
+}
+
+func (st *nodeWorkspaceSyncState) shouldSuppressPush413(digest string, now time.Time) bool {
+	if st == nil || st.push413Attempts == 0 {
+		return false
+	}
+	if st.push413Digest != digest {
+		if !st.push413MinCooldownUntil.IsZero() && now.Before(st.push413MinCooldownUntil) {
+			return true
+		}
+		return false
+	}
+	if st.push413Suppressed {
+		return true
+	}
+	return !st.push413NextRetryAt.IsZero() && now.Before(st.push413NextRetryAt)
+}
+
+func (st *nodeWorkspaceSyncState) recordPush413Failure(digest string, now time.Time) {
+	if st == nil {
+		return
+	}
+	if st.push413Attempts > 0 && st.push413Digest != digest {
+		if !st.push413LastFailAt.IsZero() && now.Sub(st.push413LastFailAt) > nodePush413ChurnResetWindow {
+			st.push413ConsecAcross = 0
+		} else {
+			st.push413ConsecAcross++
+		}
+		st.push413Attempts = 0
+		st.push413Suppressed = false
+		switch st.push413ConsecAcross {
+		case 0:
+			st.push413MinCooldownUntil = time.Time{}
+		case 1:
+			st.push413MinCooldownUntil = now.Add(nodePush413ChurnFirstCooldown)
+		case 2:
+			st.push413MinCooldownUntil = now.Add(nodePush413ChurnSecondCooldown)
+		default:
+			st.push413MinCooldownUntil = now.Add(nodePush413ChurnMaxCooldown)
+		}
+	}
+	st.push413Digest = digest
+	st.push413Attempts++
+	st.push413LastFailAt = now
+	switch st.push413Attempts {
+	case 1:
+		st.push413NextRetryAt = now.Add(nodePush413FirstBackoff)
+		if !st.push413MinCooldownUntil.IsZero() && st.push413MinCooldownUntil.After(st.push413NextRetryAt) {
+			st.push413NextRetryAt = st.push413MinCooldownUntil
+		}
+		st.push413Suppressed = false
+	case 2:
+		st.push413NextRetryAt = now.Add(nodePush413SecondBackoff)
+		if !st.push413MinCooldownUntil.IsZero() && st.push413MinCooldownUntil.After(st.push413NextRetryAt) {
+			st.push413NextRetryAt = st.push413MinCooldownUntil
+		}
+		st.push413Suppressed = false
+	default:
+		st.push413Suppressed = true
+		st.push413NextRetryAt = time.Time{}
+	}
+}
+
+func (st *nodeWorkspaceSyncState) clearPush413Backoff() {
+	if st == nil {
+		return
+	}
+	st.push413Digest = ""
+	st.push413Attempts = 0
+	st.push413ConsecAcross = 0
+	st.push413NextRetryAt = time.Time{}
+	st.push413MinCooldownUntil = time.Time{}
+	st.push413LastFailAt = time.Time{}
+	st.push413Suppressed = false
 }
 
 type WorkspaceSyncDiagnostic struct {
@@ -1123,6 +1210,16 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if !shouldPush {
 			continue
 		}
+		push413Digest := digest
+		if effectiveWIPDigest != "" {
+			push413Digest = digest + ":" + effectiveWIPDigest
+		}
+		a.projSyncMu.Lock()
+		suppressed413 := st.shouldSuppressPush413(push413Digest, now)
+		a.projSyncMu.Unlock()
+		if suppressed413 {
+			continue
+		}
 		if busy, op := project.IsRepoBusy(ws.Path); busy {
 			a.recordWorkspaceBusyOp(projectID, ws.Path, op)
 			continue
@@ -1130,13 +1227,24 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
 		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && meta.isShadowWIPUntracked(), SyncWorktrees: true, ExpectedRoot: expectedRoot})
 		pcancel()
-		if perr != nil || pres == nil {
+		if perr != nil {
+			if project.IsPayloadTooLargeError(perr) {
+				a.projSyncMu.Lock()
+				st.recordPush413Failure(push413Digest, now)
+				a.projSyncMu.Unlock()
+			}
+			continue
+		}
+		if pres == nil {
 			continue
 		}
 		if pres.Deferred {
 			a.recordWorkspaceBusyOp(projectID, ws.Path, pres.BusyOp)
 			continue
 		}
+		a.projSyncMu.Lock()
+		st.clearPush413Backoff()
+		a.projSyncMu.Unlock()
 		pushedWIP := effectiveWIPDigest
 		a.recordWorkspacePush(projectID, ws.Path, pres.RefsDigest, pushedWIP, now)
 		if pres.Pushed && mode == project.RelayModeExternal {

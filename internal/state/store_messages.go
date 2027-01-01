@@ -473,7 +473,11 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64
 	return saved, rowID, err
 }
 
-func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
+func (s *Store) AppendMessage(msg ChatMessage) (retMsg ChatMessage, retErr error) {
+	t0 := time.Now()
+	defer func() {
+		s.observeSQLiteOp("append_message", true, t0, retErr)
+	}()
 	if msg.Role != "internal" {
 		s.ensureBotMaxCreatedAt(msg.BotID)
 	}
@@ -1691,7 +1695,11 @@ func (s *Store) listLatestMessagesWithMore(botID string, limit int) ([]ChatMessa
 	return out, hasMoreBefore, nil
 }
 
-func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
+func (s *Store) ListMessages(botID string, limit int) (retMsgs []ChatMessage, retErr error) {
+	t0 := time.Now()
+	defer func() {
+		s.observeSQLiteOp("list_messages", false, t0, retErr)
+	}()
 	msgs, _, err := s.listLatestMessagesWithMore(botID, limit)
 	return msgs, err
 }
@@ -1765,7 +1773,11 @@ func fillPageEdges(res *MessagePageResult) {
 	}
 }
 
-func (s *Store) ListMessagesPage(botID string, opts MessagePageOptions) (MessagePageResult, error) {
+func (s *Store) ListMessagesPage(botID string, opts MessagePageOptions) (retRes MessagePageResult, retErr error) {
+	t0 := time.Now()
+	defer func() {
+		s.observeSQLiteOp("list_messages_page", false, t0, retErr)
+	}()
 	if s == nil || s.reader() == nil {
 		return MessagePageResult{Messages: []ChatMessage{}}, nil
 	}

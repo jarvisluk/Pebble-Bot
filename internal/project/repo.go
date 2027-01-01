@@ -563,7 +563,7 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string, opts shadowWIPOpt
 				continue
 			}
 			rel := string(raw)
-			if IsSensitiveGitPath(rel) {
+			if IsSensitiveGitPath(rel) || IsExcludedBuildArtifactPath(rel) {
 				res.SkippedSensitive++
 				continue
 			}
@@ -607,7 +607,7 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string, opts shadowWIPOpt
 			continue
 		}
 		rel := string(raw)
-		zzIf(IsSensitiveGitPath(rel), func() { blocked = append(blocked, rel) })
+		zzIf(IsSensitiveGitPath(rel) || IsExcludedBuildArtifactPath(rel), func() { blocked = append(blocked, rel) })
 	}
 	if len(blocked) > 0 {
 		res.SkippedSensitive += len(blocked)
