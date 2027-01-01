@@ -56,6 +56,7 @@ type hubExecPlaneState struct {
 	remoteExecs            map[string]*execplane.RemoteNodeExecutor
 	meshRemoteExecs        map[string]*execplane.MeshRemoteExecutor
 	meshDeviceCaps         map[string]execplane.PeerCapability
+	meshDeviceCapsLastSeen map[string]time.Time
 	meshPeerCardCaps       map[mesh.PeerID][]string
 	meshObservedCaps       map[mesh.PeerID]meshObservedCapsEntry
 	taskPlacements         map[string]cachedTaskPlacement
@@ -74,7 +75,7 @@ type hubExecPlaneState struct {
 }
 
 func newHubExecPlaneState() *hubExecPlaneState {
-	return &hubExecPlaneState{remoteExecs: make(map[string]*execplane.RemoteNodeExecutor), meshRemoteExecs: make(map[string]*execplane.MeshRemoteExecutor), meshDeviceCaps: make(map[string]execplane.PeerCapability), meshPeerCardCaps: make(map[mesh.PeerID][]string), meshObservedCaps: make(map[mesh.PeerID]meshObservedCapsEntry), taskPlacements: make(map[string]cachedTaskPlacement)}
+	return &hubExecPlaneState{remoteExecs: make(map[string]*execplane.RemoteNodeExecutor), meshRemoteExecs: make(map[string]*execplane.MeshRemoteExecutor), meshDeviceCaps: make(map[string]execplane.PeerCapability), meshDeviceCapsLastSeen: make(map[string]time.Time), meshPeerCardCaps: make(map[mesh.PeerID][]string), meshObservedCaps: make(map[mesh.PeerID]meshObservedCapsEntry), taskPlacements: make(map[string]cachedTaskPlacement)}
 }
 func (h *Hub) execPlaneState() *hubExecPlaneState {
 	h.execPlaneMu.Lock()
@@ -97,6 +98,7 @@ func (h *Hub) closeExecPlane() {
 	clear(st.remoteExecs)
 	clear(st.meshRemoteExecs)
 	clear(st.meshDeviceCaps)
+	clear(st.meshDeviceCapsLastSeen)
 	clear(st.meshPeerCardCaps)
 	clear(st.meshObservedCaps)
 	clear(st.taskPlacements)

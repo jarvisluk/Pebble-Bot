@@ -7,6 +7,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"io"
 	"log"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +19,20 @@ const (
 	meshSyncSuppressedStallThreshold = 2
 	meshSyncSuppressedBaseBackoff    = 5 * time.Second
 	meshSyncSuppressedMaxBackoff     = 60 * time.Second
+	meshSyncErrBaseBackoff           = 2 * time.Second
+	meshSyncErrMaxBackoff            = 60 * time.Second
+	meshSyncInboundMaxConcurrent     = 8
+	meshSyncInboundMaxPerPeer        = 1
 )
 
-var ErrGitPackUnauthorized, ErrGitPackInvalidPolicy, ErrGitPackPathEscape, ErrPeerUntrusted = errors.New("git snapshot stream unauthorized"), errors.New("invalid git snapshot policy"), errors.New("git snapshot path escapes allowed workspace root"), errors.New("mesh peer is not paired or trusted")
+var (
+	ErrGitPackUnauthorized  = errors.New("git snapshot stream unauthorized")
+	ErrGitPackInvalidPolicy = errors.New("invalid git snapshot policy")
+	ErrGitPackPathEscape    = errors.New("git snapshot path escapes allowed workspace root")
+	ErrPeerUntrusted        = errors.New("mesh peer is not paired or trusted")
+	ErrSyncBackedOff        = errors.New("event sync peer temporarily backed off")
+	ErrInboundSyncBusy      = errors.New("inbound event sync concurrency limit reached")
+)
 
 type GitPackAuthReq struct {
 	Workspace  string `cbor:"1,keyasint,omitempty"`
@@ -65,6 +77,11 @@ type peerSuppressedStall struct {
 	lastLocalGen      uint64
 }
 
+type peerErrBackoff struct {
+	consecutiveErrs int
+	backoffUntil    time.Time
+}
+
 type MeshSync struct {
 	node             *mesh.Node
 	log              *Log
@@ -77,6 +94,13 @@ type MeshSync struct {
 	syncFlightsMu    sync.Mutex
 	syncFlights      map[mesh.PeerID]*eventSyncFlight
 	suppressedStalls map[mesh.PeerID]*peerSuppressedStall
+	errBackoffs      map[mesh.PeerID]*peerErrBackoff
+	inboundMu        sync.Mutex
+	inboundActive    int
+	inboundByPeer    map[mesh.PeerID]int
+	inboundMax       int
+	inboundPerPeer   int
+	nowFn            func() time.Time
 }
 
 func NewMeshSync(node *mesh.Node, log *Log, opts ...MeshSyncOption) (*MeshSync, error) {
@@ -167,6 +191,51 @@ func (m *MeshSync) isPeerAllowed(peer mesh.PeerID) bool {
 	m.mu.RUnlock()
 	return fn == nil || fn(peer)
 }
+func (m *MeshSync) now() time.Time {
+	if m != nil && m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *MeshSync) acquireInboundSyncSlot(peer mesh.PeerID) bool {
+	m.inboundMu.Lock()
+	defer m.inboundMu.Unlock()
+	maxTotal := m.inboundMax
+	if maxTotal <= 0 {
+		maxTotal = meshSyncInboundMaxConcurrent
+	}
+	maxPerPeer := m.inboundPerPeer
+	if maxPerPeer <= 0 {
+		maxPerPeer = meshSyncInboundMaxPerPeer
+	}
+	if m.inboundActive >= maxTotal {
+		return false
+	}
+	if m.inboundByPeer == nil {
+		m.inboundByPeer = make(map[mesh.PeerID]int, maxTotal)
+	}
+	if m.inboundByPeer[peer] >= maxPerPeer {
+		return false
+	}
+	m.inboundActive++
+	m.inboundByPeer[peer]++
+	return true
+}
+
+func (m *MeshSync) releaseInboundSyncSlot(peer mesh.PeerID) {
+	m.inboundMu.Lock()
+	defer m.inboundMu.Unlock()
+	if m.inboundActive > 0 {
+		m.inboundActive--
+	}
+	if n := m.inboundByPeer[peer]; n <= 1 {
+		delete(m.inboundByPeer, peer)
+	} else {
+		m.inboundByPeer[peer] = n - 1
+	}
+}
+
 func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	if m.log == nil {
 		return
@@ -178,6 +247,14 @@ func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, 
 		}
 		return
 	}
+	if !m.acquireInboundSyncSlot(peer) {
+		m.reportErr(mesh.StreamEventSync, peer, ErrInboundSyncBusy)
+		if stream != nil {
+			_ = stream.Close()
+		}
+		return
+	}
+	defer m.releaseInboundSyncSlot(peer)
 	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
 	m.reportErr(mesh.StreamEventSync, peer, err)
 	if stats.Received > 0 {
@@ -368,12 +445,62 @@ func (m *MeshSync) checkSuppressedBackoffLocked(peer mesh.PeerID, now time.Time)
 	return true
 }
 
-func (m *MeshSync) recordSyncOutcome(peer mesh.PeerID, stats ReconcileStats, err error) {
-	if err != nil {
-		return
+func jitteredExpBackoff(base, maxDelay time.Duration, consecutive int) time.Duration {
+	if consecutive < 1 {
+		consecutive = 1
 	}
+	shift := consecutive - 1
+	if shift > 6 {
+		shift = 6
+	}
+	delay := base << shift
+	if delay <= 0 || delay > maxDelay {
+		delay = maxDelay
+	}
+	// Apply ±20% jitter so peers do not retry in lockstep.
+	jitterSpan := delay / 5
+	if jitterSpan > 0 {
+		delta := time.Duration(rand.Int64N(int64(2*jitterSpan)+1)) - jitterSpan
+		delay += delta
+	}
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	if delay < base/2 {
+		delay = base / 2
+	}
+	return delay
+}
+
+func (m *MeshSync) checkErrBackoffLocked(peer mesh.PeerID, now time.Time) (bool, time.Duration) {
+	st := m.errBackoffs[peer]
+	if st == nil || st.backoffUntil.IsZero() || !now.Before(st.backoffUntil) {
+		return false, 0
+	}
+	return true, st.backoffUntil.Sub(now)
+}
+
+func (m *MeshSync) recordSyncOutcome(peer mesh.PeerID, stats ReconcileStats, err error) {
 	m.syncFlightsMu.Lock()
 	defer m.syncFlightsMu.Unlock()
+	now := m.now()
+	if err != nil {
+		if m.errBackoffs == nil {
+			m.errBackoffs = make(map[mesh.PeerID]*peerErrBackoff, 4)
+		}
+		st := m.errBackoffs[peer]
+		if st == nil {
+			st = &peerErrBackoff{}
+			m.errBackoffs[peer] = st
+		}
+		st.consecutiveErrs++
+		delay := jitteredExpBackoff(meshSyncErrBaseBackoff, meshSyncErrMaxBackoff, st.consecutiveErrs)
+		st.backoffUntil = now.Add(delay)
+		log.Printf("[eventlog] mesh sync peer=%s failed #%d (%v); backing off %s",
+			peer.String()[:min(12, len(peer.String()))], st.consecutiveErrs, err, delay.Round(time.Millisecond))
+		return
+	}
+	delete(m.errBackoffs, peer)
 	if stats.Suppressed > 0 && stats.Received == 0 && stats.Sent == 0 {
 		if m.suppressedStalls == nil {
 			m.suppressedStalls = make(map[mesh.PeerID]*peerSuppressedStall, 4)
@@ -396,7 +523,7 @@ func (m *MeshSync) recordSyncOutcome(peer mesh.PeerID, stats ReconcileStats, err
 			if delay > meshSyncSuppressedMaxBackoff {
 				delay = meshSyncSuppressedMaxBackoff
 			}
-			st.backoffUntil = time.Now().Add(delay)
+			st.backoffUntil = now.Add(delay)
 			log.Printf("[eventlog] mesh sync peer=%s suppressed-only stall #%d (suppressed=%d); backing off %s",
 				peer.String()[:min(12, len(peer.String()))], st.consecutiveStalls, stats.Suppressed, delay)
 		}
@@ -421,12 +548,25 @@ func (m *MeshSync) SyncEventLog(ctx context.Context, peer mesh.PeerID) (Reconcil
 				return ReconcileStats{}, ctx.Err()
 			case <-f.done:
 			}
-			if f.err != nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+			if f.err != nil && errors.Is(f.err, context.Canceled) && ctx.Err() == nil {
 				continue
+			}
+			if f.err != nil && errors.Is(f.err, context.DeadlineExceeded) && ctx.Err() == nil {
+				m.syncFlightsMu.Lock()
+				backed, _ := m.checkErrBackoffLocked(peer, m.now())
+				m.syncFlightsMu.Unlock()
+				if !backed {
+					continue
+				}
 			}
 			return f.stats, f.err
 		}
-		if m.checkSuppressedBackoffLocked(peer, time.Now()) {
+		now := m.now()
+		if backed, remaining := m.checkErrBackoffLocked(peer, now); backed {
+			m.syncFlightsMu.Unlock()
+			return ReconcileStats{}, fmt.Errorf("%w: retry in %s", ErrSyncBackedOff, remaining.Round(time.Millisecond))
+		}
+		if m.checkSuppressedBackoffLocked(peer, now) {
 			m.syncFlightsMu.Unlock()
 			return ReconcileStats{}, nil
 		}
@@ -447,6 +587,12 @@ func (m *MeshSync) SyncEventLog(ctx context.Context, peer mesh.PeerID) (Reconcil
 		m.syncFlightsMu.Unlock()
 		close(f.done)
 		return stats, err
+	}
+	m.syncFlightsMu.Lock()
+	backed, remaining := m.checkErrBackoffLocked(peer, m.now())
+	m.syncFlightsMu.Unlock()
+	if backed {
+		return ReconcileStats{}, fmt.Errorf("%w: retry in %s", ErrSyncBackedOff, remaining.Round(time.Millisecond))
 	}
 	return m.syncEventLogOnce(ctx, peer)
 }

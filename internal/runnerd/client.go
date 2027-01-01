@@ -187,10 +187,20 @@ func (c *Client) requestUpgradeDrainMeta(ctx context.Context, m Meta) (*PingResu
 	if err != nil {
 		return nil, err
 	}
-	if resp.Kind == FramePong && resp.Ping != nil {
-		return resp.Ping, nil
+	if resp.Kind == FrameErr {
+		msg := strings.TrimSpace(resp.Error)
+		if msg == "" {
+			msg = "runnerd rejected upgrade drain request"
+		}
+		if resp.ErrorCode != "" {
+			return nil, fmt.Errorf("runnerd upgrade drain error (%s): %s", resp.ErrorCode, msg)
+		}
+		return nil, fmt.Errorf("runnerd upgrade drain error: %s", msg)
 	}
-	return nil, nil
+	if resp.Kind != FramePong || resp.Ping == nil {
+		return nil, fmt.Errorf("unexpected runnerd upgrade drain response: %s", resp.Kind)
+	}
+	return resp.Ping, nil
 }
 func (c *Client) needsUpgrade(p *PingResult) bool {
 	if p == nil || !c.autoSpawn {
