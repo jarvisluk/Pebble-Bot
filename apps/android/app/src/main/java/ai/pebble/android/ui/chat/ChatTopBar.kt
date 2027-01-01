@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.fo
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.TopAppBarScrollBehavior; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableLongStateOf; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.ContextThermalInfo; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextThermal; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.desktop.StageBotDropdownMenu
 import ai.pebble.android.ui.bots.PrimaryHostOfflineBanner
+import ai.pebble.android.ui.bots.SystemAlertsBanner
 import ai.pebble.android.ui.bots.TravelTimezoneBanner
 import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleMoodFor; import ai.pebble.android.ui.theme.scaledIconDp; import androidx.compose.ui.semantics.Role; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.time.Duration; import java.time.Instant; import java.util.UUID; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
 internal data class ChatTakeoverBannerModel(
@@ -131,7 +132,7 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
         )
     }
 }
-@Composable internal fun ChatStatusBanners(store: PebbleStore, pal: ai.pebble.android.ui.theme.BotAccent, botId: String = "", compact: Boolean = false, inDesktopSidebar: Boolean, onOpenDesktop: (String, String?) -> Unit) {
+@Composable internal fun ChatStatusBanners(store: PebbleStore, pal: ai.pebble.android.ui.theme.BotAccent, botId: String = "", compact: Boolean = false, inDesktopSidebar: Boolean, onOpenDesktop: (String, String?) -> Unit, onOpenSystemAlert: ((ai.pebble.android.data.SystemAlert) -> Unit)? = null) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); var showDelayedConnecting by remember { mutableStateOf(false) }; LaunchedEffect(store.connState == ConnState.CONNECTING, store.bots.isEmpty()) { if (store.connState != ConnState.CONNECTING) { showDelayedConnecting = false; return@LaunchedEffect }; delay(if (store.bots.isNotEmpty()) 2500L else 800L); if (store.connState == ConnState.CONNECTING) showDelayedConnecting = true }
     if (compact && !inDesktopSidebar && (store.connState == ConnState.ERROR || (store.connState == ConnState.CONNECTING && showDelayedConnecting))) {
         val isErr = store.connState == ConnState.ERROR
@@ -191,6 +192,11 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
     if (!inDesktopSidebar && store.effectiveOfflinePrimaryHosts.isNotEmpty()) {
         Column(modifier = Modifier.fillMaxWidth().background(p.card).padding(horizontal = 16.dp, vertical = 8.dp)) {
             PrimaryHostOfflineBanner(store = store, embeddedInCard = true)
+        }
+    }
+    if (!inDesktopSidebar && store.systemAlerts.isNotEmpty()) {
+        Column(modifier = Modifier.fillMaxWidth().background(p.card).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            SystemAlertsBanner(store = store, embeddedInCard = true, onOpenAlert = onOpenSystemAlert)
         }
     }
     if (!inDesktopSidebar && store.activeTravelTimezoneChange != null) {

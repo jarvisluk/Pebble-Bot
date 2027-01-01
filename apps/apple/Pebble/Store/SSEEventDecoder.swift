@@ -132,6 +132,7 @@ enum DecodedSSEEvent {
     case settingsChanged
     case clusterStatusChanged
     case primaryHostOfflineAlerts([PrimaryHostOfflineAlert])
+    case systemAlerts([SystemAlert])
     case taskCreated(BotTask)
     case taskUpdated(BotTask)
     case taskEvent(BotTaskEvent)
@@ -1373,6 +1374,11 @@ enum SSEEventDecoder {
             return decodeFrame(AlertsPayload.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .primaryHostOfflineAlerts(env.payload.alerts ?? []))
             }
+        case "system_alerts":
+            struct SystemAlertsPayload: Decodable { var alerts: [SystemAlert]? }
+            return decodeFrame(SystemAlertsPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .systemAlerts(env.payload.alerts ?? []))
+            }
         case "task_created":
             return decodeFrame(BotTask.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCreated(env.payload))
@@ -1465,7 +1471,7 @@ enum SSEEventDecoder {
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
         case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "mesh_device_revoked", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "terminal_updated", "terminal_closed", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
-        case "routine_updated", "routine_run", "settings_changed", "cluster_status", "cluster_handback", "sync_conflict_resolved", "primary_host_offline_alerts", "task_created", "task_updated", "task_event", "task_completed", "task_chunk", "task_tool_use", "ripple_created", "ripple_updated", "ripple_post", "wakeup_updated":
+        case "routine_updated", "routine_run", "settings_changed", "cluster_status", "cluster_handback", "sync_conflict_resolved", "primary_host_offline_alerts", "system_alerts", "task_created", "task_updated", "task_event", "task_completed", "task_chunk", "task_tool_use", "ripple_created", "ripple_updated", "ripple_post", "wakeup_updated":
             return decodeWorkflowAndTasks(event: event, rawData: rawData, decoder: decoder)
         default:
             return decodeSystemEvents(event: event, rawData: rawData, decoder: decoder)

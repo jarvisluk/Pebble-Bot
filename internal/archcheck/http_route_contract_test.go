@@ -20,6 +20,8 @@ var requiredCriticalHTTPRoutes = []string{
 	"GET /api/meta",
 	"GET /api/events",
 	"GET /api/bootstrap",
+	"GET /api/system/alerts",
+	"POST /api/system/alerts/{id}/dismiss",
 	"POST /api/login",
 	"POST /api/auth/upgrade-device-token",
 	"GET /api/settings",

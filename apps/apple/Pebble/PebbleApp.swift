@@ -1379,6 +1379,29 @@ final class Router {
         devicesHostSubTab = subTab
         selectSettingsTab(.devices)
     }
+    func openSystemAlert(_ alert: SystemAlert, compact: Bool) {
+        let rawTab = (alert.actionTarget?.tab ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawSub = (alert.actionTarget?.subTab ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch rawTab {
+        case "projects":
+            openSettingsTab(.projects, compact: compact)
+        case "models", "quota":
+            modelsSubTab = .usage
+            openSettingsTab(.models, compact: compact)
+        case "vault":
+            openSettingsTab(.vault, compact: compact)
+        case "devices", "remote", "system":
+            if rawSub == "maintenance" {
+                devicesSelectedHostId = "self"
+                devicesHostSubTab = .maintenance
+            } else {
+                devicesSelectedHostId = "overview"
+            }
+            openSettingsTab(.devices, compact: compact)
+        default:
+            openSettingsTab(.devices, compact: compact)
+        }
+    }
     func selectSettingsTab(_ tab: SettingsTab) {
         if settingsSaving || botInfoSaving { return }
         if botInfoBotId != nil {

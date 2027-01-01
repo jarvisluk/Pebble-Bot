@@ -1,4 +1,16 @@
-import Foundation; import Observation; import UserNotifications; struct PushStatusInfo: Codable, Equatable { var configured: Bool = false; var mode: String = "disabled"; var deviceCount: Int = 0 }
+import Foundation; import Observation; import UserNotifications
+struct PushErrorInfo: Codable, Equatable, Sendable {
+    var code: String? = nil
+    var message: String? = nil
+    var provider: String? = nil
+    var occurredAt: String? = nil
+}
+struct PushStatusInfo: Codable, Equatable, Sendable {
+    var configured: Bool = false
+    var mode: String = "disabled"
+    var deviceCount: Int = 0
+    var lastPushError: PushErrorInfo? = nil
+}
 #if os(iOS)
 import UIKit; @MainActor @Observable
 final class PushManager {

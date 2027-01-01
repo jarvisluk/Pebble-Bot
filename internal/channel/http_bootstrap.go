@@ -332,6 +332,7 @@ type bootstrapResponse struct {
 	Tailscale                 json.RawMessage            `json:"tailscale,omitempty"`
 	Update                    json.RawMessage            `json:"update,omitempty"`
 	LANJoinRequests           []lanJoinRequestView       `json:"lanJoinRequests"`
+	SystemAlerts              []hub.SystemAlert          `json:"systemAlerts,omitempty"`
 	ActiveBotID                 string                     `json:"activeBotId,omitempty"`
 	ActiveMessagesEtag          string                     `json:"activeMessagesEtag,omitempty"`
 	ActiveMessagesNotModified   bool                       `json:"activeMessagesNotModified,omitempty"`
@@ -612,6 +613,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		Tailscale:                 tailscaleRaw,
 		Update:                    updateRaw,
 		LANJoinRequests:           joinReqs,
+		SystemAlerts:              s.activeSystemAlerts(),
 		ActiveBotID:                 activeBotRespID,
 		ActiveMessagesEtag:          activeMessagesEtag,
 		ActiveMessagesNotModified:   activeMessagesNotMod,

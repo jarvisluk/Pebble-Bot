@@ -102,6 +102,19 @@ type Status struct {
 	DeviceCount   int              `json:"deviceCount"`
 	LastPushError *PushErrorStatus `json:"lastPushError,omitempty"`
 }
+
+// SystemAlertPushPayload describes a deduplicated system-level anomaly push
+// dispatched when a system alert first triggers or escalates.
+type SystemAlertPushPayload struct {
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Level       string `json:"level,omitempty"` // "active" | "time-sensitive"
+	CollapseID  string `json:"collapseId"`
+	DeepLink    string `json:"deepLink"`
+	DedupKey    string `json:"dedupKey"`
+	DedupPrefix string `json:"dedupPrefix,omitempty"`
+}
 type LiveActivitySubBotItem struct {
 	TaskID     string `json:"taskId"`
 	Label      string `json:"label"`

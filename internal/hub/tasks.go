@@ -4866,6 +4866,7 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		h.broadcastRippleUpdated(task.RippleID)
 	}
 	h.notifyTaskWaiters(task.ID)
+	h.SyncSystemAlerts()
 	pausedTask := *task
 	modelCtx := h.FormatModelHarnessFailureContext(pausedTask.Harness, pausedTask.Model, pausedTask.ID, errors.New(errMsg), false)
 	if pausedTask.RippleID != "" {

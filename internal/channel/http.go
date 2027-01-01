@@ -319,6 +319,9 @@ func (s *HTTPServer) SetUpdater(u *update.Manager) {
 	s.updater = u
 	s.updaterMu.Unlock()
 	s.invalidateBootstrapSubCache("update")
+	if s.hub != nil && u != nil {
+		s.hub.SetUpdateRollbackProvider(u.RollbackEvent)
+	}
 }
 func (s *HTTPServer) apiToken() string {
 	s.cfgMu.RLock()
@@ -765,6 +768,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/push/status", s.handlePushStatus)
 	mux.HandleFunc("GET /api/push/categories", s.handleGetPushCategories)
 	mux.HandleFunc("PUT /api/push/categories", s.handlePutPushCategories)
+	mux.HandleFunc("GET /api/system/alerts", s.handleSystemAlerts)
+	mux.HandleFunc("POST /api/system/alerts/{id}/dismiss", s.handleSystemAlertDismiss)
 	mux.HandleFunc("GET /api/models", s.handleModels)
 	mux.HandleFunc("GET /api/harnesses", s.handleHarnesses)
 	mux.HandleFunc("GET /api/harnesses/quota", s.handleHarnessQuotas)

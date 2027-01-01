@@ -630,16 +630,36 @@ func classifyPushError(sender Sender, err error) (code, provider, message string
 		message = compactPreview(cmp.Or(strings.TrimSpace(de.Message), err.Error()), 240)
 		return code, provider, message
 	}
+	raw := strings.TrimSpace(err.Error())
+	low := strings.ToLower(raw)
+	msg := compactPreview(cmp.Or(sanitizeUserFacingErrorSummary(raw), raw), 240)
+	if provider == "apns" {
+		switch {
+		case strings.Contains(low, "expiredprovidertoken") || strings.Contains(low, "invalidprovidertoken") || strings.Contains(low, "invalidprovidercertificate") || strings.Contains(low, "private key") || strings.Contains(low, "pem") || strings.Contains(low, "p8") || strings.Contains(low, "keypath") || strings.Contains(low, "ecdsa") || strings.Contains(low, "status=403") || strings.Contains(low, "status=401") || strings.Contains(low, "badcertificate"):
+			return "apns_auth_invalid", provider, msg
+		case strings.Contains(low, "status=429"):
+			return "apns_rate_limited", provider, msg
+		case strings.Contains(low, "status=500") || strings.Contains(low, "status=503"):
+			return "apns_unavailable", provider, msg
+		}
+	}
+	if provider == "relay" {
+		switch {
+		case strings.Contains(low, "status=401") || strings.Contains(low, "status=403"):
+			return "relay_auth_failed", provider, msg
+		case errors.Is(err, ErrTransient) || strings.Contains(low, "status=503") || strings.Contains(low, "status=502") || strings.Contains(low, "status=504") || strings.Contains(low, "status=429") || strings.Contains(low, "timeout") || strings.Contains(low, "deadline") || strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "eof"):
+			return "relay_unavailable", provider, msg
+		default:
+			return "relay_error", provider, msg
+		}
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "network_error", provider, compactPreview(err.Error(), 240)
+		return "network_error", provider, msg
 	}
 	if isRetryablePushError(err) {
-		if provider == "relay" {
-			return "relay_unavailable", provider, compactPreview(err.Error(), 240)
-		}
-		return "network_error", provider, compactPreview(err.Error(), 240)
+		return "network_error", provider, msg
 	}
-	return "push_send_failed", provider, compactPreview(err.Error(), 240)
+	return "push_send_failed", provider, msg
 }
 
 // RecordInitError stores a structured push initialization error (e.g. malformed
@@ -720,9 +740,10 @@ func (m *Manager) Status() Status {
 	}
 	return Status{Configured: configured, Mode: mode, DeviceCount: count, LastPushError: lastErr}
 }
+
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert", "system_alert":
 		return true
 	default:
 		return false
@@ -730,7 +751,7 @@ func isPushRelevantEvent(evtType string) bool {
 }
 func isAlertBearingEvent(evtType string) bool {
 	switch evtType {
-	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert":
+	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert", "system_alert":
 		return true
 	default:
 		return false
@@ -828,7 +849,98 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleRemoteHostOffline(evt.Payload)
 	case "primary_host_offline_alert":
 		m.handlePrimaryHostOfflineAlert(evt.Payload)
+	case "system_alert":
+		m.handleSystemAlertPush(evt.Payload)
 	}
+}
+
+// NotifySystemAlert enqueues a single deduplicated mobile push for a
+// system-level exception (file conflict, vault conflict, auto-rollback, etc.).
+func (m *Manager) NotifySystemAlert(payload SystemAlertPushPayload) {
+	if m == nil || m.activeSender() == nil {
+		return
+	}
+	if strings.TrimSpace(payload.Kind) == "" || strings.TrimSpace(payload.Title) == "" {
+		return
+	}
+	m.enqueueRawEvent(rawEvent{
+		Type:    "system_alert",
+		Payload: payload,
+	})
+}
+
+// ClearLocalFoldPrefix clears local fold dedup keys matching prefix so that
+// after an anomaly recovers and clears, a future recurrence can notify again.
+func (m *Manager) ClearLocalFoldPrefix(prefix string) {
+	if m == nil {
+		return
+	}
+	clean := strings.TrimSpace(prefix)
+	if clean == "" {
+		return
+	}
+	m.mu.Lock()
+	for k := range m.recentFoldedAlerts {
+		if strings.HasPrefix(k, clean) {
+			delete(m.recentFoldedAlerts, k)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) handleSystemAlertPush(payload any) {
+	var p SystemAlertPushPayload
+	switch v := payload.(type) {
+	case SystemAlertPushPayload:
+		p = v
+	case *SystemAlertPushPayload:
+		if v != nil {
+			p = *v
+		}
+	default:
+		if !decodePayload(payload, &p) {
+			return
+		}
+	}
+	kind := strings.TrimSpace(p.Kind)
+	title := compactPreview(strings.TrimSpace(p.Title), 64)
+	body := compactPreview(strings.TrimSpace(p.Body), 160)
+	if kind == "" || title == "" {
+		return
+	}
+	level := strings.TrimSpace(p.Level)
+	if level == "" {
+		level = "active"
+	}
+	collapseID := strings.TrimSpace(p.CollapseID)
+	if collapseID == "" {
+		collapseID = strings.ReplaceAll(kind, "_", "-")
+	}
+	deepLink := strings.TrimSpace(p.DeepLink)
+	if deepLink == "" {
+		deepLink = "pebble://settings/devices"
+	}
+	dedupKey := strings.TrimSpace(p.DedupKey)
+	if dedupKey == "" {
+		dedupKey = kind + ":" + buildAlertDedupKey(kind, "", "", "", APSAlert{Title: title, Body: body})
+	}
+	if !m.tryClaimLocalFoldWindow(dedupKey, projectDivergedDedupWindow) {
+		return
+	}
+	m.pushAlertWithOptions(
+		APSAlert{
+			Title: title,
+			Body:  body,
+		},
+		level,
+		collapseID,
+		deepLink,
+		"",
+		"",
+		kind,
+		dedupKey,
+		projectDivergedDedupWindow,
+	)
 }
 
 type primaryHostOfflineAlertPayload struct {

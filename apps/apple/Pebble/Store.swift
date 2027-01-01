@@ -95,7 +95,7 @@ final class HubStore {
             }
         }
     }
-    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var liveOfflinePrimaryHosts: [PrimaryHostOfflineAlert]? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var liveOfflinePrimaryHosts: [PrimaryHostOfflineAlert]? = nil; var systemAlerts: [SystemAlert] = []; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
     var effectiveOfflinePrimaryHosts: [PrimaryHostOfflineAlert] { liveOfflinePrimaryHosts ?? clusterStatus?.offlinePrimaryHosts ?? [] }
     var contextStats: ContextStatsSummary?
     var models: [String: [String]] = [:] { didSet { groupedModelsCache.removeAll(keepingCapacity: true); compactModelDisplayCache.removeAll(keepingCapacity: true) } }
