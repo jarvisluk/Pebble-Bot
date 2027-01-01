@@ -37,6 +37,14 @@ func (s *Store) invalidateSessionVecCache() {
 	s.sessionVecCache = nil
 	s.vecCacheMu.Unlock()
 }
+type sessionVecCacheFlight struct {
+	done  chan struct{}
+	model string
+	gen   uint64
+	snap  *sessionVecCacheSnapshot
+	err   error
+}
+
 func (s *Store) getOrLoadSessionVecCache(ctx context.Context, model string) (*sessionVecCacheSnapshot, error) {
 	if model = strings.TrimSpace(model); s == nil || s.readerDB() == nil || model == "" {
 		return nil, nil
@@ -49,7 +57,44 @@ func (s *Store) getOrLoadSessionVecCache(ctx context.Context, model string) (*se
 	}
 	gen := s.sessionVecGen
 	s.vecCacheMu.RUnlock()
+
+	s.sessionVecFlightMu.Lock()
+	s.vecCacheMu.RLock()
+	if s.sessionVecCache != nil && s.sessionVecCache.model == model {
+		snap := s.sessionVecCache
+		s.vecCacheMu.RUnlock()
+		s.sessionVecFlightMu.Unlock()
+		return snap, nil
+	}
+	gen = s.sessionVecGen
+	s.vecCacheMu.RUnlock()
+	if f := s.sessionVecFlight; f != nil && f.gen == gen && f.model == model {
+		s.sessionVecFlightMu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if f.err != nil {
+			return nil, f.err
+		}
+		return f.snap, nil
+	}
+	f := &sessionVecCacheFlight{done: make(chan struct{}), model: model, gen: gen}
+	s.sessionVecFlight = f
+	s.sessionVecFlightMu.Unlock()
+
+	defer func() {
+		s.sessionVecFlightMu.Lock()
+		if s.sessionVecFlight == f {
+			s.sessionVecFlight = nil
+		}
+		s.sessionVecFlightMu.Unlock()
+		close(f.done)
+	}()
+
 	snap, err := s.loadSessionVecCacheFromDB(ctx, model)
+	f.snap, f.err = snap, err
 	if err != nil {
 		return nil, err
 	}
@@ -114,15 +159,21 @@ func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUI
 		end := start + chunkSize
 		zzIf(end > len(msgUIDs), func() { end = len(msgUIDs) })
 		chunk := msgUIDs[start:end]
-		ph, args := make([]string, len(chunk)), make([]any, 0, len(chunk)+1)
+		var ph strings.Builder
+		ph.Grow(len(chunk) * 2)
+		args := make([]any, 0, len(chunk)+1)
 		args = append(args, model)
 		for i, uid := range chunk {
-			ph[i], args = "?", append(args, uid)
+			if i > 0 {
+				ph.WriteByte(',')
+			}
+			ph.WriteByte('?')
+			args = append(args, uid)
 		}
 		rows, err := s.readerDB().QueryContext(ctx, `
 			SELECT msg_uid, content_hash
 			FROM session_turn_embeddings
-			WHERE model = ? AND msg_uid IN (`+strings.Join(ph, ",")+`)
+			WHERE model = ? AND msg_uid IN (`+ph.String()+`)
 		`, args...)
 		if err != nil {
 			return nil, err
@@ -324,9 +375,10 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 							updated_at   = excluded.updated_at
 					`); pErr == nil {
 						reusedBatch := 0
+						var encBuf []byte
 						for i, item := range hitItems {
-							rawVec := EncodeFloat32s(hitVecs[i])
-							if _, eErr := insStmt.ExecContext(ctx, item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(hitVecs[i]), rawVec, item.createdAt, nowStr); eErr == nil {
+							encBuf = encodeFloat32sInto(hitVecs[i], encBuf)
+							if _, eErr := insStmt.ExecContext(ctx, item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(hitVecs[i]), encBuf, item.createdAt, nowStr); eErr == nil {
 								reusedBatch++
 							}
 						}
@@ -387,14 +439,15 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 			return indexed, err
 		}
 		batchWritten := 0
+		var encBuf []byte
 		for i, item := range batch {
 			if i >= len(vecs) || len(vecs[i]) == 0 {
 				continue
 			}
-			rawVec := EncodeFloat32s(vecs[i])
+			encBuf = encodeFloat32sInto(vecs[i], encBuf)
 			if _, err := insStmt.ExecContext(
 				ctx,
-				item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(vecs[i]), rawVec, item.createdAt, nowStr,
+				item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(vecs[i]), encBuf, item.createdAt, nowStr,
 			); err != nil {
 				_ = insStmt.Close()
 				_ = tx.Rollback()
