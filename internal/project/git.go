@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/procutil"
 )
@@ -157,6 +158,9 @@ func runGit(ctx context.Context, dir string, extraEnv, secrets []string, args ..
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
+		if cmd.Process != nil {
+			WaitGitProcessGroupExit(cmd.Process.Pid, 2*time.Second)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		zzIf(msg == "", func() { msg = strings.TrimSpace(stdout.String()) })
 		zzIf(msg == "", func() { msg = err.Error() })

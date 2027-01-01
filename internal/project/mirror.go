@@ -539,6 +539,7 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 	}
 	if err != nil {
 		_, _ = CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)
+		_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 		return nil, newError(ErrCodeUpstreamSyncFailed, fmt.Sprintf("fetch upstream for project %q failed: %s", projectID, err.Error()), err)
 	}
 	defaultBranch := detectUpstreamDefaultBranch(ctx, mirrorPath, authEnv, effectiveURL)

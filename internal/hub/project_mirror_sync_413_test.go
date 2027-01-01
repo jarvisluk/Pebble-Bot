@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/project"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -283,7 +284,7 @@ func TestSyncMirrorRefsFromPeerAbortedCleansOrphanTmpPack(t *testing.T) {
 	defer srv.Close()
 
 	baseEnv := append(filterMirrorGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
-	_, _, fetchErr := syncMirrorRefsSafelyFromPeer(ctx, mirrorPath, srv.URL+"/api/git/abort-fetch.git", project.DefaultRefNamespace, "self-node", "", baseEnv)
+	_, _, _, fetchErr := syncMirrorRefsSafelyFromPeer(ctx, mirrorPath, srv.URL+"/api/git/abort-fetch.git", project.DefaultRefNamespace, "self-node", "", baseEnv)
 	if fetchErr == nil {
 		t.Fatal("expected fetch error from failing peer")
 	}
@@ -292,5 +293,119 @@ func TestSyncMirrorRefsFromPeerAbortedCleansOrphanTmpPack(t *testing.T) {
 	}
 	if _, err := os.Stat(preExisting); err != nil {
 		t.Fatalf("expected pre-existing tmp_pack preserved, stat err = %v", err)
+	}
+}
+
+func TestSyncMirrorRefsFromPeerTimeoutCleansTmpAndFallsBackToEssentialRefs(t *testing.T) {
+	ctx := context.Background()
+	peerMirrors := project.NewMirrorManager(t.TempDir())
+	peerMirrorPath, err := peerMirrors.EnsureMirror(ctx, "timeout-fallback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localMirrors := project.NewMirrorManager(t.TempDir())
+	localMirrorPath, err := localMirrors.EnsureMirror(ctx, "timeout-fallback")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed peer mirror with essential refs (heads, tags, upstream) and non-essential refs (wip, tasks).
+	work := t.TempDir()
+	runTestGitCmdFor413(t, work, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGitCmdFor413(t, work, "add", "app.txt")
+	runTestGitCmdFor413(t, work, "commit", "-m", "main commit")
+	mainSHA := runTestGitCmdFor413(t, work, "rev-parse", "HEAD")
+
+	runTestGitCmdFor413(t, work, "checkout", "-b", "wip-branch")
+	if err := os.WriteFile(filepath.Join(work, "huge.bin"), bytes.Repeat([]byte("W"), 64<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGitCmdFor413(t, work, "add", "huge.bin")
+	runTestGitCmdFor413(t, work, "commit", "-m", "bloated wip commit")
+	wipSHA := runTestGitCmdFor413(t, work, "rev-parse", "HEAD")
+
+	runTestGitCmdFor413(t, work, "push", peerMirrorPath,
+		"+"+mainSHA+":refs/nodes/peer-node/heads/main",
+		"+"+mainSHA+":refs/nodes/peer-node/tags/v1.0.0",
+		"+"+mainSHA+":refs/upstream/heads/main",
+		"+"+wipSHA+":refs/nodes/peer-node/wip/main",
+		"+"+wipSHA+":refs/nodes/peer-node/tasks/checkpoints/tsk_1",
+	)
+
+	// Serve peer mirror: first upload-pack (monolithic fetch) stalls past caller deadline
+	// and simulates an orphaned tmp_pack_* created mid-transfer; subsequent essential-refs
+	// fallback fetch succeeds immediately.
+	smartHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors:    peerMirrors,
+		PathPrefix: "/api/git/",
+	})
+	orphanPath := filepath.Join(localMirrorPath, "objects", "pack", "tmp_pack_timeout_orphan")
+	var uploadCalls atomic.Int32
+	stopStall := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/git-upload-pack") && uploadCalls.Add(1) == 1 {
+			_ = os.WriteFile(orphanPath, []byte("partial-pack-on-timeout"), 0o644)
+			select {
+			case <-r.Context().Done():
+			case <-stopStall:
+			}
+			return
+		}
+		smartHTTP.ServeHTTP(w, r)
+	}))
+	defer func() {
+		close(stopStall)
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
+
+	baseEnv := append(filterMirrorGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
+	timeoutCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+
+	skip, _, updated, fetchErr := syncMirrorRefsSafelyFromPeer(
+		timeoutCtx,
+		localMirrorPath,
+		srv.URL+"/api/git/timeout-fallback.git",
+		project.DefaultRefNamespace,
+		"self-node",
+		"",
+		baseEnv,
+	)
+	if skip {
+		t.Fatal("expected skip=false")
+	}
+	if fetchErr == nil {
+		t.Fatal("expected timeout error from full fetch so caller engages backoff")
+	}
+	if !updated {
+		t.Fatal("expected degraded essential-refs fallback to report updated=true")
+	}
+	// Orphan tmp_pack_* created during the timed-out fetch must be cleaned immediately.
+	if cnt, sz := project.InspectMirrorTmpArtifacts(localMirrorPath); cnt != 0 || sz != 0 {
+		t.Fatalf("expected zero leftover mirror tmp artifacts after timeout, got count=%d bytes=%d", cnt, sz)
+	}
+	// Essential refs must be synced.
+	for _, ref := range []string{
+		"refs/nodes/peer-node/heads/main",
+		"refs/nodes/peer-node/tags/v1.0.0",
+		"refs/upstream/heads/main",
+	} {
+		got := runTestGitCmdFor413(t, localMirrorPath, "rev-parse", "--verify", ref)
+		if got != mainSHA {
+			t.Fatalf("essential ref %s = %s, want %s", ref, got, mainSHA)
+		}
+	}
+	// Non-essential wip/ and tasks/ refs must be skipped by degraded fallback.
+	for _, skippedRef := range []string{
+		"refs/nodes/peer-node/wip/main",
+		"refs/nodes/peer-node/tasks/checkpoints/tsk_1",
+	} {
+		if _, _, err := runMirrorGitCmd(ctx, localMirrorPath, baseEnv, "", "rev-parse", "--verify", skippedRef); err == nil {
+			t.Fatalf("non-essential ref %s should not be fetched during degraded fallback", skippedRef)
+		}
 	}
 }

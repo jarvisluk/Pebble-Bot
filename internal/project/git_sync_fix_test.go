@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -545,6 +547,70 @@ func TestMirrorPrefixRefsDigestIsolation(t *testing.T) {
 	dA2, ok := mirrors.MirrorPrefixRefsDigest(ctx, "prefix-iso", "refs/nodes/node-a")
 	if !ok || dA2 != dA1 {
 		t.Fatalf("node-a prefix digest changed after node-b push: %q -> %q", dA1, dA2)
+	}
+}
+
+func TestWaitGitProcessGroupExitReapsGrandchildBeforeTmpCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process-group test")
+	}
+	ctx := context.Background()
+	mirrors := NewMirrorManager(t.TempDir())
+	mirrorPath, err := mirrors.EnsureMirror(ctx, "pgid-drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packDir := filepath.Join(mirrorPath, "objects", "pack")
+	if err := os.MkdirAll(packDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	preTmp := SnapshotMirrorTmpArtifacts(mirrorPath)
+	tmpPack := filepath.Join(packDir, "tmp_pack_pgid_child")
+
+	// Spawn a process group where a background subshell holds tmp_pack open
+	// (simulating git-index-pack lingering after parent git exits).
+	script := fmt.Sprintf("exec 3>%q; echo READY; sleep 30 & wait", tmpPack)
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, "sh", "-c", script)
+	ConfigureGitProcessGroup(cmd)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+
+	readyCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 64)
+		_, rerr := stdout.Read(buf)
+		readyCh <- rerr
+	}()
+	select {
+	case rerr := <-readyCh:
+		if rerr != nil {
+			cancel()
+			_ = cmd.Wait()
+			t.Fatalf("helper failed before opening tmp_pack: %v", rerr)
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		_ = cmd.Wait()
+		t.Fatal("helper did not open tmp_pack in time")
+	}
+
+	cancel()
+	_ = cmd.Wait()
+	WaitGitProcessGroupExit(cmd.Process.Pid, 2*time.Second)
+
+	removed, _ := CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)
+	if removed != 1 {
+		t.Fatalf("CleanOrphanMirrorTmpArtifacts after WaitGitProcessGroupExit removed=%d, want 1", removed)
+	}
+	if _, err := os.Stat(tmpPack); !os.IsNotExist(err) {
+		t.Fatalf("expected tmp_pack removed after process group drain, stat err = %v", err)
 	}
 }
 

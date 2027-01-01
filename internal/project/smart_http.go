@@ -602,6 +602,9 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		// removing tmp_objdir-* quarantine dirs or tmp_pack_* files created
 		// during this aborted receive-pack run (still holding per-project lock).
 		cancel()
+		if cmd.Process != nil {
+			WaitGitProcessGroupExit(cmd.Process.Pid, 2*time.Second)
+		}
 		removed, reclaimed := CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)
 		staleRemoved, staleReclaimed := CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 		if totalRemoved := removed + staleRemoved; totalRemoved > 0 {

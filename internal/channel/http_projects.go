@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -557,13 +558,49 @@ func (p *gitProxyBufPool) Put(b []byte) {
 var sharedGitProxyBufPool = &gitProxyBufPool{}
 
 type localGitProxyKey struct {
-	base      string
-	transport http.RoundTripper
+	peerKey string
+	base    string
+}
+
+type swappableRoundTripper struct {
+	mu sync.RWMutex
+	rt http.RoundTripper
+}
+
+func (s *swappableRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.mu.RLock()
+	rt := s.rt
+	s.mu.RUnlock()
+	if rt == nil {
+		return nil, errors.New("local git proxy transport unavailable")
+	}
+	return rt.RoundTrip(req)
+}
+
+func (s *swappableRoundTripper) Set(rt http.RoundTripper) {
+	s.mu.Lock()
+	s.rt = rt
+	s.mu.Unlock()
 }
 
 type cachedLocalGitProxy struct {
 	addr string
 	srv  *http.Server
+	rt   *swappableRoundTripper
+}
+
+func canonicalLocalGitProxyPeerKey(peerURL, base string) string {
+	clean, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(peerURL))
+	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
+	if clean == "" {
+		return strings.ToLower(strings.TrimRight(strings.TrimSpace(base), "/"))
+	}
+	if tunnel.IsMeshURL(clean) {
+		if pid, _, err := tunnel.ParseMeshLink(clean); err == nil && pid != nil && !pid.IsZero() {
+			return "mesh:" + pid.String()
+		}
+	}
+	return strings.ToLower(clean)
 }
 
 func needsLocalGitProxy(peerURL, base string) bool {
@@ -627,15 +664,17 @@ func (s *HTTPServer) getOrStartLocalGitProxy(peerURL, base string, transport htt
 	if s == nil {
 		return startLocalGitProxy(peerURL, base, transport)
 	}
-	key := localGitProxyKey{base: base, transport: transport}
+	key := localGitProxyKey{peerKey: canonicalLocalGitProxyPeerKey(peerURL, base), base: base}
 	s.localGitProxyMu.Lock()
 	if ent, ok := s.localGitProxies[key]; ok {
+		ent.rt.Set(transport)
 		s.localGitProxyMu.Unlock()
 		return ent.addr, func() {}, nil
 	}
 	s.localGitProxyMu.Unlock()
 
-	addr, srv, err := spawnLocalGitProxyServer(base, transport)
+	rt := &swappableRoundTripper{rt: transport}
+	addr, srv, err := spawnLocalGitProxyServer(base, rt)
 	if err != nil {
 		return "", nil, err
 	}
@@ -644,11 +683,12 @@ func (s *HTTPServer) getOrStartLocalGitProxy(peerURL, base string, transport htt
 		s.localGitProxies = make(map[localGitProxyKey]*cachedLocalGitProxy, 4)
 	}
 	if ent, ok := s.localGitProxies[key]; ok {
+		ent.rt.Set(transport)
 		s.localGitProxyMu.Unlock()
 		_ = srv.Close()
 		return ent.addr, func() {}, nil
 	}
-	s.localGitProxies[key] = &cachedLocalGitProxy{addr: addr, srv: srv}
+	s.localGitProxies[key] = &cachedLocalGitProxy{addr: addr, srv: srv, rt: rt}
 	s.localGitProxyMu.Unlock()
 	return addr, func() {}, nil
 }
@@ -662,7 +702,13 @@ func (s *HTTPServer) closeLocalGitProxies() {
 	s.localGitProxies = nil
 	s.localGitProxyMu.Unlock()
 	for _, ent := range proxies {
-		if ent != nil && ent.srv != nil {
+		if ent == nil {
+			continue
+		}
+		if ent.rt != nil {
+			ent.rt.Set(nil)
+		}
+		if ent.srv != nil {
 			_ = ent.srv.Close()
 		}
 	}
@@ -710,6 +756,7 @@ func (s *HTTPServer) pushPeerProjectMirror(ctx context.Context, peer config.Sync
 }
 
 const (
+	standbyMirrorPeerTimeout   = 3 * time.Minute
 	standbyMirrorFirstBackoff  = 2 * time.Minute
 	standbyMirrorSecondBackoff = 5 * time.Minute
 	standbyMirrorMaxBackoff    = 15 * time.Minute
@@ -718,6 +765,17 @@ const (
 type standbyMirrorBackoffState struct {
 	failures    int
 	nextRetryAt time.Time
+}
+
+func compactStandbySyncErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.Join(strings.Fields(strings.TrimSpace(err.Error())), " ")
+	if len(s) > 240 {
+		return s[:240] + "..."
+	}
+	return s
 }
 
 func (s *HTTPServer) shouldSkipStandbyMirrorPeer(peerID string, now time.Time) bool {
@@ -734,10 +792,21 @@ func (s *HTTPServer) recordStandbyMirrorPeerResult(peerID string, now time.Time,
 	if s == nil || strings.TrimSpace(peerID) == "" {
 		return
 	}
+	var (
+		recoveredFrom int
+		failures      int
+		backoff       time.Duration
+	)
 	s.standbyMirrorBackoffMu.Lock()
-	defer s.standbyMirrorBackoffMu.Unlock()
 	if err == nil {
+		if prev := s.standbyMirrorBackoffs[peerID]; prev != nil {
+			recoveredFrom = prev.failures
+		}
 		delete(s.standbyMirrorBackoffs, peerID)
+		s.standbyMirrorBackoffMu.Unlock()
+		if recoveredFrom > 0 {
+			log.Printf("[projects] standby mirror sync peer=%s recovered after %d failure(s)", peerID, recoveredFrom)
+		}
 		return
 	}
 	if s.standbyMirrorBackoffs == nil {
@@ -749,14 +818,18 @@ func (s *HTTPServer) recordStandbyMirrorPeerResult(peerID string, now time.Time,
 		s.standbyMirrorBackoffs[peerID] = st
 	}
 	st.failures++
+	failures = st.failures
 	switch st.failures {
 	case 1:
-		st.nextRetryAt = now.Add(standbyMirrorFirstBackoff)
+		backoff = standbyMirrorFirstBackoff
 	case 2:
-		st.nextRetryAt = now.Add(standbyMirrorSecondBackoff)
+		backoff = standbyMirrorSecondBackoff
 	default:
-		st.nextRetryAt = now.Add(standbyMirrorMaxBackoff)
+		backoff = standbyMirrorMaxBackoff
 	}
+	st.nextRetryAt = now.Add(backoff)
+	s.standbyMirrorBackoffMu.Unlock()
+	log.Printf("[projects] standby mirror sync peer=%s failed (failures=%d, backoff=%s): %s", peerID, failures, backoff, compactStandbySyncErr(err))
 }
 
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
@@ -783,7 +856,9 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			_, err := s.syncPeerProjectMirrors(ctx, p)
+			pctx, pcancel := context.WithTimeout(ctx, standbyMirrorPeerTimeout)
+			_, err := s.syncPeerProjectMirrors(pctx, p)
+			pcancel()
 			s.recordStandbyMirrorPeerResult(p.ID, time.Now(), err)
 		}(peer)
 	}
