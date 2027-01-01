@@ -157,9 +157,14 @@ final class DesktopHostManager {
                         self.hasReceivedStatus = false
                         self.starting = false
                         self.daemonProtocol = 0
+                        self.snapshot.activeUrl = ""
+                        self.snapshot.activeToken = ""
                         self.resolveReadyWaiters(false)
-                        if p.terminationStatus != 0 && !self.terminatingForUpdate && !self.reloadingDaemon && !self.intentionallyStopped {
-                            self.daemonError = L.t("macDaemonExited", ["code": p.terminationStatus])
+                        if !self.terminatingForUpdate && !self.reloadingDaemon && !self.intentionallyStopped {
+                            let errText = L.t("macDaemonExited", ["code": p.terminationStatus])
+                            self.daemonError = errText
+                            self.snapshot.statusState = "error"
+                            self.snapshot.statusError = errText
                             self.scheduleDaemonCrashRecovery()
                         }
                     }

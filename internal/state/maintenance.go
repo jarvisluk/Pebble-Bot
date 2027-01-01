@@ -2,7 +2,9 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"time"
@@ -316,8 +318,16 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 	// 5. Incremental vacuum if auto_vacuum is INCREMENTAL (mode 2).
 	if isFileDB && opts.IncrementalVacuumPages > 0 {
 		var avMode int
-		if err := s.db.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&avMode); err == nil && avMode == 2 {
-			if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, opts.IncrementalVacuumPages)); err == nil {
+		if err := s.db.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&avMode); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[state] query PRAGMA auto_vacuum failed: %v", err)
+			}
+		} else if avMode == 2 {
+			if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, opts.IncrementalVacuumPages)); err != nil {
+				if ctx.Err() == nil {
+					log.Printf("[state] PRAGMA incremental_vacuum(%d) failed: %v", opts.IncrementalVacuumPages, err)
+				}
+			} else {
 				rep.IncrementalVacuumed = true
 			}
 		}
@@ -373,6 +383,12 @@ func (s *Store) StartMaintenanceLoop(ctx context.Context, interval time.Duration
 		return
 	}
 
+	runOnce := func() {
+		if _, err := s.RunStorageMaintenance(ctx, StorageMaintenanceOptions{}); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("[state] periodic storage maintenance failed: %v", err)
+		}
+	}
+
 	initialDelay := min(defaultMaintenanceInitialDelay, interval)
 	go func() {
 		defer maintenanceLoops.Delete(s)
@@ -382,7 +398,7 @@ func (s *Store) StartMaintenanceLoop(ctx context.Context, interval time.Duration
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			_, _ = s.RunStorageMaintenance(ctx, StorageMaintenanceOptions{})
+			runOnce()
 		}
 
 		ticker := time.NewTicker(interval)
@@ -392,7 +408,7 @@ func (s *Store) StartMaintenanceLoop(ctx context.Context, interval time.Duration
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_, _ = s.RunStorageMaintenance(ctx, StorageMaintenanceOptions{})
+				runOnce()
 			}
 		}
 	}()

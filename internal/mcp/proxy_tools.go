@@ -276,16 +276,22 @@ func (s *Server) handleDiscoverTools(ctx context.Context, rawArgs json.RawMessag
 	for _, m := range matches {
 		tools = append(tools, m.info)
 	}
+	var extErrors []ExternalServerStatus
+	if s.externalToolsAllowed() && s.aggregator != nil {
+		extErrors = s.aggregator.FailedServers()
+	}
 	payload := struct {
-		Total   int                  `json:"total"`
-		Shown   int                  `json:"shown"`
-		Omitted int                  `json:"omitted,omitempty"`
-		Tools   []discoveredToolInfo `json:"tools"`
+		Total                int                    `json:"total"`
+		Shown                int                    `json:"shown"`
+		Omitted              int                    `json:"omitted,omitempty"`
+		Tools                []discoveredToolInfo   `json:"tools"`
+		ExternalServerErrors []ExternalServerStatus `json:"externalServerErrors,omitempty"`
 	}{
-		Total:   total,
-		Shown:   len(tools),
-		Omitted: total - len(tools),
-		Tools:   tools,
+		Total:                total,
+		Shown:                len(tools),
+		Omitted:              total - len(tools),
+		Tools:                tools,
+		ExternalServerErrors: extErrors,
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {

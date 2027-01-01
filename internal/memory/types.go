@@ -70,11 +70,14 @@ type LocalEmbedStatus struct {
 	RuntimeTag       string                  `json:"runtimeTag,omitempty"`
 	RuntimeInstalled bool                    `json:"runtimeInstalled"`
 	RuntimeBytes     int64                   `json:"runtimeBytes,omitempty"`
-	Running          bool                    `json:"running"`
-	RunningModel     string                  `json:"runningModel,omitempty"`
-	IdleTimeoutSec   int                     `json:"idleTimeoutSec"`
-	Install          *LocalEmbedInstallState `json:"install,omitempty"`
-	Models           []LocalEmbedModelInfo   `json:"models"`
+	Running             bool                    `json:"running"`
+	RunningModel        string                  `json:"runningModel,omitempty"`
+	IdleTimeoutSec      int                     `json:"idleTimeoutSec"`
+	LastError           string                  `json:"lastError,omitempty"`
+	CircuitOpenUntil    string                  `json:"circuitOpenUntil,omitempty"`
+	ConsecutiveFailures int                     `json:"consecutiveFailures,omitempty"`
+	Install             *LocalEmbedInstallState `json:"install,omitempty"`
+	Models              []LocalEmbedModelInfo   `json:"models"`
 }
 type Config struct {
 	Coexistence                    string          `json:"coexistence,omitempty"`

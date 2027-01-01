@@ -240,10 +240,14 @@ func (d *desktop) handleHostSnapshotChange(snap desktophost.Snapshot) {
 	origin := loopbackOriginFromURL(snap.ActiveURL)
 	if snap.Mode != "local" || origin == "" {
 		d.authSyncMu.Lock()
+		hadSynced := d.hasSyncedAuth
 		d.hasSyncedAuth = false
 		d.lastSyncedOrigin = ""
 		d.lastSyncedToken = ""
 		d.authSyncMu.Unlock()
+		if hadSynced && snap.StatusState == "error" && !d.quitting.Load() {
+			d.setWindowURL("/desktop-setup")
+		}
 		return
 	}
 	d.authSyncMu.Lock()

@@ -1566,21 +1566,53 @@ func parseCodexMCPConfigTOML(raw []byte, harness, nodeName string) (map[string]H
 	return out, nil
 }
 
+const (
+	defaultExternalListRetryBase = 5 * time.Second
+	defaultExternalListRetryMax  = 30 * time.Second
+)
+
+// ExternalServerStatus reports the live discovery status of a configured
+// external MCP server, including any connection or tools/list failure reason.
+type ExternalServerStatus struct {
+	ServerID    string `json:"serverId"`
+	ServerName  string `json:"serverName"`
+	SourceNode  string `json:"sourceNode,omitempty"`
+	State       string `json:"state"`
+	ToolCount   int    `json:"toolCount"`
+	Error       string `json:"error,omitempty"`
+	LastAttempt string `json:"lastAttempt,omitempty"`
+	NextRetryAt string `json:"nextRetryAt,omitempty"`
+	Attempts    int    `json:"attempts,omitempty"`
+}
+
+type externalServerState struct {
+	ready       bool
+	lastErr     string
+	lastAttempt time.Time
+	nextRetryAt time.Time
+	attempts    int
+	entries     []externalToolEntry
+}
+
 // Aggregator multiplexes permitted user-configured host MCP tool servers behind
 // the single `pebble mcp` stdio gateway. Each upstream server runs lazily with
 // isolated errors so one broken server never disrupts Pebble core tools or siblings.
 type Aggregator struct {
-	servers map[string]HostMCPServerConfig
-	policy  AggregatorPolicy
-	timeout time.Duration
+	servers        map[string]HostMCPServerConfig
+	policy         AggregatorPolicy
+	timeout        time.Duration
+	retryBaseDelay time.Duration
+	retryMaxDelay  time.Duration
+	nowFn          func() time.Time
 
-	listMu  sync.Mutex
-	mu      sync.RWMutex
-	clients map[string]upstreamMCPClient
-	routes  map[string]externalToolRoute
-	cached  []externalToolEntry
-	listed  bool
-	closed  bool
+	listMu       sync.Mutex
+	mu           sync.RWMutex
+	clients      map[string]upstreamMCPClient
+	serverStates map[string]*externalServerState
+	routes       map[string]externalToolRoute
+	cached       []externalToolEntry
+	listed       bool
+	closed       bool
 }
 
 type externalToolRoute struct {
@@ -1653,11 +1685,15 @@ func NewAggregator(servers map[string]HostMCPServerConfig, policy AggregatorPoli
 		return nil
 	}
 	return &Aggregator{
-		servers: filtered,
-		policy:  policy,
-		timeout: defaultUpstreamTimeout,
-		clients: make(map[string]upstreamMCPClient, len(filtered)),
-		routes:  make(map[string]externalToolRoute),
+		servers:        filtered,
+		policy:         policy,
+		timeout:        defaultUpstreamTimeout,
+		retryBaseDelay: defaultExternalListRetryBase,
+		retryMaxDelay:  defaultExternalListRetryMax,
+		nowFn:          time.Now,
+		clients:        make(map[string]upstreamMCPClient, len(filtered)),
+		serverStates:   make(map[string]*externalServerState, len(filtered)),
+		routes:         make(map[string]externalToolRoute),
 	}
 }
 
@@ -1773,16 +1809,136 @@ func (a *Aggregator) evictClient(serverName string, target upstreamMCPClient) {
 	_ = target.Close()
 }
 
+func (a *Aggregator) now() time.Time {
+	if a != nil && a.nowFn != nil {
+		return a.nowFn()
+	}
+	return time.Now()
+}
+
+func (a *Aggregator) retryBackoff(attempts int) time.Duration {
+	base := a.retryBaseDelay
+	if base <= 0 {
+		base = defaultExternalListRetryBase
+	}
+	maxDelay := a.retryMaxDelay
+	if maxDelay <= 0 {
+		maxDelay = defaultExternalListRetryMax
+	}
+	shift := attempts - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 6 {
+		shift = 6
+	}
+	d := base << shift
+	if d <= 0 || d > maxDelay {
+		d = maxDelay
+	}
+	return d
+}
+
+func (a *Aggregator) serversDueForDiscoveryLocked(now time.Time) []string {
+	var due []string
+	for name := range a.servers {
+		st := a.serverStates[name]
+		if st == nil {
+			due = append(due, name)
+			continue
+		}
+		if !st.ready && (st.nextRetryAt.IsZero() || !now.Before(st.nextRetryAt)) {
+			due = append(due, name)
+		}
+	}
+	sort.Strings(due)
+	return due
+}
+
+func (a *Aggregator) ServerStatuses() []ExternalServerStatus {
+	if a == nil {
+		return nil
+	}
+	names := a.ServerNames()
+	out := make([]ExternalServerStatus, 0, len(names))
+	a.mu.RLock()
+	for _, id := range names {
+		cfg := a.servers[id]
+		srvName := cmp.Or(strings.TrimSpace(cfg.ServerName), id)
+		srvNode := cmp.Or(strings.TrimSpace(cfg.SourceNode), localNodeIDDefault)
+		st := a.serverStates[id]
+		status := ExternalServerStatus{
+			ServerID:   id,
+			ServerName: srvName,
+			SourceNode: srvNode,
+			State:      "pending",
+		}
+		if st != nil {
+			status.Attempts = st.attempts
+			if !st.lastAttempt.IsZero() {
+				status.LastAttempt = st.lastAttempt.UTC().Format(time.RFC3339)
+			}
+			if st.ready {
+				status.State = "ready"
+				status.ToolCount = len(st.entries)
+			} else {
+				status.State = "error"
+				status.Error = st.lastErr
+				if !st.nextRetryAt.IsZero() {
+					status.NextRetryAt = st.nextRetryAt.UTC().Format(time.RFC3339)
+				}
+			}
+		}
+		out = append(out, status)
+	}
+	a.mu.RUnlock()
+	return out
+}
+
+func (a *Aggregator) FailedServers() []ExternalServerStatus {
+	all := a.ServerStatuses()
+	var failed []ExternalServerStatus
+	for _, st := range all {
+		if st.State == "error" {
+			failed = append(failed, st)
+		}
+	}
+	return failed
+}
+
+func (a *Aggregator) serverFailureReasonForTool(namespacedName string) (string, string, bool) {
+	if a == nil || !isExternalToolName(namespacedName) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(namespacedName, externalToolPrefix)
+	sanServer, _, ok := strings.Cut(rest, "__")
+	if !ok || sanServer == "" {
+		return "", "", false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for srvID, st := range a.serverStates {
+		if st == nil || st.ready || st.lastErr == "" {
+			continue
+		}
+		if sanitizeMCPIdent(srvID) == sanServer {
+			return srvID, st.lastErr, true
+		}
+	}
+	return "", "", false
+}
+
 func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	if a == nil {
 		return nil
 	}
+	now := a.now()
 	a.mu.RLock()
 	if a.closed {
 		a.mu.RUnlock()
 		return nil
 	}
-	if a.listed {
+	if a.listed && len(a.serversDueForDiscoveryLocked(now)) == 0 {
 		out := a.cached
 		a.mu.RUnlock()
 		return out
@@ -1792,22 +1948,28 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	a.listMu.Lock()
 	defer a.listMu.Unlock()
 
+	now = a.now()
 	a.mu.RLock()
 	if a.closed {
 		a.mu.RUnlock()
 		return nil
 	}
-	if a.listed {
+	dueNames := a.serversDueForDiscoveryLocked(now)
+	if a.listed && len(dueNames) == 0 {
 		out := a.cached
 		a.mu.RUnlock()
 		return out
 	}
 	a.mu.RUnlock()
 
-	names := a.ServerNames()
-	perServer := make([][]externalToolEntry, len(names))
+	type discoverOutcome struct {
+		serverName string
+		entries    []externalToolEntry
+		err        error
+	}
+	outcomes := make([]discoverOutcome, len(dueNames))
 	var wg sync.WaitGroup
-	for i, srv := range names {
+	for i, srv := range dueNames {
 		wg.Add(1)
 		go func(idx int, serverName string) {
 			defer wg.Done()
@@ -1815,11 +1977,13 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 			defer cancel()
 			client, err := a.getOrConnect(listCtx, serverName)
 			if err != nil {
+				outcomes[idx] = discoverOutcome{serverName: serverName, err: fmt.Errorf("connect: %w", err)}
 				return
 			}
 			tools, err := client.ListTools(listCtx)
 			if err != nil {
 				a.evictClient(serverName, client)
+				outcomes[idx] = discoverOutcome{serverName: serverName, err: fmt.Errorf("tools/list: %w", err)}
 				return
 			}
 			var found []externalToolEntry
@@ -1862,15 +2026,53 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 					def:                 def,
 				})
 			}
-			perServer[idx] = found
+			outcomes[idx] = discoverOutcome{serverName: serverName, entries: found}
 		}(i, srv)
 	}
 	wg.Wait()
 
+	doneAt := a.now()
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil
+	}
+	if a.serverStates == nil {
+		a.serverStates = make(map[string]*externalServerState, len(a.servers))
+	}
+	for _, out := range outcomes {
+		st := a.serverStates[out.serverName]
+		if st == nil {
+			st = &externalServerState{}
+			a.serverStates[out.serverName] = st
+		}
+		st.attempts++
+		st.lastAttempt = doneAt
+		if out.err != nil {
+			st.ready = false
+			st.entries = nil
+			st.lastErr = out.err.Error()
+			backoff := a.retryBackoff(st.attempts)
+			st.nextRetryAt = doneAt.Add(backoff)
+			log.Printf("mcp aggregator: external server %q tool discovery failed (attempt=%d, retry in %s): %v", out.serverName, st.attempts, backoff, out.err)
+		} else {
+			if st.lastErr != "" {
+				log.Printf("mcp aggregator: external server %q recovered after %d attempt(s) (%d tools)", out.serverName, st.attempts, len(out.entries))
+			}
+			st.ready = true
+			st.lastErr = ""
+			st.nextRetryAt = time.Time{}
+			st.entries = out.entries
+		}
+	}
 	var entries []externalToolEntry
 	routes := make(map[string]externalToolRoute)
-	for _, list := range perServer {
-		for _, e := range list {
+	for _, srvID := range a.ServerNames() {
+		st := a.serverStates[srvID]
+		if st == nil || !st.ready {
+			continue
+		}
+		for _, e := range st.entries {
 			routes[e.namespacedName] = externalToolRoute{serverName: e.serverID, remoteName: e.remoteName}
 			entries = append(entries, e)
 		}
@@ -1878,18 +2080,12 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	slices.SortFunc(entries, func(x, y externalToolEntry) int {
 		return cmp.Compare(x.namespacedName, y.namespacedName)
 	})
-
-	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
-		return nil
-	}
 	a.routes = routes
 	a.cached = entries
 	a.listed = true
-	out := a.cached
+	res := a.cached
 	a.mu.Unlock()
-	return out
+	return res
 }
 
 func (a *Aggregator) ListTools(ctx context.Context) []map[string]any {
@@ -1910,12 +2106,12 @@ func (a *Aggregator) HasTool(ctx context.Context, name string) bool {
 	}
 	a.mu.RLock()
 	_, ok := a.routes[name]
-	listed := a.listed
+	needRefresh := !a.listed || len(a.serversDueForDiscoveryLocked(a.now())) > 0
 	a.mu.RUnlock()
 	if ok {
 		return true
 	}
-	if !listed {
+	if needRefresh {
 		_ = a.ensureListed(ctx)
 		a.mu.RLock()
 		_, ok = a.routes[name]
@@ -1934,15 +2130,18 @@ func (a *Aggregator) CallToolWithChain(ctx context.Context, namespacedName strin
 	}
 	a.mu.RLock()
 	route, ok := a.routes[namespacedName]
-	listed := a.listed
+	needRefresh := !a.listed || len(a.serversDueForDiscoveryLocked(a.now())) > 0
 	a.mu.RUnlock()
-	if !ok && !listed {
+	if !ok && needRefresh {
 		_ = a.ensureListed(ctx)
 		a.mu.RLock()
 		route, ok = a.routes[namespacedName]
 		a.mu.RUnlock()
 	}
 	if !ok {
+		if srvID, reason, failed := a.serverFailureReasonForTool(namespacedName); failed {
+			return fmt.Sprintf("external MCP server %q failed tool discovery (%s); retry later", srvID, reason), true
+		}
 		return fmt.Sprintf("unknown or disallowed external tool %q", namespacedName), true
 	}
 	if !a.policy.AllowsTool(route.serverName, route.remoteName) {
