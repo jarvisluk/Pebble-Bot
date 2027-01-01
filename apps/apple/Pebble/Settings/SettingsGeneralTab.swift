@@ -144,16 +144,27 @@ struct SettingsGeneralTab: View {
         return clean.isEmpty ? "" : clean.uppercased()
     }
 
+    private static let pushIsoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let pushIsoBasicFormatter = ISO8601DateFormatter()
+
+    private static let pushTimeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt
+    }()
+
     private func formatPushTime(_ iso: String?) -> String {
         let raw = (iso ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return "" }
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = parser.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        let date = Self.pushIsoFractionalFormatter.date(from: raw)
+            ?? Self.pushIsoBasicFormatter.date(from: raw)
         guard let date else { return raw }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MM-dd HH:mm"
-        return fmt.string(from: date)
+        return Self.pushTimeFormatter.string(from: date)
     }
 
     private func pushCategoryToggle(_ titleKey: String, keyPath: WritableKeyPath<PushCategoriesDTO, Bool>) -> some View {
