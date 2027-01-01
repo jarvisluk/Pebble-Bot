@@ -2182,8 +2182,9 @@ private struct ChatTopBannersView: View {
         let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary
         let showTravelTz = !inDesktopSidebar && hub.activeTravelTimezoneChange != nil
         let showPrimaryHostOffline = !inDesktopSidebar && !hub.effectiveOfflinePrimaryHosts.isEmpty
+        let showSystemAlerts = !inDesktopSidebar && !hub.systemAlerts.isEmpty
         let takeover = StageStateOps.selectChatBannerTakeover(takeovers: hub.takeovers, botId: botId)
-        if showConn || showStandby || showTemp || showPrimaryHostOffline || showTravelTz || takeover != nil {
+        if showConn || showStandby || showTemp || showPrimaryHostOffline || showSystemAlerts || showTravelTz || takeover != nil {
             VStack(spacing: 0) {
                 if showConn {
                     let isErr = hub.connState == .error
@@ -2241,6 +2242,9 @@ private struct ChatTopBannersView: View {
                 }
                 if showPrimaryHostOffline {
                     PrimaryHostOfflineBanner(embeddedInCard: false)
+                }
+                if showSystemAlerts {
+                    SystemAlertsBanner(embeddedInCard: false)
                 }
                 if showTravelTz {
                     TravelTimezoneBanner(embeddedInCard: false)

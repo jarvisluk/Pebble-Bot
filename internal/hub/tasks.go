@@ -4819,6 +4819,7 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		"model":   task.Model,
 		"error":   firstLineSummary(errMsg, 160),
 	}})
+	h.SyncSystemAlerts()
 	pausedTask := *task
 	modelCtx := h.FormatModelHarnessFailureContext(pausedTask.Harness, pausedTask.Model, pausedTask.ID, errors.New(errMsg), false)
 	return func() {

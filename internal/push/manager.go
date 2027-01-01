@@ -170,6 +170,7 @@ type Manager struct {
 	taskApprovals                                                                      map[string]map[string]string
 	recentTaskDoneAt                                                                   map[string]time.Time
 	recentFoldedAlerts                                                                 map[string]time.Time
+	lastPushError                                                                      *PushError
 	nowFunc                                                                            func() time.Time
 	botProfiles                                                                        map[string]BotProfile
 	botLookup                                                                          BotLookupFunc
@@ -215,17 +216,27 @@ type rawEvent struct {
 
 func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 	var sender Sender
+	var initPushErr *PushError
 	if cfg != nil && cfg.Push.IsEnabled() {
 		apnsCfg := cfg.Push.APNs
 		if apns, err := NewAPNsSender(APNsSenderOptions{KeyPath: apnsCfg.KeyPath, KeyPEM: apnsCfg.KeyPEM, KeyID: apnsCfg.KeyID, TeamID: apnsCfg.TeamID, DefaultBundle: apnsCfg.BundleID, DefaultEnv: apnsCfg.DefaultEnv}); err == nil {
 			sender = apns
 		} else if !errors.Is(err, ErrNotConfigured) {
 			log.Printf("push: apns init error: %v", err)
+			initPushErr = buildPushError("apns", err, time.Now().UTC())
 		} else if relay, err := NewRelaySender(cfg.Push.RelayURL, nil); err == nil {
 			sender = relay
+		} else if !errors.Is(err, ErrNotConfigured) {
+			log.Printf("push: relay init error: %v", err)
+			initPushErr = buildPushError("relay", err, time.Now().UTC())
 		}
 	}
 	m := NewManagerWithSender(store, sender)
+	if initPushErr != nil {
+		m.mu.Lock()
+		m.lastPushError = initPushErr
+		m.mu.Unlock()
+	}
 	if cfg != nil {
 		m.SetCategories(cfg.Push.Categories)
 	}
@@ -601,11 +612,77 @@ func (m *Manager) Status() Status {
 			count = len(list)
 		}
 	}
-	return Status{Configured: configured, Mode: mode, DeviceCount: count}
+	var lastErrCopy *PushError
+	if m != nil {
+		m.mu.Lock()
+		if m.lastPushError != nil {
+			cp := *m.lastPushError
+			lastErrCopy = &cp
+		}
+		m.mu.Unlock()
+	}
+	return Status{Configured: configured, Mode: mode, DeviceCount: count, LastPushError: lastErrCopy}
 }
+
+func buildPushError(provider string, err error, now time.Time) *PushError {
+	if err == nil {
+		return nil
+	}
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	if prov == "" {
+		prov = "push"
+	}
+	raw := strings.TrimSpace(err.Error())
+	low := strings.ToLower(raw)
+	code := "push_delivery_failed"
+	switch {
+	case prov == "apns" && (strings.Contains(low, "expiredprovidertoken") || strings.Contains(low, "invalidprovidertoken") || strings.Contains(low, "invalidprovidercertificate")):
+		code = "apns_invalid_provider_token"
+	case prov == "apns" && (strings.Contains(low, "private key") || strings.Contains(low, "pem") || strings.Contains(low, "p8") || strings.Contains(low, "keypath") || strings.Contains(low, "read apns key") || strings.Contains(low, "ecdsa")):
+		code = "apns_key_invalid"
+	case prov == "apns" && (strings.Contains(low, "status=403") || strings.Contains(low, "status=401") || strings.Contains(low, "badcertificate")):
+		code = "apns_auth_failed"
+	case prov == "apns":
+		code = "apns_delivery_failed"
+	case prov == "relay" && (errors.Is(err, ErrTransient) || strings.Contains(low, "timeout") || strings.Contains(low, "deadline") || strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "eof")):
+		code = "relay_unreachable"
+	case prov == "relay":
+		code = "relay_error"
+	}
+	msg := compactPreview(sanitizeUserFacingErrorSummary(raw), 180)
+	if msg == "" {
+		msg = "Push delivery failed"
+	}
+	return &PushError{
+		Code:       code,
+		Message:    msg,
+		Provider:   prov,
+		OccurredAt: now.UTC().Format(time.RFC3339),
+	}
+}
+
+func (m *Manager) recordPushError(provider string, err error) {
+	if m == nil || err == nil {
+		return
+	}
+	pe := buildPushError(provider, err, m.now().UTC())
+	m.mu.Lock()
+	m.lastPushError = pe
+	m.mu.Unlock()
+}
+
+func (m *Manager) clearLastPushError() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.lastPushError = nil
+	m.mu.Unlock()
+}
+
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert", "system_alert":
 		return true
 	default:
 		return false
@@ -613,7 +690,7 @@ func isPushRelevantEvent(evtType string) bool {
 }
 func isAlertBearingEvent(evtType string) bool {
 	switch evtType {
-	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert":
+	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert", "system_alert":
 		return true
 	default:
 		return false
@@ -711,7 +788,98 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleRemoteHostOffline(evt.Payload)
 	case "primary_host_offline_alert":
 		m.handlePrimaryHostOfflineAlert(evt.Payload)
+	case "system_alert":
+		m.handleSystemAlertPush(evt.Payload)
 	}
+}
+
+// NotifySystemAlert enqueues a single deduplicated mobile push for a
+// system-level exception (file conflict, vault conflict, auto-rollback, etc.).
+func (m *Manager) NotifySystemAlert(payload SystemAlertPushPayload) {
+	if m == nil || m.activeSender() == nil {
+		return
+	}
+	if strings.TrimSpace(payload.Kind) == "" || strings.TrimSpace(payload.Title) == "" {
+		return
+	}
+	m.enqueueRawEvent(rawEvent{
+		Type:    "system_alert",
+		Payload: payload,
+	})
+}
+
+// ClearLocalFoldPrefix clears local fold dedup keys matching prefix so that
+// after an anomaly recovers and clears, a future recurrence can notify again.
+func (m *Manager) ClearLocalFoldPrefix(prefix string) {
+	if m == nil {
+		return
+	}
+	clean := strings.TrimSpace(prefix)
+	if clean == "" {
+		return
+	}
+	m.mu.Lock()
+	for k := range m.recentFoldedAlerts {
+		if strings.HasPrefix(k, clean) {
+			delete(m.recentFoldedAlerts, k)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) handleSystemAlertPush(payload any) {
+	var p SystemAlertPushPayload
+	switch v := payload.(type) {
+	case SystemAlertPushPayload:
+		p = v
+	case *SystemAlertPushPayload:
+		if v != nil {
+			p = *v
+		}
+	default:
+		if !decodePayload(payload, &p) {
+			return
+		}
+	}
+	kind := strings.TrimSpace(p.Kind)
+	title := compactPreview(strings.TrimSpace(p.Title), 64)
+	body := compactPreview(strings.TrimSpace(p.Body), 160)
+	if kind == "" || title == "" {
+		return
+	}
+	level := strings.TrimSpace(p.Level)
+	if level == "" {
+		level = "active"
+	}
+	collapseID := strings.TrimSpace(p.CollapseID)
+	if collapseID == "" {
+		collapseID = strings.ReplaceAll(kind, "_", "-")
+	}
+	deepLink := strings.TrimSpace(p.DeepLink)
+	if deepLink == "" {
+		deepLink = "pebble://settings/devices"
+	}
+	dedupKey := strings.TrimSpace(p.DedupKey)
+	if dedupKey == "" {
+		dedupKey = kind + ":" + buildAlertDedupKey(kind, "", "", "", APSAlert{Title: title, Body: body})
+	}
+	if !m.tryClaimLocalFoldWindow(dedupKey, projectDivergedDedupWindow) {
+		return
+	}
+	m.pushAlertWithOptions(
+		APSAlert{
+			Title: title,
+			Body:  body,
+		},
+		level,
+		collapseID,
+		deepLink,
+		"",
+		"",
+		kind,
+		dedupKey,
+		projectDivergedDedupWindow,
+	)
 }
 
 type primaryHostOfflineAlertPayload struct {

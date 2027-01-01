@@ -967,6 +967,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         boot.tailscale?.let { hostTailscale = it; saveHostTailscaleHint(it, activeServer) }
         boot.update?.let { updateStatus = it }
         boot.lanJoinRequests?.let { lanJoinRequests = it }
+        boot.systemAlerts?.let { systemAlerts = it }
         if (activeBot != null && messageWindows[activeBot]?.hasMoreAfter != true) {
             val etag = boot.activeMessagesEtag.orEmpty()
             val cur = msgs[activeBot].orEmpty()
@@ -1061,6 +1062,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     if (boot.tailscale == null) scope.launch { runCatching { bgClient.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull()?.let { if (seq == connSeq) { hostTailscale = it; saveHostTailscaleHint(it, activeServer) } } }
     if (boot.update == null) scope.launch { runCatching { bgClient.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
     if (boot.lanJoinRequests == null) scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
+    if (boot.systemAlerts == null) scope.launch { runCatching { bgClient.call<SystemAlertsResp>("/api/system/alerts") }.getOrNull()?.alerts?.let { if (seq == connSeq) systemAlerts = it } }
     syncBackgroundService()
     return activeHandled
 }

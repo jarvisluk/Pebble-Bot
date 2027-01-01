@@ -57,10 +57,30 @@ type Sender interface {
 type PlatformFilter interface {
 	SupportsPlatform(platform string) bool
 }
+type PushError struct {
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	Provider   string `json:"provider"`
+	OccurredAt string `json:"occurredAt"`
+}
 type Status struct {
-	Configured  bool   `json:"configured"`
-	Mode        string `json:"mode"`
-	DeviceCount int    `json:"deviceCount"`
+	Configured    bool       `json:"configured"`
+	Mode          string     `json:"mode"`
+	DeviceCount   int        `json:"deviceCount"`
+	LastPushError *PushError `json:"lastPushError,omitempty"`
+}
+
+// SystemAlertPushPayload describes a deduplicated system-level anomaly push
+// dispatched when a system alert first triggers or escalates.
+type SystemAlertPushPayload struct {
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Level       string `json:"level,omitempty"` // "active" | "time-sensitive"
+	CollapseID  string `json:"collapseId"`
+	DeepLink    string `json:"deepLink"`
+	DedupKey    string `json:"dedupKey"`
+	DedupPrefix string `json:"dedupPrefix,omitempty"`
 }
 type LiveActivitySubBotItem struct {
 	TaskID     string `json:"taskId"`

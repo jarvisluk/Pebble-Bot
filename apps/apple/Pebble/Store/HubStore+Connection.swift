@@ -852,6 +852,7 @@ extension HubStore {
         }
         if let u = boot.update { updateStatus = u } else { Task { guard seq == self.connSeq else { return }; if let u: UpdateStatus = try? await self.callAPI("/api/update"), seq == self.connSeq { self.updateStatus = u } } }
         if let jr = boot.lanJoinRequests { lanJoinRequests = jr } else { Task { guard seq == self.connSeq else { return }; await self.refreshLANJoinRequests() } }
+        if let sa = boot.systemAlerts { systemAlerts = sa } else { Task { guard seq == self.connSeq else { return }; if let resp: SystemAlertsResp = try? await self.callAPI("/api/system/alerts"), seq == self.connSeq { self.systemAlerts = resp.alerts ?? [] } } }
         if let activeBot = boot.activeBotId, !activeBot.isEmpty, activeBot == activeChat, validIds.contains(activeBot) {
             let etag = boot.activeMessagesEtag ?? ""
             let cur = msgs[activeBot] ?? []

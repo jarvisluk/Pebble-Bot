@@ -160,35 +160,48 @@ func (h *Hub) evaluateProjectDivergence(proj project.ProjectConfig, st *project.
 	}
 
 	branches, peers, fp := buildProjectDivergenceSnapshot(st)
+	projectName := cmp.Or(strings.TrimSpace(proj.Name), projectID)
+	detectedAt := time.Now().UTC().Format(time.RFC3339)
 
 	h.projectsMu.Lock()
 	if fp == "" {
+		_, had := h.projectDivergenceFingerprints[projectID]
 		delete(h.projectDivergenceFingerprints, projectID)
+		delete(h.projectDivergenceStates, projectID)
 		h.projectsMu.Unlock()
+		if had {
+			h.SyncSystemAlerts()
+		}
 		return false
 	}
 	if h.projectDivergenceFingerprints == nil {
 		h.projectDivergenceFingerprints = make(map[string]string)
 	}
+	if h.projectDivergenceStates == nil {
+		h.projectDivergenceStates = make(map[string]ProjectDivergedEvent)
+	}
+	evtPayload := ProjectDivergedEvent{
+		ProjectID:     projectID,
+		ProjectName:   projectName,
+		Branches:      branches,
+		DivergedPeers: peers,
+		Fingerprint:   fp,
+		DetectedAt:    detectedAt,
+	}
 	if h.projectDivergenceFingerprints[projectID] == fp {
+		h.projectDivergenceStates[projectID] = evtPayload
 		h.projectsMu.Unlock()
 		return false
 	}
 	h.projectDivergenceFingerprints[projectID] = fp
+	h.projectDivergenceStates[projectID] = evtPayload
 	h.projectsMu.Unlock()
 
-	projectName := cmp.Or(strings.TrimSpace(proj.Name), projectID)
 	h.broadcast(Event{
-		Type: "project_diverged",
-		Payload: ProjectDivergedEvent{
-			ProjectID:     projectID,
-			ProjectName:   projectName,
-			Branches:      branches,
-			DivergedPeers: peers,
-			Fingerprint:   fp,
-			DetectedAt:    time.Now().UTC().Format(time.RFC3339),
-		},
+		Type:    "project_diverged",
+		Payload: evtPayload,
 	})
+	h.SyncSystemAlerts()
 	return true
 }
 

@@ -536,5 +536,6 @@ func (h *Hub) SyncMeshQuotaAlertStateFromStats(ctx context.Context, stats eventl
 	}
 	if !maxHLC.IsZero() && maxHLC.Compare(h.meshQuotaAlertSyncCursor) > 0 {
 		h.meshQuotaAlertSyncCursor = maxHLC
+		h.SyncSystemAlerts()
 	}
 }

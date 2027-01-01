@@ -1987,6 +1987,7 @@ struct BootstrapResp: Decodable {
     var tailscale: HostTailscaleStatus? = nil
     var update: UpdateStatus? = nil
     var lanJoinRequests: [LANJoinRequestView]? = nil
+    var systemAlerts: [SystemAlert]? = nil
     var activeBotId: String? = nil
     var activeMessages: [ChatMessage]? = nil
     var activeMessagesEtag: String? = nil
@@ -2733,6 +2734,46 @@ struct PrimaryHostOfflineAlert: Codable, Equatable, Hashable, Identifiable, Send
     var durationSec: Int64? = nil
     var priorityTier: String? = nil
     var id: String { hostId }
+}
+struct SystemAlertActionTarget: Codable, Equatable, Hashable, Sendable {
+    var kind: String = "settings"
+    var tab: String = "devices"
+    var subTab: String? = nil
+    var deepLink: String? = nil
+}
+struct SystemAlertMeta: Codable, Equatable, Hashable, Sendable {
+    var projectId: String? = nil
+    var projectName: String? = nil
+    var branches: [String]? = nil
+    var failures: Int? = nil
+    var accountKey: String? = nil
+    var harnessId: String? = nil
+    var bucketId: String? = nil
+    var level: String? = nil
+    var remainingPercent: Int? = nil
+    var pausedTasks: Int? = nil
+    var count: Int? = nil
+    var paths: [String]? = nil
+    var titles: [String]? = nil
+    var fromVersion: String? = nil
+    var toVersion: String? = nil
+    var reason: String? = nil
+}
+struct SystemAlert: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var code: String
+    var severity: String = "warning"
+    var title: String? = nil
+    var message: String? = nil
+    var occurredAt: String? = nil
+    var count: Int? = nil
+    var fingerprint: String? = nil
+    var dismissible: Bool? = nil
+    var meta: SystemAlertMeta? = nil
+    var actionTarget: SystemAlertActionTarget? = nil
+}
+struct SystemAlertsResp: Decodable {
+    var alerts: [SystemAlert]? = nil
 }
 struct ClusterStatus: Decodable, Equatable {
     var selfHostId: String; var activeHostId: String; var roleState: String; var recommendedModelHostId: String? = nil; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil

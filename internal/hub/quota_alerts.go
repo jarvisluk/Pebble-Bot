@@ -932,4 +932,5 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 			}
 		}
 	}
+	h.SyncSystemAlerts()
 }

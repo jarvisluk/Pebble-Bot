@@ -335,6 +335,7 @@ type Hub struct {
 	remoteWorkspaceGrantOnceHook                                 func(ctx context.Context, deviceID string, req TempWorkspaceGrantRequest) error
 	projectUpstreamState                                         map[string]*projectUpstreamSyncState
 	projectDivergenceFingerprints                                map[string]string
+	projectDivergenceStates                                      map[string]ProjectDivergedEvent
 	projectStandbyLastSync                                       time.Time
 	projectStandbyInFlight                                       bool
 	projectTmpCleanLastAt                                        time.Time
@@ -448,6 +449,12 @@ type Hub struct {
 	primaryHostMonitorMu                                         sync.Mutex
 	primaryHostMonitor                                           map[string]*primaryHostMonitorEntry
 	primaryHostOfflineDelay                                      time.Duration
+	systemAlertsMu                                               sync.Mutex
+	systemAlertsDispatched                                       map[string]systemAlertDispatchMark
+	systemAlertsLastDigest                                       string
+	systemAlertsDismissed                                        map[string]string
+	updateRollbackProvider                                       func() *update.RollbackEvent
+	vaultConflictsTestProvider                                   func() []vault.SyncConflict
 	apnsVaultMu                                                  sync.Mutex
 	apnsVaultActiveFP                                            string
 	diagLogs                                                     *diaglog.Store

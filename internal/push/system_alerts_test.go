@@ -3,8 +3,12 @@ package push
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
+	"context"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -130,4 +134,117 @@ func TestManagerPushCategoryTogglesAndSystemAlerts(t *testing.T) {
 		DedupKey:   "quota_test:1",
 	})
 	tbFailIf(t, !ok || len(sender.list()) != before+1, "expected quota_test to bypass category mute")
+}
+
+type switchableErrorSender struct {
+	mu   sync.Mutex
+	mode string
+	err  error
+	reqs []SendRequest
+}
+
+func (s *switchableErrorSender) Mode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode
+}
+
+func (s *switchableErrorSender) Send(_ context.Context, req SendRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reqs = append(s.reqs, req)
+	return s.err
+}
+
+func (s *switchableErrorSender) set(mode string, err error) {
+	s.mu.Lock()
+	s.mode = mode
+	s.err = err
+	s.mu.Unlock()
+}
+
+func TestSystemAlertPushDedupRecoveryAndLastPushError(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:  "iphone-sys",
+		Platform:  "ios",
+		Env:       "production",
+		BundleID:  "local.pebble.mobile",
+		PushToken: "tok-sys",
+		Enabled:   true,
+	}))
+
+	sender := &switchableErrorSender{mode: "apns"}
+	mgr := NewManagerWithSender(store, sender)
+	defer mgr.Close()
+
+	// 1. Same dedupKey folds into 1 push; ClearLocalFoldPrefix resets it after recovery.
+	pl := SystemAlertPushPayload{
+		Kind:       "system_file_conflict",
+		Title:      "2 file sync conflicts",
+		Body:       "notes/a.md, notes/b.md",
+		Level:      "active",
+		CollapseID: "system-file-conflict",
+		DeepLink:   "pebble://settings/devices?sub=conflicts",
+		DedupKey:   "system_file_conflict:fp1",
+	}
+	mgr.processEvent(rawEvent{Type: "system_alert", Payload: pl})
+	mgr.processEvent(rawEvent{Type: "system_alert", Payload: pl})
+	sender.mu.Lock()
+	got1 := len(sender.reqs)
+	sender.mu.Unlock()
+	tbFailIf(t, got1 != 1, "expected 1 deduplicated push, got %d", got1)
+
+	mgr.ClearLocalFoldPrefix("system_file_conflict:")
+	mgr.processEvent(rawEvent{Type: "system_alert", Payload: pl})
+	sender.mu.Lock()
+	got2 := len(sender.reqs)
+	sender.mu.Unlock()
+	tbFailIf(t, got2 != 2, "expected recurrence after ClearLocalFoldPrefix to push again, got %d", got2)
+
+	// 2. Delivery failure records structured LastPushError; subsequent success clears it.
+	sender.set("apns", errors.New("apns error status=403 reason=ExpiredProviderToken"))
+	mgr.ClearLocalFoldPrefix("system_update_rollback:")
+	mgr.processEvent(rawEvent{Type: "system_alert", Payload: SystemAlertPushPayload{
+		Kind:     "system_update_rollback",
+		Title:    "Update rolled back",
+		Body:     "Restored v0.3.263",
+		Level:    "time-sensitive",
+		DedupKey: "system_update_rollback:fp-err",
+	}})
+	st := mgr.Status()
+	if st.LastPushError == nil || st.LastPushError.Code != "apns_invalid_provider_token" || st.LastPushError.Provider != "apns" {
+		t.Fatalf("expected apns_invalid_provider_token lastPushError, got %+v", st.LastPushError)
+	}
+	if _, err := time.Parse(time.RFC3339, st.LastPushError.OccurredAt); err != nil {
+		t.Fatalf("expected RFC3339 occurredAt, got %q: %v", st.LastPushError.OccurredAt, err)
+	}
+
+	// Relay unreachable classification.
+	sender.set("relay", errors.New("push relay status=503: connection refused"))
+	mgr.processEvent(rawEvent{Type: "system_alert", Payload: SystemAlertPushPayload{
+		Kind:     "system_vault_conflict",
+		Title:    "Vault conflict",
+		Body:     "API Key",
+		DedupKey: "system_vault_conflict:fp-relay",
+	}})
+	st = mgr.Status()
+	if st.LastPushError == nil || st.LastPushError.Code != "relay_unreachable" || st.LastPushError.Provider != "relay" {
+		t.Fatalf("expected relay_unreachable lastPushError, got %+v", st.LastPushError)
+	}
+
+	// Subsequent successful delivery clears LastPushError.
+	sender.set("apns", nil)
+	mgr.processEvent(rawEvent{Type: "system_alert", Payload: SystemAlertPushPayload{
+		Kind:     "system_vault_conflict",
+		Title:    "Vault conflict resolved check",
+		Body:     "API Key 2",
+		DedupKey: "system_vault_conflict:fp-ok",
+	}})
+	st = mgr.Status()
+	if st.LastPushError != nil {
+		t.Fatalf("expected LastPushError to clear on success, got %+v", st.LastPushError)
+	}
 }

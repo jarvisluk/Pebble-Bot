@@ -110,6 +110,7 @@ func (h *Hub) BroadcastVaultUpdated() {
 		return
 	}
 	h.broadcast(Event{Type: "vault_updated", Payload: map[string]any{"updatedAt": time.Now().UTC().Format(time.RFC3339Nano)}})
+	h.SyncSystemAlerts()
 }
 func (h *Hub) wasVaultItemRecentlyServed(botID, taskID, itemID string) bool {
 	key := botID + "|" + taskID + "|" + itemID

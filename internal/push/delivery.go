@@ -972,6 +972,7 @@ func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevic
 		})
 		cancel()
 		if err == nil {
+			m.clearLastPushError()
 			durMs := time.Since(start).Milliseconds()
 			m.emitDiag("info", "push", "push_alert_sent", map[string]string{
 				"kind":       kind,
@@ -1016,6 +1017,11 @@ func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevic
 		}
 	}
 	if lastErr != nil && parentCtx.Err() == nil {
+		provider := "push"
+		if sender := m.activeSender(); sender != nil {
+			provider = sender.Mode()
+		}
+		m.recordPushError(provider, lastErr)
 		durMs := time.Since(start).Milliseconds()
 		log.Printf("[push] alert delivery failed kind=%s bot=%s device=%s platform=%s env=%s attempts=%d durationMs=%d err=%v", kind, botID, d.DeviceID, d.Platform, d.Env, attempts, durMs, lastErr)
 		m.emitDiag("warn", "push", "push_alert_failed", map[string]string{
