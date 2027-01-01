@@ -106,6 +106,10 @@ type PeerCapability struct {
 	GPUName             string         `json:"gpuName,omitempty"`
 	GPUMemoryGB         int            `json:"gpuMemoryGb,omitempty"`
 	ComputeScore        int            `json:"computeScore,omitempty"`
+	OS                  string         `json:"os,omitempty"`
+	Arch                string         `json:"arch,omitempty"`
+	SlotCap             int            `json:"slotCap,omitempty"`
+	Load1m              float64        `json:"load1m,omitempty"`
 	InstalledBins       []string       `json:"installedBins,omitempty"`
 	Permissions       []string       `json:"permissions,omitempty"`
 	PermsKnown        bool           `json:"permsKnown,omitempty"`
@@ -348,9 +352,12 @@ type PlacementRequest struct {
 	TargetWorkspaceID     string `json:"targetWorkspaceId,omitempty"`
 	ProjectID             string `json:"projectId,omitempty"`
 	ProjectGitSynced      bool   `json:"projectGitSynced,omitempty"`
-	TaskKind              string `json:"taskKind,omitempty"`
-	RequireTargetEnv      bool   `json:"requireTargetEnv,omitempty"`
-	AllowHarnessFallback  bool   `json:"allowHarnessFallback,omitempty"`
+	TaskKind              string   `json:"taskKind,omitempty"`
+	RequireTargetEnv      bool     `json:"requireTargetEnv,omitempty"`
+	AllowHarnessFallback  bool     `json:"allowHarnessFallback,omitempty"`
+	ScatterMode           bool     `json:"scatterMode,omitempty"`
+	AllowedPeers          []string `json:"allowedPeers,omitempty"`
+	RequiredCapabilities  []string `json:"requiredCapabilities,omitempty"`
 }
 type PlacementDecision struct {
 	Mode            PlacementMode `json:"mode"`
