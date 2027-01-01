@@ -193,6 +193,30 @@ func shouldRouteBotMessageToWarmHost(req messageReq) bool {
 	return true
 }
 
+// sleepWithContext waits for d or until ctx is canceled.
+// It uses a stoppable timer so early cancellation does not leak a timer.
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	select {
+	case <-ctx.Done():
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (s *HTTPServer) isPeerKnownOffline(hostID string) bool {
 	if s == nil {
 		return false
@@ -235,10 +259,8 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 		for attempt := 0; attempt < warmRouteAttachMaxAttempt; attempt++ {
 			if attempt > 0 {
 				backoff := time.Duration(400<<uint(attempt-1)) * time.Millisecond
-				select {
-				case <-ctx.Done():
+				if !sleepWithContext(ctx, backoff) {
 					return nil, nil, ctx.Err()
-				case <-time.After(backoff):
 				}
 			}
 			upCtx, cancel := context.WithTimeout(ctx, warmRouteAttachTimeout)
@@ -484,11 +506,8 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		for attempt := 0; attempt < warmRouteAsyncConfirmMaxAttempts; attempt++ {
 			s.evictPeerHTTP(peer)
 			if attempt > 0 {
-				backoff := s.warmConfirmBackoff()
-				select {
-				case <-r.Context().Done():
+				if !sleepWithContext(r.Context(), s.warmConfirmBackoff()) {
 					return warmForwardAmbiguous, false
-				case <-time.After(backoff):
 				}
 			}
 			if trySyncedClientMsgReceipt() {
@@ -648,11 +667,8 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 		for attempt := 0; attempt < warmRouteAsyncConfirmMaxAttempts; attempt++ {
 			s.evictPeerHTTP(peer)
 			if attempt > 0 {
-				backoff := s.warmConfirmBackoff()
-				select {
-				case <-r.Context().Done():
+				if !sleepWithContext(r.Context(), s.warmConfirmBackoff()) {
 					return warmForwardAmbiguous, false
-				case <-time.After(backoff):
 				}
 			}
 			if r.Context().Err() != nil {
@@ -1022,11 +1038,8 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			s.evictPeerHTTP(peer)
 			if attempt > 0 {
-				backoff := s.warmConfirmBackoff()
-				select {
-				case <-r.Context().Done():
+				if !sleepWithContext(r.Context(), s.warmConfirmBackoff()) {
 					return false
-				case <-time.After(backoff):
 				}
 			}
 			if r.Context().Err() != nil {
@@ -1255,11 +1268,8 @@ func (s *HTTPServer) forwardInternalWarmWake(ctx context.Context, botID, prompt 
 			for attempt := 0; attempt < warmRouteAsyncConfirmMaxAttempts; attempt++ {
 				s.evictPeerHTTP(peer)
 				if attempt > 0 {
-					backoff := s.warmConfirmBackoff()
-					select {
-					case <-ctx.Done():
+					if !sleepWithContext(ctx, s.warmConfirmBackoff()) {
 						return nil, hub.SendReceipt{}, false, nil
-					case <-time.After(backoff):
 					}
 				}
 				if receipt, ok := trySyncedClientMsgReceipt(peer.ID); ok {

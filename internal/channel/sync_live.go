@@ -316,6 +316,8 @@ func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent 
 			if json.Unmarshal(ev.Payload, &nextState) == nil {
 				nextActive = nextState.IsActive()
 				nextOK = true
+				ev.active = nextActive
+				ev.hasActive = true
 			}
 		}
 		if nextOK {
@@ -331,6 +333,8 @@ func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent 
 						if json.Unmarshal(dst[i].Payload, &prev) == nil {
 							prevActive = prev.IsActive()
 							prevOK = true
+							dst[i].active = prevActive
+							dst[i].hasActive = true
 						}
 					}
 					if prevOK && prevActive == nextActive {
