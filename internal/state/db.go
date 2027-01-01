@@ -816,6 +816,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_bot_id ON messages(bot_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_bot_created ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_stage ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'stage';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_card ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'card';
+CREATE INDEX IF NOT EXISTS idx_messages_card_created ON messages(created_at DESC, id DESC) WHERE role = 'card';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_session_user_id ON messages(bot_id, session_id, id ASC) WHERE role = 'user';
 CREATE INDEX IF NOT EXISTS idx_messages_collab_sender ON messages(bot_id, sender, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
 CREATE INDEX IF NOT EXISTS idx_messages_collab_recipient ON messages(bot_id, recipient, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
