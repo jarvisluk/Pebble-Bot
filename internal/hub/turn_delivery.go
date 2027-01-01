@@ -13,17 +13,19 @@ import (
 //   - User-steered turns (steeredByUser)
 //   - Interactive resumptions (card:*, system:secret, system:takeover, terminal:*)
 //   - Background & scheduled wakes (task/task:*, ripple/ripple:*, routine/routine:*,
-//     schedule/schedule:*, system:wakeup)
+//     schedule/schedule:*, cron/cron:*, watch/watch:*, system/system:* including
+//     system:wakeup, system:cluster_rejoin, system:node_offline, system:wait_escalation)
 //   - User-facing cross-bot handoffs (FromBotID != "" && NotifyUser)
 //
 // Excluded non-user-facing turns (remain quiet in user chat unless an outbound
 // tool is explicitly invoked):
 //   - Pure internal peer-to-peer cross-bot turns (FromBotID != "" && !NotifyUser,
-//     including bot_reply:*)
+//     including bot:*, bot_reply:*, peer:*)
 //   - Machine-to-machine HTTP webhooks (Source == "webhook")
-//   - Synthetic internal compaction turns (auto_compact / pebble_compact)
+//   - Synthetic internal compaction & memory maintenance turns
+//     (auto_compact / pebble_compact / memory_dream / memory_flush)
 func isUserFacingTurn(opts SendOptions, steeredByUser bool, steeredNotifyUser ...bool) bool {
-	if isSyntheticCompactSource(opts) {
+	if isCompactSource(opts) {
 		return false
 	}
 	if steeredByUser {
@@ -37,9 +39,8 @@ func isUserFacingTurn(opts SendOptions, steeredByUser bool, steeredNotifyUser ..
 	if opts.FromBotID != "" {
 		return opts.NotifyUser
 	}
-	src := strings.TrimSpace(opts.Source)
-	if src == "webhook" || src == "auto_compact" || src == "pebble_compact" ||
-		strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") {
+	src := strings.ToLower(strings.TrimSpace(opts.Source))
+	if src == "webhook" || hasSourceKind(src, "bot") || hasSourceKind(src, "bot_reply") || hasSourceKind(src, "peer") || src == "memory_dream" || src == "memory_flush" {
 		return false
 	}
 	return true

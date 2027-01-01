@@ -839,3 +839,165 @@ func TestUnifiedUserFacingDeliveryMidTurnOutboundAndSubsequentTools(t *testing.T
 	waitBotMessagePushAlert(t, sender, "ops", "Checking logs now...")
 	assertNoBotMessagePushAlert(t, sender, 120*time.Millisecond)
 }
+
+func TestInternalWakeupSilentAndNoReplyNeverEmitNoResponseNotice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var (
+		mu       sync.Mutex
+		hRef     *Hub
+		nextOut  string
+		runTools []string
+		doSend   string
+		lastHop  int
+	)
+	th := &taskTestHarness{
+		kind: "internalwakenoresp",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			out, tools, sendText, hInst := nextOut, append([]string(nil), runTools...), doSend, hRef
+			mu.Unlock()
+			for _, tool := range tools {
+				if opts.OnToolUse != nil {
+					opts.OnToolUse(tool)
+				}
+			}
+			if sendText != "" && hInst != nil {
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, sendText, nil); err != nil {
+					return nil, err
+				}
+			}
+			if hInst != nil {
+				hInst.hopsMu.Lock()
+				hop := hInst.hops[opts.Bot.ID]
+				hInst.hopsMu.Unlock()
+				mu.Lock()
+				lastHop = hop
+				mu.Unlock()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_nr", Text: out, DurationMs: 20}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+	mu.Lock()
+	hRef = h
+	mu.Unlock()
+	sender := attachTestPushSender(t, h)
+
+	// 1. All internal wakeup sources (especially system:cluster_rejoin, system:node_offline,
+	//    generic system:*, and other internal event sources) must NEVER persist
+	//    "No response returned." (notice.code == "no_response") when exiting silently
+	//    or replying NO_REPLY (including after running inspection tools).
+	silentCases := []struct {
+		name  string
+		opts  SendOptions
+		tools []string
+		out   string
+	}{
+		{name: "cluster_rejoin_tools_no_reply", opts: SendOptions{Source: "system:cluster_rejoin", Hop: 1}, tools: []string{"list_devices", "task_read"}, out: "NO_REPLY"},
+		{name: "cluster_rejoin_empty", opts: SendOptions{Source: "system:cluster_rejoin", Hop: 1}, out: ""},
+		{name: "cluster_rejoin_tools_wrapped_no_reply", opts: SendOptions{Source: "system:cluster_rejoin", Hop: 1}, tools: []string{"ripple_status"}, out: "  \n**no_reply**.\n  "},
+		{name: "node_offline_tools_no_reply", opts: SendOptions{Source: "system:node_offline", Hop: 1}, tools: []string{"task_read"}, out: "`NO_REPLY`"},
+		{name: "node_offline_tools_empty", opts: SendOptions{Source: "system:node_offline", Hop: 1}, tools: []string{"list_devices"}, out: "   \t\n "},
+		{name: "wait_escalation_tools_no_reply", opts: SendOptions{Source: "system:wait_escalation"}, tools: []string{"task_read"}, out: "NO_REPLY"},
+		{name: "system_generic_tools_no_reply", opts: SendOptions{Source: "system:custom_event"}, tools: []string{"bash"}, out: "NO_REPLY"},
+		{name: "system_bare_empty", opts: SendOptions{Source: "system"}, out: ""},
+		{name: "system_uppercase_tools_no_reply", opts: SendOptions{Source: "SYSTEM:cluster_rejoin", Hop: 1}, tools: []string{"task_read"}, out: "no_reply"},
+		{name: "system_secret_tools_no_reply", opts: SendOptions{Source: "system:secret"}, tools: []string{"bash"}, out: "NO_REPLY"},
+		{name: "system_takeover_empty", opts: SendOptions{Source: "system:takeover"}, tools: []string{"bash"}, out: ""},
+		{name: "task_wake_tools_no_reply", opts: SendOptions{Source: "task:tsk_1"}, tools: []string{"task_read"}, out: "NO_REPLY"},
+		{name: "ripple_wake_tools_empty", opts: SendOptions{Source: "ripple:rpl_1"}, tools: []string{"ripple_status"}, out: ""},
+		{name: "routine_wake_tools_no_reply", opts: SendOptions{Source: "routine:Nightly"}, tools: []string{"bash"}, out: "  no_reply!  "},
+		{name: "schedule_wake_empty", opts: SendOptions{Source: "schedule:hourly"}, out: ""},
+		{name: "cron_wake_tools_no_reply", opts: SendOptions{Source: "cron:check"}, tools: []string{"bash"}, out: "NO_REPLY"},
+		{name: "watch_wake_tools_empty", opts: SendOptions{Source: "watch:disk"}, tools: []string{"bash"}, out: ""},
+		{name: "card_resume_tools_no_reply", opts: SendOptions{Source: "card:card_1"}, tools: []string{"bash"}, out: "NO_REPLY"},
+		{name: "terminal_handback_tools_no_reply", opts: SendOptions{Source: "terminal:term_1"}, tools: []string{"bash"}, out: "NO_REPLY"},
+		{name: "peer_event_tools_empty", opts: SendOptions{Source: "peer:mac-mini"}, tools: []string{"bash"}, out: ""},
+		{name: "memory_dream_empty", opts: SendOptions{Source: "memory_dream"}, out: ""},
+		{name: "memory_flush_empty", opts: SendOptions{Source: "memory_flush"}, out: ""},
+		{name: "webhook_tools_empty", opts: SendOptions{Source: "webhook"}, tools: []string{"bash"}, out: ""},
+	}
+	for _, tc := range silentCases {
+		mu.Lock()
+		nextOut, runTools, doSend, lastHop = tc.out, tc.tools, "", -1
+		mu.Unlock()
+		_, err := h.Send(ctx, "ops", "internal:"+tc.name, tc.opts)
+		tbMustf(t, err, "%s Send failed: %v", tc.name)
+		if tc.opts.Hop > 0 {
+			mu.Lock()
+			gotHop := lastHop
+			mu.Unlock()
+			tbFailIf(t, gotHop != tc.opts.Hop, "%s: expected turn hop=%d to be preserved, got %d", tc.name, tc.opts.Hop, gotHop)
+		}
+	}
+
+	msgs, err := h.Messages("ops", 200)
+	tbMust(t, err)
+	for _, m := range msgs {
+		isNoRespNotice := m.Notice != nil && m.Notice.Code == state.NoticeNoResponse
+		tbFailIf(t, isNoRespNotice || m.Text == "No response returned.",
+			"internal wakeup must never persist no_response notice: %+v", m)
+		tbFailIf(t, m.Role == "assistant",
+			"silent internal wakeup must not emit visible assistant message: %+v", m)
+		if m.Role == "user" {
+			tbFailIf(t, m.From != "webhook",
+				"internal wakeup leaked as user message: %+v", m)
+		}
+	}
+	assertNoBotMessagePushAlert(t, sender, 150*time.Millisecond)
+
+	// 2. Active outbound delivery on system:cluster_rejoin / system:node_offline still works normally.
+	mu.Lock()
+	nextOut, runTools, doSend = "NO_REPLY", []string{"list_devices", "send_message"}, "Mac mini offline; 1 task paused."
+	mu.Unlock()
+	_, err = h.Send(ctx, "ops", "node offline alert", SendOptions{Source: "system:node_offline", Hop: 1})
+	tbMust(t, err)
+	waitBotMessagePushAlert(t, sender, "ops", "Mac mini offline; 1 task paused.")
+
+	mu.Lock()
+	nextOut, runTools, doSend = "MacBook Pro rejoined; resumed pending checks.", []string{"list_devices"}, ""
+	mu.Unlock()
+	_, err = h.Send(ctx, "ops", "cluster rejoin update", SendOptions{Source: "system:cluster_rejoin", Hop: 1})
+	tbMust(t, err)
+	waitBotMessagePushAlert(t, sender, "ops", "MacBook Pro rejoined; resumed pending checks.")
+
+	asst := countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != 2 ||
+		asst[0].Text != "Mac mini offline; 1 task paused." ||
+		asst[1].Text != "MacBook Pro rejoined; resumed pending checks.",
+		"expected system wakeups with send_message/plain-text to deliver normally, got %+v", asst)
+
+	// 3. Genuine direct user turns that return empty or tools+NO_REPLY without outbound
+	//    MUST still persist "No response returned." (notice.code == "no_response").
+	directCases := []struct {
+		name   string
+		source string
+		tools  []string
+		out    string
+	}{
+		{name: "web_empty", source: "web", out: ""},
+		{name: "mobile_tools_no_reply", source: "mobile", tools: []string{"run_command"}, out: "NO_REPLY"},
+		{name: "default_source_empty", source: "", out: "   "},
+	}
+	countNoRespNotices := func() int {
+		all, gErr := h.Messages("ops", 200)
+		tbMust(t, gErr)
+		n := 0
+		for _, m := range all {
+			if m.Role == "system" && m.Text == "No response returned." && m.Notice != nil && m.Notice.Code == state.NoticeNoResponse {
+				n++
+			}
+		}
+		return n
+	}
+	tbFailIf(t, countNoRespNotices() != 0, "expected 0 no_response notices before direct user turns")
+	for i, tc := range directCases {
+		mu.Lock()
+		nextOut, runTools, doSend = tc.out, tc.tools, ""
+		mu.Unlock()
+		_, err := h.Send(ctx, "ops", "user:"+tc.name, SendOptions{Source: tc.source})
+		tbMustf(t, err, "%s Send failed: %v", tc.name)
+		tbFailIf(t, countNoRespNotices() != i+1, "%s: expected %d no_response notice(s), got %d", tc.name, i+1, countNoRespNotices())
+	}
+}

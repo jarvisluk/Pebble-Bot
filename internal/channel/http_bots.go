@@ -778,11 +778,11 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func isForbiddenForwardSource(src string) bool {
-	s := strings.ToLower(strings.TrimSpace(src))
+	s := strings.TrimSpace(src)
 	if s == "" {
 		return false
 	}
-	return s == "auto_compact" || s == "ripple" || strings.HasPrefix(s, "ripple:") || s == "task" || strings.HasPrefix(s, "task:") || s == "routine" || strings.HasPrefix(s, "routine:") || s == "system" || strings.HasPrefix(s, "system:") || s == "card" || strings.HasPrefix(s, "card:") || s == "terminal" || strings.HasPrefix(s, "terminal:")
+	return hub.IsInternalSystemWakeupSource(hub.SendOptions{Source: s})
 }
 
 func (s *HTTPServer) writePrepareForwardErr(w http.ResponseWriter, err error) {

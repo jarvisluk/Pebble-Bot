@@ -84,17 +84,17 @@ type pendingApprovalEntry struct {
 }
 
 func isUserDirectSource(opts SendOptions) bool {
-	if isSyntheticCompactSource(opts) || opts.FromBotID != "" {
+	if opts.FromBotID != "" || isInternalSystemWakeupSource(opts) {
 		return false
 	}
-	if src := strings.TrimSpace(opts.Source); src == "webhook" || src == "auto_compact" || src == "pebble_compact" || src == "routine" || strings.HasPrefix(src, "routine:") || src == "schedule" || strings.HasPrefix(src, "schedule:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "task" || strings.HasPrefix(src, "task:") || src == "ripple" || strings.HasPrefix(src, "ripple:") || src == "system:wakeup" {
+	src := strings.ToLower(strings.TrimSpace(opts.Source))
+	if src == "webhook" || hasSourceKind(src, "bot") || hasSourceKind(src, "bot_reply") {
 		return false
 	}
 	return true
 }
 func isInteractiveQuestionSource(opts SendOptions) bool {
-	src := strings.TrimSpace(opts.Source)
-	return !isSyntheticCompactSource(opts) && src != "auto_compact" && src != "pebble_compact"
+	return !isCompactSource(opts)
 }
 func newQuestionID() string {
 	b := make([]byte, 8)

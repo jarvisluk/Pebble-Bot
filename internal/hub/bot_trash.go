@@ -134,10 +134,7 @@ func isPrimaryBotManageSource(opts SendOptions) bool {
 	if !isUserDirectSource(opts) || opts.Hop > 0 {
 		return false
 	}
-	if src := strings.TrimSpace(opts.Source); src == "system" || strings.HasPrefix(src, "system:") || src == "memory_dream" || src == "memory_flush" || src == "desktop_task" {
-		return false
-	}
-	return true
+	return strings.ToLower(strings.TrimSpace(opts.Source)) != "desktop_task"
 }
 func (h *Hub) clearBotDirectUserTurn(botID string) {
 	if h == nil {

@@ -165,15 +165,38 @@ func isWarmRoutableInternalWakeup(opts SendOptions) bool {
 	return isInternalSystemWakeupSource(opts)
 }
 
+func hasSourceKind(src, kind string) bool {
+	return src == kind || strings.HasPrefix(src, kind+":")
+}
+
+func isCompactSource(opts SendOptions) bool {
+	if isSyntheticCompactSource(opts) {
+		return true
+	}
+	src := strings.ToLower(strings.TrimSpace(opts.Source))
+	return src == "auto_compact" || src == "pebble_compact"
+}
+
 func isInternalSystemWakeupSource(opts SendOptions) bool {
 	if opts.FromBotID != "" {
 		return false
 	}
-	if opts.autoCompact || opts.pebbleCompact {
+	if isCompactSource(opts) {
 		return true
 	}
-	src := strings.TrimSpace(opts.Source)
-	return src == "ripple" || strings.HasPrefix(src, "ripple:") || src == "task" || strings.HasPrefix(src, "task:") || src == "routine" || strings.HasPrefix(src, "routine:") || src == "system" || strings.HasPrefix(src, "system:") || src == "card" || strings.HasPrefix(src, "card:") || src == "terminal" || strings.HasPrefix(src, "terminal:")
+	src := strings.ToLower(strings.TrimSpace(opts.Source))
+	return hasSourceKind(src, "system") ||
+		hasSourceKind(src, "task") ||
+		hasSourceKind(src, "ripple") ||
+		hasSourceKind(src, "routine") ||
+		hasSourceKind(src, "schedule") ||
+		hasSourceKind(src, "cron") ||
+		hasSourceKind(src, "watch") ||
+		hasSourceKind(src, "card") ||
+		hasSourceKind(src, "terminal") ||
+		hasSourceKind(src, "peer") ||
+		src == "memory_dream" ||
+		src == "memory_flush"
 }
 
 func matchesToolBaseName(toolName, base string) bool {
