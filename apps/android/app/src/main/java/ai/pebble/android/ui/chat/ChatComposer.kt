@@ -367,7 +367,7 @@ internal fun BoxScope.ChatComposer(
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (ev.type != KeyEventType.KeyDown || textFieldState.composition != null) return@onPreviewKeyEvent false
                 val keyLower = when (ev.key) {
                     Key.C -> "c"
                     Key.X -> "x"
@@ -804,7 +804,8 @@ internal fun BoxScope.ChatComposer(
             } else false
             val predictionTriggerOwner = remember { Any() }
             val isComposerLayerActive = ai.pebble.android.ui.theme.LocalIsLifecycleStarted.current
-            val isDraftEmpty by remember(textFieldState) { derivedStateOf { textFieldState.text.isEmpty() } }
+            val isComposing by remember(textFieldState) { derivedStateOf { textFieldState.composition != null } }
+            val isDraftEmpty by remember(textFieldState) { derivedStateOf { textFieldState.text.isEmpty() && textFieldState.composition == null } }
             if (allowComposerPrediction) {
                 val isChatVisibleForPrediction = isComposerLayerActive && store.inForeground && store.activeChat == botId
                 val isVoiceActive = voiceState !is VoiceInputUiState.Idle
@@ -862,7 +863,8 @@ internal fun BoxScope.ChatComposer(
                 ai.pebble.android.data.resolveActiveComposerPrediction(
                     enabled = store.settings?.composerPredictionsEnabled != false,
                     bot = bot,
-                    draft = textFieldState.text,
+                    draft = if (isDraftEmpty) "" else "x",
+                    isComposing = isComposing,
                     attachmentCount = pendingAttachments.size,
                     running = running || showStop,
                     queuedCount = queuedCount,
@@ -875,7 +877,8 @@ internal fun BoxScope.ChatComposer(
                 allowComposerPrediction = allowComposerPrediction,
                 settings = store.settings,
                 bot = bot,
-                draft = textFieldState.text,
+                draft = if (isDraftEmpty) "" else "x",
+                isComposing = isComposing,
                 attachmentCount = pendingAttachments.size,
                 running = running || showStop,
                 queuedCount = queuedCount,
@@ -990,7 +993,7 @@ internal fun BoxScope.ChatComposer(
                                     ),
                                 contentAlignment = Alignment.TopStart,
                             ) {
-                                if (textFieldState.text.isEmpty()) {
+                                if (isDraftEmpty) {
                                     Text(
                                         text = ghostPrediction.ifEmpty {
                                             if (pendingForward != null) store.t("msgForwardCommentPh")
@@ -1005,15 +1008,17 @@ internal fun BoxScope.ChatComposer(
                             }
                         },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).onFocusChanged { isInputFocused = it.isFocused; if (it.isFocused) selectedImageAttachmentId = null }.contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isMetaPressed && !showSlashAC && !showMentionAC && textFieldState.text.isEmpty() && ghostPrediction.isNotEmpty()) {
+                                val imeComposing = textFieldState.composition != null
+                                if (imeComposing) return@onPreviewKeyEvent false
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab && ai.pebble.android.data.shouldAcceptComposerPredictionOnTab(isComposing = false, shiftPressed = ev.isShiftPressed, ctrlPressed = ev.isCtrlPressed, metaPressed = ev.isMetaPressed, autocompleteOpen = showSlashAC || showMentionAC, draftEmpty = textFieldState.text.isEmpty(), ghostPrediction = ghostPrediction)) {
                                     acceptGhostPrediction()
                                     return@onPreviewKeyEvent true
                                 }
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && !showSlashAC && !showMentionAC && pendingForward == null && replyTo == null && textFieldState.text.isEmpty() && ghostPrediction.isNotEmpty()) {
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && ai.pebble.android.data.shouldDismissComposerPredictionOnEscape(isComposing = false, autocompleteOpen = showSlashAC || showMentionAC, hasPendingForwardOrReply = pendingForward != null || replyTo != null, draftEmpty = textFieldState.text.isEmpty(), ghostPrediction = ghostPrediction)) {
                                     dismissGhostPrediction()
                                     return@onPreviewKeyEvent true
                                 }
-                                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && !ev.isShiftPressed && !showSlashAC && !showMentionAC) {
+                                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && ai.pebble.android.data.shouldHandleComposerEnterKey(isComposing = false, shiftPressed = ev.isShiftPressed, autocompleteOpen = showSlashAC || showMentionAC)) {
                                     val altMod = ev.isCtrlPressed || ev.isMetaPressed
                                     when {
                                         showStop -> { if (!stopGuardActive) onInterrupt(); true }

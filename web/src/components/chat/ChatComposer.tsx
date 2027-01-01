@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { createAttachmentLongPressTracker, resolveComposerAttachmentKeyAction } from '../../lib/composerAttachmentActions'; import { MOBILE_ATTACHMENT_SHEET_MEDIA_QUERY, resolveComposerPlusMode } from '../../lib/composerAttachmentSheet'; import { COMPOSER_PRED_BG_HINT_DISMISSED_KEY, resolveActiveComposerPrediction, shouldAcceptPredictionOnTab, shouldDismissPredictionOnEscape, shouldShowComposerPredictionBgModelHint } from '../../lib/composerPrediction'; import { formatCompactModelLabelWithLogo, formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles, isEditableTarget } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { formatCompactCharCount, getTextAttachmentBadgeLabel, isPreviewableTextAttachment } from '../../lib/pastedTextAttachment'; import { VOICE_HOLD_DURATION_MS, applyVoicePolishReplacement, createVoiceHoldMachine, saveWebVoicePrefs, type VoiceDraftPolishAnchor, type VoiceHoldAction, type WebVoiceLanguage } from '../../lib/voiceAudio'; import { isBrowserSpeechRecognitionSupported, type WebVoiceRecordingMode, type WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerAttachmentMenu, type ComposerAttachmentMenuState } from './ComposerAttachmentMenu'; import { ComposerAttachmentSheet } from './ComposerAttachmentSheet'; import { ComposerForwardBar, ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { createAttachmentLongPressTracker, resolveComposerAttachmentKeyAction } from '../../lib/composerAttachmentActions'; import { MOBILE_ATTACHMENT_SHEET_MEDIA_QUERY, resolveComposerPlusMode } from '../../lib/composerAttachmentSheet'; import { COMPOSER_PRED_BG_HINT_DISMISSED_KEY, isImeComposingKeyEvent, resolveActiveComposerPrediction, shouldAcceptPredictionOnTab, shouldDismissPredictionOnEscape, shouldShowComposerPredictionBgModelHint } from '../../lib/composerPrediction'; import { formatCompactModelLabelWithLogo, formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles, isEditableTarget } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { formatCompactCharCount, getTextAttachmentBadgeLabel, isPreviewableTextAttachment } from '../../lib/pastedTextAttachment'; import { VOICE_HOLD_DURATION_MS, applyVoicePolishReplacement, createVoiceHoldMachine, saveWebVoicePrefs, type VoiceDraftPolishAnchor, type VoiceHoldAction, type WebVoiceLanguage } from '../../lib/voiceAudio'; import { isBrowserSpeechRecognitionSupported, type WebVoiceRecordingMode, type WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerAttachmentMenu, type ComposerAttachmentMenuState } from './ComposerAttachmentMenu'; import { ComposerAttachmentSheet } from './ComposerAttachmentSheet'; import { ComposerForwardBar, ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
 const ChatSettingsPopover = lazy(() => Promise.all([import('./ChatSettingsPopover'), ensureI18nNamespaces(['bot'])]).then(([m]) => ({ default: m.ChatSettingsPopover })));
 const loadChatVoiceBar = () => import('./ChatVoiceBar').then((m) => ({ default: m.ChatVoiceBar }));
 const ChatVoiceBar = lazy(loadChatVoiceBar);
@@ -47,6 +47,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
   const voiceHotwords = activeBot ? [activeBot.name].filter((s): s is string => Boolean(s && s.trim())) : [];
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const [isComposing, setIsComposing] = useState(false);
+  const isComposingRef = useRef(false);
+  useEffect(() => {
+    isComposingRef.current = false;
+    setIsComposing(false);
+  }, [activeBot?.id]);
   const [voiceMounted, setVoiceMounted] = useState(false);
   const [voiceStartSeq, setVoiceStartSeq] = useState(0);
   const [voiceInitialMode, setVoiceInitialMode] = useState<WebVoiceRecordingMode>('locked');
@@ -134,6 +140,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
         enabled: settings?.composerPredictionsEnabled !== false,
         activeBot,
         draft,
+        isComposing,
         attachmentCount: attachments.length,
         running: running || stopMode,
         voiceActive: voiceState !== 'idle',
@@ -146,6 +153,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
     settings,
     activeBot,
     draft,
+    isComposing,
     attachmentCount: attachments.length,
     running: running || stopMode,
     voiceActive: voiceState !== 'idle',
@@ -358,7 +366,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
                             ctrlKey: e.ctrlKey,
                             altKey: e.altKey,
                             shiftKey: e.shiftKey,
-                            isComposing: e.nativeEvent.isComposing,
+                            isComposing: isImeComposingKeyEvent({ isComposing: e.nativeEvent.isComposing, key: e.key, keyCode: e.keyCode }, isComposingRef.current),
                           },
                           {
                             hasFocusedImageAttachment: true,
@@ -479,6 +487,58 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
           </div>
         )}
         <div className={`composer-input-wrap${ghostPrediction ? ' has-ghost' : ''}`}>
+          <textarea
+            ref={inputRef}
+            id={inDesktopSidebar ? `${uid}-input` : 'input'}
+            data-testid={inDesktopSidebar ? undefined : 'chat.composer.input'}
+            rows={1}
+            placeholder={ghostPrediction || isComposing ? '' : (pendingForward ? t('msgForwardCommentPh') : (placeholder ?? (activeBot ? t('msgBotPh', { name: activeBot.name }) : t('msgPh'))))}
+            value={draft}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+              setIsComposing(true);
+            }}
+            onCompositionEnd={(e) => {
+              isComposingRef.current = false;
+              setIsComposing(false);
+              const val = e.currentTarget.value;
+              if (val !== draftRef.current) {
+                onSetDraft(val);
+                onSetCursorPos(e.currentTarget.selectionStart ?? val.length);
+              }
+            }}
+            onBlur={() => {
+              if (isComposingRef.current) {
+                isComposingRef.current = false;
+                setIsComposing(false);
+              }
+            }}
+            onChange={(e) => { onSetAcDismissed(false); onSetDraft(e.target.value); onSetCursorPos(e.target.selectionStart ?? e.target.value.length); }}
+            onClick={(e) => { onSetCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length); }}
+            onKeyUp={(e) => { if (!isImeComposingKeyEvent({ isComposing: e.nativeEvent.isComposing, key: e.key, keyCode: e.keyCode }, isComposingRef.current) && !['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) { onSetCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length); } }}
+            onPaste={(e) => {
+              if (onPasteClipboard) {
+                if (onPasteClipboard(e.nativeEvent)) {
+                  e.preventDefault();
+                }
+                return;
+              }
+              const files = extractClipboardFiles(e.nativeEvent);
+              if (files.length > 0) {
+                e.preventDefault();
+                onUploadFiles(files);
+              }
+            }}
+            onKeyDown={(e) => {
+              const composing = isImeComposingKeyEvent({ isComposing: e.nativeEvent.isComposing, key: e.key, keyCode: e.keyCode }, isComposingRef.current);
+              if (acOpen && !composing) { if (e.key === 'ArrowDown') { e.preventDefault(); onSetAcIndex((i) => (i + 1) % acListLen); return; } if (e.key === 'ArrowUp') { e.preventDefault(); onSetAcIndex((i) => (i - 1 + acListLen) % acListLen); return; } if (e.key === 'Escape') { e.preventDefault(); onSetAcDismissed(true); return; } if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); if (acContext?.kind === 'slash' && filteredCommands[acIndex]) { onApplySlashCommand(filteredCommands[acIndex]); } else if (acContext?.kind === 'mention' && mentionItems[acIndex]) { onApplyMention(mentionItems[acIndex]); } return; } }
+              if (shouldAcceptPredictionOnTab({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, isComposing: composing, acOpen, draft, ghostPrediction })) { e.preventDefault(); acceptPrediction(); return; }
+              if (shouldDismissPredictionOnEscape({ key: e.key, isComposing: composing, acOpen, hasReplyOrForward: Boolean(pendingForward || replyTo), draft, ghostPrediction }) && onDismissComposerPrediction && activeBot?.id) { e.preventDefault(); dismissPrediction(); return; }
+              if (e.key === 'Escape' && !composing && pendingForward && onCancelForward) { e.preventDefault(); onCancelForward(); return; }
+              if (e.key === 'Escape' && !composing && replyTo && onCancelReply) { e.preventDefault(); onCancelReply(); return; } if (e.key === 'Tab' && e.shiftKey && !draft && !composing && canChangeMode && availableModes.length > 1) { e.preventDefault(); const curIdx = availableModes.indexOf(currentMode); const nextMode = availableModes[(curIdx + 1) % availableModes.length]; void onSwitchMode(nextMode); return; }
+              if (e.key === 'Enter' && !e.shiftKey && !composing) { e.preventDefault(); if (stopMode) { if (!stopGuardActive) void onSend(); } else if (resumeMode) { void onResumeQueue?.(); } else if (runningWithContent) { const mode: RunningSendMode = isSlashDraft ? 'queue' : e.metaKey || e.ctrlKey ? resolvedDefaultMode === 'steer' ? 'queue' : 'steer' : resolvedDefaultMode; void onSend(mode); } else { void onSend(); } }
+            }}
+          />
           {ghostPrediction && (
             <div className="composer-ghost" data-testid="chat.composer.ghost">
               <div className="composer-ghost-body">
@@ -520,38 +580,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
               </span>
             </div>
           )}
-          <textarea
-            ref={inputRef}
-            id={inDesktopSidebar ? `${uid}-input` : 'input'}
-            data-testid={inDesktopSidebar ? undefined : 'chat.composer.input'}
-            rows={1}
-            placeholder={ghostPrediction ? '' : (pendingForward ? t('msgForwardCommentPh') : (placeholder ?? (activeBot ? t('msgBotPh', { name: activeBot.name }) : t('msgPh'))))}
-            value={draft}
-            onChange={(e) => { onSetAcDismissed(false); onSetDraft(e.target.value); onSetCursorPos(e.target.selectionStart ?? e.target.value.length); }}
-            onClick={(e) => { onSetCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length); }}
-            onKeyUp={(e) => { if (!['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) { onSetCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? draft.length); } }}
-            onPaste={(e) => {
-              if (onPasteClipboard) {
-                if (onPasteClipboard(e.nativeEvent)) {
-                  e.preventDefault();
-                }
-                return;
-              }
-              const files = extractClipboardFiles(e.nativeEvent);
-              if (files.length > 0) {
-                e.preventDefault();
-                onUploadFiles(files);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (acOpen && !e.nativeEvent.isComposing) { if (e.key === 'ArrowDown') { e.preventDefault(); onSetAcIndex((i) => (i + 1) % acListLen); return; } if (e.key === 'ArrowUp') { e.preventDefault(); onSetAcIndex((i) => (i - 1 + acListLen) % acListLen); return; } if (e.key === 'Escape') { e.preventDefault(); onSetAcDismissed(true); return; } if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); if (acContext?.kind === 'slash' && filteredCommands[acIndex]) { onApplySlashCommand(filteredCommands[acIndex]); } else if (acContext?.kind === 'mention' && mentionItems[acIndex]) { onApplyMention(mentionItems[acIndex]); } return; } }
-              if (shouldAcceptPredictionOnTab({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, isComposing: e.nativeEvent.isComposing, acOpen, draft, ghostPrediction })) { e.preventDefault(); acceptPrediction(); return; }
-              if (shouldDismissPredictionOnEscape({ key: e.key, isComposing: e.nativeEvent.isComposing, acOpen, hasReplyOrForward: Boolean(pendingForward || replyTo), draft, ghostPrediction }) && onDismissComposerPrediction && activeBot?.id) { e.preventDefault(); dismissPrediction(); return; }
-              if (e.key === 'Escape' && !e.nativeEvent.isComposing && pendingForward && onCancelForward) { e.preventDefault(); onCancelForward(); return; }
-              if (e.key === 'Escape' && !e.nativeEvent.isComposing && replyTo && onCancelReply) { e.preventDefault(); onCancelReply(); return; } if (e.key === 'Tab' && e.shiftKey && !draft && !e.nativeEvent.isComposing && canChangeMode && availableModes.length > 1) { e.preventDefault(); const curIdx = availableModes.indexOf(currentMode); const nextMode = availableModes[(curIdx + 1) % availableModes.length]; void onSwitchMode(nextMode); return; }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (stopMode) { if (!stopGuardActive) void onSend(); } else if (resumeMode) { void onResumeQueue?.(); } else if (runningWithContent) { const mode: RunningSendMode = isSlashDraft ? 'queue' : e.metaKey || e.ctrlKey ? resolvedDefaultMode === 'steer' ? 'queue' : 'steer' : resolvedDefaultMode; void onSend(mode); } else { void onSend(); } }
-            }}
-          />
         </div>
         <div className="composer-bar">
           <div ref={plusMenuRef} className="composer-plus-wrap">

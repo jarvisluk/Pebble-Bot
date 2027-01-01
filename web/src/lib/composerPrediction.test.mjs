@@ -14,6 +14,7 @@ import {
   findLatestVisibleMessage,
   hasPendingInteractionForBot,
   isBackgroundModelConfigured,
+  isImeComposingKeyEvent,
   optimisticClearComposerPrediction,
   reconcileBotComposerPrediction,
   resolveActiveComposerPrediction,
@@ -934,4 +935,94 @@ test('web composer ghost prediction shares textarea padding/line-height tokens a
   assert.doesNotMatch(css, /\.composer-ghost\s*\{[^}]*position:\s*absolute;/);
   assert.doesNotMatch(css, /@media\s*\(max-width:\s*820px\),\s*\(pointer:\s*coarse\)\s*\{[^}]*\.composer-ghost\s*\{[^}]*align-items:\s*center;/);
   assert.match(tsx, /className="composer-ghost-body"/);
+  // Textarea must stay the first DOM child inside .composer-input-wrap so mounting/unmounting
+  // .composer-ghost on the first IME keystroke never shifts the textarea's sibling index.
+  const wrapIdx = tsx.indexOf('className={`composer-input-wrap');
+  const taIdx = tsx.indexOf('<textarea', wrapIdx);
+  const ghostIdx = tsx.indexOf('className="composer-ghost"', wrapIdx);
+  assert.ok(wrapIdx >= 0 && taIdx > wrapIdx && ghostIdx > taIdx, 'textarea must precede .composer-ghost in DOM order');
+  assert.match(tsx, /onCompositionStart=/);
+  assert.match(tsx, /onCompositionEnd=/);
+  assert.match(tsx, /placeholder=\{ghostPrediction \|\| isComposing \? ''/);
+  const appLayoutSrc = fs.readFileSync(path.join(here, '../hooks/useAppLayout.ts'), 'utf8');
+  assert.match(appLayoutSrc, /isImeComposingKeyEvent\(e\)/, 'global Escape shortcut handler must yield to active IME composition');
+});
+
+test('IME composition suppresses ghost prediction, background hint, and key interception across browsers', () => {
+  const bot = {
+    id: 'alpha',
+    name: 'Alpha',
+    busy: false,
+    queued: 0,
+    session: { id: 'ses_1' },
+    composerPrediction: {
+      botId: 'alpha',
+      sessionId: 'ses_1',
+      messageId: 'msg_2',
+      text: '先发 staging 验证',
+      epoch: 3,
+    },
+  };
+  const asst = { id: 'msg_2', role: 'assistant' };
+
+  assert.equal(
+    resolveActiveComposerPrediction({
+      enabled: true,
+      activeBot: bot,
+      draft: '',
+      isComposing: true,
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: asst,
+    }),
+    '',
+  );
+  assert.equal(
+    shouldShowComposerPredictionBgModelHint({
+      allowComposerPrediction: true,
+      settings: { composerPredictionsEnabled: true, backgroundModel: { configured: false } },
+      activeBot: { ...bot, composerPrediction: undefined },
+      draft: '',
+      isComposing: true,
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: asst,
+      dismissed: false,
+    }),
+    false,
+  );
+
+  // isImeComposingKeyEvent covers native isComposing, React composition state, key==='Process', and Safari keyCode===229.
+  assert.equal(isImeComposingKeyEvent({ isComposing: true, key: 'Enter', keyCode: 13 }, false), true);
+  assert.equal(isImeComposingKeyEvent({ isComposing: false, key: 'Enter', keyCode: 13 }, true), true);
+  assert.equal(isImeComposingKeyEvent({ isComposing: false, key: 'Process', keyCode: 229 }, false), true);
+  assert.equal(isImeComposingKeyEvent({ isComposing: false, key: 'n', keyCode: 229 }, false), true);
+  assert.equal(isImeComposingKeyEvent({ isComposing: false, key: 'Enter', keyCode: 13 }, false), false);
+  assert.equal(isImeComposingKeyEvent({ isComposing: false, key: 'Tab', keyCode: 9 }, false), false);
+
+  assert.equal(
+    shouldAcceptPredictionOnTab({
+      key: 'Tab',
+      shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: isImeComposingKeyEvent({ isComposing: false, key: 'Tab', keyCode: 229 }, false),
+      acOpen: false,
+      draft: '',
+      ghostPrediction: '继续',
+    }),
+    false,
+  );
+  assert.equal(
+    shouldDismissPredictionOnEscape({
+      key: 'Escape',
+      isComposing: isImeComposingKeyEvent({ isComposing: false, key: 'Escape', keyCode: 27 }, true),
+      acOpen: false,
+      hasReplyOrForward: false,
+      draft: '',
+      ghostPrediction: '继续',
+    }),
+    false,
+  );
 });

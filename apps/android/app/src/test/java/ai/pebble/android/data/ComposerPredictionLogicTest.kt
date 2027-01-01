@@ -782,4 +782,100 @@ class ComposerPredictionLogicTest {
         assertTrue(COMPOSER_INPUT_GHOST_END_PAD_DP in 1..COMPOSER_INPUT_END_PAD_DP)
         assertEquals(1.45f, COMPOSER_TEXT_LINE_HEIGHT_MULTIPLIER, 0.0001f)
     }
+
+    @Test
+    fun imeCompositionSuppressesGhostPredictionHintAndKeyInterception() {
+        val pred = ComposerPrediction(botId = "alpha", sessionId = "ses_1", messageId = "m1", text = "继续推进", epoch = 10L)
+        val alpha = BotStatus(id = "alpha", name = "Alpha", busy = false, queued = 0, session = SessionRecord(id = "ses_1"), composerPrediction = pred)
+        val asst = ChatMessage(id = "m1", botId = "alpha", sessionId = "ses_1", role = "assistant", text = "Done.")
+
+        assertEquals(
+            "",
+            resolveActiveComposerPrediction(
+                enabled = true,
+                bot = alpha,
+                draft = "",
+                isComposing = true,
+                attachmentCount = 0,
+                running = false,
+                queuedCount = 0,
+                voiceActive = false,
+                latestVisibleMessage = asst,
+            ),
+        )
+        assertEquals(
+            "继续推进",
+            resolveActiveComposerPrediction(
+                enabled = true,
+                bot = alpha,
+                draft = "",
+                isComposing = false,
+                attachmentCount = 0,
+                running = false,
+                queuedCount = 0,
+                voiceActive = false,
+                latestVisibleMessage = asst,
+            ),
+        )
+        assertFalse(
+            shouldShowComposerPredictionBgModelHint(
+                allowComposerPrediction = true,
+                settings = SettingsData(composerPredictionsEnabled = true, backgroundModel = BackgroundModelConfig(configured = false)),
+                bot = alpha.copy(composerPrediction = null),
+                draft = "",
+                isComposing = true,
+                attachmentCount = 0,
+                running = false,
+                queuedCount = 0,
+                voiceActive = false,
+                pendingForward = false,
+                latestVisibleMessage = asst,
+                dismissed = false,
+            ),
+        )
+
+        // Hardware keyboard Tab/Escape/Enter must yield to active IME composition.
+        assertFalse(
+            shouldAcceptComposerPredictionOnTab(
+                isComposing = true,
+                shiftPressed = false,
+                ctrlPressed = false,
+                metaPressed = false,
+                autocompleteOpen = false,
+                draftEmpty = true,
+                ghostPrediction = "继续推进",
+            ),
+        )
+        assertTrue(
+            shouldAcceptComposerPredictionOnTab(
+                isComposing = false,
+                shiftPressed = false,
+                ctrlPressed = false,
+                metaPressed = false,
+                autocompleteOpen = false,
+                draftEmpty = true,
+                ghostPrediction = "继续推进",
+            ),
+        )
+        assertFalse(
+            shouldDismissComposerPredictionOnEscape(
+                isComposing = true,
+                autocompleteOpen = false,
+                hasPendingForwardOrReply = false,
+                draftEmpty = true,
+                ghostPrediction = "继续推进",
+            ),
+        )
+        assertTrue(
+            shouldDismissComposerPredictionOnEscape(
+                isComposing = false,
+                autocompleteOpen = false,
+                hasPendingForwardOrReply = false,
+                draftEmpty = true,
+                ghostPrediction = "继续推进",
+            ),
+        )
+        assertFalse(shouldHandleComposerEnterKey(isComposing = true, shiftPressed = false, autocompleteOpen = false))
+        assertTrue(shouldHandleComposerEnterKey(isComposing = false, shiftPressed = false, autocompleteOpen = false))
+    }
 }

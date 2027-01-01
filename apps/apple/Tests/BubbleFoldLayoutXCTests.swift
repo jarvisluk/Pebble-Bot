@@ -2732,6 +2732,191 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(insetEightLineH - insetFourLineH), 2.0, "8-line ghost in safeAreaInset must match 4-line clamp (\(insetFourLineH) vs \(insetEightLineH))")
     }
 
+    func testHubComposerGhostPredictionPreservesTextViewIdentityAndMarkedTextOnFirstPinyinKey() {
+        final class ComposerIMEBox: ObservableObject {
+            @Published var text: String = ""
+            @Published var pendingCursorOffset: Int? = nil
+            @Published var ghost: String = "先发 staging 验证，再确认线上状态"
+            @Published var isComposing: Bool = false
+        }
+        struct ComposerIMEHostView: View {
+            @ObservedObject var box: ComposerIMEBox
+            var body: some View {
+                HubComposerTextView(
+                    text: $box.text,
+                    placeholder: "Message Bot...",
+                    pendingCursorOffset: $box.pendingCursorOffset,
+                    ghostPrediction: box.isComposing ? "" : box.ghost,
+                    ghostAcceptLabel: "Accept",
+                    ghostDismissLabel: "Dismiss",
+                    onAcceptGhostPrediction: box.ghost.isEmpty ? nil : {},
+                    onDismissGhostPrediction: box.ghost.isEmpty ? nil : {},
+                    onMarkedTextChange: { marked in
+                        if box.isComposing != marked { box.isComposing = marked }
+                    }
+                )
+                .frame(width: 420, alignment: .leading)
+                .environment(\.palette, Palette.dark)
+            }
+        }
+        func findComposerTextView(in view: NSView) -> HubNSComposerTextView? {
+            if let tv = view as? HubNSComposerTextView { return tv }
+            for sub in view.subviews {
+                if let found = findComposerTextView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let box = ComposerIMEBox()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 260),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSHostingView(rootView: ComposerIMEHostView(box: box))
+        host.frame = NSRect(x: 0, y: 0, width: 460, height: 260)
+        window.contentView = host
+        window.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+
+        guard let initialTV = findComposerTextView(in: host) else {
+            return XCTFail("Expected HubNSComposerTextView to be mounted when ghost prediction is visible")
+        }
+        XCTAssertTrue(window.makeFirstResponder(initialTV), "composer textView must accept first responder")
+        XCTAssertFalse(initialTV.hasMarkedText())
+        XCTAssertFalse(box.isComposing)
+
+        // Simulate first Pinyin keystroke ('n') while ghost prediction is displayed.
+        // Previously `Group { if showsGhostPrediction ... }.background { representable }` tore down
+        // and recreated `HubNSComposerTextView` when `showsGhostPrediction` flipped true -> false,
+        // dropping IME marked text and committing literal "n".
+        initialTV.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+
+        let tvAfterFirstKey = findComposerTextView(in: host)
+        XCTAssertTrue(tvAfterFirstKey === initialTV, "toggling ghost prediction on first IME keystroke must keep the exact same NSTextView instance")
+        XCTAssertTrue(window.firstResponder === initialTV, "composer NSTextView must remain first responder during Pinyin composition")
+        XCTAssertTrue(initialTV.hasMarkedText(), "first Pinyin keystroke must remain in marked-text composition state")
+        XCTAssertEqual(initialTV.markedRange(), NSRange(location: 0, length: 1))
+        XCTAssertTrue(box.isComposing, "onMarkedTextChange must report composing=true immediately")
+
+        // Second Pinyin keystroke ('i') extends marked text, then Space/candidate commits "你".
+        initialTV.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(findComposerTextView(in: host) === initialTV)
+        XCTAssertTrue(initialTV.hasMarkedText())
+        XCTAssertEqual(initialTV.markedRange(), NSRange(location: 0, length: 2))
+
+        initialTV.insertText("你", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(findComposerTextView(in: host) === initialTV)
+        XCTAssertFalse(initialTV.hasMarkedText())
+        XCTAssertFalse(box.isComposing)
+        XCTAssertEqual(initialTV.string, "你")
+        XCTAssertEqual(box.text, "你")
+
+        // Clear back to empty so ghost returns, then start & cancel composition without committing.
+        box.text = ""
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(initialTV.string, "")
+        XCTAssertTrue(findComposerTextView(in: host) === initialTV)
+
+        initialTV.setMarkedText("w", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(initialTV.hasMarkedText())
+        XCTAssertTrue(box.isComposing)
+
+        initialTV.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(findComposerTextView(in: host) === initialTV)
+        XCTAssertFalse(initialTV.hasMarkedText())
+        XCTAssertFalse(box.isComposing)
+        XCTAssertEqual(box.text, "")
+
+        // Unmarking raw pinyin (e.g. pressing Enter to keep ASCII letters) must sync to binding and not be wiped by updateNSView.
+        initialTV.setMarkedText("ok", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        initialTV.unmarkText()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(findComposerTextView(in: host) === initialTV)
+        XCTAssertFalse(initialTV.hasMarkedText())
+        XCTAssertFalse(box.isComposing)
+        XCTAssertEqual(initialTV.string, "ok")
+        XCTAssertEqual(box.text, "ok")
+
+        window.orderOut(nil)
+
+        // Fresh composer WITHOUT ghost prediction must also preserve marked text on the very first
+        // Pinyin keystroke (guards against lazy TextKit 2 -> TextKit 1 fallback in recomputeHeight).
+        let emptyBox = ComposerIMEBox()
+        emptyBox.ghost = ""
+        let emptyWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 260),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let emptyHost = NSHostingView(rootView: ComposerIMEHostView(box: emptyBox))
+        emptyHost.frame = NSRect(x: 0, y: 0, width: 460, height: 260)
+        emptyWin.contentView = emptyHost
+        emptyWin.orderFront(nil)
+        emptyHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        emptyHost.layoutSubtreeIfNeeded()
+        guard let freshTV = findComposerTextView(in: emptyHost) else {
+            return XCTFail("Expected HubNSComposerTextView to be mounted without ghost prediction")
+        }
+        XCTAssertTrue(emptyWin.makeFirstResponder(freshTV))
+        freshTV.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        emptyHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(findComposerTextView(in: emptyHost) === freshTV)
+        XCTAssertTrue(freshTV.hasMarkedText(), "first Pinyin keystroke without ghost must keep marked text (no TextKit 2->1 fallback)")
+        XCTAssertEqual(freshTV.markedRange(), NSRange(location: 0, length: 1))
+        XCTAssertTrue(emptyBox.isComposing)
+        emptyWin.orderOut(nil)
+
+        // Pure logic suppression checks during IME composition.
+        let pred = ComposerPrediction(botId: "alpha", sessionId: "ses_1", messageId: "m1", text: "继续推进", epoch: 9)
+        let bot = BotStatus(id: "alpha", name: "Alpha", busy: false, queued: 0, session: SessionRecord(id: "ses_1"), composerPrediction: pred)
+        let asst = ChatMessage(id: "m1", botId: "alpha", sessionId: "ses_1", role: "assistant", text: "Done.")
+        XCTAssertEqual(
+            ComposerPredictionLogic.resolve(
+                enabled: true,
+                bot: bot,
+                draft: "",
+                isComposing: true,
+                attachmentCount: 0,
+                isBusy: false,
+                queuedCount: 0,
+                voiceBusy: false,
+                latestVisibleMessage: asst
+            ),
+            ""
+        )
+        XCTAssertFalse(
+            ComposerPredictionLogic.shouldShowBackgroundModelHint(
+                allowComposerPrediction: true,
+                settings: SettingsData(backgroundModel: BackgroundModelConfig(configured: false), composerPredictionsEnabled: true),
+                bot: BotStatus(id: "alpha", name: "Alpha", busy: false, queued: 0, session: SessionRecord(id: "ses_1")),
+                draft: "",
+                isComposing: true,
+                attachmentCount: 0,
+                isBusy: false,
+                queuedCount: 0,
+                voiceBusy: false,
+                pendingForward: false,
+                latestVisibleMessage: asst,
+                dismissed: false
+            )
+        )
+    }
+
     func testMultiSelectUserAndAssistantRowFullWidthHitAndClientMsgIdMatching() {
         let userMsg = ChatMessage(
             id: "msg_user_srv_1",

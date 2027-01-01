@@ -34,6 +34,7 @@ export interface ResolveComposerPredictionInput {
   enabled: boolean;
   activeBot?: BotStatus | null;
   draft: string;
+  isComposing?: boolean;
   attachmentCount: number;
   running: boolean;
   voiceActive?: boolean;
@@ -46,6 +47,7 @@ export interface ComposerPredictionBgModelHintInput {
   settings?: Pick<SettingsData, 'composerPredictionsEnabled' | 'backgroundModel'> | null;
   activeBot?: BotStatus | null;
   draft: string;
+  isComposing?: boolean;
   attachmentCount: number;
   running: boolean;
   voiceActive?: boolean;
@@ -53,6 +55,13 @@ export interface ComposerPredictionBgModelHintInput {
   hasPendingInteraction?: boolean;
   latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'card' | 'nextSteps'> | null;
   dismissed: boolean;
+}
+
+export function isImeComposingKeyEvent(
+  e: { isComposing?: boolean; key?: string; keyCode?: number },
+  composingState: boolean = false,
+): boolean {
+  return Boolean(composingState || e.isComposing || e.key === 'Process' || e.keyCode === 229);
 }
 
 export function isPendingInteractiveChatCard(card?: ChatMessage['card'] | null): boolean {
@@ -149,7 +158,7 @@ export function findLatestVisibleMessage(messages?: readonly ChatMessage[] | nul
 
 export function resolveActiveComposerPrediction(input: ResolveComposerPredictionInput): string {
   if (!input.enabled) return '';
-  if (input.draft.length > 0 || input.attachmentCount > 0 || input.voiceActive) return '';
+  if (input.draft.length > 0 || input.isComposing || input.attachmentCount > 0 || input.voiceActive) return '';
   if (input.hasPendingInteraction) return '';
   const bot = input.activeBot;
   if (!bot) return '';
@@ -187,7 +196,7 @@ export function shouldShowComposerPredictionBgModelHint(input: ComposerPredictio
   if (!input.settings) return false;
   if (input.settings.composerPredictionsEnabled === false) return false;
   if (isBackgroundModelConfigured(input.settings.backgroundModel)) return false;
-  if (input.draft.length > 0 || input.attachmentCount > 0 || input.voiceActive) return false;
+  if (input.draft.length > 0 || input.isComposing || input.attachmentCount > 0 || input.voiceActive) return false;
   const bot = input.activeBot;
   if (!bot) return false;
   if (input.running || bot.busy || bot.compacting || (bot.queued ?? 0) > 0) return false;

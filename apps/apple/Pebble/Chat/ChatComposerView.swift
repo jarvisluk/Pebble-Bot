@@ -14,6 +14,7 @@ struct ChatComposerView: View {
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
     @State private var selectedImageAttachmentId: String? = nil
+    @State private var isComposing = false
     @AppStorage("pebble.composerPredBgHintDismissed") private var bgModelHintDismissed = false
     private var composerSession: HubComposerSession { hub.composerSession(for: resolvedDraftKey) }
     private var pendingAttachments: [PendingAttachment] {
@@ -320,6 +321,9 @@ struct ChatComposerView: View {
         focusRequestSeq += 1
     }
     private func handleEscapeKey() -> KeyPress.Result {
+        if isComposing {
+            return .ignored
+        }
         if voiceController.isBusy {
             Task { await voiceController.cancel() }
             return .handled
@@ -381,6 +385,7 @@ struct ChatComposerView: View {
         if showChatSettings { showChatSettings = false }
         if activeSheet != nil { activeSheet = nil }
         if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
+        if isComposing { isComposing = false }
         voiceController.prewarmIfAuthorized()
     }
     private func handleInputChanged(_ next: String) {
@@ -456,13 +461,14 @@ struct ChatComposerView: View {
             hub.clearComposerLiveInputState(for: botId)
         }
         if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
+        if isComposing { isComposing = false }
         voiceHoldActive = false
     }
     private var reportsLiveComposerEmptiness: Bool {
         onCustomSend == nil && onCustomSendAttachments == nil && runtimeOverride == nil
     }
     private var isComposerEmptyForPrediction: Bool {
-        input.isEmpty && pendingAttachments.isEmpty && pendingForward == nil && !voiceController.isBusy
+        input.isEmpty && !isComposing && pendingAttachments.isEmpty && pendingForward == nil && !voiceController.isBusy
     }
     private func handleComposerEmptyChanged(_ isEmpty: Bool) {
         guard reportsLiveComposerEmptiness, hydratedDraftKey == resolvedDraftKey else { return }
@@ -493,6 +499,7 @@ struct ChatComposerView: View {
             enabled: enabled,
             bot: currentBot,
             draft: input,
+            isComposing: isComposing,
             attachmentCount: pendingAttachments.count,
             isBusy: isBusy,
             queuedCount: effectiveQueuedCount,
@@ -509,6 +516,7 @@ struct ChatComposerView: View {
             settings: hub.settings,
             bot: currentBot,
             draft: input,
+            isComposing: isComposing,
             attachmentCount: pendingAttachments.count,
             isBusy: isBusy,
             queuedCount: effectiveQueuedCount,
@@ -666,6 +674,9 @@ struct ChatComposerView: View {
                 if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
             },
             onPasteText: { handlePastedText($0) },
+            onMarkedTextChange: { marked in
+                if isComposing != marked { isComposing = marked }
+            },
             onTextInputFocused: {
                 if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
             },
@@ -2093,6 +2104,7 @@ private struct ComposerInputCardView: View {
     let onTextSubmit: (Bool) -> Void
     let onPasteAttachments: ([URL], [HubPasteboardImageInput], Int?) -> Void
     let onPasteText: (String) -> Bool
+    let onMarkedTextChange: (Bool) -> Void
     let onTextInputFocused: () -> Void
     let isUnfocusedLongPressEnabled: () -> Bool
     let onUnfocusedLongPressStart: () -> Void
@@ -2132,6 +2144,7 @@ private struct ComposerInputCardView: View {
                 onSubmit: onTextSubmit,
                 onPasteAttachments: onPasteAttachments,
                 onPasteText: onPasteText,
+                onMarkedTextChange: onMarkedTextChange,
                 onFocusChange: { focused in
                     if focused { onTextInputFocused() }
                 },

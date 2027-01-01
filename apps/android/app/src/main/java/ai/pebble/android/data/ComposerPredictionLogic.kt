@@ -427,6 +427,38 @@ internal class ComposerPredictionTriggerController(
     }
 }
 
+internal fun shouldAcceptComposerPredictionOnTab(
+    isComposing: Boolean,
+    shiftPressed: Boolean,
+    ctrlPressed: Boolean,
+    metaPressed: Boolean,
+    autocompleteOpen: Boolean,
+    draftEmpty: Boolean,
+    ghostPrediction: String,
+): Boolean {
+    if (isComposing || shiftPressed || ctrlPressed || metaPressed || autocompleteOpen) return false
+    return draftEmpty && ghostPrediction.isNotEmpty()
+}
+
+internal fun shouldDismissComposerPredictionOnEscape(
+    isComposing: Boolean,
+    autocompleteOpen: Boolean,
+    hasPendingForwardOrReply: Boolean,
+    draftEmpty: Boolean,
+    ghostPrediction: String,
+): Boolean {
+    if (isComposing || autocompleteOpen || hasPendingForwardOrReply) return false
+    return draftEmpty && ghostPrediction.isNotEmpty()
+}
+
+internal fun shouldHandleComposerEnterKey(
+    isComposing: Boolean,
+    shiftPressed: Boolean,
+    autocompleteOpen: Boolean,
+): Boolean {
+    return !isComposing && !shiftPressed && !autocompleteOpen
+}
+
 internal fun resolveActiveComposerPrediction(
     enabled: Boolean,
     bot: BotStatus?,
@@ -437,9 +469,10 @@ internal fun resolveActiveComposerPrediction(
     voiceActive: Boolean,
     latestVisibleMessage: ChatMessage?,
     hasPendingInteraction: Boolean = false,
+    isComposing: Boolean = false,
 ): String {
     if (!enabled) return ""
-    if (draft.isNotEmpty() || attachmentCount > 0 || voiceActive || hasPendingInteraction) return ""
+    if (draft.isNotEmpty() || isComposing || attachmentCount > 0 || voiceActive || hasPendingInteraction) return ""
     if (bot == null || running || bot.isBusy || bot.compacting || queuedCount > 0 || (bot.queued ?: 0) > 0) return ""
     val pred = bot.composerPrediction ?: return ""
     val text = pred.text.trim()
@@ -474,11 +507,12 @@ internal fun shouldShowComposerPredictionBgModelHint(
     pendingForward: Boolean,
     latestVisibleMessage: ChatMessage?,
     dismissed: Boolean,
+    isComposing: Boolean = false,
 ): Boolean {
     if (!allowComposerPrediction || dismissed || pendingForward) return false
     if (settings == null || settings.composerPredictionsEnabled == false) return false
     if (isBackgroundModelConfigured(settings.backgroundModel)) return false
-    if (draft.isNotEmpty() || attachmentCount > 0 || voiceActive) return false
+    if (draft.isNotEmpty() || isComposing || attachmentCount > 0 || voiceActive) return false
     if (bot == null || running || bot.isBusy || bot.compacting || queuedCount > 0 || (bot.queued ?: 0) > 0) return false
     if (!bot.composerPrediction?.text.isNullOrBlank()) return false
     return latestVisibleMessage?.role == "assistant"

@@ -3132,7 +3132,7 @@ struct HubComposerGhostHeightLayout: Layout {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var ghostDismissLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var onDismissGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onPasteText: ((String) -> Bool)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var ghostDismissLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var onDismissGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onPasteText: ((String) -> Bool)? = nil; var onMarkedTextChange: ((Bool) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     private var showsGhostPrediction: Bool { text.isEmpty && !hasMarkedText && !ghostPrediction.isEmpty }
@@ -3152,7 +3152,10 @@ struct HubComposerTextView: View {
     }
     var body: some View {
         let hasGhostActions = onAcceptGhostPrediction != nil || onDismissGhostPrediction != nil
-        Group {
+        // Keep `representable` attached to a single-identity `ZStack` (NOT a transparent `Group`),
+        // so toggling `showsGhostPrediction` on the first IME keystroke never tears down and
+        // recreates the underlying NSTextView/UITextView or cancels active marked-text composition.
+        ZStack(alignment: .topLeading) {
             if showsGhostPrediction {
                 HubComposerGhostHeightLayout(minHeight: resolvedMinHeight, maxHeight: maxHeight) {
                     HStack(alignment: .top, spacing: HubComposerTextMetrics.ghostActionSpacing) {
@@ -3266,14 +3269,44 @@ struct HubComposerTextView: View {
             onPasteAttachments: onPasteAttachments,
             onPasteText: onPasteText,
             onMarkedTextChange: { marked in
-                if hasMarkedText != marked { hasMarkedText = marked }
+                if hasMarkedText != marked {
+                    hasMarkedText = marked
+                    onMarkedTextChange?(marked)
+                }
             },
             onFocusChange: onFocusChange
         ) { h in
             if textHeight != h { textHeight = h }
         }
         #else
-        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canAcceptTab: { showsGhostPrediction && onAcceptGhostPrediction != nil }, onAcceptTab: { onAcceptGhostPrediction?() }, canDismissEscape: { showsGhostPrediction && onDismissGhostPrediction != nil }, onDismissEscape: { onDismissGhostPrediction?() }, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onPasteText: onPasteText, onFocusChange: onFocusChange, isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled, onUnfocusedLongPressStart: onUnfocusedLongPressStart, onUnfocusedLongPressDrag: onUnfocusedLongPressDrag, onUnfocusedLongPressEnd: onUnfocusedLongPressEnd) { h in
+        HubIOSComposerText(
+            text: $text,
+            pendingCursorOffset: $pendingCursorOffset,
+            font: AppFont.platformFont(.body, for: dynamicTypeSize),
+            color: UIColor(p.text),
+            focusTrigger: focusTrigger,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            canAcceptTab: { showsGhostPrediction && onAcceptGhostPrediction != nil },
+            onAcceptTab: { onAcceptGhostPrediction?() },
+            canDismissEscape: { showsGhostPrediction && onDismissGhostPrediction != nil },
+            onDismissEscape: { onDismissGhostPrediction?() },
+            canSubmit: canSubmit,
+            onSubmit: onSubmit,
+            onPasteAttachments: onPasteAttachments,
+            onPasteText: onPasteText,
+            onMarkedTextChange: { marked in
+                if hasMarkedText != marked {
+                    hasMarkedText = marked
+                    onMarkedTextChange?(marked)
+                }
+            },
+            onFocusChange: onFocusChange,
+            isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled,
+            onUnfocusedLongPressStart: onUnfocusedLongPressStart,
+            onUnfocusedLongPressDrag: onUnfocusedLongPressDrag,
+            onUnfocusedLongPressEnd: onUnfocusedLongPressEnd
+        ) { h in
             if textHeight != h { textHeight = h }
         }
         #endif
@@ -3284,36 +3317,49 @@ private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
     var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canDismissEscape: () -> Bool; var onDismissEscape: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
-    final class Coordinator { var lastFocusTrigger: Int = 0 }
+    final class Coordinator { var lastFocusTrigger: Int = 0; var lastColor: NSColor? = nil }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
+        let boundsChanged = abs(container.minHeight - minHeight) > 0.5 || abs(container.maxHeight - maxHeight) > 0.5
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
         container.textView.onFocusChange = onFocusChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
         let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canDismissEscape = canDismissEscape; tv.onDismissEscape = onDismissEscape; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; tv.onPasteText = onPasteText
-        if tv.font != font { tv.font = font }
-        tv.textColor = color; tv.insertionPointColor = color
-        if !tv.hasMarkedText(), tv.string != text {
-            tv.string = text; let len = (text as NSString).length; let desired: Int
-            if let req = pendingCursorOffset {
-                desired = max(0, min(req, len))
+        let composing = tv.hasMarkedText()
+        var fontChanged = false
+        var textChanged = false
+        if !composing {
+            fontChanged = tv.font != font
+            if fontChanged { tv.font = font }
+            if context.coordinator.lastColor != color {
+                context.coordinator.lastColor = color
+                tv.textColor = color
+                tv.insertionPointColor = color
+            }
+            if tv.string != text {
+                tv.string = text; textChanged = true; let len = (text as NSString).length; let desired: Int
+                if let req = pendingCursorOffset {
+                    desired = max(0, min(req, len))
+                    DispatchQueue.main.async {
+                        if pendingCursorOffset == req { pendingCursorOffset = nil }
+                    }
+                } else { desired = len }
+                tv.setSelectedRange(NSRange(location: desired, length: 0))
+                tv.scrollRangeToVisible(NSRange(location: desired, length: 0))
+            } else if let req = pendingCursorOffset {
+                let len = (tv.string as NSString).length; let clamped = max(0, min(req, len))
+                tv.setSelectedRange(NSRange(location: clamped, length: 0))
                 DispatchQueue.main.async {
                     if pendingCursorOffset == req { pendingCursorOffset = nil }
                 }
-            } else { desired = len }
-            tv.setSelectedRange(NSRange(location: desired, length: 0))
-            tv.scrollRangeToVisible(NSRange(location: desired, length: 0))
-        } else if let req = pendingCursorOffset, !tv.hasMarkedText() {
-            let len = (tv.string as NSString).length; let clamped = max(0, min(req, len))
-            tv.setSelectedRange(NSRange(location: clamped, length: 0))
-            DispatchQueue.main.async {
-                if pendingCursorOffset == req { pendingCursorOffset = nil }
             }
         }
         container.syncMarkedTextState(async: true)
-        container.recomputeHeight(async: true)
+        if fontChanged || textChanged || boundsChanged || !container.hasMeasuredHeight {
+            container.recomputeHeight(async: true)
+        }
         if focusTrigger != context.coordinator.lastFocusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
             DispatchQueue.main.async {
@@ -3323,9 +3369,10 @@ private struct HubMacComposerText: NSViewRepresentable {
     }
 }
 final class HubComposerTextContainer: NSView, NSTextViewDelegate {
-    let scrollView = NSScrollView(); let textView = HubNSComposerTextView(frame: .zero)
+    let scrollView = NSScrollView(); let textView = HubNSComposerTextView.makeTextKit1()
     var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: NSFont? = nil; private var lastReportedMarkedText: Bool = false
+    var hasMeasuredHeight: Bool { lastHeight > 0 }
     init() {
         super.init(frame: .zero)
         scrollView.borderType = .noBorder; scrollView.hasVerticalScroller = false; scrollView.hasHorizontalScroller = false; scrollView.drawsBackground = false; scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -3384,22 +3431,38 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         }
     }
     func syncMarkedTextState(async: Bool = false) {
-        let hasMarked = textView.hasMarkedText() && !textView.string.isEmpty; guard hasMarked != lastReportedMarkedText else { return }; lastReportedMarkedText = hasMarked
+        let hasMarked = textView.hasMarkedText() && textView.markedRange().length > 0; guard hasMarked != lastReportedMarkedText else { return }; lastReportedMarkedText = hasMarked
         if async {
             DispatchQueue.main.async { [weak self] in self?.onMarkedTextChange?(hasMarked) }
         } else { onMarkedTextChange?(hasMarked) }
     }
     func handleCompositionChange() {
         syncMarkedTextState(async: false)
+        if !textView.hasMarkedText() {
+            onTextChange?(textView.string)
+        }
         recomputeHeight(async: false)
     }
     func textDidChange(_ notification: Notification) {
-        onTextChange?(textView.string)
         syncMarkedTextState(async: false)
+        onTextChange?(textView.string)
         recomputeHeight(async: false)
     }
 }
 final class HubNSComposerTextView: NSTextView {
+    static func makeTextKit1() -> HubNSComposerTextView {
+        // Construct an explicit TextKit 1 stack up front so `recomputeHeight` reading `layoutManager`
+        // on the first character typed never triggers AppKit's live TextKit 2 -> TextKit 1 fallback
+        // (which drops active IME marked text on the first Pinyin keystroke).
+        let storage = NSTextStorage()
+        let lm = NSLayoutManager()
+        let tc = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        tc.widthTracksTextView = true
+        lm.addTextContainer(tc)
+        storage.addLayoutManager(lm)
+        return HubNSComposerTextView(frame: .zero, textContainer: tc)
+    }
     var canAcceptTab: () -> Bool = { false }; var onAcceptTab: () -> Void = {}
     var canDismissEscape: () -> Bool = { false }; var onDismissEscape: () -> Void = {}
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
@@ -3469,11 +3532,12 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canDismissEscape: () -> Bool; var onDismissEscape: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
-    final class Coordinator { var lastFocusTrigger: Int = 0 }
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canDismissEscape: () -> Bool; var onDismissEscape: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    final class Coordinator { var lastFocusTrigger: Int = 0; var lastColor: UIColor? = nil }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
-        container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange
+        let boundsChanged = abs(container.minHeight - minHeight) > 0.5 || abs(container.maxHeight - maxHeight) > 0.5
+        container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
         container.onFocusChange = onFocusChange
         container.isUnfocusedLongPressEnabled = isUnfocusedLongPressEnabled
         container.onUnfocusedLongPressStart = onUnfocusedLongPressStart
@@ -3483,26 +3547,34 @@ private struct HubIOSComposerText: UIViewRepresentable {
             if text != next { text = next }
         }
         let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canDismissEscape = canDismissEscape; tv.onDismissEscape = onDismissEscape; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; tv.onPasteText = onPasteText
-        let fontChanged = tv.font != font
-        if fontChanged { tv.font = font }
-        if tv.textColor != color { tv.textColor = color }
+        let composing = tv.markedTextRange != nil
+        var fontChanged = false
         var textChanged = false
-        if tv.markedTextRange == nil, tv.text != text {
-            tv.text = text; textChanged = true; let len = (text as NSString).length; let desired: Int
-            if let req = pendingCursorOffset {
-                desired = max(0, min(req, len))
+        if !composing {
+            fontChanged = tv.font != font
+            if fontChanged { tv.font = font }
+            if context.coordinator.lastColor != color {
+                context.coordinator.lastColor = color
+                tv.textColor = color
+            }
+            if tv.text != text {
+                tv.text = text; textChanged = true; let len = (text as NSString).length; let desired: Int
+                if let req = pendingCursorOffset {
+                    desired = max(0, min(req, len))
+                    DispatchQueue.main.async {
+                        if pendingCursorOffset == req { pendingCursorOffset = nil }
+                    }
+                } else { desired = len }
+                tv.selectedRange = NSRange(location: desired, length: 0)
+            } else if let req = pendingCursorOffset {
+                let len = (tv.text as NSString).length; let clamped = max(0, min(req, len)); tv.selectedRange = NSRange(location: clamped, length: 0)
                 DispatchQueue.main.async {
                     if pendingCursorOffset == req { pendingCursorOffset = nil }
                 }
-            } else { desired = len }
-            tv.selectedRange = NSRange(location: desired, length: 0)
-        } else if let req = pendingCursorOffset, tv.markedTextRange == nil {
-            let len = (tv.text as NSString).length; let clamped = max(0, min(req, len)); tv.selectedRange = NSRange(location: clamped, length: 0)
-            DispatchQueue.main.async {
-                if pendingCursorOffset == req { pendingCursorOffset = nil }
             }
         }
-        if fontChanged || textChanged || !container.hasMeasuredHeight {
+        container.syncMarkedTextState(async: true)
+        if fontChanged || textChanged || boundsChanged || !container.hasMeasuredHeight {
             container.recomputeHeight(async: true)
         }
         if focusTrigger != context.coordinator.lastFocusTrigger {
@@ -3515,9 +3587,9 @@ private struct HubIOSComposerText: UIViewRepresentable {
 }
 final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     let textView = HubUIComposerTextView(usingTextLayoutManager: false)
-    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
     var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil; private var lastReportedMarkedText: Bool = false
     private var unfocusedLongPress: UILongPressGestureRecognizer?
     private var longPressStartY: CGFloat = 0
     var hasMeasuredHeight: Bool { lastHeight > 0 }
@@ -3526,7 +3598,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         textView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textView)
         NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)])
-        textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: HubComposerTextMetrics.textTopInset, left: HubComposerTextMetrics.textLeadingInset, bottom: HubComposerTextMetrics.textBottomInset, right: HubComposerTextMetrics.textTrailingInset)
+        textView.delegate = self; textView.onCompositionChange = { [weak self] in self?.handleCompositionChange() }; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: HubComposerTextMetrics.textTopInset, left: HubComposerTextMetrics.textLeadingInset, bottom: HubComposerTextMetrics.textBottomInset, right: HubComposerTextMetrics.textTrailingInset)
         let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleUnfocusedLongPress(_:)))
         lp.minimumPressDuration = 0.16
         lp.allowableMovement = 14
@@ -3595,7 +3667,23 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
             } else { onHeightChange?(h) }
         }
     }
+    func syncMarkedTextState(async: Bool = false) {
+        let hasMarked = textView.markedTextRange.map { !$0.isEmpty } ?? false
+        guard hasMarked != lastReportedMarkedText else { return }
+        lastReportedMarkedText = hasMarked
+        if async {
+            DispatchQueue.main.async { [weak self] in self?.onMarkedTextChange?(hasMarked) }
+        } else { onMarkedTextChange?(hasMarked) }
+    }
+    func handleCompositionChange() {
+        syncMarkedTextState(async: false)
+        if textView.markedTextRange == nil {
+            onTextChange?(textView.text ?? "")
+        }
+        recomputeHeight(async: false)
+    }
     func textViewDidChange(_ textView: UITextView) {
+        syncMarkedTextState(async: false)
         onTextChange?(textView.text)
         recomputeHeight(async: false)
     }
@@ -3603,6 +3691,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         onFocusChange?(true)
     }
     func textViewDidEndEditing(_ textView: UITextView) {
+        syncMarkedTextState(async: false)
         onFocusChange?(false)
     }
 }
@@ -3612,6 +3701,24 @@ final class HubUIComposerTextView: UITextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
     var onPasteText: ((String) -> Bool)?
+    var onCompositionChange: (() -> Void)?
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        onCompositionChange?()
+    }
+    override func unmarkText() {
+        super.unmarkText()
+        onCompositionChange?()
+    }
+    override func insertText(_ text: String) {
+        super.insertText(text)
+        onCompositionChange?()
+    }
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        onCompositionChange?()
+        return result
+    }
     private static let composerKeyCommands: [UIKeyCommand] = {
         let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn))
         sendCmd.wantsPriorityOverSystemBehavior = true
@@ -3630,11 +3737,11 @@ final class HubUIComposerTextView: UITextView {
         return cmd
     }()
     override var keyCommands: [UIKeyCommand]? {
-        var extra = Self.composerKeyCommands
-        if canAcceptTab() {
+        var extra = markedTextRange == nil ? Self.composerKeyCommands : []
+        if markedTextRange == nil && canAcceptTab() {
             extra.append(Self.tabAcceptKeyCommand)
         }
-        if canDismissEscape() {
+        if markedTextRange == nil && canDismissEscape() {
             extra.append(Self.escapeDismissKeyCommand)
         }
         if let base = super.keyCommands, !base.isEmpty {
@@ -3651,9 +3758,11 @@ final class HubUIComposerTextView: UITextView {
         onDismissEscape()
     }
     @objc private func handleCmdReturn() {
+        guard markedTextRange == nil else { return }
         if canSubmit() { onSubmit(false) }
     }
     @objc private func handleAltCmdReturn() {
+        guard markedTextRange == nil else { return }
         if canSubmit() { onSubmit(true) }
     }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -6039,6 +6148,7 @@ private final class MacComposerImageShortcutMonitorView: NSView {
                 let key = event.keyCode == 53 ? "escape" : (event.charactersIgnoringModifiers ?? "")
                 let fr = win.firstResponder
                 let textView = fr as? NSTextView
+                if textView?.hasMarkedText() == true { return event }
                 let textEditor = fr as? NSText
                 let textInputFocused = (textView != nil) || (textEditor != nil)
                 let hasTextSelection = (textView?.selectedRange().length ?? textEditor?.selectedRange.length ?? 0) > 0
