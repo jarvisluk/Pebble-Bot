@@ -121,7 +121,7 @@ struct BotPinnedArtifactsSection: View {
 
     @ViewBuilder
     private func formRow(for art: PinnedArtifact) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Button {
                 openArtifact(art)
             } label: {
@@ -129,7 +129,7 @@ struct BotPinnedArtifactsSection: View {
                     Image(systemName: pinnedArtifactSymbol(art))
                         .font(AppFont.font(.cardTitle, weight: .medium))
                         .foregroundStyle(p.text2)
-                        .frame(width: 24)
+                        .frame(width: 22, alignment: .leading)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(art.displayTitle)
@@ -143,12 +143,13 @@ struct BotPinnedArtifactsSection: View {
                     }
                     Spacer(minLength: 4)
                 }
-                .padding(.leading, 16)
+                .padding(.leading, WorkspacePanelMetrics.rowInnerHorizontalPadding)
+                .padding(.trailing, 4)
                 .padding(.vertical, 8)
-                .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+            .buttonStyle(HubListRowButtonStyle(cornerRadius: 12))
             .disabled(art.missing == true)
 
             Button {
@@ -157,13 +158,15 @@ struct BotPinnedArtifactsSection: View {
                 Image(systemName: "xmark")
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.mute)
-                    .hubTouchTarget()
+                    .hubTouchTarget(alignment: .trailing)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(hub.t("unpinArtifact"))
             .help(hub.t("unpinArtifact"))
-            .padding(.trailing, 4)
+            .padding(.trailing, WorkspacePanelMetrics.rowInnerHorizontalPadding)
         }
+        .padding(.horizontal, WorkspacePanelMetrics.rowHoverInset)
+        .padding(.vertical, 4)
         .contextMenu {
             Button {
                 unpinArtifact(art)

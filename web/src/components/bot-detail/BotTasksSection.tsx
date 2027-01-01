@@ -6,16 +6,16 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({ open, detail, 
     <>
       <div className="sec row-between"><span>{t('tasksActivityTitle')}</span></div>
 
-      <div className="mem-filters mb-6"><div className="mem-scope-seg" role="tablist" aria-label={t('tasksActivityTitle')}>{([['all', 'taskFilterAll'], ['worker', 'taskFilterWorkers'], ['routine', 'taskFilterRoutines'], ['desktop', 'taskFilterDesktop']] as const).map(([kind, labelKey]) => (<button key={kind} type="button" role="tab" aria-selected={kindFilter === kind} className={`mp${kindFilter === kind ? ' on' : ''}`} onClick={() => setKindFilter(kind)}>{t(labelKey)}</button>))}</div></div>
+      <div className="mem-filters mb-6"><div className="mem-scope-seg task-filter-seg" role="tablist" aria-label={t('tasksActivityTitle')}>{([['all', 'taskFilterAll'], ['worker', 'taskFilterWorkers'], ['routine', 'taskFilterRoutines'], ['desktop', 'taskFilterDesktop']] as const).map(([kind, labelKey]) => (<button key={kind} type="button" role="tab" aria-selected={kindFilter === kind} className={`mp${kindFilter === kind ? ' on' : ''}`} onClick={() => setKindFilter(kind)}>{t(labelKey)}</button>))}</div></div>
 
       <div id="pTaskList" className="stack6">
-        {loading && filteredTasks.length === 0 ? (<div className="set-card-desc">{t('loadingEllipsis')}</div>) : filteredTasks.length === 0 ? (<div className="set-card-desc">{t('tasksEmpty')}</div>) : (
+        {loading && filteredTasks.length === 0 ? (<div className="p-empty-card">{t('loadingEllipsis')}</div>) : filteredTasks.length === 0 ? (<div className="p-empty-card">{t('tasksEmpty')}</div>) : (
           filteredTasks.map((task) => {
             const tone = effectiveTaskStatusTone(task); const live = isSubBotLive(task.status, task.stalledAt); const stTone = tone === 'ok' ? 'ok' : tone === 'bad' ? 'bad' : tone === 'warn' || tone === 'busy' ? 'warn' : 'mute'; const remoteName = resolveRemoteDeviceName(task.deviceId, nodes); const statusKey = effectiveTaskStatusKey(task); const statusLabel = translate(lang, statusKey) === statusKey ? task.status : t(statusKey); const kindKey = `taskKind_${task.kind}`; const kindLabel = translate(lang, kindKey) === kindKey ? task.kind : t(kindKey); const progressAgo = task.status === 'running' ? formatTaskProgressAgo(task.lastProgressAt || task.startedAt || task.createdAt, Date.now(), t) : ''; const elapsed = formatDurationMs(taskElapsedMs(task)); const stamp = formatShortTime(task.finishedAt || task.createdAt, lang);
             return (<button key={task.id} type="button" className="task-act-row" onClick={() => onInspectTask(task.id)}><div className="task-act-top"><span className="task-act-title">{taskDisplayTitle(task)}</span><span className={`st-ind ${stTone}`}><span className={`st-dot${live ? ' pulse' : ''}`} /><span>{statusLabel}</span></span></div><div className="task-act-meta"><span>{kindLabel}</span>{progressAgo && <span>{progressAgo}</span>}{task.recoveryState === 'auto_resumed' && <span>{t('taskResumedAfterRestart')}</span>}{remoteName && <span>{remoteName}</span>} {elapsed && <span>{elapsed}</span>} {stamp && <span>{stamp}</span>}</div></button>);
           })
         )}
-        {matchingTasks.length > 6 && (<button type="button" className="mp" onClick={() => setShowAll((prev) => !prev)}>{showAll ? t('tasksShowLess') : t('tasksShowAll', { count: matchingTasks.length })}</button>)}
+        {matchingTasks.length > 6 && (<button type="button" className="mp task-show-more-btn" onClick={() => setShowAll((prev) => !prev)}>{showAll ? t('tasksShowLess') : t('tasksShowAll', { count: matchingTasks.length })}</button>)}
       </div>
       {err && <div className="msg-err mt-6">{err}</div>}
     </>

@@ -1,4 +1,14 @@
 import SwiftUI
+enum WorkspacePanelMetrics {
+    static let outerHorizontalPadding: CGFloat = 16
+    static let cardHorizontalPadding: CGFloat = 16
+    static let cardVerticalPadding: CGFloat = 12
+    static let cardCornerRadius: CGFloat = 20
+    static let sectionSpacing: CGFloat = 18
+    static let sectionHeaderSpacing: CGFloat = 6
+    static let rowHoverInset: CGFloat = 6
+    static let rowInnerHorizontalPadding: CGFloat = cardHorizontalPadding - rowHoverInset
+}
 struct BotDetailView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @ScaledMetric(relativeTo: .caption) private var expandIconSize: CGFloat = 28; var botId: String; @Binding var isPresented: Bool; @State private var previewImage: PlatformImage? = nil; @State private var previewState: String = "idle"; @State private var previewFetching = false; @State private var previewRefreshSeq = 0; @State private var selectedPreviewTarget: String? = nil; @State private var viewerClientId = "apple-side-\(UUID().uuidString.prefix(8))"; private var effectiveTarget: String { if let manual = selectedPreviewTarget, !manual.isEmpty { return manual }; if let to = hub.takeovers.first(where: { $0.botId == botId }), let t = to.target, !t.isEmpty { return t }; if let bound = hub.bot(for: botId)?.desktopTarget, !bound.isEmpty { return bound }; let active = hub.activeDesktopTarget.target; return active.isEmpty ? "local" : active }; private var isPreviewActive: Bool { isPresented && hub.isConnected && windowVisible && appActive && desktopKeepalive && !desktopBackgroundPaused }
     private var targetBadgeLabel: String { if let matched = hub.desktopTarget(for: effectiveTarget), let name = matched.name, !name.isEmpty { return name }; return effectiveTarget }; private var previewAspectRatio: CGFloat { 16.0 / 10.0 }; private var currentBot: BotStatus? { hub.bot(for: botId) }
@@ -18,7 +28,7 @@ struct BotDetailView: View {
                 }
                 ContextFillBarView(state: fillState)
                 if hub.resolvedUIMode.chatFlag("contextCache") { ContextThermalStatusRow(session: session, botId: botId) }
-            }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }.padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding).padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding).frame(maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous))
         }
     }
     @ViewBuilder private var botSummaryCard: some View {
@@ -55,16 +65,16 @@ struct BotDetailView: View {
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding)
+                .padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding)
                 .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(p.formCard, in: RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(hub.t("botOpenFullInfo"))
         }
     }
-    private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { botSummaryCard; botContextSummaryCard; desktopPreviewCard; pinnedArtifactsSection; RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, 16).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: compact ? p.page : nil).hubSplitColumnSurface(inGlassColumn: !compact, fallback: p.page) }
+    private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: WorkspacePanelMetrics.sectionSpacing) { botSummaryCard; botContextSummaryCard; desktopPreviewCard; pinnedArtifactsSection; RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, WorkspacePanelMetrics.outerHorizontalPadding).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: compact ? p.page : nil).hubSplitColumnSurface(inGlassColumn: !compact, fallback: p.page) }
     var body: some View {
         Group {
             if platformInspectorUsesWindowToolbarTitle { panelScrollBody.hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }
@@ -140,11 +150,9 @@ struct BotDetailView: View {
     private struct PanelStaticPreviewKey: Equatable { let botId: String; let isActive: Bool; let target: String; let baseURL: String; let authToken: String; let refreshSeq: Int }
     private var pinnedArtifactsSection: some View {
         let items = hub.pinnedArtifacts[botId] ?? []
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: WorkspacePanelMetrics.sectionHeaderSpacing) {
+            HStack(spacing: 8) {
                 Text(hub.t("pinnedArtifacts"))
-                    .font(AppFont.sectionHeader)
-                    .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 if !items.isEmpty {
                     Text("\(items.count)")
@@ -153,19 +161,23 @@ struct BotDetailView: View {
                         .monospacedDigit()
                 }
             }
-            .padding(.horizontal, 4)
-            if items.isEmpty {
-                Text(hub.t("pinnedArtifactsEmpty"))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.mute)
-                    .padding(.horizontal, 4)
-            } else {
-                VStack(spacing: 0) {
+            .font(AppFont.sectionHeader)
+            .foregroundStyle(p.mute)
+            .padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding)
+            VStack(alignment: .leading, spacing: 0) {
+                if items.isEmpty {
+                    Text(hub.t("pinnedArtifactsEmpty"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding)
+                        .padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding)
+                } else {
                     ForEach(Array(items.enumerated()), id: \.element.id) { idx, art in
                         if idx > 0 {
-                            Rectangle().fill(p.s2).frame(height: 0.5).padding(.horizontal, 14)
+                            Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5).padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding)
                         }
-                        HStack(spacing: 8) {
+                        HStack(spacing: 4) {
                             Button {
                                 guard art.missing != true else { return }
                                 isPresented = false
@@ -179,7 +191,7 @@ struct BotDetailView: View {
                                     Image(systemName: pinnedArtifactSymbol(art))
                                         .font(AppFont.font(.cardTitle, weight: .medium))
                                         .foregroundStyle(p.text2)
-                                        .frame(width: 24)
+                                        .frame(width: 22, alignment: .leading)
                                         .accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(art.displayTitle)
@@ -201,12 +213,13 @@ struct BotDetailView: View {
                                     }
                                     Spacer(minLength: 4)
                                 }
-                                .padding(.leading, 12)
+                                .padding(.leading, WorkspacePanelMetrics.rowInnerHorizontalPadding)
+                                .padding(.trailing, 4)
                                 .padding(.vertical, 8)
-                                .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                            .buttonStyle(HubListRowButtonStyle(cornerRadius: 12))
                             .disabled(art.missing == true)
 
                             Button {
@@ -218,24 +231,27 @@ struct BotDetailView: View {
                                 Image(systemName: "xmark")
                                     .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(p.mute)
-                                    .hubTouchTarget()
+                                    .hubTouchTarget(alignment: .trailing)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(hub.t("unpinArtifact"))
                             .help(hub.t("unpinArtifact"))
-                            .padding(.trailing, 4)
+                            .padding(.trailing, WorkspacePanelMetrics.rowInnerHorizontalPadding)
                         }
+                        .padding(.horizontal, WorkspacePanelMetrics.rowHoverInset)
+                        .padding(.vertical, 4)
                     }
                 }
-                .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .background(p.formCard, in: RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous))
         }
     }
     private var desktopPreviewCard: some View {
         let img = previewImage; let st = previewState
         let statusIcon: String = switch st { case "locked": "lock.fill"; case "asleep", "frozen", "stopped": "moon.zzz.fill"; default: "display" }
         let statusMessage: String? = switch st { case "locked": hub.t("deskScreenLocked"); case "asleep": hub.t("deskDisplayAsleep"); case "permission_denied": hub.t("deskScreenRecordingDenied"); case "frozen", "stopped": hub.t("stageScreenFrozen"); case "offline": hub.t("deskTargetOffline"); default: nil }
-        let cardSurface = p.dark ? p.formCard : p.s1; let shape = RoundedRectangle(cornerRadius: 16, style: .continuous); let badgeSize = min(expandIconSize, 36)
+        let cardSurface = p.dark ? p.formCard : p.s1; let shape = RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous); let badgeSize = min(expandIconSize, 36)
         return Button { router.openDesktop(effectiveTarget) } label: { ZStack { cardSurface; if let img { Image(platform: img).resizable().aspectRatio(contentMode: .fit) }; if img == nil { VStack(spacing: 6) { if let statusMessage { HubEmptyIcon(statusIcon, size: .compact).foregroundStyle(.secondary); Text(statusMessage).font(AppFont.font(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 12) } else { ProgressView().tint(p.dark ? .white : .primary) } } } }.frame(minWidth: 0, maxWidth: .infinity).aspectRatio(previewAspectRatio, contentMode: .fit).clipShape(shape).overlay(shape.stroke(Color.primary.opacity(p.dark ? 0.12 : 0.08), lineWidth: 0.5)).contentShape(shape) }.buttonStyle(PressStyle()).accessibilityLabel(hub.t("remoteDesktop"))
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 6) {

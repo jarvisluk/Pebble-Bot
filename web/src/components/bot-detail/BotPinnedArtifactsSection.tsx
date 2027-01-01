@@ -99,9 +99,9 @@ export const BotPinnedArtifactsSection: React.FC<BotPinnedArtifactsSectionProps>
 
       <div id={listId} className="stack6">
         {loading && artifacts.length === 0 ? (
-          <div className="set-card-desc">{t('loadingEllipsis')}</div>
+          <div className="p-empty-card">{t('loadingEllipsis')}</div>
         ) : artifacts.length === 0 ? (
-          <div className="set-card-desc">{t('pinnedArtifactsEmpty')}</div>
+          <div className="p-empty-card">{t('pinnedArtifactsEmpty')}</div>
         ) : (
           artifacts.map((art) => {
             const title = (art.title || '').trim() || art.path.split('/').pop() || art.path;

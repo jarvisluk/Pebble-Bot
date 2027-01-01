@@ -18,7 +18,7 @@ struct RoutinesSection: View {
     @State private var confirm: ConfirmItem?
     @State private var copyFeedbackSeq = 0; private var list: [RoutineItem] { hub.routines[botId] ?? [] }; private var hasAnyActiveError: Bool { list.contains(where: { $0.enabled != false && $0.isErrorActive }) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: WorkspacePanelMetrics.sectionHeaderSpacing) {
             HStack(spacing: 8) {
                 Text(hub.t("routines"))
                 Spacer()
@@ -31,17 +31,17 @@ struct RoutinesSection: View {
                         }
                     }.buttonStyle(.borderless).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.accent)
                 }
-                Button { activeSheet = .create } label: { Label(hub.t("addShort"), systemImage: "plus").labelStyle(.iconOnly).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("addShort")).help(hub.t("addShort"))
-            }.font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.horizontal, 16)
+                Button { activeSheet = .create } label: { Label(hub.t("addShort"), systemImage: "plus").labelStyle(.iconOnly).hubTouchTarget(alignment: .trailing) }.buttonStyle(.borderless).accessibilityLabel(hub.t("addShort")).help(hub.t("addShort"))
+            }.font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding)
             VStack(alignment: .leading, spacing: 0) {
-                if !err.isEmpty { StatusText(text: err).padding(.horizontal, 16).padding(.vertical, 12) }
-                if list.isEmpty { Text(hub.t("rtEmpty")).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12) } else {
+                if !err.isEmpty { StatusText(text: err).padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding).padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding) }
+                if list.isEmpty { Text(hub.t("rtEmpty")).font(AppFont.font(.secondary)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding).padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding) } else {
                     ForEach(Array(list.enumerated()), id: \.element.id) { idx, rt in
-                        if idx > 0 { Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5).padding(.leading, 16) }
-                        row(rt).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
+                        if idx > 0 { Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5).padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding) }
+                        row(rt).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, WorkspacePanelMetrics.cardHorizontalPadding).padding(.vertical, WorkspacePanelMetrics.cardVerticalPadding)
                     }
                 }
-            }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: WorkspacePanelMetrics.cardCornerRadius, style: .continuous))
         }.sensoryFeedback(.success, trigger: copyFeedbackSeq).confirmAlert($confirm)
         .sheet(item: $activeSheet) { sheet in
             switch sheet {

@@ -208,4 +208,14 @@ final class ChatStreamHierarchyXCTests: XCTestCase {
         XCTAssertEqual(snap.rows[2].spacingBefore, .normal)
         XCTAssertFalse(snap.rows[2].isFirstRow)
     }
+
+    func testWorkspacePanelMetricsBaselineAlignment() {
+        XCTAssertEqual(WorkspacePanelMetrics.outerHorizontalPadding, 16)
+        XCTAssertEqual(WorkspacePanelMetrics.cardHorizontalPadding, 16)
+        XCTAssertEqual(WorkspacePanelMetrics.cardCornerRadius, 20)
+        XCTAssertEqual(
+            WorkspacePanelMetrics.rowHoverInset + WorkspacePanelMetrics.rowInnerHorizontalPadding,
+            WorkspacePanelMetrics.cardHorizontalPadding
+        )
+    }
 }

@@ -32,6 +32,7 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.WorkspacePanelMetrics
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -94,7 +95,7 @@ internal fun PinnedArtifactsBlock(
         )
         SectionCard {
             if (items.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) {
                     Text(store.t("pinnedArtifactsEmpty"), color = p.mute, fontSize = PebbleFont.secondary)
                 }
             } else {
@@ -107,7 +108,12 @@ internal fun PinnedArtifactsBlock(
                                 .fillMaxWidth()
                                 .testTag("pinnedArtifact.row.${art.path}")
                                 .clickable(enabled = !art.missing) { onOpenFile(art.path, art.displayTitle) }
-                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                .padding(
+                                    start = WorkspacePanelMetrics.cardHorizontalPadding,
+                                    end = WorkspacePanelMetrics.trailingIconButtonEndPadding(16.dp),
+                                    top = 6.dp,
+                                    bottom = 6.dp,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {

@@ -1678,9 +1678,9 @@ extension View {
         self
         #endif
     }
-    func hubTouchTarget(minWidth: CGFloat? = nil, minHeight: CGFloat? = nil) -> some View {
+    func hubTouchTarget(minWidth: CGFloat? = nil, minHeight: CGFloat? = nil, alignment: Alignment = .center) -> some View {
         self
-            .frame(minWidth: minWidth ?? platformMinHitTarget, minHeight: minHeight ?? platformMinHitTarget).contentShape(Rectangle())
+            .frame(minWidth: minWidth ?? platformMinHitTarget, minHeight: minHeight ?? platformMinHitTarget, alignment: alignment).contentShape(Rectangle())
     }
     func hubCompactPillHitTarget() -> some View {
         self
