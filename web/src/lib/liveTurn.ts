@@ -279,6 +279,143 @@ function isStrictlyAscendingSeq(items: readonly { seq: number }[]): boolean {
   return true;
 }
 
+function normalizeBySeq<T extends { seq: number; createdAt: number; order?: number }>(
+  items: T[],
+  mergeSame: (prev: T, next: T) => T,
+): T[] {
+  if (isStrictlyAscendingSeq(items)) return items;
+  const sorted = items.slice().sort((a, b) => a.seq - b.seq);
+  const out: T[] = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    const cur = sorted[i];
+    const lastIdx = out.length - 1;
+    if (lastIdx >= 0 && out[lastIdx].seq === cur.seq) {
+      out[lastIdx] = mergeSame(out[lastIdx], cur);
+    } else {
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+function mergeSegmentSame(prev: LiveTurnSegment, inc: LiveTurnSegment): LiveTurnSegment {
+  const nextOrder = inc.order ?? prev.order;
+  if (prev.text === inc.text && prev.kind === inc.kind && prev.order === nextOrder) {
+    return prev;
+  }
+  const mergedSeg: LiveTurnSegment = {
+    seq: inc.seq,
+    kind: inc.kind,
+    text: inc.text,
+    createdAt: inc.createdAt || prev.createdAt || 0,
+  };
+  if (nextOrder !== undefined) mergedSeg.order = nextOrder;
+  return mergedSeg;
+}
+
+function mergeStepSame(prev: LiveTurnToolStep, inc: LiveTurnToolStep): LiveTurnToolStep {
+  const nextOrder = inc.order ?? prev.order;
+  if (prev.tool === inc.tool && prev.order === nextOrder) {
+    return prev;
+  }
+  const mergedStep: LiveTurnToolStep = {
+    seq: inc.seq,
+    kind: 'tool',
+    tool: inc.tool,
+    createdAt: inc.createdAt || prev.createdAt || 0,
+  };
+  if (nextOrder !== undefined) mergedStep.order = nextOrder;
+  return mergedStep;
+}
+
+function mergeSortedUniqueBySeq<T extends { seq: number; createdAt: number; order?: number }>(
+  existing: T[],
+  incoming: T[],
+  origExisting: T[],
+  mergeSame: (prev: T, next: T) => T,
+  cloneNew: (inc: T) => T,
+): T[] {
+  const eLen = existing.length;
+  const iLen = incoming.length;
+  let ei = 0;
+  let ii = 0;
+  let firstChangeEi = -1;
+  let firstChangeIi = -1;
+  while (ei < eLen && ii < iLen) {
+    const e = existing[ei];
+    const inc = incoming[ii];
+    if (e.seq === inc.seq) {
+      if (mergeSame(e, inc) !== e) {
+        firstChangeEi = ei;
+        firstChangeIi = ii;
+        break;
+      }
+      ei += 1;
+      ii += 1;
+    } else if (e.seq < inc.seq) {
+      ei += 1;
+    } else {
+      firstChangeEi = ei;
+      firstChangeIi = ii;
+      break;
+    }
+  }
+  if (firstChangeEi === -1) {
+    if (ii === iLen) return origExisting;
+    firstChangeEi = ei;
+    firstChangeIi = ii;
+  }
+  const out: T[] = firstChangeEi > 0 ? existing.slice(0, firstChangeEi) : [];
+  ei = firstChangeEi;
+  ii = firstChangeIi;
+  while (ei < eLen && ii < iLen) {
+    const e = existing[ei];
+    const inc = incoming[ii];
+    if (e.seq === inc.seq) {
+      out.push(mergeSame(e, inc));
+      ei += 1;
+      ii += 1;
+    } else if (e.seq < inc.seq) {
+      out.push(e);
+      ei += 1;
+    } else {
+      out.push(cloneNew(inc));
+      ii += 1;
+    }
+  }
+  while (ei < eLen) {
+    out.push(existing[ei]);
+    ei += 1;
+  }
+  while (ii < iLen) {
+    out.push(cloneNew(incoming[ii]));
+    ii += 1;
+  }
+  return out;
+}
+
+function cloneSegment(inc: LiveTurnSegment): LiveTurnSegment {
+  const seg: LiveTurnSegment = {
+    seq: inc.seq,
+    kind: inc.kind,
+    text: inc.text,
+    createdAt: inc.createdAt || 0,
+  };
+  if (inc.order !== undefined) seg.order = inc.order;
+  return seg;
+}
+
+function cloneStep(inc: LiveTurnToolStep): LiveTurnToolStep {
+  const step: LiveTurnToolStep = {
+    seq: inc.seq,
+    kind: 'tool',
+    tool: inc.tool,
+    createdAt: inc.createdAt || 0,
+  };
+  if (inc.order !== undefined) step.order = inc.order;
+  return step;
+}
+
 export function mergeSegmentsMonotonic(existing: LiveTurnSegment[], incoming: LiveTurnSegment[]): LiveTurnSegment[] {
   if (incoming.length === 0) return existing;
   if (existing.length === 0) return incoming;
@@ -288,113 +425,18 @@ export function mergeSegmentsMonotonic(existing: LiveTurnSegment[], incoming: Li
     if (eLen < MAX_LIVE_SEGMENTS) return [...existing, incoming[0]];
     return [...existing.slice(eLen - MAX_LIVE_SEGMENTS + 1), incoming[0]];
   }
-  // Fast path: both arrays are strictly ascending by seq (99%+ of SSE snapshots).
-  // Zero allocations when unchanged; linear two-pointer merge without Map or .sort() when updated/appended.
-  if (isStrictlyAscendingSeq(existing) && isStrictlyAscendingSeq(incoming)) {
-    let ei = 0;
-    let ii = 0;
-    let firstChangeEi = -1;
-    let firstChangeIi = -1;
-    while (ei < eLen && ii < iLen) {
-      const e = existing[ei];
-      const inc = incoming[ii];
-      if (e.seq === inc.seq) {
-        const nextOrder = inc.order ?? e.order;
-        if (e.text !== inc.text || e.kind !== inc.kind || e.order !== nextOrder) {
-          firstChangeEi = ei;
-          firstChangeIi = ii;
-          break;
-        }
-        ei += 1;
-        ii += 1;
-      } else if (e.seq < inc.seq) {
-        ei += 1;
-      } else {
-        firstChangeEi = ei;
-        firstChangeIi = ii;
-        break;
-      }
-    }
-    if (firstChangeEi === -1) {
-      if (ii === iLen) return existing;
-      firstChangeEi = ei;
-      firstChangeIi = ii;
-    }
-    const out: LiveTurnSegment[] = firstChangeEi > 0 ? existing.slice(0, firstChangeEi) : [];
-    ei = firstChangeEi;
-    ii = firstChangeIi;
-    while (ei < eLen && ii < iLen) {
-      const e = existing[ei];
-      const inc = incoming[ii];
-      if (e.seq === inc.seq) {
-        const nextOrder = inc.order ?? e.order;
-        if (e.text !== inc.text || e.kind !== inc.kind || e.order !== nextOrder) {
-          const mergedSeg: LiveTurnSegment = {
-            seq: inc.seq,
-            kind: inc.kind,
-            text: inc.text,
-            createdAt: inc.createdAt || e.createdAt || 0,
-          };
-          if (nextOrder !== undefined) mergedSeg.order = nextOrder;
-          out.push(mergedSeg);
-        } else {
-          out.push(e);
-        }
-        ei += 1;
-        ii += 1;
-      } else if (e.seq < inc.seq) {
-        out.push(e);
-        ei += 1;
-      } else {
-        const mergedSeg: LiveTurnSegment = {
-          seq: inc.seq,
-          kind: inc.kind,
-          text: inc.text,
-          createdAt: inc.createdAt || 0,
-        };
-        if (inc.order !== undefined) mergedSeg.order = inc.order;
-        out.push(mergedSeg);
-        ii += 1;
-      }
-    }
-    while (ei < eLen) {
-      out.push(existing[ei]);
-      ei += 1;
-    }
-    while (ii < iLen) {
-      const inc = incoming[ii];
-      const mergedSeg: LiveTurnSegment = {
-        seq: inc.seq,
-        kind: inc.kind,
-        text: inc.text,
-        createdAt: inc.createdAt || 0,
-      };
-      if (inc.order !== undefined) mergedSeg.order = inc.order;
-      out.push(mergedSeg);
-      ii += 1;
-    }
-    return out.length > MAX_LIVE_SEGMENTS ? out.slice(-MAX_LIVE_SEGMENTS) : out;
-  }
-  const bySeq = new Map<number, LiveTurnSegment>();
-  for (const seg of existing) bySeq.set(seg.seq, seg);
-  let changed = false;
-  for (const seg of incoming) {
-    const prev = bySeq.get(seg.seq);
-    const nextOrder = seg.order ?? prev?.order;
-    if (!prev || prev.text !== seg.text || prev.kind !== seg.kind || prev.order !== nextOrder) {
-      const mergedSeg: LiveTurnSegment = {
-        seq: seg.seq,
-        kind: seg.kind,
-        text: seg.text,
-        createdAt: seg.createdAt || prev?.createdAt || 0,
-      };
-      if (nextOrder !== undefined) mergedSeg.order = nextOrder;
-      bySeq.set(seg.seq, mergedSeg);
-      changed = true;
-    }
-  }
-  if (!changed) return existing;
-  const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+  // Sorted two-pointer merge avoids Map allocation and full-array re-sorting even when
+  // incoming snapshots contain out-of-order or duplicate seq entries.
+  const normExisting = normalizeBySeq(existing, mergeSegmentSame);
+  const normIncoming = normalizeBySeq(incoming, mergeSegmentSame);
+  const merged = mergeSortedUniqueBySeq(
+    normExisting,
+    normIncoming,
+    existing,
+    mergeSegmentSame,
+    cloneSegment,
+  );
+  if (merged === existing) return existing;
   return merged.length > MAX_LIVE_SEGMENTS ? merged.slice(-MAX_LIVE_SEGMENTS) : merged;
 }
 
@@ -576,113 +618,16 @@ export function mergeStepsMonotonic(existing: LiveTurnToolStep[], incoming: Live
     if (eLen < MAX_LIVE_STEPS) return [...existing, incoming[0]];
     return [...existing.slice(eLen - MAX_LIVE_STEPS + 1), incoming[0]];
   }
-  if (isStrictlyAscendingSeq(existing) && isStrictlyAscendingSeq(incoming)) {
-    let ei = 0;
-    let ii = 0;
-    let firstChangeEi = -1;
-    let firstChangeIi = -1;
-    while (ei < eLen && ii < iLen) {
-      const e = existing[ei];
-      const inc = incoming[ii];
-      if (e.seq === inc.seq) {
-        const nextOrder = inc.order ?? e.order;
-        if (e.tool !== inc.tool || e.order !== nextOrder) {
-          firstChangeEi = ei;
-          firstChangeIi = ii;
-          break;
-        }
-        ei += 1;
-        ii += 1;
-      } else if (e.seq < inc.seq) {
-        ei += 1;
-      } else {
-        firstChangeEi = ei;
-        firstChangeIi = ii;
-        break;
-      }
-    }
-    if (firstChangeEi === -1) {
-      if (ii === iLen) return existing;
-      firstChangeEi = ei;
-      firstChangeIi = ii;
-    }
-    const out: LiveTurnToolStep[] = firstChangeEi > 0 ? existing.slice(0, firstChangeEi) : [];
-    ei = firstChangeEi;
-    ii = firstChangeIi;
-    while (ei < eLen && ii < iLen) {
-      const e = existing[ei];
-      const inc = incoming[ii];
-      if (e.seq === inc.seq) {
-        const nextOrder = inc.order ?? e.order;
-        if (e.tool !== inc.tool || e.order !== nextOrder) {
-          const mergedStep: LiveTurnToolStep = {
-            seq: inc.seq,
-            kind: 'tool',
-            tool: inc.tool,
-            createdAt: inc.createdAt || e.createdAt || 0,
-          };
-          if (nextOrder !== undefined) mergedStep.order = nextOrder;
-          out.push(mergedStep);
-        } else {
-          out.push(e);
-        }
-        ei += 1;
-        ii += 1;
-      } else if (e.seq < inc.seq) {
-        out.push(e);
-        ei += 1;
-      } else {
-        const mergedStep: LiveTurnToolStep = {
-          seq: inc.seq,
-          kind: 'tool',
-          tool: inc.tool,
-          createdAt: inc.createdAt || 0,
-        };
-        if (inc.order !== undefined) mergedStep.order = inc.order;
-        out.push(mergedStep);
-        ii += 1;
-      }
-    }
-    while (ei < eLen) {
-      out.push(existing[ei]);
-      ei += 1;
-    }
-    while (ii < iLen) {
-      const inc = incoming[ii];
-      const mergedStep: LiveTurnToolStep = {
-        seq: inc.seq,
-        kind: 'tool',
-        tool: inc.tool,
-        createdAt: inc.createdAt || 0,
-      };
-      if (inc.order !== undefined) mergedStep.order = inc.order;
-      out.push(mergedStep);
-      ii += 1;
-    }
-    return trimSteps(out);
-  }
-  const bySeq = new Map<number, LiveTurnToolStep>();
-  for (const s of existing) {
-    bySeq.set(s.seq, s);
-  }
-  let changed = false;
-  for (const s of incoming) {
-    const prev = bySeq.get(s.seq);
-    const nextOrder = s.order ?? prev?.order;
-    if (!prev || prev.tool !== s.tool || prev.order !== nextOrder) {
-      const mergedStep: LiveTurnToolStep = {
-        seq: s.seq,
-        kind: 'tool',
-        tool: s.tool,
-        createdAt: s.createdAt || prev?.createdAt || 0,
-      };
-      if (nextOrder !== undefined) mergedStep.order = nextOrder;
-      bySeq.set(s.seq, mergedStep);
-      changed = true;
-    }
-  }
-  if (!changed) return existing;
-  const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+  const normExisting = normalizeBySeq(existing, mergeStepSame);
+  const normIncoming = normalizeBySeq(incoming, mergeStepSame);
+  const merged = mergeSortedUniqueBySeq(
+    normExisting,
+    normIncoming,
+    existing,
+    mergeStepSame,
+    cloneStep,
+  );
+  if (merged === existing) return existing;
   return trimSteps(merged);
 }
 

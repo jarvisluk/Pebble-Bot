@@ -485,7 +485,48 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     ]
   );
 
-  const timeline = useMemo(() => {
+  const staticTimelineMeta = useMemo(() => {
+    let maxOrder = 0;
+    let allOrdered = true;
+    const nonToolSeqs = new Set<number>();
+    const ids = new Set<string>();
+    for (let i = 0; i < staticTimeline.length; i += 1) {
+      const item = staticTimeline[i];
+      if (item.kind !== 'tool_burst') nonToolSeqs.add(item.seq);
+      if (item.order > maxOrder) maxOrder = item.order;
+      if (item.order <= 0) allOrdered = false;
+      ids.add(item.id);
+    }
+    return { maxOrder, allOrdered, nonToolSeqs, ids };
+  }, [staticTimeline]);
+
+  const displayStaticTimeline = useMemo(
+    () => (showThinking ? staticTimeline : staticTimeline.filter((item) => item.kind !== 'thought')),
+    [staticTimeline, showThinking]
+  );
+  const visibleStaticTimeline = useMemo(
+    () => visibleLiveTimelineItems(displayStaticTimeline, expanded),
+    [displayStaticTimeline, expanded]
+  );
+  const staticProseOnly = useMemo(() => {
+    if (expanded || displayStaticTimeline.length === 0) return displayStaticTimeline;
+    let allProse = true;
+    for (let i = 0; i < displayStaticTimeline.length; i += 1) {
+      if (displayStaticTimeline[i].kind !== 'prose') {
+        allProse = false;
+        break;
+      }
+    }
+    if (allProse) return displayStaticTimeline;
+    return displayStaticTimeline.filter((item) => item.kind === 'prose');
+  }, [displayStaticTimeline, expanded]);
+
+  // Decouple high-frequency interimText token updates from static timeline filtering & visibility scans.
+  const tailResolution = useMemo<
+    | { mode: 'static' }
+    | { mode: 'append'; item: LinearTimelineItem }
+    | { mode: 'rebuild'; items: LinearTimelineItem[] }
+  >(() => {
     const activeText = liveTurn.interimText.trim();
     const fallbackText = !activeText && staticTimeline.length === 0 ? liveTurn.text.trim() : '';
     const tailText = activeText || fallbackText;
@@ -495,7 +536,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
         ? 'prose'
         : '';
     if (!tailText || !tailKind || (tailKind === 'prose' && isNoReplyMarker(tailText))) {
-      return staticTimeline;
+      return { mode: 'static' };
     }
 
     const baseLen = staticTimeline.length;
@@ -506,7 +547,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
       lastBase.kind === tailKind &&
       lastBase.text === tailText
     ) {
-      return staticTimeline;
+      return { mode: 'static' };
     }
 
     const tailOrder =
@@ -518,55 +559,45 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
 
     if (baseLen > 0) {
       if (liveTurn.segmentSeq <= 0) {
-        return buildLinearTimeline(liveTurn);
+        return { mode: 'rebuild', items: buildLinearTimeline(liveTurn) };
       }
-      let maxOrder = 0;
-      let allOrdered = true;
-      for (let i = 0; i < baseLen; i += 1) {
-        const item = staticTimeline[i];
-        if (item.kind !== 'tool_burst' && liveTurn.segmentSeq > 0 && item.seq === liveTurn.segmentSeq) {
-          return buildLinearTimeline(liveTurn);
-        }
-        if (item.order > maxOrder) maxOrder = item.order;
-        if (item.order <= 0) allOrdered = false;
+      if (staticTimelineMeta.nonToolSeqs.has(liveTurn.segmentSeq)) {
+        return { mode: 'rebuild', items: buildLinearTimeline(liveTurn) };
       }
-      if (allOrdered && maxOrder > 0 && tailOrder > 0 && tailOrder < maxOrder) {
-        return buildLinearTimeline(liveTurn);
+      if (
+        staticTimelineMeta.allOrdered &&
+        staticTimelineMeta.maxOrder > 0 &&
+        tailOrder > 0 &&
+        tailOrder < staticTimelineMeta.maxOrder
+      ) {
+        return { mode: 'rebuild', items: buildLinearTimeline(liveTurn) };
       }
     }
 
     const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : baseLen + 1;
     const baseId = `${tailKind}-${tailSeq}`;
     let id = baseId;
-    if (baseLen > 0) {
-      let hasDup = false;
-      for (let i = 0; i < baseLen; i += 1) {
-        if (staticTimeline[i].id === baseId) {
-          hasDup = true;
-          break;
-        }
-      }
-      if (hasDup) {
-        const used = new Set<string>();
-        for (let i = 0; i < baseLen; i += 1) used.add(staticTimeline[i].id);
-        let n = 2;
-        while (used.has(`${baseId}-${n}`)) n += 1;
-        id = `${baseId}-${n}`;
-      }
+    if (baseLen > 0 && staticTimelineMeta.ids.has(baseId)) {
+      let n = 2;
+      while (staticTimelineMeta.ids.has(`${baseId}-${n}`)) n += 1;
+      id = `${baseId}-${n}`;
     }
 
-    const tailItem: LinearTimelineItem = {
-      id,
-      kind: tailKind,
-      seq: tailSeq,
-      order: tailOrder,
-      createdAt: liveTurn.startedAt || 0,
-      text: tailText,
-      isActive: true,
+    return {
+      mode: 'append',
+      item: {
+        id,
+        kind: tailKind,
+        seq: tailSeq,
+        order: tailOrder,
+        createdAt: liveTurn.startedAt || 0,
+        text: tailText,
+        isActive: true,
+      },
     };
-    return baseLen === 0 ? [tailItem] : [...staticTimeline, tailItem];
   }, [
     staticTimeline,
+    staticTimelineMeta,
     liveTurn.interimText,
     liveTurn.text,
     liveTurn.interimKind,
@@ -574,14 +605,50 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     liveTurn.interimOrder,
     liveTurn.startedAt,
   ]);
-  const displayTimeline = useMemo(
-    () => (showThinking ? timeline : timeline.filter((item) => item.kind !== 'thought')),
-    [timeline, showThinking]
-  );
-  const visibleTimeline = useMemo(
-    () => visibleLiveTimelineItems(displayTimeline, expanded),
-    [displayTimeline, expanded]
-  );
+
+  const rebuiltDisplayTimeline = useMemo(() => {
+    if (tailResolution.mode !== 'rebuild') return undefined;
+    return showThinking
+      ? tailResolution.items
+      : tailResolution.items.filter((item) => item.kind !== 'thought');
+  }, [tailResolution, showThinking]);
+
+  const timelineLength =
+    tailResolution.mode === 'static'
+      ? staticTimeline.length
+      : tailResolution.mode === 'append'
+        ? staticTimeline.length + 1
+        : tailResolution.items.length;
+
+  const displayTimelineLength =
+    tailResolution.mode === 'static'
+      ? displayStaticTimeline.length
+      : tailResolution.mode === 'append'
+        ? displayStaticTimeline.length + (showThinking || tailResolution.item.kind !== 'thought' ? 1 : 0)
+        : (rebuiltDisplayTimeline?.length ?? 0);
+
+  const visibleTimeline = useMemo(() => {
+    if (tailResolution.mode === 'static') return visibleStaticTimeline;
+    if (tailResolution.mode === 'rebuild') {
+      return visibleLiveTimelineItems(rebuiltDisplayTimeline ?? [], expanded);
+    }
+    const tailItem = tailResolution.item;
+    if (!showThinking && tailItem.kind === 'thought') {
+      return visibleStaticTimeline;
+    }
+    if (expanded) {
+      return displayStaticTimeline.length === 0 ? [tailItem] : [...displayStaticTimeline, tailItem];
+    }
+    return staticProseOnly.length === 0 ? [tailItem] : [...staticProseOnly, tailItem];
+  }, [
+    tailResolution,
+    visibleStaticTimeline,
+    rebuiltDisplayTimeline,
+    displayStaticTimeline,
+    staticProseOnly,
+    showThinking,
+    expanded,
+  ]);
   const toolChips = useMemo(() => aggregateToolChips(liveTurn.steps), [liveTurn.steps]);
   const semanticSummary = useMemo(
     () => formatToolSummary(toolChips, (k, vars) => translate(lang, k, vars)),
@@ -596,7 +663,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   const mood = pebbleMoodFor(liveTurn.lastTool, liveTurn.interimKind, waiting);
 
   const drawerHistory = useMemo(() => {
-    if (!expanded || displayTimeline.length > 0) return EMPTY_DRAWER_HISTORY;
+    if (!expanded || displayTimelineLength > 0) return EMPTY_DRAWER_HISTORY;
     const items = showThinking
       ? [...liveTurn.segments]
       : liveTurn.segments.filter((seg) => seg.kind !== 'thought');
@@ -615,11 +682,11 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
       });
     }
     return items;
-  }, [expanded, displayTimeline.length, showThinking, liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
+  }, [expanded, displayTimelineLength, showThinking, liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
 
   const hasRawText =
     expanded &&
-    timeline.length === 0 &&
+    timelineLength === 0 &&
     drawerHistory.length === 0 &&
     Boolean(liveTurn.text && liveTurn.text.trim()) &&
     (showThinking || liveTurn.interimKind !== 'thought');
@@ -686,7 +753,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
               </span>
             )}
           </summary>
-          {expanded && displayTimeline.length === 0 && (
+          {expanded && displayTimelineLength === 0 && (
             <div className="agent-reply-body">
               {toolChips.length > 0 && (
                 <div className="agent-reply-tools">
