@@ -496,3 +496,42 @@ func TestCheckRoutineModelAvailablePiThinkingAndStaticCatalogHarnesses(t *testin
 		}
 	}
 }
+
+func TestResolveSystemAlertTargetBotPrefersPublicCoordinatorAndExcludesPrivate(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(&fakeHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "secret", Name: "Secret", Workspace: filepath.Join(tmp, "workspaces", "secret"), Harness: "fake", PrivateSessions: true},
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "fake"},
+			{ID: "coordinator", Name: "Coordinator", Workspace: filepath.Join(tmp, "workspaces", "coordinator"), Harness: "fake"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if got := h.ResolveSystemAlertTargetBot(); got != "coordinator" {
+		t.Fatalf("ResolveSystemAlertTargetBot() = %q, want coordinator", got)
+	}
+
+	// Only private bots -> returns empty (never leaks system alerts into PrivateSessions bot).
+	cfgPriv := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "secret", Name: "Secret", Workspace: filepath.Join(tmp, "workspaces", "secret"), Harness: "fake", PrivateSessions: true}},
+	}
+	hPriv := New(cfgPriv, store, nil, reg)
+	defer hPriv.Close()
+	if got := hPriv.ResolveSystemAlertTargetBot(); got != "" {
+		t.Fatalf("ResolveSystemAlertTargetBot() with only private bot = %q, want empty", got)
+	}
+}

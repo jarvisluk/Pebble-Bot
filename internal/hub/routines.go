@@ -1080,7 +1080,7 @@ func (h *Hub) MarkReceiptsInjected(ids []string) error {
 	return h.store.MarkReceiptsInjected(ids)
 }
 func (h *Hub) BroadcastRoutineRun(run state.RoutineRun) {
-	h.broadcast(Event{Type: "routine_run", BotID: run.BotID, Payload: run})
+	h.broadcastInternalWithMode(Event{Type: "routine_run", BotID: run.BotID, Payload: run}, pushModeNoPush)
 }
 func (h *Hub) registerIsolatedCancel(botID string, cancel context.CancelFunc) uint64 {
 	id := h.isolatedSeq.Add(1)

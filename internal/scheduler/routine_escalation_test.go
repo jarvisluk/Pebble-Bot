@@ -45,7 +45,18 @@ func TestRoutineFailureContextPersistenceEscalationAndRecovery(t *testing.T) {
 		Error:       "host dns timeout",
 	}, "schedule")
 
-	listJobAErrors := func() []state.ChatMessage {
+	listJobAWakes := func() []string {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		var out []string
+		for _, c := range fh.calls {
+			if !c.Ephemeral && strings.Contains(c.Prompt, "[Background Failure Alert: Job A]") {
+				out = append(out, c.Prompt)
+			}
+		}
+		return out
+	}
+	listRawErrorBars := func() []state.ChatMessage {
 		msgs, _ := store.ListMessages("ops", 100)
 		var out []state.ChatMessage
 		for _, m := range msgs {
@@ -54,6 +65,14 @@ func TestRoutineFailureContextPersistenceEscalationAndRecovery(t *testing.T) {
 			}
 		}
 		return out
+	}
+	waitForWakes := func(want int) []string {
+		t.Helper()
+		s.Wait()
+		waitForCondition(t, 10*time.Second, "Job A main bot wakes", func() bool {
+			return len(listJobAWakes()) >= want
+		})
+		return listJobAWakes()
 	}
 
 	failA := func(advance time.Duration, errMsg string) {
@@ -68,83 +87,63 @@ func TestRoutineFailureContextPersistenceEscalationAndRecovery(t *testing.T) {
 		}, "schedule")
 	}
 
-	// Failure #1: posts initial error card with 4 context items; first_failed_at persisted.
+	// Failure #1 (single transient 503): completely silent (no raw chat error bar, no wake), first_failed_at persisted.
 	failA(0, "upstream 503 unavailable")
-	errs := listJobAErrors()
-	tbGotEq(t, len(errs), 1, "expected 1 error card after failure #1, got %d")
-	for _, want := range []string{
-		"Consecutive failures: 1",
-		"Backoff: none",
-		"Same-host failing routines: 1 other (2 total on this host)",
-	} {
-		tbFailIf(t, !strings.Contains(errs[0].Text, want), "failure #1 card missing %q in:\n%s", want, errs[0].Text)
-	}
+	tbGotEq(t, len(listRawErrorBars()), 0, "expected 0 raw chat error bars after transient failure #1, got %d")
+	tbGotEq(t, len(listJobAWakes()), 0, "expected 0 wakes after transient failure #1, got %d")
 	persisted, ok := store.GetRoutineFailureState("ops", schedA.EffectiveID())
 	tbFailIf(t, !ok || persisted.ConsecutiveFailures != 1 || persisted.FirstFailedAt == "", "expected persisted failure state, got ok=%v st=%+v", ok, persisted)
 	firstTS := persisted.FirstFailedAt
 
-	// Failure #2 (identical error, +10m): deduplicated (still 1 card), counter advances to 2.
+	// Failure #2 (identical transient error, +10m): still silent, counter advances to 2.
 	failA(10*time.Minute, "upstream 503 unavailable")
-	tbGotEq(t, len(listJobAErrors()), 1, "expected failure #2 deduplicated, got %d")
+	tbGotEq(t, len(listRawErrorBars()), 0, "expected 0 raw chat error bars after failure #2, got %d")
+	tbGotEq(t, len(listJobAWakes()), 0, "expected 0 wakes after failure #2, got %d")
 
 	// Simulate watch backoff active before failure #3.
 	s.recordWatchFailure("ops", schedA.EffectiveID(), "hash-1")
 	s.recordWatchFailure("ops", schedA.EffectiveID(), "hash-1") // 2nd failure triggers 15m backoff
 
-	// Failure #3 (+10m, total failing 20m): escalates!
+	// Failure #3 (+10m, total failing 20m): escalates via silent triage -> main bot wake with full context!
 	failA(10*time.Minute, "upstream 503 unavailable")
-	errs = listJobAErrors()
-	tbGotEq(t, len(errs), 2, "expected escalation card at failure #3, got %d")
+	wakes := waitForWakes(1)
+	tbGotEq(t, len(wakes), 1, "expected 1 main bot wake at failure #3, got %d")
+	tbGotEq(t, len(listRawErrorBars()), 0, "expected 0 raw system error bars even on escalation, got %d")
 	for _, want := range []string{
 		"Escalation: 3 consecutive failures",
 		"Consecutive failures: 3 (failing for 20m",
 		"Backoff: active (until",
 		"Same-host failing routines: 1 other (2 total on this host)",
 	} {
-		tbFailIf(t, !strings.Contains(errs[1].Text, want), "failure #3 card missing %q in:\n%s", want, errs[1].Text)
+		tbFailIf(t, !strings.Contains(wakes[0], want), "failure #3 wake missing %q in:\n%s", want, wakes[0])
 	}
 	// Ensure first_failed_at was NEVER cleared by alert or backoff.
 	persisted, ok = store.GetRoutineFailureState("ops", schedA.EffectiveID())
 	tbFailIf(t, !ok || persisted.FirstFailedAt != firstTS || persisted.ConsecutiveFailures != 3, "expected preserved firstFailedAt=%s count=3, got %+v", firstTS, persisted)
 
-	// Failures #4..#9 (+5m each -> +30m, total 50m): deduplicated (still 2 cards).
-	for i := 4; i <= 9; i++ {
+	// Failures #4..#10 (+5m each -> within 6h fold window): strongly folded (no repeat wake spam).
+	for i := 4; i <= 10; i++ {
 		failA(5*time.Minute, "upstream 503 unavailable")
 	}
-	tbGotEq(t, len(listJobAErrors()), 2, "expected failures #4..#9 deduplicated, got %d")
+	s.Wait()
+	tbGotEq(t, len(listJobAWakes()), 1, "expected failures #4..#10 folded within 6h cooldown, got %d")
 
-	// Failure #10 (+5m, total 55m): escalates!
-	failA(5*time.Minute, "upstream 503 unavailable")
-	errs = listJobAErrors()
-	tbGotEq(t, len(errs), 3, "expected escalation card at failure #10, got %d")
-	for _, want := range []string{
-		"Escalation: 10 consecutive failures",
-		"Consecutive failures: 10 (failing for 55m",
-	} {
-		tbFailIf(t, !strings.Contains(errs[2].Text, want), "failure #10 card missing %q in:\n%s", want, errs[2].Text)
-	}
+	// Failure #11 (+6h15m -> past 6h fold window and >= 2h repeat gap): wakes again cleanly!
+	failA(6*time.Hour+15*time.Minute, "upstream 503 unavailable")
+	wakes = waitForWakes(2)
+	tbGotEq(t, len(wakes), 2, "expected repeat wake after 6h fold cooldown, got %d")
+	tbFailIf(t, !strings.Contains(wakes[1], "Consecutive failures: 11"), "expected consecutive=11 in repeat wake, got:\n%s", wakes[1])
 
-	// Failure #11 (+75m -> total 2h 10m >= 2h): escalates on >=2h duration milestone!
-	failA(75*time.Minute, "upstream 503 unavailable")
-	errs = listJobAErrors()
-	tbGotEq(t, len(errs), 4, "expected escalation card at >=2h sustained failure, got %d")
-	for _, want := range []string{
-		">= 2h",
-		"Consecutive failures: 11 (failing for 2h 10m",
-	} {
-		tbFailIf(t, !strings.Contains(errs[3].Text, want), ">=2h card missing %q in:\n%s", want, errs[3].Text)
-	}
-
-	// Recovery clears persisted failure state completely.
+	// Recovery clears persisted failure state and wake fold state completely.
 	s.clearRoutineFailureState("ops", schedA.EffectiveID())
 	_, stillExists := store.GetRoutineFailureState("ops", schedA.EffectiveID())
 	tbFailIf(t, stillExists, "expected recovery to delete persisted routine failure state")
 
-	// Next failure starts cleanly from #1 with fresh timestamp.
+	// Next single transient failure starts cleanly from #1 and stays silent again.
 	failA(10*time.Minute, "upstream 503 unavailable")
-	errs = listJobAErrors()
-	tbGotEq(t, len(errs), 5, "expected fresh failure #1 card after recovery, got %d")
-	tbFailIf(t, !strings.Contains(errs[4].Text, "Consecutive failures: 1"), "expected reset consecutive count=1, got:\n%s", errs[4].Text)
+	persisted, ok = store.GetRoutineFailureState("ops", schedA.EffectiveID())
+	tbFailIf(t, !ok || persisted.ConsecutiveFailures != 1, "expected reset consecutive count=1, got ok=%v st=%+v", ok, persisted)
+	tbGotEq(t, len(listJobAWakes()), 2, "expected fresh transient failure #1 after recovery to stay silent, got %d")
 }
 
 func TestRoutineTriagePromptIncludesFourContextFields(t *testing.T) {

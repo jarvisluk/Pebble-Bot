@@ -492,6 +492,15 @@ func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, chec
 			}
 			report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "routine", Code: "memory_dream_error", BotID: "_system", TargetID: "memory_dream", Message: msg})
 		}
+		if lastNotice, ok := s.hub.LatestRoutineRun("_system", "memory_dream_notice"); ok && lastNotice.Status == "error" {
+			msg := "last memory dream morning notice run failed"
+			if principal.Kind != principalScoped {
+				if errText := sanitizeHealthSingleLine(lastNotice.Error, 160); errText != "" {
+					msg = "last memory dream morning notice run failed: " + errText
+				}
+			}
+			report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "routine", Code: "memory_dream_notice_error", BotID: "_system", TargetID: "memory_dream_notice", Message: msg})
+		}
 	}
 	report.Issues = append(report.Issues, s.collectIncidentHealthGuards(now, stuckThreshold, stuckSec, principal)...)
 	sortHealthIssues(report.Issues)

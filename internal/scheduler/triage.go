@@ -95,19 +95,33 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 	return s.maybeStartRoutineTriageWithContext(botID, rid, sched, run, trigger, nil)
 }
 func (s *Scheduler) maybeStartRoutineTriageWithContext(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string, failCtx *hub.RoutineFailureContext) bool {
-	if s.hub == nil || s.hub.IsDraining() {
-		return false
-	}
-	if trigger == routineTriageTriggerMarker {
-		return false
-	}
 	mode := sched.EffectiveOnError()
 	if mode != config.RoutineOnErrorTriage && mode != config.RoutineOnErrorAutoHeal {
 		return false
 	}
-	if key := jobKey(botID, rid); !s.allowRoutineTriage(key, run.Error, s.currentTime()) {
+	cls := classifyRoutineFailure(run.Error, routineFailureOptions{})
+	started, inFlight := s.startRoutineTriageAndEscalate(botID, rid, sched, run, trigger, mode, cls, failCtx)
+	return started || inFlight
+}
+func (s *Scheduler) startRoutineTriageAndEscalate(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger, mode string, cls classifiedRoutineFailure, failCtx *hub.RoutineFailureContext) (started bool, alreadyInFlight bool) {
+	if s.hub == nil || s.hub.IsDraining() {
+		return false, false
+	}
+	if trigger == routineTriageTriggerMarker {
+		return false, false
+	}
+	if mode != config.RoutineOnErrorTriage && mode != config.RoutineOnErrorAutoHeal {
+		return false, false
+	}
+	key := jobKey(botID, rid)
+	if !s.tryAcquireTriageInFlight(key) {
+		log.Printf("[scheduler] routine triage already in flight for %s/%s", botID, rid)
+		return false, true
+	}
+	if !s.allowRoutineTriage(key, cls.Code+"|"+run.Error, s.currentTime()) {
+		s.releaseTriageInFlight(key)
 		log.Printf("[scheduler] skipping routine triage for %s/%s (cooldown or daily cap reached)", botID, rid)
-		return false
+		return false, false
 	}
 	permMode := sched.PermissionMode
 	zzSet(mode == config.RoutineOnErrorTriage, &permMode, config.PermissionModePlan)
@@ -118,44 +132,65 @@ func (s *Scheduler) maybeStartRoutineTriageWithContext(botID, rid string, sched 
 	if triageModel == "" && strings.EqualFold(triageHarness, strings.TrimSpace(sched.Harness)) {
 		triageModel = strings.TrimSpace(sched.Model)
 	}
-	started := s.hub.GoBackground(func() {
+	s.wg.Add(1)
+	ok := s.hub.GoBackground(func() {
+		defer s.wg.Done()
+		defer s.releaseTriageInFlight(key)
 		triageCtx, cancel := context.WithTimeout(s.rootCtx(), routineTriageTimeout)
 		defer cancel()
-		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: triageHarness, Model: triageModel, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), RuntimeSetupCommand: strings.TrimSpace(sched.SetupCommand), ManagedDelivery: true})
+		if hubCtx := s.hub.TurnContext(); hubCtx != nil {
+			stopAfter := context.AfterFunc(hubCtx, cancel)
+			defer stopAfter()
+		}
+		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: title, Prompt: prompt, Harness: triageHarness, Model: triageModel, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), RuntimeSetupCommand: strings.TrimSpace(sched.SetupCommand), ManagedDelivery: true})
 		if err != nil {
+			if s.hub.IsClosed() || s.hub.IsDraining() {
+				return
+			}
 			log.Printf("[scheduler] routine triage spawn failed %s/%s: %v", botID, rid, err)
-			s.hub.AppendRoutineErrorWithContext(botID, sched.Name, run.Error, errTaskID, failCtx)
+			s.wakeMainBotForRoutineFailure(botID, rid, sched, run, cls, failCtx, "", errTaskID)
 			return
 		}
 		finishedTask, waitErr := s.hub.WaitTask(triageCtx, task.ID)
 		if waitErr != nil || finishedTask == nil || finishedTask.Status != state.TaskStatusCompleted {
 			if waitErr != nil {
 				_, _ = s.hub.CancelTask(task.ID)
+				if s.hub.IsClosed() || s.hub.IsDraining() {
+					return
+				}
 				log.Printf("[scheduler] routine triage timed out/failed %s/%s: %v", botID, rid, waitErr)
 			} else if finishedTask != nil {
+				if s.hub.IsClosed() || s.hub.IsDraining() {
+					return
+				}
 				log.Printf("[scheduler] routine triage ended with status=%s %s/%s: %s", finishedTask.Status, botID, rid, finishedTask.Error)
 			}
-			s.hub.AppendRoutineErrorWithContext(botID, sched.Name, run.Error, errTaskID, failCtx)
+			s.wakeMainBotForRoutineFailure(botID, rid, sched, run, cls, failCtx, "", errTaskID)
 			return
 		}
-		reply, resolved := strings.TrimSpace(finishedTask.Output), false
+		reply := strings.TrimSpace(finishedTask.Output)
 		if mode == config.RoutineOnErrorAutoHeal && strings.Contains(reply, autoHealResolvedMarker) {
-			resolved, reply = true, strings.TrimSpace(strings.ReplaceAll(reply, autoHealResolvedMarker, ""))
 			if _, ackErr := s.hub.AckRoutineError(botID, rid); ackErr != nil {
 				log.Printf("[scheduler] auto-heal ack failed %s/%s: %v", botID, rid, ackErr)
 			}
-		}
-		if reply == "" {
-			if resolved {
-				reply = formatAutoHealedRoutineReply(cmp.Or(strings.TrimSpace(sched.Name), strings.TrimSpace(rid)), run.Error)
-			} else {
-				s.hub.AppendRoutineErrorWithContext(botID, sched.Name, run.Error, errTaskID, failCtx)
-				return
-			}
+			s.clearRoutineFailureState(botID, rid)
+			s.hub.LogDiag("info", "routine", formatAutoHealedRoutineReply(cmp.Or(strings.TrimSpace(sched.Name), strings.TrimSpace(rid)), run.Error), map[string]string{
+				"botId":     botID,
+				"routineId": rid,
+				"taskId":    finishedTask.ID,
+				"code":      cls.Code,
+			})
+			log.Printf("[scheduler] silently auto-healed routine %s/%s", botID, rid)
+			return
 		}
 		stageTaskID := finishedTask.ID
 		zzSet(errTaskID != "", &stageTaskID, errTaskID)
-		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, reply, finishedTask.DurationMs, finishedTask.CostUSD, finishedTask.InputTokens, finishedTask.OutputTokens, &state.StageRef{Kind: "task", Title: title, TaskID: stageTaskID})
+		s.wakeMainBotForRoutineFailure(botID, rid, sched, run, cls, failCtx, reply, stageTaskID)
 	})
-	return started
+	if !ok {
+		s.wg.Done()
+		s.releaseTriageInFlight(key)
+		return false, false
+	}
+	return true, false
 }
