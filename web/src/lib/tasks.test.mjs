@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import fs, { readFileSync } from 'node:fs'; import path from 'node:path'; import test from 'node:test'; import { blockedTasksForDock, buildChatTakeoverBannerModel, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskCoveredByTopTakeover, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, rippleMemberRepoBadge, selectChatBannerTakeover, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList, visibleBlockedTasksForDock } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import fs, { readFileSync } from 'node:fs'; import path from 'node:path'; import test from 'node:test'; import { blockedTasksForDock, buildChatTakeoverBannerModel, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatHostBadgeLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskCoveredByTopTakeover, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, resolveTaskHostBadge, rippleMemberRepoBadge, selectChatBannerTakeover, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList, visibleBlockedTasksForDock } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -407,4 +407,39 @@ test('buildChatTakeoverBannerModel enforces slim default-collapsed single-row ba
   assert.ok(taskStripSrc.includes('visibleBlockedTasksForDock'), 'TaskStrip must deduplicate against active top takeover');
   const layoutCss = readFileSync(new URL('../styles/layout.css', import.meta.url), 'utf8');
   assert.ok(layoutCss.includes('.to-banner.is-takeover .to-banner-row { flex-direction: row; align-items: center; flex-wrap: nowrap;'), 'Mobile takeover row must stay single-row');
+});
+
+test('formatHostBadgeLabel and resolveTaskHostBadge produce compact host pills with full tooltips', () => {
+  assert.equal(formatHostBadgeLabel('MacBook Pro'), 'MBP');
+  assert.equal(formatHostBadgeLabel('macbook-pro-m4'), 'MBP');
+  assert.equal(formatHostBadgeLabel('MacBook Air'), 'MBA');
+  assert.equal(formatHostBadgeLabel('Mac mini'), 'Mini');
+  assert.equal(formatHostBadgeLabel('host:mac-mini-01'), 'Mini');
+  assert.equal(formatHostBadgeLabel('Mac Studio'), 'Studio');
+  assert.equal(formatHostBadgeLabel('predator-a0c1'), 'Predator');
+  assert.equal(formatHostBadgeLabel('Predator'), 'Predator');
+  assert.equal(formatHostBadgeLabel('local'), 'Local');
+  assert.equal(formatHostBadgeLabel(''), '');
+  assert.equal(formatHostBadgeLabel('   '), '');
+  assert.equal(formatHostBadgeLabel('buildbox-9f2a'), 'buildbox');
+  const longHost = formatHostBadgeLabel('superlonghostname01');
+  assert.ok(longHost.length <= 12);
+  assert.equal(longHost, 'superlongho…');
+
+  const nodes = [
+    { id: 'n_mbp', name: 'MacBook Pro', online: true },
+    { id: 'n_pred', name: 'predator-a0c1', online: true },
+  ];
+  assert.equal(resolveTaskHostBadge(null, nodes), null);
+  assert.equal(resolveTaskHostBadge({ deviceId: '' }, nodes), null);
+  assert.equal(resolveTaskHostBadge({ deviceId: '   ', originHost: '' }, nodes), null);
+  assert.deepEqual(resolveTaskHostBadge({ deviceId: 'local' }, nodes), { label: 'Local', full: 'local' });
+  assert.deepEqual(resolveTaskHostBadge({ deviceId: 'local' }, nodes, 'Mac mini'), { label: 'Mini', full: 'Mac mini' });
+  assert.deepEqual(resolveTaskHostBadge({ deviceId: 'n_mbp' }, nodes), { label: 'MBP', full: 'MacBook Pro' });
+  assert.deepEqual(resolveTaskHostBadge({ deviceId: 'host:n_pred' }, nodes), { label: 'Predator', full: 'predator-a0c1' });
+  assert.deepEqual(resolveTaskHostBadge({ deviceId: '', originHost: 'host:MacBook Pro' }, nodes), { label: 'MBP', full: 'MacBook Pro' });
+  assert.deepEqual(
+    resolveTaskHostBadge({ deviceId: 'n_mbp', placement: { mode: 'remote_same_peer', targetDeviceName: 'Mac mini' } }, nodes),
+    { label: 'Mini', full: 'Mac mini' },
+  );
 });

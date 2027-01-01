@@ -420,6 +420,9 @@ private struct StageTaskHeaderView: View {
                     if let t {
                         let vis = taskStatusVisual(t.status, stalled: t.isStalled, pendingSummary: t.isPendingSummary, palette: p)
                         Tag(text: taskStatusText(t.status, stalled: t.isStalled, pendingSummary: t.isPendingSummary, waitingDeps: t.isWaitingOnDeps, hub: hub), bg: vis.bg, fg: vis.fg).fixedSize(horizontal: true, vertical: false)
+                        if let hostBadge = taskHostBadge(for: t, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName) {
+                            HostBadgePill(badge: hostBadge)
+                        }
                         if t.recoveryState == "auto_resumed" {
                             Tag(text: hub.t("taskResumedAfterRestart"), bg: p.s1, fg: p.text2).fixedSize(horizontal: true, vertical: false)
                         }

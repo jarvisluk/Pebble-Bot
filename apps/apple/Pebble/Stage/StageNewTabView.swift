@@ -200,7 +200,12 @@ struct StageNewTabView: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: "terminal").font(AppFont.font(.cardTitle, weight: .medium)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.text).frame(width: iconBox, height: iconBox).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                        HStack(spacing: 6) {
+                                            Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                            if let hostBadge = taskHostBadge(for: task, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName) {
+                                                HostBadgePill(badge: hostBadge)
+                                            }
+                                        }
                                         if let routing { TaskRoutingInlineView(routing: routing, neutralBg: inWideStage ? p.card : p.s1) }
                                         if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
                                     }

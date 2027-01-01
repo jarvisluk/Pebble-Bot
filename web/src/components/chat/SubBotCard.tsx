@@ -22,6 +22,7 @@ import {
   isTaskTerminal,
   resolveTakeoverDeviceName,
   resolveTakeoverTarget,
+  resolveTaskHostBadge,
   subBotAvatarSeed,
   subBotLabel,
 } from '../../lib/tasks';
@@ -307,6 +308,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
     : '';
   const showDirectTakeoverBtn = status === 'waiting_takeover' && Boolean(onOpenDesktopTarget);
   const clampInfo = parsePermissionClampPayload(task?.permissionClamp);
+  const hostBadge = resolveTaskHostBadge(task, nodes, selfDeviceName);
 
   const metaParts: string[] = [];
   if (status === 'queued') {
@@ -361,6 +363,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
             <span className="sub-l1-title">{title}</span>
             {l1Meta.length > 0 && <span className="sub-l1-meta">{` · ${l1Meta.join(' · ')}`}</span>}
           </span>
+          {hostBadge && <span className="host-badge" title={hostBadge.full}>{hostBadge.label}</span>}
           <span className="sub-card-open">{actionLabel} ›</span>
         </button>
       </div>
@@ -384,6 +387,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
         <span className="sub-card-info">
           <span className="sub-card-top">
             <span className="sub-card-title">{title}</span>
+            {hostBadge && <span className="host-badge" title={hostBadge.full}>{hostBadge.label}</span>}
           </span>
           <span className="sub-card-sub">
             <span className={`sub-card-status is-${tone}`}>
