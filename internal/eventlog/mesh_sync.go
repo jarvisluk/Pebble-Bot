@@ -24,6 +24,7 @@ const (
 	meshSyncErrMaxBackoff            = 60 * time.Second
 	meshSyncInboundMaxConcurrent     = 8
 	meshSyncInboundMaxPerPeer        = 1
+	meshSyncInboundSlotWaitGrace     = 250 * time.Millisecond
 )
 
 var (
@@ -102,6 +103,8 @@ type MeshSync struct {
 	inboundByPeer    map[mesh.PeerID]int
 	inboundMax       int
 	inboundPerPeer   int
+	inboundWaitGrace time.Duration
+	inboundReleased  chan struct{}
 	nowFn            func() time.Time
 }
 
@@ -200,9 +203,7 @@ func (m *MeshSync) now() time.Time {
 	return time.Now()
 }
 
-func (m *MeshSync) acquireInboundSyncSlot(peer mesh.PeerID) bool {
-	m.inboundMu.Lock()
-	defer m.inboundMu.Unlock()
+func (m *MeshSync) tryAcquireInboundSyncSlotLocked(peer mesh.PeerID) bool {
 	maxTotal := m.inboundMax
 	if maxTotal <= 0 {
 		maxTotal = meshSyncInboundMaxConcurrent
@@ -225,6 +226,58 @@ func (m *MeshSync) acquireInboundSyncSlot(peer mesh.PeerID) bool {
 	return true
 }
 
+func (m *MeshSync) acquireInboundSyncSlot(peer mesh.PeerID) bool {
+	m.inboundMu.Lock()
+	defer m.inboundMu.Unlock()
+	return m.tryAcquireInboundSyncSlotLocked(peer)
+}
+
+// acquireInboundSyncSlotWithWait tries to acquire an inbound sync slot, waiting
+// briefly for an in-flight teardown from a just-finished back-to-back sync to
+// release its slot before rejecting with ErrInboundSyncBusy.
+func (m *MeshSync) acquireInboundSyncSlotWithWait(ctx context.Context, peer mesh.PeerID) bool {
+	m.inboundMu.Lock()
+	if m.tryAcquireInboundSyncSlotLocked(peer) {
+		m.inboundMu.Unlock()
+		return true
+	}
+	grace := m.inboundWaitGrace
+	if grace == 0 {
+		grace = meshSyncInboundSlotWaitGrace
+	}
+	if grace < 0 {
+		m.inboundMu.Unlock()
+		return false
+	}
+	if m.inboundReleased == nil {
+		m.inboundReleased = make(chan struct{})
+	}
+	ch := m.inboundReleased
+	m.inboundMu.Unlock()
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+		m.inboundMu.Lock()
+		if m.tryAcquireInboundSyncSlotLocked(peer) {
+			m.inboundMu.Unlock()
+			return true
+		}
+		if m.inboundReleased == nil {
+			m.inboundReleased = make(chan struct{})
+		}
+		ch = m.inboundReleased
+		m.inboundMu.Unlock()
+	}
+}
+
 func (m *MeshSync) releaseInboundSyncSlot(peer mesh.PeerID) {
 	m.inboundMu.Lock()
 	defer m.inboundMu.Unlock()
@@ -235,6 +288,10 @@ func (m *MeshSync) releaseInboundSyncSlot(peer mesh.PeerID) {
 		delete(m.inboundByPeer, peer)
 	} else {
 		m.inboundByPeer[peer] = n - 1
+	}
+	if m.inboundReleased != nil {
+		close(m.inboundReleased)
+		m.inboundReleased = nil
 	}
 }
 
@@ -249,15 +306,23 @@ func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, 
 		}
 		return
 	}
-	if !m.acquireInboundSyncSlot(peer) {
+	if !m.acquireInboundSyncSlotWithWait(ctx, peer) {
 		m.reportErr(mesh.StreamEventSync, peer, ErrInboundSyncBusy)
 		if stream != nil {
 			_ = stream.Close()
 		}
 		return
 	}
-	defer m.releaseInboundSyncSlot(peer)
+	slotReleased := false
+	releaseSlot := func() {
+		if !slotReleased {
+			slotReleased = true
+			m.releaseInboundSyncSlot(peer)
+		}
+	}
+	defer releaseSlot()
 	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
+	releaseSlot()
 	m.reportErr(mesh.StreamEventSync, peer, err)
 	if stats.Received > 0 {
 		stats.Passive = true

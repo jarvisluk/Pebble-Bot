@@ -91,6 +91,7 @@ func (s *trackingStream) Close() error {
 func TestMeshSyncInboundConcurrencyGate(t *testing.T) {
 	t.Parallel()
 	_, _, syncA, _, _, _ := newTestMeshPair(t, nil)
+	syncA.inboundWaitGrace = 20 * time.Millisecond
 
 	var busyCount atomic.Int32
 	syncA.onErr = func(kind mesh.StreamKind, _ mesh.PeerID, err error) {
@@ -157,6 +158,51 @@ func TestMeshSyncInboundConcurrencyGate(t *testing.T) {
 
 	// Sanity check io.ReadWriteCloser satisfaction.
 	var _ io.ReadWriteCloser = ts
+}
+
+func TestMeshSyncInboundSlotWaitGraceAllowsBackToBackRelease(t *testing.T) {
+	t.Parallel()
+	_, _, syncA, _, _, _ := newTestMeshPair(t, nil)
+	syncA.inboundWaitGrace = 500 * time.Millisecond
+
+	var p1 mesh.PeerID
+	p1[0] = 7
+	if !syncA.acquireInboundSyncSlot(p1) {
+		t.Fatalf("expected initial slot for peer 7")
+	}
+
+	acquired := make(chan bool, 1)
+	go func() {
+		acquired <- syncA.acquireInboundSyncSlotWithWait(context.Background(), p1)
+	}()
+
+	// Wait until the waiter has registered on inboundReleased, then release.
+	deadline := time.Now().Add(2 * time.Second)
+	pollTick := time.NewTicker(time.Millisecond)
+	defer pollTick.Stop()
+	for {
+		syncA.inboundMu.Lock()
+		waiting := syncA.inboundReleased != nil
+		syncA.inboundMu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for inbound slot waiter")
+		}
+		<-pollTick.C
+	}
+	syncA.releaseInboundSyncSlot(p1)
+
+	select {
+	case ok := <-acquired:
+		if !ok {
+			t.Fatalf("expected back-to-back waiter to acquire slot upon release within grace window")
+		}
+		syncA.releaseInboundSyncSlot(p1)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for back-to-back slot acquisition")
+	}
 }
 
 func TestMeshSyncWaiterDeadlineExceededRespectsBackoff(t *testing.T) {
