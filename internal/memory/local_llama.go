@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bot-hub/internal/fetchutil"
+	"bot-hub/internal/runtimeenv"
 	"bytes"
 	"cmp"
 	"context"
@@ -686,18 +687,31 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 		m.procMu.Unlock()
 		return "", nil, fmt.Errorf("start llama-server: %w", err)
 	}
+	doneProc := runtimeenv.RegisterManagedProcess("llama_server", preset.ID, cmd.Process.Pid)
 	done := make(chan struct{})
 	go func() {
-		_ = cmd.Wait()
-		close(done)
+		waitErr := cmd.Wait()
 		m.mu.Lock()
+		intentional := m.closed || m.cmd != cmd
 		if m.cmd == cmd {
 			m.clearProcStateLocked()
 			m.mu.Unlock()
+			if intentional {
+				doneProc(nil)
+			} else {
+				doneProc(waitErr)
+			}
+			close(done)
 			m.emitStatus(true)
 			return
 		}
 		m.mu.Unlock()
+		if intentional {
+			doneProc(nil)
+		} else {
+			doneProc(waitErr)
+		}
+		close(done)
 	}()
 	ep, timeout := fmt.Sprintf("http://127.0.0.1:%d", port), m.startupTimeout
 	zzSet(timeout <= 0, &timeout, llamaServerStartupTimeout)

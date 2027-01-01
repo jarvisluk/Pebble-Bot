@@ -826,27 +826,37 @@ func (s *HTTPServer) tryForwardWarmBotRequest(w http.ResponseWriter, r *http.Req
 			reason = "device_order_fallback"
 		}
 		if outcome := s.forwardWarmJSONToPeer(w, r, botID, method, endpointPath, body, peer, route, reason, async, idempotent); outcome != warmForwardNotSent {
+			s.hub.RecordWarmRouteHit()
+			if i > 0 {
+				s.hub.RecordCrossHostHandoff()
+			}
 			return true
 		}
 	}
+	s.hub.RecordWarmRouteFallback()
 	log.Printf("[warm-route] local exec bot=%s (reason=all_candidates_failed routeReason=%s stickyHost=%s candidates=%d missedPeers=%d idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, len(candidates), missedPeers, route.IdleSec, route.StickyTTLSec)
 	return false
 }
 
 func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Request, botID string, req messageReq) bool {
+	forwarded, _ := s.tryForwardWarmBotMessageWithOutcome(w, r, botID, req)
+	return forwarded
+}
+
+func (s *HTTPServer) tryForwardWarmBotMessageWithOutcome(w http.ResponseWriter, r *http.Request, botID string, req messageReq) (forwarded bool, placementOutcome string) {
 	if s == nil || s.hub == nil {
-		return false
+		return false, "local"
 	}
 	if isPeerForwardedRequest(r) {
 		log.Printf("[warm-route] local exec bot=%s (reason=peer_forwarded)", botID)
-		return false
+		return false, "warm_remote"
 	}
 	if !shouldRouteBotMessageToWarmHost(req) {
 		if strings.TrimSpace(req.FromBotID) != "" || !isNewSessionSlashCommand(req.Message) {
-			return false
+			return false, "local"
 		}
 		if _, liveRemote := s.hub.RemoteLiveBotHost(botID); !liveRemote {
-			return false
+			return false, "local"
 		}
 	}
 	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{
@@ -856,7 +866,7 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 	candidates, stickyOfflineProbe := collectWarmRouteCandidates(route, s.hub.HostID())
 	if len(candidates) == 0 {
 		log.Printf("[warm-route] local exec bot=%s (reason=no_candidates routeReason=%s stickyHost=%s idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, route.IdleSec, route.StickyTTLSec)
-		return false
+		return false, "local"
 	}
 	missedPeers := 0
 	for i, hostID := range candidates {
@@ -873,11 +883,16 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 			reason = "device_order_fallback"
 		}
 		if outcome := s.forwardBotMessageToPeer(w, r, botID, req, peer, route, reason); outcome != warmForwardNotSent {
-			return true
+			s.hub.RecordWarmRouteHit()
+			if i > 0 {
+				s.hub.RecordCrossHostHandoff()
+			}
+			return true, "warm_remote"
 		}
 	}
+	s.hub.RecordWarmRouteFallback()
 	log.Printf("[warm-route] local exec bot=%s (reason=all_candidates_failed routeReason=%s stickyHost=%s candidates=%d missedPeers=%d idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, len(candidates), missedPeers, route.IdleSec, route.StickyTTLSec)
-	return false
+	return false, "fallback_handoff"
 }
 
 func (s *HTTPServer) handleGetBotHost(w http.ResponseWriter, r *http.Request) {

@@ -754,6 +754,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		lane.nextMemSeq++
 		itemID = -lane.nextMemSeq
 	}
+	if job.opts.EnqueuedAt.IsZero() {
+		job.opts.EnqueuedAt = h.now()
+	}
 	qJob := &queuedBotJob{id: itemID, priority: priority, mode: deliveryMode, createdAt: nowStr, persisted: persisted, msgPersisted: msgPersisted, media: media, job: job}
 	lane.pushQueuedLocked(qJob)
 	lane.queueMu.Unlock()

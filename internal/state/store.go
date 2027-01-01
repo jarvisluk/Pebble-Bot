@@ -221,6 +221,7 @@ type Store struct {
 	composerPredVer                               atomic.Uint64
 	taskEventGC                                   *groupCommitter[taskEventGCReq, BotTaskEvent]
 	turnTelemetryGC                               *groupCommitter[TurnTelemetryRow, struct{}]
+	telemetry                                     storeTelemetryState
 }
 
 type stageCardCacheKey struct {

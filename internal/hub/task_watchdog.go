@@ -595,6 +595,7 @@ func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool 
 		notifyWaiters:      true,
 	})
 	if settled {
+		h.RecordWatchdogFencedOrphanSettle()
 		log.Printf("[tasks] settled orphaned fenced task=%s dispatchSeq=%d", tk.ID, rec.observedSeq)
 	}
 	return settled
@@ -1996,10 +1997,12 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		// Stage 1 & 1B: Grace period is strictly honored across host switches,
 		// restarts, and concurrent ticks — never re-check or escalate while valid.
 		if !snoozedUntil.IsZero() && now.Before(snoozedUntil) {
+			h.RecordWatchdogCrossHostGrace()
 			continue
 		}
 		if stage == taskStallStageNone && strings.TrimSpace(tk.StalledAt) == "" {
 			if silent >= effStallThreshold {
+				h.RecordWatchdogStallCheck()
 				hostCong := h.computeSameHostCongestion(activeTasks, tk, now, descendantActivity)
 				h.beginTaskStallCoordinatorCheck(tk, run, now, silent, effStallThreshold, hardStopAt, phase, activeTool, curAction, hostCong)
 			}
@@ -2011,6 +2014,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 				continue
 			}
 			if !checkWakeAt.IsZero() && now.Sub(checkWakeAt) >= escalateGrace {
+				h.RecordWatchdogEscalation()
 				h.escalateTaskStallToUserCard(tk.ID, episodeSeq, now, "")
 			}
 		}
@@ -2896,6 +2900,7 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 	if h.isTaskHostedRemotely(latest) {
 		return
 	}
+	h.RecordWatchdogUserCard()
 	run := h.lookupTaskRun(taskID)
 	// Deduplicate: never create a second pending stall card for the same task
 	// in the same silent window. If one already exists in the store, re-attach
@@ -3072,6 +3077,7 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 	if h.isTaskHostedRemotely(latest) {
 		return
 	}
+	h.RecordWatchdogAutoStop()
 	if run != nil {
 		if run.isCancelled() || run.isFinishing() {
 			return
@@ -3484,6 +3490,7 @@ func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions)
 		if err := h.store.UpdateBotTaskStallMeta(taskID, nextMeta); err != nil {
 			return nil, err
 		}
+		h.RecordWatchdogSilentAllow()
 	}
 	cardSummary := "Continuing to wait"
 	if reasonNote != "" {

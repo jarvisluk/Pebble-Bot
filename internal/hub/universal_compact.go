@@ -1881,6 +1881,10 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 	nowStr := now.Format(time.RFC3339Nano)
 	lowGain := beforeTokens > 0 && (beforeTokens-block.TokenAfter)*100/beforeTokens < autoCompactMinReductionPct
 	if stageOnCold {
+		h.telemetry.acStagedOnCold.Add(1)
+		if lowGain {
+			h.telemetry.acLowGain.Add(1)
+		}
 		mergedHandoff := handoffNote
 		if lane != nil {
 			h.cancelIdleCompactTimer(lane, "pebble_compact_staged")

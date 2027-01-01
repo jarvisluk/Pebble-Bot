@@ -107,20 +107,31 @@ func readMeshTaskTraceFrame(r io.Reader, dst any) error {
 }
 func (s *meshTaskTraceServer) handleStream(_ context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
+	rpcStart := time.Now()
+	rpcErr := false
+	defer func() {
+		if s != nil && s.hub != nil {
+			s.hub.ObserveMeshRPC("task_trace", time.Since(rpcStart), rpcErr)
+		}
+	}()
 	if s == nil || s.hub == nil {
+		rpcErr = true
 		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: "hub unavailable"})
 		return
 	}
 	if s.hub.isMeshPeerRevoked(peer) {
+		rpcErr = true
 		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: "mesh peer is revoked"})
 		return
 	}
 	if !s.hub.isMeshPeerTrusted(peer) {
+		rpcErr = true
 		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: "mesh peer is not paired or trusted"})
 		return
 	}
 	var req MeshTaskTraceRequest
 	if err := readMeshTaskTraceFrame(stream, &req); err != nil {
+		rpcErr = true
 		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: err.Error()})
 		return
 	}

@@ -61,14 +61,17 @@ func meshVideoHandshakeWindowForAttemptAndRoute(attempt int, peerRoute string) t
 }
 
 type meshStreamVideoQueue struct {
-	mu         sync.Mutex
-	ctrlQueue  []peerVideoFrame
-	cfgFrame   *peerVideoFrame
-	stillFrame *peerVideoFrame
-	videoQ     *mediaqueue.MediaVideoSendQueue
-	peerDone   bool
-	peerErr    error
-	notifyCh   chan struct{}
+	mu              sync.Mutex
+	ctrlQueue       []peerVideoFrame
+	ctrlBytes       int64
+	cfgFrame        *peerVideoFrame
+	stillFrame      *peerVideoFrame
+	videoQ          *mediaqueue.MediaVideoSendQueue
+	videoEnqBytes   atomic.Uint64
+	videoEnqCount   atomic.Uint64
+	peerDone        bool
+	peerErr         error
+	notifyCh        chan struct{}
 }
 
 func newMeshStreamVideoQueue(onRequestPLI func(reason string), now func() time.Time) *meshStreamVideoQueue {
@@ -97,6 +100,7 @@ func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
 	if kind == meshVideoStreamMsgJSON {
 		q.mu.Lock()
 		q.ctrlQueue = append(q.ctrlQueue, peerVideoFrame{typ: websocket.MessageText, data: data})
+		q.ctrlBytes += int64(len(data))
 		q.mu.Unlock()
 		q.notify()
 		return
@@ -106,6 +110,7 @@ func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
 	if perr != nil {
 		q.mu.Lock()
 		q.ctrlQueue = append(q.ctrlQueue, f)
+		q.ctrlBytes += int64(len(data))
 		q.mu.Unlock()
 		q.notify()
 		return
@@ -122,6 +127,8 @@ func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
 		q.stillFrame = &cp
 		q.mu.Unlock()
 	case V2MsgVideoFrame:
+		q.videoEnqBytes.Add(uint64(len(data)))
+		q.videoEnqCount.Add(1)
 		q.videoQ.Enqueue(mediaqueue.VideoFrame{
 			Data:       data,
 			IsKeyFrame: hdr.Flags&V2FlagKey != 0,
@@ -131,6 +138,7 @@ func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
 	default:
 		q.mu.Lock()
 		q.ctrlQueue = append(q.ctrlQueue, f)
+		q.ctrlBytes += int64(len(data))
 		q.mu.Unlock()
 	}
 	q.notify()
@@ -143,6 +151,10 @@ func (q *meshStreamVideoQueue) Pop() (peerVideoFrame, bool, bool, error) {
 		copy(q.ctrlQueue, q.ctrlQueue[1:])
 		q.ctrlQueue[len(q.ctrlQueue)-1] = peerVideoFrame{}
 		q.ctrlQueue = q.ctrlQueue[:len(q.ctrlQueue)-1]
+		q.ctrlBytes -= int64(len(f.data))
+		if q.ctrlBytes < 0 {
+			q.ctrlBytes = 0
+		}
 		q.mu.Unlock()
 		return f, true, false, nil
 	}
@@ -178,6 +190,34 @@ func (q *meshStreamVideoQueue) MarkPeerDone(err error) {
 
 func (q *meshStreamVideoQueue) Stats() mediaqueue.VideoQueueStats {
 	return q.videoQ.Stats()
+}
+
+func (q *meshStreamVideoQueue) RuntimeDepth() (frames int, bytes int64, dropped uint64) {
+	if q == nil {
+		return 0, 0, 0
+	}
+	q.mu.Lock()
+	frames = len(q.ctrlQueue)
+	bytes = q.ctrlBytes
+	if q.cfgFrame != nil {
+		frames++
+		bytes += int64(len(q.cfgFrame.data))
+	}
+	if q.stillFrame != nil {
+		frames++
+		bytes += int64(len(q.stillFrame.data))
+	}
+	q.mu.Unlock()
+	st := q.videoQ.Stats()
+	frames += st.Queued
+	if st.Queued > 0 {
+		if cnt := q.videoEnqCount.Load(); cnt > 0 {
+			avg := int64(q.videoEnqBytes.Load() / cnt)
+			bytes += int64(st.Queued) * avg
+		}
+	}
+	dropped = st.ShedFrames + st.DroppedWhileAwaitingIDR
+	return frames, bytes, dropped
 }
 
 func (q *meshStreamVideoQueue) Close() {
@@ -877,6 +917,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 					var action desktop.QoSAction
 					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
 						droppedFrames.Add(1)
+						b.framesDropped.Add(1)
 						action = qos.OnCongestionSignal()
 					} else {
 						action = qos.OnFrameWriteEx(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), isIdleHeartbeat)
@@ -1151,10 +1192,12 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 	}
 	streamQ := newMeshStreamVideoQueue(requestPeerKeyframe, nil)
+	unregisterForwardQ := bridge.registerForwardQueue(streamQ)
 	var pxyActiveFrames, pxyIdleFrames, pxyBytes, pxyKeyFrames, pxyStalls atomic.Uint64
 	var pxyFirstPktMs, pxyTTFFMs, pxyMaxGapMs, pxyLastActiveNs atomic.Int64
 	defer func() {
 		qStats := streamQ.Stats()
+		unregisterForwardQ()
 		streamQ.Close()
 		s.logDesktopSessionSummary("info", v2wire.SessionSummary{
 			Side:         "server",

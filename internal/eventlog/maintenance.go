@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,12 +18,16 @@ const (
 	// internal/durable (keeping the dependency graph acyclic).
 	DurableLeaseEventKind = "durable.lease"
 
-	walTruncateThresholdBytes          = 8 << 20 // 8 MiB
+	walTruncateThresholdBytes          = 8 << 20  // 8 MiB
+	walWarnThresholdBytes              = 64 << 20 // 64 MiB
 	staleTempBlobTTL                   = time.Hour
 	defaultDurableLeaseCompactMinAge   = 5 * time.Minute
 	defaultDurableLeaseVacuumMinDelete = 500
 	durableLeaseDeleteChunkSize        = 500
 )
+
+// StorageDiagHook receives structured eventlog storage telemetry events.
+type StorageDiagHook func(level, event, msg string, fields map[string]string)
 
 // CompactDurableLeasesOptions configures safe compaction of historical
 // superseded durable.lease events.
@@ -54,10 +59,117 @@ type MaintenanceReport struct {
 	BlobCount              int64  `json:"blobCount"`
 	DBBytes                int64  `json:"dbBytes"`
 	WALBytes               int64  `json:"walBytes"`
+	WALBytesBefore         int64  `json:"walBytesBefore"`
+	WALBytesAfter          int64  `json:"walBytesAfter"`
 	WALCheckpointMode      string `json:"walCheckpointMode,omitempty"`
+	WALBusy                int    `json:"walBusy"`
+	WALLocked              int    `json:"walLocked"`
+	WALCheckpointed        int    `json:"walCheckpointed"`
 	OrphanBlobsCleaned     int    `json:"orphanBlobsCleaned"`
 	DurableLeasesCompacted int    `json:"durableLeasesCompacted"`
 	Vacuumed               bool   `json:"vacuumed,omitempty"`
+	DurationMs             int64  `json:"durationMs"`
+	CompletedAt            string `json:"completedAt,omitempty"`
+	Error                  string `json:"error,omitempty"`
+}
+
+// StorageTelemetrySnapshot summarizes live eventlog DB/WAL sizes and maintenance history.
+type StorageTelemetrySnapshot struct {
+	DBName          string            `json:"dbName,omitempty"`
+	EventCount      int64             `json:"eventCount"`
+	CurrentDBBytes  int64             `json:"currentDbBytes"`
+	CurrentWALBytes int64             `json:"currentWalBytes"`
+	RunCount        uint64            `json:"runCount"`
+	ErrorCount      uint64            `json:"errorCount"`
+	BusyCount       uint64            `json:"busyCount"`
+	LastMaintenance MaintenanceReport `json:"lastMaintenance"`
+}
+
+// SetStorageDiagHook installs an optional callback invoked on eventlog WAL
+// checkpoint contention, oversize WAL, or maintenance failures.
+func (l *Log) SetStorageDiagHook(fn StorageDiagHook) {
+	if l == nil {
+		return
+	}
+	l.diagHookMu.Lock()
+	l.diagHook = fn
+	l.diagHookMu.Unlock()
+}
+
+func (l *Log) recordMaintenanceOutcome(rep MaintenanceReport, err error) {
+	if l == nil {
+		return
+	}
+	if err != nil && rep.Error == "" {
+		rep.Error = err.Error()
+	}
+	if rep.CompletedAt == "" {
+		rep.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	l.maintMu.Lock()
+	l.maintRuns++
+	if err != nil {
+		l.maintErrors++
+	}
+	if rep.WALBusy > 0 {
+		l.maintBusy++
+	}
+	l.lastMaint = rep
+	l.maintMu.Unlock()
+
+	if err != nil || rep.WALBusy > 0 || rep.WALBytesAfter >= walWarnThresholdBytes || rep.WALBytesBefore >= walWarnThresholdBytes {
+		l.diagHookMu.RLock()
+		fn := l.diagHook
+		l.diagHookMu.RUnlock()
+		if fn != nil {
+			fields := map[string]string{
+				"db":             "eventlog",
+				"mode":           rep.WALCheckpointMode,
+				"walBytesBefore": strconv.FormatInt(rep.WALBytesBefore, 10),
+				"walBytesAfter":  strconv.FormatInt(rep.WALBytesAfter, 10),
+				"walBusy":        strconv.Itoa(rep.WALBusy),
+				"durationMs":     strconv.FormatInt(rep.DurationMs, 10),
+			}
+			if rep.Error != "" {
+				fields["error"] = rep.Error
+			}
+			event := "sqlite_wal_alert"
+			msg := fmt.Sprintf("EventLog SQLite WAL maintenance alert (busy=%d walBefore=%d walAfter=%d durationMs=%d)", rep.WALBusy, rep.WALBytesBefore, rep.WALBytesAfter, rep.DurationMs)
+			if err != nil {
+				event = "sqlite_maintenance_error"
+				msg = fmt.Sprintf("EventLog SQLite maintenance failed: %s", rep.Error)
+			}
+			fn("warn", event, msg, fields)
+		}
+	}
+}
+
+// TelemetrySnapshot returns current eventlog DB/WAL sizes and retained maintenance metrics.
+func (l *Log) TelemetrySnapshot() StorageTelemetrySnapshot {
+	if l == nil {
+		return StorageTelemetrySnapshot{}
+	}
+	snap := StorageTelemetrySnapshot{
+		EventCount: l.eventCount.Load(),
+	}
+	if l.dbPath != "" && l.dbPath != ":memory:" {
+		snap.DBName = filepath.Base(l.dbPath)
+		if info, err := os.Stat(l.dbPath); err == nil && !info.IsDir() {
+			snap.CurrentDBBytes = info.Size()
+		}
+		if info, err := os.Stat(l.dbPath + "-wal"); err == nil && !info.IsDir() {
+			snap.CurrentWALBytes = info.Size()
+		}
+	} else if l.dbPath != "" {
+		snap.DBName = l.dbPath
+	}
+	l.maintMu.RLock()
+	snap.RunCount = l.maintRuns
+	snap.ErrorCount = l.maintErrors
+	snap.BusyCount = l.maintBusy
+	snap.LastMaintenance = l.lastMaint
+	l.maintMu.RUnlock()
+	return snap
 }
 
 type durableLeaseEnvelopePayload struct {
@@ -565,7 +677,7 @@ func (l *Log) CompactDurableLeases(ctx context.Context, opts CompactDurableLease
 // WAL hygiene, query-planner optimization, and stale temporary blob cleanup
 // without touching non-lease committed events or committed blobs required by
 // Negentropy mesh peers.
-func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
+func (l *Log) RunMaintenance(ctx context.Context) (report MaintenanceReport, retErr error) {
 	if err := l.ensureOpen(); err != nil {
 		return MaintenanceReport{}, err
 	}
@@ -576,7 +688,15 @@ func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 		return MaintenanceReport{}, err
 	}
 
-	var report MaintenanceReport
+	start := time.Now()
+	defer func() {
+		report.DurationMs = time.Since(start).Milliseconds()
+		report.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+		if retErr != nil {
+			report.Error = retErr.Error()
+		}
+		l.recordMaintenanceOutcome(report, retErr)
+	}()
 
 	if compactReport, cerr := l.CompactDurableLeases(ctx, CompactDurableLeasesOptions{
 		MinAge:           defaultDurableLeaseCompactMinAge,
@@ -595,6 +715,7 @@ func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 		if info, err := os.Stat(walPath); err == nil && !info.IsDir() {
 			walBefore = info.Size()
 		}
+		report.WALBytesBefore = walBefore
 		mode := "PASSIVE"
 		if walBefore > walTruncateThresholdBytes {
 			mode = "TRUNCATE"
@@ -604,6 +725,9 @@ func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 			return report, fmt.Errorf("eventlog wal_checkpoint(%s): %w", mode, err)
 		}
 		report.WALCheckpointMode = mode
+		report.WALBusy = busy
+		report.WALLocked = logPages
+		report.WALCheckpointed = checkpointed
 	}
 
 	if _, err := l.db.ExecContext(ctx, "PRAGMA optimize"); err != nil {
@@ -621,6 +745,7 @@ func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 		}
 		if info, err := os.Stat(l.dbPath + "-wal"); err == nil && !info.IsDir() {
 			report.WALBytes = info.Size()
+			report.WALBytesAfter = info.Size()
 		}
 	}
 

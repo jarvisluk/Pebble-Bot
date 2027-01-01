@@ -140,6 +140,8 @@ type SendOptions struct {
 	OnText                   func(chunk string)
 	OnToolUse                func(toolName string)
 	SkipWarmRoute            bool
+	PlacementOutcome         string
+	EnqueuedAt               time.Time
 	onTurnStart              func()
 	autoCompact              bool
 	pebbleCompact            bool

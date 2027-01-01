@@ -275,6 +275,7 @@ type PeerObservation struct {
 	ASRWarm             bool            `json:"asrWarm,omitempty"`
 	CPUCores            int             `json:"cpuCores,omitempty"`
 	MemoryGB            int             `json:"memoryGb,omitempty"`
+	AvailableMemoryMB   int             `json:"availableMemoryMb,omitempty"`
 	HasDiscreteGPU      bool            `json:"hasDiscreteGpu,omitempty"`
 	GPUName             string          `json:"gpuName,omitempty"`
 	GPUMemoryGB         int             `json:"gpuMemoryGb,omitempty"`

@@ -59,17 +59,41 @@ type MeshSyncPeerResult struct {
 	MediaBlobsFetched        int    `json:"mediaBlobsFetched"`
 	Error                    string `json:"error,omitempty"`
 }
+type MeshPeerSyncMetrics struct {
+	PeerID              string `json:"peerId"`
+	HostID              string `json:"hostId,omitempty"`
+	LastSuccessAt       string `json:"lastSuccessAt,omitempty"`
+	LastAttemptAt       string `json:"lastAttemptAt,omitempty"`
+	LastError           string `json:"lastError,omitempty"`
+	SyncLagMs           int64  `json:"syncLagMs"`
+	ConsecutiveFailures int    `json:"consecutiveFailures"`
+	EventsSent          int    `json:"eventsSent"`
+	EventsReceived      int    `json:"eventsReceived"`
+	Rounds              int    `json:"rounds"`
+}
+type meshPeerSyncState struct {
+	hostID              string
+	firstAttemptAt      time.Time
+	lastAttemptAt       time.Time
+	lastSuccessAt       time.Time
+	lastError           string
+	consecutiveFailures int
+	eventsSent          int
+	eventsReceived      int
+	rounds              int
+}
 type MeshSyncSnapshot struct {
-	CompletedAt              string `json:"completedAt,omitempty"`
-	PeersSynced              int    `json:"peersSynced"`
-	EventsSent               int    `json:"eventsSent"`
-	EventsReceived           int    `json:"eventsReceived"`
-	ReplayedMessages         int    `json:"replayedMessages"`
-	ReplayedTaskEvents       int    `json:"replayedTaskEvents"`
-	ReplayedCompactionBlocks int    `json:"replayedCompactionBlocks,omitempty"`
-	MediaBlobsMaterialized   int    `json:"mediaBlobsMaterialized"`
-	MediaBlobsFetched        int    `json:"mediaBlobsFetched"`
-	LastError                string `json:"lastError,omitempty"`
+	CompletedAt              string                `json:"completedAt,omitempty"`
+	PeersSynced              int                   `json:"peersSynced"`
+	EventsSent               int                   `json:"eventsSent"`
+	EventsReceived           int                   `json:"eventsReceived"`
+	ReplayedMessages         int                   `json:"replayedMessages"`
+	ReplayedTaskEvents       int                   `json:"replayedTaskEvents"`
+	ReplayedCompactionBlocks int                   `json:"replayedCompactionBlocks,omitempty"`
+	MediaBlobsMaterialized   int                   `json:"mediaBlobsMaterialized"`
+	MediaBlobsFetched        int                   `json:"mediaBlobsFetched"`
+	LastError                string                `json:"lastError,omitempty"`
+	Peers                    []MeshPeerSyncMetrics `json:"peers,omitempty"`
 }
 
 func formatHLCMeta(h eventlog.HLC) string {
@@ -964,7 +988,12 @@ func (s *HTTPServer) recordMeshSyncSnapshot(results []MeshSyncPeerResult, errMsg
 	if s == nil {
 		return
 	}
-	snap := &MeshSyncSnapshot{CompletedAt: time.Now().UTC().Format(time.RFC3339), LastError: strings.TrimSpace(errMsg)}
+	now := time.Now().UTC()
+	snap := &MeshSyncSnapshot{CompletedAt: now.Format(time.RFC3339), LastError: strings.TrimSpace(errMsg)}
+	s.peerMeshMu.Lock()
+	if s.meshPeerSyncMetrics == nil {
+		s.meshPeerSyncMetrics = make(map[string]*meshPeerSyncState)
+	}
 	for _, r := range results {
 		if r.Error == "" {
 			snap.PeersSynced++
@@ -976,8 +1005,31 @@ func (s *HTTPServer) recordMeshSyncSnapshot(results []MeshSyncPeerResult, errMsg
 		snap.ReplayedCompactionBlocks += r.ReplayedCompactionBlocks
 		snap.MediaBlobsMaterialized += r.MediaBlobsMaterialized
 		snap.MediaBlobsFetched += r.MediaBlobsFetched
+		pid := strings.TrimSpace(r.PeerID)
+		if pid == "" {
+			continue
+		}
+		st, ok := s.meshPeerSyncMetrics[pid]
+		if !ok {
+			st = &meshPeerSyncState{firstAttemptAt: now}
+			s.meshPeerSyncMetrics[pid] = st
+		}
+		if h := strings.TrimSpace(r.HostID); h != "" {
+			st.hostID = h
+		}
+		st.lastAttemptAt = now
+		st.eventsSent += r.EventsSent
+		st.eventsReceived += r.EventsReceived
+		st.rounds += r.Rounds
+		if r.Error != "" {
+			st.consecutiveFailures++
+			st.lastError = r.Error
+		} else {
+			st.consecutiveFailures = 0
+			st.lastSuccessAt = now
+			st.lastError = ""
+		}
 	}
-	s.peerMeshMu.Lock()
 	s.lastMeshSync = snap
 	s.peerMeshMu.Unlock()
 }
@@ -985,12 +1037,48 @@ func (s *HTTPServer) meshSyncSnapshot() *MeshSyncSnapshot {
 	if s == nil {
 		return nil
 	}
+	now := time.Now().UTC()
 	s.peerMeshMu.Lock()
 	defer s.peerMeshMu.Unlock()
-	if s.lastMeshSync == nil {
+	if s.lastMeshSync == nil && len(s.meshPeerSyncMetrics) == 0 {
 		return nil
 	}
-	cp := *s.lastMeshSync
+	var cp MeshSyncSnapshot
+	if s.lastMeshSync != nil {
+		cp = *s.lastMeshSync
+	}
+	if len(s.meshPeerSyncMetrics) > 0 {
+		peers := make([]MeshPeerSyncMetrics, 0, len(s.meshPeerSyncMetrics))
+		for pid, st := range s.meshPeerSyncMetrics {
+			m := MeshPeerSyncMetrics{
+				PeerID:              pid,
+				HostID:              st.hostID,
+				LastError:           st.lastError,
+				ConsecutiveFailures: st.consecutiveFailures,
+				EventsSent:          st.eventsSent,
+				EventsReceived:      st.eventsReceived,
+				Rounds:              st.rounds,
+			}
+			if !st.lastSuccessAt.IsZero() {
+				m.LastSuccessAt = st.lastSuccessAt.Format(time.RFC3339)
+				if lag := now.Sub(st.lastSuccessAt).Milliseconds(); lag > 0 {
+					m.SyncLagMs = lag
+				}
+			} else if !st.firstAttemptAt.IsZero() {
+				if lag := now.Sub(st.firstAttemptAt).Milliseconds(); lag > 0 {
+					m.SyncLagMs = lag
+				}
+			}
+			if !st.lastAttemptAt.IsZero() {
+				m.LastAttemptAt = st.lastAttemptAt.Format(time.RFC3339)
+			}
+			peers = append(peers, m)
+		}
+		sort.Slice(peers, func(i, j int) bool {
+			return peers[i].PeerID < peers[j].PeerID
+		})
+		cp.Peers = peers
+	}
 	return &cp
 }
 func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {

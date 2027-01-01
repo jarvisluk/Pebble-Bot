@@ -224,6 +224,7 @@ final class MacAppRuntime {
         }
         MacMemoryPressureMonitor.shared.start { [weak self] in
             guard let self else { return }
+            ClientDiagnosticsLogger.shared.recordMemoryWarning(reason: "mac_memory_pressure")
             self.hub.trimMemoryForBackground(aggressive: true, windowClosed: self.mainWindow == nil)
         }
         hub.onManagedSwitchMode = { [weak self] in await self?.host.resetMode() }
@@ -2023,6 +2024,7 @@ struct RootView: View {
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            ClientDiagnosticsLogger.shared.recordMemoryWarning(reason: "didReceiveMemoryWarning")
             hub.trimMemoryForBackground(aggressive: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: PebbleSharedStore.pendingInterruptNotification)) { _ in drainPendingIntentInterruptIfConnected() }

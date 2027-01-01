@@ -13,15 +13,17 @@ import (
 )
 
 type MemoryStatusResponse struct {
-	Backend      string                   `json:"backend"`
-	Config       RedactedMemoryConfig     `json:"config"`
-	DocCount     int                      `json:"docCount"`
-	ChunkCount   int                      `json:"chunkCount"`
-	Counts       memory.Counts            `json:"counts"`
-	Semantic     *memory.SemanticStatus   `json:"semantic,omitempty"`
-	LocalEmbed   *memory.LocalEmbedStatus `json:"localEmbed,omitempty"`
-	Magpie       *memory.MagpieStatus     `json:"magpie,omitempty"`
-	RecentDreams []memory.DreamRecord     `json:"recentDreams,omitempty"`
+	Backend         string                          `json:"backend"`
+	Config          RedactedMemoryConfig            `json:"config"`
+	DocCount        int                             `json:"docCount"`
+	ChunkCount      int                             `json:"chunkCount"`
+	Counts          memory.Counts                   `json:"counts"`
+	Semantic        *memory.SemanticStatus          `json:"semantic,omitempty"`
+	LocalEmbed      *memory.LocalEmbedStatus        `json:"localEmbed,omitempty"`
+	Magpie          *memory.MagpieStatus            `json:"magpie,omitempty"`
+	RecentDreams    []memory.DreamRecord            `json:"recentDreams,omitempty"`
+	SearchCache     *memory.SearchCacheStatsSnapshot `json:"searchCache,omitempty"`
+	SearchTelemetry *memory.SearchTelemetrySnapshot  `json:"searchTelemetry,omitempty"`
 }
 type MemorySaveRequest struct {
 	memory.SaveReq
@@ -489,7 +491,9 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 		ls := h.LocalEmbedStatus()
 		localEmbed = &ls
 	}
-	return &MemoryStatusResponse{Backend: st.Backend, Config: h.MemoryConfig(), DocCount: st.DocCount, ChunkCount: st.ChunkCount, Counts: counts, Semantic: st.Semantic, LocalEmbed: localEmbed, Magpie: st.Magpie, RecentDreams: recent}, nil
+	scStats := h.memory.SearchCacheStats()
+	stTele := h.memory.SearchTelemetry()
+	return &MemoryStatusResponse{Backend: st.Backend, Config: h.MemoryConfig(), DocCount: st.DocCount, ChunkCount: st.ChunkCount, Counts: counts, Semantic: st.Semantic, LocalEmbed: localEmbed, Magpie: st.Magpie, RecentDreams: recent, SearchCache: &scStats, SearchTelemetry: &stTele}, nil
 }
 func (h *Hub) LocalEmbedStatus() memory.LocalEmbedStatus {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {

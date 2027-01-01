@@ -118,8 +118,7 @@ func (o StorageMaintenanceOptions) withDefaults() StorageMaintenanceOptions {
 // RunStorageMaintenance prunes unbounded log/queue/history tables while preserving
 // uninjected routine receipts and active task events, checkpoints the WAL, runs
 // incremental_vacuum when enabled, and executes PRAGMA optimize.
-func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenanceOptions) (StorageMaintenanceReport, error) {
-	var rep StorageMaintenanceReport
+func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenanceOptions) (rep StorageMaintenanceReport, retErr error) {
 	if s == nil || s.db == nil {
 		return rep, nil
 	}
@@ -131,6 +130,12 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 	}
 
 	start := time.Now()
+	defer func() {
+		if rep.Duration == 0 {
+			rep.Duration = time.Since(start)
+		}
+		s.recordMaintenanceOutcome(rep, retErr)
+	}()
 	opts = opts.withDefaults()
 
 	tx, err := s.db.BeginTx(ctx, nil)

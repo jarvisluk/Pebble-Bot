@@ -87,6 +87,7 @@ type HealthReport struct {
 	Summary         HealthSummary  `json:"summary"`
 	Drain           *HealthDrain   `json:"drain,omitempty"`
 	Browser         *HealthBrowser `json:"browser,omitempty"`
+	Runtime         *HealthRuntime `json:"runtime,omitempty"`
 	Issues          []HealthIssue  `json:"issues"`
 }
 
@@ -494,6 +495,10 @@ func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, chec
 		}
 	}
 	report.Issues = append(report.Issues, s.collectIncidentHealthGuards(now, stuckThreshold, stuckSec, principal)...)
+	if hr, rtIssues := s.collectRuntimeHealthSummary(principal); hr != nil || len(rtIssues) > 0 {
+		report.Runtime = hr
+		report.Issues = append(report.Issues, rtIssues...)
+	}
 	sortHealthIssues(report.Issues)
 	for _, iss := range report.Issues {
 		report.Summary.Issues++

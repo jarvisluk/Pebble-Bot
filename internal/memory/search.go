@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bot-hub/internal/diaglog"
 	"cmp"
 	"context"
 	"errors"
@@ -9,6 +10,47 @@ import (
 	"strings"
 	"time"
 )
+
+// SearchTelemetrySnapshot summarizes recall_memory latency quantiles, vector retrieval
+// latency, lexical-only fallback count, and empty-result rate.
+type SearchTelemetrySnapshot struct {
+	RecallLatency   diaglog.LatencyStats `json:"recallLatency"`
+	VectorLatency   diaglog.LatencyStats `json:"vectorLatency"`
+	VectorQueries   uint64               `json:"vectorQueries"`
+	VectorFallbacks uint64               `json:"vectorFallbacks"`
+	EmptyResults    uint64               `json:"emptyResults"`
+	EmptyResultRate float64              `json:"emptyResultRate"`
+}
+
+func (s *Store) ensureSearchTelemetry() {
+	s.searchTeleOnce.Do(func() {
+		s.recallLatency = diaglog.NewLatencyBuckets()
+		s.vectorLatency = diaglog.NewLatencyBuckets()
+	})
+}
+
+// SearchTelemetry returns a lock-free snapshot of recall_memory latency and quality metrics.
+func (s *Store) SearchTelemetry() SearchTelemetrySnapshot {
+	if s == nil {
+		return SearchTelemetrySnapshot{}
+	}
+	s.ensureSearchTelemetry()
+	recall := s.recallLatency.Snapshot()
+	vec := s.vectorLatency.Snapshot()
+	empty := s.recallEmptyResults.Load()
+	var emptyRate float64
+	if recall.Count > 0 {
+		emptyRate = float64(empty) / float64(recall.Count)
+	}
+	return SearchTelemetrySnapshot{
+		RecallLatency:   recall,
+		VectorLatency:   vec,
+		VectorQueries:   s.vectorQueries.Load(),
+		VectorFallbacks: s.vectorFallbacks.Load(),
+		EmptyResults:    empty,
+		EmptyResultRate: emptyRate,
+	}
+}
 
 type searchCandidate struct {
 	docID                  string
@@ -59,6 +101,8 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		}
 		return &ListResponse{Backend: BackendPebble, Installed: true, Available: true, Semantic: semantic, Counts: counts, Items: items}, nil
 	}
+	s.ensureSearchTelemetry()
+	searchStart := time.Now()
 	candidates, vecActive, vecErr := s.retrieveCandidates(ctx, opts, query)
 	if vecErr != "" && semantic != nil {
 		semantic.Error = vecErr
@@ -99,6 +143,10 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		}
 	}
 	zzSet(items == nil, &items, []Item{})
+	s.recallLatency.Observe(time.Since(searchStart), false)
+	if len(items) == 0 {
+		s.recallEmptyResults.Add(1)
+	}
 	return &ListResponse{Backend: BackendPebble, Installed: true, Available: true, Semantic: semantic, Counts: counts, Items: items}, nil
 }
 func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error) {
@@ -206,14 +254,29 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		}
 	}
 	vecActive, vecErr := false, ""
-	if _, embedClient := s.runtimeConfig(); embedClient != nil && embedClient.Ready() {
+	cfg, embedClient := s.runtimeConfig()
+	if embedClient != nil && embedClient.Ready() {
+		vecStart := time.Now()
 		if qVec, err := embedClient.EmbedQuery(ctx, query); err != nil {
+			s.vectorLatency.Observe(time.Since(vecStart), true)
+			s.vectorFallbacks.Add(1)
 			if !errors.Is(err, ErrLocalEmbedWarming) {
 				vecErr = err.Error()
 			}
 		} else if len(qVec) > 0 {
 			vecActive = s.runVectorScan(ctx, embedClient.Model(), qVec, opts, cands)
+			s.vectorLatency.Observe(time.Since(vecStart), !vecActive)
+			if vecActive {
+				s.vectorQueries.Add(1)
+			} else {
+				s.vectorFallbacks.Add(1)
+			}
+		} else {
+			s.vectorLatency.Observe(time.Since(vecStart), true)
+			s.vectorFallbacks.Add(1)
 		}
+	} else if cfg.Semantic.Enabled {
+		s.vectorFallbacks.Add(1)
 	}
 	return cands, vecActive, vecErr
 }

@@ -232,22 +232,37 @@ func tagDiagEntryPeer(e diaglog.Entry, peerName string) diaglog.Entry {
 
 func (s *meshDiagLogServer) handleStream(_ context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
+	rpcStart := time.Now()
+	rpcKind := "diaglog:query"
+	rpcErr := false
+	defer func() {
+		if s != nil && s.hub != nil {
+			s.hub.ObserveMeshRPC(rpcKind, time.Since(rpcStart), rpcErr)
+		}
+	}()
 	if s == nil || s.hub == nil {
+		rpcErr = true
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: "hub unavailable"})
 		return
 	}
 	if s.hub.isMeshPeerRevoked(peer) {
+		rpcErr = true
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: "mesh peer is revoked"})
 		return
 	}
 	if !s.hub.isMeshPeerTrusted(peer) {
+		rpcErr = true
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: "mesh peer is not paired or trusted"})
 		return
 	}
 	var req MeshDiagLogRequest
 	if err := readMeshDiagLogFrame(stream, &req); err != nil {
+		rpcErr = true
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: err.Error()})
 		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Action), "clear") {
+		rpcKind = "diaglog:clear"
 	}
 	limit := req.Limit
 	if limit <= 0 || limit > maxMeshDiagLogLimit {

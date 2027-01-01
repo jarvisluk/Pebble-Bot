@@ -53,18 +53,44 @@ type SyncOptions struct {
 }
 
 type PullOptions = SyncOptions
+type PeerSyncMetrics struct {
+	PeerKey             string `json:"peerKey"`
+	PeerURL             string `json:"peerUrl,omitempty"`
+	LastSuccessAt       string `json:"lastSuccessAt,omitempty"`
+	LastAttemptAt       string `json:"lastAttemptAt,omitempty"`
+	LastError           string `json:"lastError,omitempty"`
+	SyncLagMs           int64  `json:"syncLagMs"`
+	CursorLagCount      int64  `json:"cursorLagCount"`
+	ConsecutiveFailures int    `json:"consecutiveFailures"`
+	TotalFailures       uint64 `json:"totalFailures"`
+	TotalSuccesses      uint64 `json:"totalSuccesses"`
+}
+
+type peerSyncMetricState struct {
+	peerURL             string
+	firstAttemptAt      time.Time
+	lastAttemptAt       time.Time
+	lastSuccessAt       time.Time
+	lastError           string
+	consecutiveFailures int
+	totalFailures       uint64
+	totalSuccesses      uint64
+}
+
 type SyncStatus struct {
-	HostID           string       `json:"hostId"`
-	Role             string       `json:"role"`
-	PeerURL          string       `json:"peerUrl,omitempty"`
-	GitEnabled       bool         `json:"gitEnabled"`
-	WebDAVEnabled    bool         `json:"webdavEnabled"`
-	WebDAVPrefix     string       `json:"webdavPrefix,omitempty"`
-	WebDAVReadOnly   bool         `json:"webdavReadOnly"`
-	LastSync         *SyncSummary `json:"lastSync,omitempty"`
-	LastCheckpoint   string       `json:"lastCheckpoint,omitempty"`
-	LastCheckpointOK bool         `json:"lastCheckpointOk,omitempty"`
-	LastError        string       `json:"lastError,omitempty"`
+	HostID              string            `json:"hostId"`
+	Role                string            `json:"role"`
+	PeerURL             string            `json:"peerUrl,omitempty"`
+	GitEnabled          bool              `json:"gitEnabled"`
+	WebDAVEnabled       bool              `json:"webdavEnabled"`
+	WebDAVPrefix        string            `json:"webdavPrefix,omitempty"`
+	WebDAVReadOnly      bool              `json:"webdavReadOnly"`
+	LastSync            *SyncSummary      `json:"lastSync,omitempty"`
+	LastCheckpoint      string            `json:"lastCheckpoint,omitempty"`
+	LastCheckpointOK    bool              `json:"lastCheckpointOk,omitempty"`
+	LastError           string            `json:"lastError,omitempty"`
+	UnresolvedConflicts int               `json:"unresolvedConflicts"`
+	Peers               []PeerSyncMetrics `json:"peers,omitempty"`
 }
 type ApplyPortableFunc func(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error)
 type ExportPortableFunc func(sourceHost string) config.PortableBundle
@@ -194,9 +220,10 @@ type Syncer struct {
 	onFilesSyncedFn                func(paths []string)
 	onMessagesSyncedFn             func(count int)
 	lastSync                       *SyncSummary
-	lastCheckpoint    string
-	lastCheckpointOK  bool
-	lastError         string
+	lastCheckpoint                 string
+	lastCheckpointOK               bool
+	lastError                      string
+	peerMetrics                    map[string]*peerSyncMetricState
 }
 
 func New(cfg *config.HubConfig) *Syncer {
@@ -1133,15 +1160,121 @@ func (s *Syncer) recordPushedPortableHash(peerKey, contentHash string) {
 }
 func (s *Syncer) Status() SyncStatus {
 	sc := s.syncConfig()
+	now := time.Now().UTC()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := SyncStatus{HostID: s.hostID, Role: sc.EffectiveRole(), GitEnabled: sc.GitEnabled(), WebDAVEnabled: sc.WebDAVEnabled(), WebDAVReadOnly: sc.WebDAVReadOnly(), LastSync: s.lastSync, LastCheckpoint: s.lastCheckpoint, LastCheckpointOK: s.lastCheckpointOK, LastError: s.lastError}
 	if sc != nil {
 		if st.PeerURL = sanitizePublicPeerURL(sc.PeerURL); sc.WebDAV != nil && sc.WebDAV.Enabled {
 			st.WebDAVPrefix = sc.WebDAV.EffectivePrefix()
 		}
 	}
+	store := s.store
+	peerCopy := make(map[string]peerSyncMetricState, len(s.peerMetrics))
+	for k, v := range s.peerMetrics {
+		if v != nil {
+			peerCopy[k] = *v
+		}
+	}
+	s.mu.Unlock()
+
+	var maxRowID int64
+	if store != nil {
+		if conflicts, err := store.ListSyncConflicts(false); err == nil {
+			st.UnresolvedConflicts = len(conflicts)
+		}
+		maxRowID = store.MaxMessageRowID()
+	}
+
+	// Ensure configured peers appear even before the first sync attempt.
+	if sc != nil {
+		for _, p := range sc.Peers {
+			pk := sanitizeHostTag(p.ID)
+			if pk == "" {
+				pk = sanitizeHostTag(p.URL)
+			}
+			if pk == "" {
+				continue
+			}
+			if _, exists := peerCopy[pk]; !exists {
+				peerCopy[pk] = peerSyncMetricState{peerURL: sanitizePublicPeerURL(p.URL)}
+			}
+		}
+	}
+
+	if len(peerCopy) > 0 {
+		peers := make([]PeerSyncMetrics, 0, len(peerCopy))
+		for pk, ps := range peerCopy {
+			m := PeerSyncMetrics{
+				PeerKey:             pk,
+				PeerURL:             ps.peerURL,
+				LastError:           ps.lastError,
+				ConsecutiveFailures: ps.consecutiveFailures,
+				TotalFailures:       ps.totalFailures,
+				TotalSuccesses:      ps.totalSuccesses,
+			}
+			if !ps.lastSuccessAt.IsZero() {
+				m.LastSuccessAt = ps.lastSuccessAt.Format(time.RFC3339)
+				if lag := now.Sub(ps.lastSuccessAt).Milliseconds(); lag > 0 {
+					m.SyncLagMs = lag
+				}
+			} else if !ps.firstAttemptAt.IsZero() {
+				if lag := now.Sub(ps.firstAttemptAt).Milliseconds(); lag > 0 {
+					m.SyncLagMs = lag
+				}
+			}
+			if !ps.lastAttemptAt.IsZero() {
+				m.LastAttemptAt = ps.lastAttemptAt.Format(time.RFC3339)
+			}
+			if store != nil && maxRowID > 0 {
+				if raw := store.GetMeta("sync_cursor:push_msg:" + pk); raw != "" {
+					if cur, err := strconv.ParseInt(raw, 10, 64); err == nil && maxRowID > cur {
+						m.CursorLagCount = maxRowID - cur
+					}
+				}
+			}
+			peers = append(peers, m)
+		}
+		slices.SortFunc(peers, func(a, b PeerSyncMetrics) int {
+			return cmp.Compare(a.PeerKey, b.PeerKey)
+		})
+		st.Peers = peers
+	}
 	return st
+}
+
+func (s *Syncer) recordPeerSyncOutcome(peerKey, peerURL string, err error) {
+	if s == nil {
+		return
+	}
+	pk := strings.TrimSpace(peerKey)
+	if pk == "" {
+		return
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	if s.peerMetrics == nil {
+		s.peerMetrics = make(map[string]*peerSyncMetricState)
+	}
+	st, ok := s.peerMetrics[pk]
+	if !ok {
+		st = &peerSyncMetricState{firstAttemptAt: now}
+		s.peerMetrics[pk] = st
+	}
+	if pub := sanitizePublicPeerURL(peerURL); pub != "" {
+		st.peerURL = pub
+	}
+	st.lastAttemptAt = now
+	if err != nil {
+		st.consecutiveFailures++
+		st.totalFailures++
+		st.lastError = err.Error()
+	} else {
+		st.consecutiveFailures = 0
+		st.totalSuccesses++
+		st.lastSuccessAt = now
+		st.lastError = ""
+	}
+	s.mu.Unlock()
 }
 func (s *Syncer) RecordCheckpoint(ok bool, err error) {
 	s.mu.Lock()
@@ -1156,7 +1289,7 @@ func (s *Syncer) RecordCheckpoint(ok bool, err error) {
 func (s *Syncer) PullFromPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (SyncSummary, error) {
 	return s.PullFromPeerWithOptions(ctx, client, peerBaseURL, peerToken, SyncOptions{})
 }
-func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Client, peerBaseURL, peerToken string, opts SyncOptions) (SyncSummary, error) {
+func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Client, peerBaseURL, peerToken string, opts SyncOptions) (retSummary SyncSummary, retErr error) {
 	if s.cfg == nil {
 		return SyncSummary{}, errors.New("syncer config is nil")
 	}
@@ -1165,6 +1298,9 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		return SyncSummary{}, errors.New("peerUrl is required")
 	}
 	peerKey := sanitizeHostTag(base)
+	defer func() {
+		s.recordPeerSyncOutcome(peerKey, base, retErr)
+	}()
 	pullLock := s.peerPullLock(peerKey)
 	pullLock.Lock()
 	defer pullLock.Unlock()
@@ -1535,7 +1671,7 @@ func (s *Syncer) PushDeltaToPeer(ctx context.Context, client *http.Client, peerB
 func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (SyncSummary, error) {
 	return s.PushToPeerWithOptions(ctx, client, peerBaseURL, peerToken, SyncOptions{})
 }
-func (s *Syncer) PushToPeerWithOptions(ctx context.Context, client *http.Client, peerBaseURL, peerToken string, opts SyncOptions) (SyncSummary, error) {
+func (s *Syncer) PushToPeerWithOptions(ctx context.Context, client *http.Client, peerBaseURL, peerToken string, opts SyncOptions) (retSummary SyncSummary, retErr error) {
 	if s.cfg == nil {
 		return SyncSummary{}, errors.New("syncer config is nil")
 	}
@@ -1544,6 +1680,9 @@ func (s *Syncer) PushToPeerWithOptions(ctx context.Context, client *http.Client,
 		return SyncSummary{}, errors.New("peerUrl is required")
 	}
 	peerKey := sanitizeHostTag(base)
+	defer func() {
+		s.recordPeerSyncOutcome(peerKey, base, retErr)
+	}()
 	hostID, store := s.hostAndStore()
 	includeMedia := !opts.SkipMedia
 	var (

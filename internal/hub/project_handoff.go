@@ -179,6 +179,7 @@ func (h *Hub) recordHandoffPeerFailure(nodeID string, err error) {
 	failures := st.consecutiveFailures
 	st.breakerLogged = true
 	h.projectsMu.Unlock()
+	h.RecordCircuitBreakerTrip()
 	log.Printf("[projects] handoff peer=%s circuit open for %s after %d failure(s): %s", nodeID, cooldown.Round(time.Second), failures, compactLogError(err))
 }
 

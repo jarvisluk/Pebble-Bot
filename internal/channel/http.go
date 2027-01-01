@@ -228,7 +228,10 @@ type HTTPServer struct {
 	activeMeshSync                                                                                                                                                             map[mesh.PeerID]int
 	meshSyncSF                                                                                                                                                                 singleflightGroup[mesh.PeerID, MeshSyncPeerResult]
 	meshSyncFailCache                                                                                                                                                          map[mesh.PeerID]meshSyncFailure
+	meshPeerSyncMetrics                                                                                                                                                        map[string]*meshPeerSyncState
 	lastMeshSync                                                                                                                                                               *MeshSyncSnapshot
+	httpLatencyOnce                                                                                                                                                            sync.Once
+	httpLatency                                                                                                                                                                *diaglog.LatencyRegistry
 	meshOnboard                                                                                                                                                                meshOnboardingState
 	intranetOnce                                                                                                                                                               sync.Once
 	intranetScanner                                                                                                                                                            *intranet.Scanner
@@ -632,6 +635,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("DELETE /api/debug/logs", s.handleDebugLogsClear)
 	mux.HandleFunc("GET /api/debug/speedtest", s.handleDebugSpeedtestGet)
 	mux.HandleFunc("POST /api/debug/speedtest", s.handleDebugSpeedtestPost)
+	mux.HandleFunc("GET /api/debug/runtime", s.handleDebugRuntime)
+	mux.HandleFunc("GET /api/debug/pprof/", s.handleDebugPprof)
+	mux.HandleFunc("GET /api/debug/pprof/{profile}", s.handleDebugPprof)
 	mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
 	mux.HandleFunc("GET /api/update/release-artifact", s.handleUpdateReleaseArtifact)
 	mux.HandleFunc("POST /api/cluster/update-offer", s.handleClusterUpdateOffer)
@@ -1537,7 +1543,9 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 		rec.ResponseWriter = nil
 		rec.writeErr = nil
 		statusRecorderPool.Put(rec)
-		if dur := time.Since(start); dur >= slowHTTPAPIThreshold {
+		dur := time.Since(start)
+		s.observeHTTPRequest(r, dur, status >= http.StatusInternalServerError || writeErr != nil)
+		if dur >= slowHTTPAPIThreshold {
 			fields := map[string]string{
 				"method":     r.Method,
 				"path":       r.URL.Path,

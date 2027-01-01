@@ -16,11 +16,15 @@ import (
 const maxSearchCacheDocs = 10000
 
 type SearchCacheStatsSnapshot struct {
-	Hits          int64 `json:"hits"`
-	Misses        int64 `json:"misses"`
-	Rebuilds      int64 `json:"rebuilds"`
-	Invalidations int64 `json:"invalidations"`
-	LastRebuildMs int64 `json:"lastRebuildMs"`
+	Hits           int64 `json:"hits"`
+	Misses         int64 `json:"misses"`
+	Rebuilds       int64 `json:"rebuilds"`
+	Invalidations  int64 `json:"invalidations"`
+	LastRebuildMs  int64 `json:"lastRebuildMs"`
+	DocsCached     int   `json:"docsCached"`
+	ChunksCached   int   `json:"chunksCached"`
+	EstimatedBytes int64 `json:"estimatedBytes"`
+	Overflow       bool  `json:"overflow,omitempty"`
 }
 
 type searchCacheCounters struct {
@@ -50,13 +54,23 @@ func (s *Store) SearchCacheStats() SearchCacheStatsSnapshot {
 	if c == nil {
 		return SearchCacheStatsSnapshot{}
 	}
-	return SearchCacheStatsSnapshot{
+	snap := SearchCacheStatsSnapshot{
 		Hits:          c.hits.Load(),
 		Misses:        c.misses.Load(),
 		Rebuilds:      c.rebuilds.Load(),
 		Invalidations: c.invalidations.Load(),
 		LastRebuildMs: c.lastRebuildMs.Load(),
 	}
+	s.vecCacheMu.RLock()
+	sc := s.searchCache
+	snap.Overflow = s.searchCacheOverflow
+	s.vecCacheMu.RUnlock()
+	if sc != nil {
+		snap.DocsCached = len(sc.docs)
+		snap.ChunksCached = len(sc.chunks)
+		snap.EstimatedBytes = sc.estimatedBytes
+	}
+	return snap
 }
 
 type cachedSearchChunk struct {
@@ -83,19 +97,42 @@ type memTriPosting struct {
 	fieldMask        uint8
 }
 type searchCacheSnapshot struct {
-	docs         []cachedSearchDoc
-	docNgrams    []atomic.Pointer[[]uint64]
-	ngramOnce    sync.Once
-	ngramIdx     *ngramIndex
-	chunks       []cachedSearchChunk
-	docIdxByID   map[string]int32
-	chunkByID    map[string]string
-	uniPostings  map[string][]memUniPosting
-	triPostings  map[uint64][]memTriPosting
-	avgChunkLen  float64
-	totalChunks  int
-	accessMu     sync.RWMutex
-	accessCounts map[string]int
+	docs           []cachedSearchDoc
+	docNgrams      []atomic.Pointer[[]uint64]
+	ngramOnce      sync.Once
+	ngramIdx       *ngramIndex
+	chunks         []cachedSearchChunk
+	docIdxByID     map[string]int32
+	chunkByID      map[string]string
+	uniPostings    map[string][]memUniPosting
+	triPostings    map[uint64][]memTriPosting
+	avgChunkLen    float64
+	totalChunks    int
+	estimatedBytes int64
+	accessMu       sync.RWMutex
+	accessCounts   map[string]int
+}
+
+func estimateSearchCacheBytes(docs []cachedSearchDoc, chunks []cachedSearchChunk, uniPostings map[string][]memUniPosting, triPostings map[uint64][]memTriPosting) int64 {
+	var total int64
+	for i := range docs {
+		d := &docs[i]
+		total += 512 // struct + slice/map metadata overhead
+		total += int64(len(d.item.ID) + len(d.item.Path) + len(d.item.Title) + len(d.item.Text) + len(d.item.Why))
+		total += int64(len(d.defaultSnippet) + len(d.lowerTitle) + len(d.lowerTags) + len(d.lowerBody))
+	}
+	for i := range chunks {
+		c := &chunks[i]
+		total += 96
+		total += int64(len(c.chunkID) + len(c.text) + len(c.lowerText))
+	}
+	for k, pl := range uniPostings {
+		total += 64 + int64(len(k)) + int64(len(pl))*16
+	}
+	for _, pl := range triPostings {
+		total += 48 + int64(len(pl))*12
+	}
+	return total
 }
 
 func (snap *searchCacheSnapshot) getDocNgramHashes(docIdx int32) []uint64 {
@@ -540,7 +577,8 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 		}
 		_ = stRows.Close()
 	}
-	return &searchCacheSnapshot{docs: docs, docNgrams: make([]atomic.Pointer[[]uint64], len(docs)), chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), accessCounts: accessCounts}, false, nil
+	estBytes := estimateSearchCacheBytes(docs, chunks, uniPostings, triPostings)
+	return &searchCacheSnapshot{docs: docs, docNgrams: make([]atomic.Pointer[[]uint64], len(docs)), chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), estimatedBytes: estBytes, accessCounts: accessCounts}, false, nil
 }
 func (snap *searchCacheSnapshot) getNgramIndex() *ngramIndex {
 	snap.ngramOnce.Do(func() {

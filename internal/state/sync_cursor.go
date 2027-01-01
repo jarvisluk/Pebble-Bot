@@ -49,6 +49,16 @@ type SyncMessageRow struct {
 	CreatedAt              string     `json:"createdAt"`
 }
 
+// MaxMessageRowID returns the highest local rowid in messages for cursor-lag telemetry.
+func (s *Store) MaxMessageRowID() int64 {
+	if s == nil || s.reader() == nil {
+		return 0
+	}
+	var maxID int64
+	_ = s.reader().QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID)
+	return maxID
+}
+
 func FormatRoutineRunCursor(startedAt, id string) string {
 	ts := NormalizeTimestampUTC(startedAt)
 	if id = strings.TrimSpace(id); ts == "" {

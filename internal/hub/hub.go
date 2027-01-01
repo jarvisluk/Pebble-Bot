@@ -673,6 +673,8 @@ type Hub struct {
 	settingsBatchDirty                                           bool
 	appliedPortableHashMu                                        sync.RWMutex
 	appliedPortableHashes                                        map[uint64]struct{}
+	telemetry                                                    hubTelemetry
+	runtimeSampler                                               *runtimeenv.RuntimeSampler
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -863,6 +865,63 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		if ownsStateDir {
 			h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 		}
+	}
+	if store != nil {
+		store.SetStorageDiagHook(func(level, event, msg string, fields map[string]string) {
+			f := make(map[string]string, len(fields)+1)
+			for k, v := range fields {
+				f[k] = v
+			}
+			if event != "" {
+				f["event"] = event
+			}
+			h.LogDiag(level, diaglog.CategoryStorage, msg, f)
+		})
+	}
+	if ownsStateDir {
+		pprofDir := ""
+		if sd := h.stateDir(); sd != "" {
+			pprofDir = filepath.Join(sd, "pprof")
+		}
+		sampler := runtimeenv.NewRuntimeSampler(runtimeenv.RuntimeSamplerOptions{
+			PprofDir: pprofDir,
+			OnAlert: func(sample runtimeenv.RuntimeSample, alerts []runtimeenv.RuntimeAlert, dump *runtimeenv.PprofDumpRecord) {
+				codes := make([]string, 0, len(alerts))
+				for _, a := range alerts {
+					codes = append(codes, a.Code)
+				}
+				fields := map[string]string{
+					"alerts":          strings.Join(codes, ","),
+					"rssBytes":        strconv.FormatUint(sample.RSSBytes, 10),
+					"heapAllocBytes":  strconv.FormatUint(sample.HeapAllocBytes, 10),
+					"heapSysBytes":    strconv.FormatUint(sample.HeapSysBytes, 10),
+					"nativeRssBytes":  strconv.FormatUint(sample.NativeRSSBytes, 10),
+					"goMemLimitBytes": strconv.FormatInt(sample.GoMemLimitBytes, 10),
+					"numGoroutine":    strconv.Itoa(sample.NumGoroutine),
+					"openFds":         strconv.Itoa(sample.OpenFDs),
+					"maxFds":          strconv.FormatUint(sample.MaxFDs, 10),
+				}
+				if dump != nil {
+					if dump.GoroutineFile != "" {
+						fields["goroutinePprof"] = dump.GoroutineFile
+					}
+					if dump.HeapFile != "" {
+						fields["heapPprof"] = dump.HeapFile
+					}
+					if dump.Error != "" {
+						fields["pprofErr"] = dump.Error
+					}
+				}
+				msg := alerts[0].Message
+				if len(alerts) > 1 {
+					msg += " (+" + strconv.Itoa(len(alerts)-1) + " more)"
+				}
+				h.LogDiag(diaglog.LevelWarn, diaglog.CategoryRuntime, msg, fields)
+			},
+		})
+		h.runtimeSampler = sampler
+		runtimeenv.SetDefaultRuntimeSampler(sampler)
+		sampler.Start(h.bgCtx)
 	}
 	if ownsStateDir {
 		h.initDurableRuntime()
@@ -1486,6 +1545,7 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 	h.sseSubCount.Store(int32(len(h.sseSubs)))
 	h.subsMu.Unlock()
 	if res.NeedsResync {
+		h.telemetry.sseHistoryGapResync.Add(1)
 		if wire, encErr := EncodeResyncRequiredFrame(res.Epoch, res.LatestSeq, res.ResyncReason); encErr == nil {
 			res.ResyncFrame = SSEFrame{Seq: res.LatestSeq, Wire: wire}
 		}
@@ -1791,6 +1851,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 
 	h.subsMu.Lock()
 	h.eventSeq = evt.Seq
+	h.telemetry.ssePublished.Add(1)
 	if len(wire) == 0 && len(h.sseSubs) > 0 {
 		if bodySuffix != nil && preErr == nil {
 			wire = buildSSEFrameFromSuffix(h.hubEpoch, evt.Seq, evt.Type, bodySuffix)
@@ -1823,6 +1884,8 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 				delete(h.sseSubs, subID)
 				close(sub.dropCh)
 				close(sub.ch)
+				h.telemetry.sseSlowOverflows.Add(1)
+				h.telemetry.sseSlowDrops.Add(1)
 				dropped = true
 			}
 		}

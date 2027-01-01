@@ -379,12 +379,17 @@ func DecodeMeshHIDBinary(raw []byte) (string, desktop.UnifiedInput, bool) {
 	return string(cid), ev, true
 }
 type DesktopMeshBridgeStats struct {
-	ActiveVideoStreams int    `json:"activeVideoStreams"`
-	VideoFramesSent    uint64 `json:"videoFramesSent"`
-	VideoFramesRecv    uint64 `json:"videoFramesRecv"`
-	PLIReceived        uint64 `json:"pliReceived"`
-	InputEventsHandled uint64 `json:"inputEventsHandled"`
-	InputEventsDenied  uint64 `json:"inputEventsDenied"`
+	ActiveVideoStreams       int     `json:"activeVideoStreams"`
+	ActiveForwardQueues      int     `json:"activeForwardQueues"`
+	ForwardInFlightFrames    int     `json:"forwardInFlightFrames"`
+	ForwardInFlightBytes     int64   `json:"forwardInFlightBytes"`
+	VideoFramesSent          uint64  `json:"videoFramesSent"`
+	VideoFramesRecv          uint64  `json:"videoFramesRecv"`
+	VideoFramesDropped       uint64  `json:"videoFramesDropped"`
+	DropRate                 float64 `json:"dropRate"`
+	PLIReceived              uint64  `json:"pliReceived"`
+	InputEventsHandled       uint64  `json:"inputEventsHandled"`
+	InputEventsDenied        uint64  `json:"inputEventsDenied"`
 }
 type meshPeerSlotKey struct {
 	peer        mesh.PeerID
@@ -540,7 +545,10 @@ type DesktopMeshBridge struct {
 	nextSessionGen                                             atomic.Uint64
 	onVideoFrame                                               func(peer mesh.PeerID, frame mesh.ReassembledFrame)
 	activeStreamConns                                          atomic.Int64
-	framesSent, framesRecv, pliRecv, inputHandled, inputDenied atomic.Uint64
+	framesSent, framesRecv, framesDropped, pliRecv             atomic.Uint64
+	inputHandled, inputDenied                                  atomic.Uint64
+	closedForwardDropped                                       atomic.Uint64
+	forwardQueues                                              map[*meshStreamVideoQueue]struct{}
 }
 
 func NewDesktopMeshBridge(srv *HTTPServer, node *mesh.Node) *DesktopMeshBridge {
@@ -656,17 +664,71 @@ func (b *DesktopMeshBridge) targetForSlot(slot string) (target, canonical, coord
 	coordTarget = b.srv.normalizeCoordTarget(target)
 	return target, canonical, coordTarget
 }
+func (b *DesktopMeshBridge) registerForwardQueue(q *meshStreamVideoQueue) func() {
+	if b == nil || q == nil {
+		return func() {}
+	}
+	b.mu.Lock()
+	if b.forwardQueues == nil {
+		b.forwardQueues = make(map[*meshStreamVideoQueue]struct{})
+	}
+	b.forwardQueues[q] = struct{}{}
+	b.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			st := q.Stats()
+			b.closedForwardDropped.Add(st.ShedFrames + st.DroppedWhileAwaitingIDR)
+			b.mu.Lock()
+			delete(b.forwardQueues, q)
+			b.mu.Unlock()
+		})
+	}
+}
+
 func (b *DesktopMeshBridge) Stats() DesktopMeshBridgeStats {
 	if b == nil {
 		return DesktopMeshBridgeStats{}
 	}
 	b.mu.Lock()
 	active := len(b.videoStreams)
+	activeQ := len(b.forwardQueues)
+	queues := make([]*meshStreamVideoQueue, 0, activeQ)
+	for q := range b.forwardQueues {
+		queues = append(queues, q)
+	}
 	b.mu.Unlock()
 	if sc := int(b.activeStreamConns.Load()); sc > 0 {
 		active += sc
 	}
-	return DesktopMeshBridgeStats{ActiveVideoStreams: active, VideoFramesSent: b.framesSent.Load(), VideoFramesRecv: b.framesRecv.Load(), PLIReceived: b.pliRecv.Load(), InputEventsHandled: b.inputHandled.Load(), InputEventsDenied: b.inputDenied.Load()}
+	var inFlightFrames int
+	var inFlightBytes int64
+	liveDropped := b.closedForwardDropped.Load() + b.framesDropped.Load()
+	for _, q := range queues {
+		f, byt, dropped := q.RuntimeDepth()
+		inFlightFrames += f
+		inFlightBytes += byt
+		liveDropped += dropped
+	}
+	sent := b.framesSent.Load()
+	recv := b.framesRecv.Load()
+	var dropRate float64
+	if denom := sent + recv + liveDropped; denom > 0 {
+		dropRate = float64(liveDropped) / float64(denom)
+	}
+	return DesktopMeshBridgeStats{
+		ActiveVideoStreams:    active,
+		ActiveForwardQueues:   activeQ,
+		ForwardInFlightFrames: inFlightFrames,
+		ForwardInFlightBytes:  inFlightBytes,
+		VideoFramesSent:       sent,
+		VideoFramesRecv:       recv,
+		VideoFramesDropped:    liveDropped,
+		DropRate:              dropRate,
+		PLIReceived:           b.pliRecv.Load(),
+		InputEventsHandled:    b.inputHandled.Load(),
+		InputEventsDenied:     b.inputDenied.Load(),
+	}
 }
 func (b *DesktopMeshBridge) isPeerTrusted(peer mesh.PeerID) bool {
 	if b == nil || b.srv == nil || peer.IsZero() {

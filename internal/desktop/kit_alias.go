@@ -88,6 +88,7 @@ type (
 	DisplayMetrics           = kitdesktop.DisplayMetrics
 	Engine                   = kitdesktop.Engine
 	EnginePool               = kitdesktop.EnginePool
+	EnginePoolRuntimeStats   = kitdesktop.EnginePoolRuntimeStats
 	ErrControlHeld           = kitdesktop.ErrControlHeld
 	FrameResult              = kitdesktop.FrameResult
 	H264Chunk                = kitdesktop.H264Chunk
@@ -96,6 +97,8 @@ type (
 	InputActivityWaker       = kitdesktop.InputActivityWaker
 	InputSession             = kitdesktop.InputSession
 	KeyframeGate             = kitdesktop.KeyframeGate
+	ManagedProcEntry         = kitdesktop.ManagedProcEntry
+	ManagedProcStats         = kitdesktop.ManagedProcStats
 	PacketKind               = kitdesktop.PacketKind
 	PermissionItem           = kitdesktop.PermissionItem
 	PermissionRequestOptions = kitdesktop.PermissionRequestOptions
@@ -205,6 +208,7 @@ var (
 	IsScreenRecordingDeniedError       = kitdesktop.IsScreenRecordingDeniedError
 	ListPermissions                    = kitdesktop.ListPermissions
 	LoadAXState                        = kitdesktop.LoadAXState
+	ManagedProcessSnapshot             = kitdesktop.ManagedProcessSnapshot
 	MapScreenshotPointToLogical        = kitdesktop.MapScreenshotPointToLogical
 	MinTransportClass                  = kitdesktop.MinTransportClass
 	NativeClipboardChangeCount         = kitdesktop.NativeClipboardChangeCount

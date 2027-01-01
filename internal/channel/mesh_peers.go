@@ -56,6 +56,7 @@ type meshPeerView struct {
 	ASRWarm              bool              `json:"asrWarm,omitempty"`
 	CPUCores             int               `json:"cpuCores,omitempty"`
 	MemoryGB             int               `json:"memoryGb,omitempty"`
+	AvailableMemoryMB    int               `json:"availableMemoryMb,omitempty"`
 	HasDiscreteGPU       bool              `json:"hasDiscreteGpu,omitempty"`
 	GPUName              string            `json:"gpuName,omitempty"`
 	GPUMemoryGB          int               `json:"gpuMemoryGb,omitempty"`
@@ -201,7 +202,7 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 			}
 			view.EmbeddingModels, view.EmbeddingWarm, view.OnBattery, view.ActiveTaskCount = append([]string(nil), localCap.EmbeddingModels...), localCap.EmbeddingWarm, localCap.OnBattery, localCap.ActiveTasks
 			view.ASRModels, view.ASRWarm = append([]string(nil), localCap.ASRModels...), localCap.ASRWarm
-			view.CPUCores, view.MemoryGB, view.HasDiscreteGPU, view.GPUName, view.GPUMemoryGB, view.ComputeScore = localCap.CPUCores, localCap.MemoryGB, localCap.HasDiscreteGPU, localCap.GPUName, localCap.GPUMemoryGB, localCap.ComputeScore
+			view.CPUCores, view.MemoryGB, view.AvailableMemoryMB, view.HasDiscreteGPU, view.GPUName, view.GPUMemoryGB, view.ComputeScore = localCap.CPUCores, localCap.MemoryGB, localCap.AvailableMemoryMB, localCap.HasDiscreteGPU, localCap.GPUName, localCap.GPUMemoryGB, localCap.ComputeScore
 			view.SlotCap, view.Load1m = localCap.SlotCap, localCap.Load1m
 			view.InstalledBins = append([]string(nil), localCap.InstalledBins...)
 		} else {
@@ -236,6 +237,9 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 				}
 				if view.MemoryGB == 0 {
 					view.MemoryGB = cap.MemoryGB
+				}
+				if view.AvailableMemoryMB == 0 {
+					view.AvailableMemoryMB = cap.AvailableMemoryMB
 				}
 				if cap.HasDiscreteGPU {
 					view.HasDiscreteGPU = true
