@@ -191,11 +191,28 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 	newlyInserted := make([]insertedRec, 0, len(batch))
 	anyProjected := false
 
-	for _, it := range batch {
-		if exists, ready := l.idIdx.contains(it.ev.ID); ready && exists {
-			continue
-		}
-		if _, ready := l.idIdx.contains(it.ev.ID); !ready {
+	var stackIDs [defaultAppendGCMaxBatch][32]byte
+	var stackExists [defaultAppendGCMaxBatch]bool
+	var batchIDs [][32]byte
+	var existsBuf []bool
+	if len(batch) <= defaultAppendGCMaxBatch {
+		batchIDs = stackIDs[:len(batch)]
+		existsBuf = stackExists[:len(batch)]
+	} else {
+		batchIDs = make([][32]byte, len(batch))
+		existsBuf = make([]bool, len(batch))
+	}
+	for i, it := range batch {
+		batchIDs[i] = it.ev.ID
+	}
+	idxReady := l.idIdx.containsBatchInto(batchIDs, existsBuf)
+
+	for i, it := range batch {
+		if idxReady {
+			if existsBuf[i] {
+				continue
+			}
+		} else {
 			var exists int
 			qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`, it.ev.ID[:]).Scan(&exists)
 			if qErr == nil {

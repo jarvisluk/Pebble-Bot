@@ -160,52 +160,154 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 	if len(ids) == 0 {
 		return
 	}
+	if len(ids) == 1 {
+		idx.mu.Lock()
+		if idx.initialized {
+			idx.addLocked(ids[0])
+		}
+		idx.mu.Unlock()
+		return
+	}
+
+	// Fast exit before allocating/sorting if the index has not been loaded yet.
+	idx.mu.RLock()
+	ready := idx.initialized
+	idx.mu.RUnlock()
+	if !ready {
+		return
+	}
+
+	// Pre-sort and deduplicate outside idx.mu.Lock() without mutating caller's slice.
+	strictlySorted := true
+	for i := 1; i < len(ids); i++ {
+		if bytes.Compare(ids[i-1][:], ids[i][:]) >= 0 {
+			strictlySorted = false
+			break
+		}
+	}
+	var dedup [][32]byte
+	var sortStack [defaultAppendGCMaxBatch][32]byte
+	if strictlySorted {
+		dedup = ids
+	} else {
+		var tmp [][32]byte
+		if len(ids) <= defaultAppendGCMaxBatch {
+			tmp = sortStack[:len(ids)]
+		} else {
+			tmp = make([][32]byte, len(ids))
+		}
+		copy(tmp, ids)
+		slices.SortFunc(tmp, func(a, b [32]byte) int {
+			return bytes.Compare(a[:], b[:])
+		})
+		dedup = tmp[:0]
+		for _, id := range tmp {
+			if len(dedup) == 0 || dedup[len(dedup)-1] != id {
+				dedup = append(dedup, id)
+			}
+		}
+	}
+
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	if !idx.initialized {
 		return
 	}
-	if len(ids) == 1 {
-		idx.addLocked(ids[0])
+
+	oldLen := len(idx.ids)
+	// Fast path: all new IDs are strictly after the current tail.
+	if oldLen == 0 || bytes.Compare(dedup[0][:], idx.ids[oldLen-1][:]) > 0 {
+		idx.appendUniqueTailLocked(dedup)
+		for _, id := range dedup {
+			xorFingerprint16(&idx.fullFP, id)
+		}
+		idx.prefixValid = false
 		return
 	}
-	toAdd := make([][32]byte, 0, len(ids))
-	for _, id := range ids {
-		if i := searchIDIndex(idx.ids, id); i < len(idx.ids) && idx.ids[i] == id {
+
+	var toAddStack [defaultAppendGCMaxBatch][32]byte
+	var toAdd [][32]byte
+	if len(dedup) <= defaultAppendGCMaxBatch {
+		toAdd = toAddStack[:0]
+	} else {
+		toAdd = make([][32]byte, 0, len(dedup))
+	}
+	lo := 0
+	for k, id := range dedup {
+		if lo >= oldLen {
+			toAdd = append(toAdd, dedup[k:]...)
+			break
+		}
+		p := lo + searchIDIndex(idx.ids[lo:oldLen], id)
+		if p < oldLen && idx.ids[p] == id {
+			lo = p + 1
 			continue
 		}
+		lo = p
 		toAdd = append(toAdd, id)
 	}
 	if len(toAdd) == 0 {
 		return
 	}
-	slices.SortFunc(toAdd, func(a, b [32]byte) int {
-		return bytes.Compare(a[:], b[:])
-	})
-	dedup := toAdd[:0]
+
+	if bytes.Compare(toAdd[0][:], idx.ids[oldLen-1][:]) > 0 {
+		idx.appendUniqueTailLocked(toAdd)
+	} else if newLen := oldLen + len(toAdd); cap(idx.ids) >= newLen {
+		// In-place backward merge reuses existing capacity without allocating.
+		idx.ids = idx.ids[:newLen]
+		a := oldLen - 1
+		b := len(toAdd) - 1
+		w := newLen - 1
+		for b >= 0 {
+			if a >= 0 && bytes.Compare(idx.ids[a][:], toAdd[b][:]) > 0 {
+				idx.ids[w] = idx.ids[a]
+				a--
+			} else {
+				idx.ids[w] = toAdd[b]
+				b--
+			}
+			w--
+		}
+	} else {
+		newCap := cap(idx.ids) * 2
+		if newCap < newLen {
+			newCap = newLen
+		}
+		merged := make([][32]byte, 0, newCap)
+		a, b := 0, 0
+		for a < oldLen && b < len(toAdd) {
+			if bytes.Compare(idx.ids[a][:], toAdd[b][:]) < 0 {
+				merged = append(merged, idx.ids[a])
+				a++
+			} else {
+				merged = append(merged, toAdd[b])
+				b++
+			}
+		}
+		merged = append(merged, idx.ids[a:]...)
+		merged = append(merged, toAdd[b:]...)
+		idx.ids = merged
+	}
 	for _, id := range toAdd {
-		if len(dedup) == 0 || dedup[len(dedup)-1] != id {
-			dedup = append(dedup, id)
-		}
-	}
-	merged := make([][32]byte, 0, len(idx.ids)+len(dedup))
-	a, b := 0, 0
-	for a < len(idx.ids) && b < len(dedup) {
-		if bytes.Compare(idx.ids[a][:], dedup[b][:]) < 0 {
-			merged = append(merged, idx.ids[a])
-			a++
-		} else {
-			merged = append(merged, dedup[b])
-			b++
-		}
-	}
-	merged = append(merged, idx.ids[a:]...)
-	merged = append(merged, dedup[b:]...)
-	idx.ids = merged
-	for _, id := range dedup {
 		xorFingerprint16(&idx.fullFP, id)
 	}
 	idx.prefixValid = false
+}
+
+func (idx *idIndex) appendUniqueTailLocked(tail [][32]byte) {
+	newLen := len(idx.ids) + len(tail)
+	if cap(idx.ids) < newLen {
+		newCap := cap(idx.ids) * 2
+		if newCap < newLen {
+			newCap = newLen
+		}
+		grown := make([][32]byte, newLen, newCap)
+		copy(grown, idx.ids)
+		copy(grown[len(idx.ids):], tail)
+		idx.ids = grown
+		return
+	}
+	idx.ids = append(idx.ids, tail...)
 }
 
 func (idx *idIndex) removeBatch(ids [][32]byte) {
@@ -395,6 +497,25 @@ func (idx *idIndex) contains(id [32]byte) (bool, bool) {
 	}
 	i := searchIDIndex(idx.ids, id)
 	return i < len(idx.ids) && idx.ids[i] == id, true
+}
+
+// containsBatchInto checks membership of each id in ids under a single read lock,
+// writing results into exists (which must have len(exists) >= len(ids)).
+// Returns false when the index is not yet initialized.
+func (idx *idIndex) containsBatchInto(ids [][32]byte, exists []bool) bool {
+	if len(ids) == 0 {
+		return true
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.initialized {
+		return false
+	}
+	for i, id := range ids {
+		p := searchIDIndex(idx.ids, id)
+		exists[i] = p < len(idx.ids) && idx.ids[p] == id
+	}
+	return true
 }
 
 // matchExisting returns the subset of ids present in idx under a single read lock.
