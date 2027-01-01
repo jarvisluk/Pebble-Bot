@@ -95,9 +95,19 @@ function looksLikeSecretToken(raw: string): boolean {
   return (
     lower.startsWith('sk-') ||
     lower.startsWith('xai-') ||
-    lower.startsWith('bearer ') ||
-    lower.startsWith('gsk_')
+    lower.startsWith('pk-') ||
+    lower.startsWith('rk-') ||
+    lower.startsWith('ghp_') ||
+    lower.startsWith('gho_') ||
+    lower.startsWith('gsk_') ||
+    lower.startsWith('aiza') ||
+    lower.startsWith('bearer ')
   );
+}
+
+function stripHostPrefix(raw: string): string {
+  const s = raw.trim();
+  return s.toLowerCase().startsWith('host:') ? s.slice(5).trim() : s;
 }
 
 function parseGrokTeamId(raw: string): string {
@@ -124,9 +134,10 @@ export function lookupAccountAlias(
     if (typeof exactRaw === 'string' && exactRaw.trim()) return exactRaw.trim();
   }
 
-  const wantLower = `${pid.toLowerCase()}:${hid}`;
+  const wantLower = `${stripHostPrefix(pid).toLowerCase()}:${hid}`;
   for (const [k, v] of Object.entries(aliases)) {
-    if (k.trim().toLowerCase() === wantLower && typeof v === 'string' && v.trim()) {
+    const ck = stripHostPrefix(k).toLowerCase();
+    if (ck === wantLower && typeof v === 'string' && v.trim()) {
       return v.trim();
     }
   }
@@ -272,16 +283,36 @@ function buildMergedQuota(sorted: LiveEntry[]): HarnessQuota {
     return primary;
   }
 
-  // Index matching buckets across all hosts in priority order.
+  // Union groups and buckets across all contributing hosts in priority order
+  // so no host's groups/buckets or burn history are lost during merging.
+  const groupOrder: string[] = [];
+  const groupTemplates = new Map<string, QuotaGroup>();
+  const bucketOrderByGroup = new Map<string, string[]>();
   const bucketsByComposite = new Map<string, QuotaBucket[]>();
   const bucketsById = new Map<string, QuotaBucket[]>();
   for (const entry of sorted) {
     for (const g of entry.quota.groups || []) {
+      const gk = (g.id || g.name || '').trim().toLowerCase();
+      if (!groupTemplates.has(gk)) {
+        groupOrder.push(gk);
+        groupTemplates.set(gk, g);
+        bucketOrderByGroup.set(gk, []);
+      } else {
+        const existing = groupTemplates.get(gk)!;
+        if (!existing.description && g.description) {
+          groupTemplates.set(gk, { ...existing, description: g.description });
+        }
+      }
+      const bOrder = bucketOrderByGroup.get(gk)!;
       for (const b of g.buckets || []) {
         const compKey = bucketMatchKey(g, b);
         const list = bucketsByComposite.get(compKey);
-        if (list) list.push(b);
-        else bucketsByComposite.set(compKey, [b]);
+        if (list) {
+          list.push(b);
+        } else {
+          bucketsByComposite.set(compKey, [b]);
+          bOrder.push(compKey);
+        }
 
         const bid = (b.id || '').trim().toLowerCase();
         if (bid) {
@@ -293,44 +324,52 @@ function buildMergedQuota(sorted: LiveEntry[]): HarnessQuota {
     }
   }
 
-  const mergedGroups: QuotaGroup[] | undefined = primary.groups
-    ? primary.groups.map((g) => ({
-        ...g,
-        buckets: (g.buckets || []).map((b) => {
-          const compKey = bucketMatchKey(g, b);
-          const bid = (b.id || '').trim().toLowerCase();
-          const compMatches = bucketsByComposite.get(compKey) || [];
-          const idMatches = bid ? bucketsById.get(bid) || [] : [];
-          const matches = compMatches.length >= idMatches.length ? compMatches : idMatches;
+  const mergedGroups: QuotaGroup[] | undefined =
+    groupOrder.length > 0
+      ? groupOrder.map((gk) => {
+          const template = groupTemplates.get(gk)!;
+          const compKeys = bucketOrderByGroup.get(gk) || [];
+          const buckets: QuotaBucket[] = [];
+          for (const compKey of compKeys) {
+            const compMatches = bucketsByComposite.get(compKey) || [];
+            if (compMatches.length === 0) continue;
+            const b = compMatches[0];
+            const bid = (b.id || '').trim().toLowerCase();
+            const idMatches = bid ? bucketsById.get(bid) || [] : [];
+            const matches = compMatches.length >= idMatches.length ? compMatches : idMatches;
 
-          // If the winning snapshot's bucket was synthetically reset, prefer the
-          // highest-priority non-synthetic matching bucket from another host.
-          const liveBase = b.syntheticReset
-            ? matches.find((cand) => !cand.syntheticReset && typeof cand.remainingPercent === 'number') || b
-            : b;
+            // If the winning snapshot's bucket was synthetically reset, prefer the
+            // highest-priority non-synthetic matching bucket from another host.
+            const liveBase = b.syntheticReset
+              ? matches.find((cand) => !cand.syntheticReset && typeof cand.remainingPercent === 'number') || b
+              : b;
 
-          const liveResetMs = liveBase.resetAt ? parseIsoMs(liveBase.resetAt) : Number.NaN;
-          const nonSyntheticHistories = matches
-            .filter((cand) => {
-              if (cand.syntheticReset) return false;
-              if (!Number.isNaN(liveResetMs) && cand.resetAt) {
-                const candResetMs = parseIsoMs(cand.resetAt);
-                if (!Number.isNaN(candResetMs) && candResetMs < liveResetMs - 300_000) {
-                  return false;
+            const liveResetMs = liveBase.resetAt ? parseIsoMs(liveBase.resetAt) : Number.NaN;
+            const nonSyntheticHistories = matches
+              .filter((cand) => {
+                if (cand.syntheticReset) return false;
+                if (!Number.isNaN(liveResetMs) && cand.resetAt) {
+                  const candResetMs = parseIsoMs(cand.resetAt);
+                  if (!Number.isNaN(candResetMs) && candResetMs < liveResetMs - 300_000) {
+                    return false;
+                  }
                 }
-              }
-              return true;
-            })
-            .map((cand) => cand.history);
-          const mergedHistory = mergeQuotaHistoryPoints(nonSyntheticHistories);
+                return true;
+              })
+              .map((cand) => cand.history);
+            const mergedHistory = mergeQuotaHistoryPoints(nonSyntheticHistories);
 
+            buckets.push({
+              ...liveBase,
+              history: mergedHistory.length > 0 ? mergedHistory : liveBase.history,
+            });
+          }
           return {
-            ...liveBase,
-            history: mergedHistory.length > 0 ? mergedHistory : liveBase.history,
+            ...template,
+            buckets,
           };
-        }),
-      }))
-    : undefined;
+        })
+      : primary.groups;
 
   let plan = primary.plan;
   if (!plan) {

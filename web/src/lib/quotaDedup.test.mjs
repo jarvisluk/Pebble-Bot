@@ -657,3 +657,101 @@ test('machine with node error is not treated as pending', () => {
   assert.equal(view.allLoadedEmpty, false);
   assert.equal(view.bottomIssues.length, 1);
 });
+
+test('claude with email auto-deduplicates across hosts, host: alias prefix matches, and multi-host group union preserves all groups', () => {
+  const machines = [
+    {
+      peerId: 'host:mac-mini',
+      name: 'Mac mini',
+      resp: {
+        fetchedAt: '2027-01-02T10:00:00Z',
+        quotas: [
+          makeLiveQuota({
+            harnessId: 'claude',
+            label: 'Claude Code',
+            account: 'Alice@Example.COM',
+            fetchedAt: '2027-01-02T10:00:00Z',
+          }),
+          makeLiveQuota({
+            harnessId: 'agy',
+            label: 'Antigravity CLI',
+            account: 'shared@gmail.com',
+            fetchedAt: '2027-01-02T10:00:00Z',
+            groups: [
+              { id: 'gemini', name: 'Gemini Models', buckets: [{ id: 'g-5h', label: '5h', remainingPercent: 90 }] },
+              { id: '3p', name: 'Claude and GPT models', buckets: [{ id: '3p-5h', label: '5h', remainingPercent: 85 }] },
+            ],
+          }),
+          {
+            harnessId: 'dsh',
+            label: 'DeepSeek',
+            installed: true,
+            status: 'ok',
+            fetchedAt: '2027-01-02T10:00:00Z',
+            credits: { currency: 'CNY', balance: 50 },
+          },
+        ],
+      },
+    },
+    {
+      peerId: 'mbp',
+      name: 'MacBook Pro',
+      resp: {
+        fetchedAt: '2027-01-02T10:05:00Z',
+        quotas: [
+          makeLiveQuota({
+            harnessId: 'claude',
+            label: 'Claude Code',
+            account: 'alice@example.com',
+            fetchedAt: '2027-01-02T10:05:00Z',
+          }),
+          makeLiveQuota({
+            harnessId: 'agy',
+            label: 'Antigravity CLI',
+            account: 'shared@gmail.com',
+            fetchedAt: '2027-01-02T10:05:00Z',
+            groups: [
+              { id: 'gemini', name: 'Gemini Models', buckets: [{ id: 'g-5h', label: '5h', remainingPercent: 88 }] },
+            ],
+          }),
+          {
+            harnessId: 'dsh',
+            label: 'DeepSeek',
+            installed: true,
+            status: 'ok',
+            fetchedAt: '2027-01-02T10:05:00Z',
+            credits: { currency: 'CNY', balance: 48 },
+          },
+        ],
+      },
+    },
+  ];
+
+  // Alias with bare key matches peerId carrying "host:" prefix and vice versa.
+  const view = buildQuotaAccountView(machines, {
+    'mac-mini:dsh': 'Org DeepSeek',
+    'host:mbp:dsh': 'org deepseek',
+  });
+  assert.equal(view.cards.length, 3);
+
+  const claudeCard = view.cards.find((c) => c.harnessId === 'claude');
+  assert.ok(claudeCard);
+  assert.equal(claudeCard.identityKind, 'email');
+  assert.equal(claudeCard.devices.length, 2);
+
+  const agyCard = view.cards.find((c) => c.harnessId === 'agy');
+  assert.ok(agyCard);
+  assert.equal(agyCard.devices.length, 2);
+  assert.equal(agyCard.quota.groups?.length, 2);
+  assert.equal(agyCard.quota.groups?.[0].buckets[0].remainingPercent, 88);
+  assert.equal(agyCard.quota.groups?.[1].buckets[0].remainingPercent, 85);
+
+  const dshCard = view.cards.find((c) => c.harnessId === 'dsh');
+  assert.ok(dshCard);
+  assert.equal(dshCard.devices.length, 2);
+
+  // Google AIza API key must never be treated as an account identifier.
+  const aizaIdentity = resolveQuotaAccountIdentity('agy', 'p1', 'Host 1', 'AIzaSyTestSecretKey', {});
+  assert.equal(aizaIdentity.identityKind, 'host');
+  assert.equal(aizaIdentity.accountDisplay, '');
+});
