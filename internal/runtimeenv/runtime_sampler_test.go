@@ -128,6 +128,83 @@ func TestRuntimeSamplerRingBufferThresholdsAndPprofCooldown(t *testing.T) {
 	}
 }
 
+func TestRuntimeSamplerBaselineWarmupAvoidsStartupFalsePositive(t *testing.T) {
+	baseTime := time.Date(2027, 1, 2, 0, 10, 41, 0, time.UTC)
+	var curTime atomic.Int64
+	curTime.Store(baseTime.UnixNano())
+
+	var sampleMu sync.Mutex
+	curSample := RuntimeSample{
+		GoMemLimitBytes: 512 << 20,
+		RSSBytes:        113 << 20,
+		NumGoroutine:    23, // early NewHub() startup before tailcat/mesh/lanes/scheduler start
+		OpenFDs:         12,
+		MaxFDs:          1048575,
+		FDUsageRatio:    12.0 / 1048575.0,
+	}
+
+	s := NewRuntimeSampler(RuntimeSamplerOptions{
+		TrendGranularity: time.Minute,
+		NowFn:            func() time.Time { return time.Unix(0, curTime.Load()).UTC() },
+		CollectFn: func() RuntimeSample {
+			sampleMu.Lock()
+			cp := curSample
+			sampleMu.Unlock()
+			cp.Timestamp = time.Unix(0, curTime.Load()).UTC().Format(time.RFC3339)
+			return cp
+		},
+	})
+
+	// t=0s: early boot (23 goroutines). Must not lock baseline prematurely.
+	_, alerts := s.SampleOnce()
+	if len(alerts) != 0 {
+		t.Fatalf("t=0s unexpected alerts: %+v", alerts)
+	}
+
+	// t=60s: subsystems finish starting (320 goroutines during warmup) -> no false positive.
+	sampleMu.Lock()
+	curSample.NumGoroutine = 320
+	sampleMu.Unlock()
+	curTime.Store(baseTime.Add(60 * time.Second).UnixNano())
+	_, alerts = s.SampleOnce()
+	if len(alerts) != 0 {
+		t.Fatalf("t=60s during warmup should not emit goroutine alert, got %+v", alerts)
+	}
+
+	// t=120s: warmup completes at steady-state 260 goroutines -> baseline locks at 260.
+	sampleMu.Lock()
+	curSample.NumGoroutine = 260
+	sampleMu.Unlock()
+	curTime.Store(baseTime.Add(2 * time.Minute).UnixNano())
+	_, alerts = s.SampleOnce()
+	if len(alerts) != 0 {
+		t.Fatalf("t=120s warmup lock should not emit alert, got %+v", alerts)
+	}
+	if snap := s.Snapshot(false); snap.BaselineGoroutines != 260 {
+		t.Fatalf("BaselineGoroutines = %d, want 260", snap.BaselineGoroutines)
+	}
+
+	// t=180s: normal task burst (340 goroutines, <= 3*260=780) -> must NOT false alarm.
+	sampleMu.Lock()
+	curSample.NumGoroutine = 340
+	sampleMu.Unlock()
+	curTime.Store(baseTime.Add(3 * time.Minute).UnixNano())
+	_, alerts = s.SampleOnce()
+	if len(alerts) != 0 {
+		t.Fatalf("t=180s normal burst should not emit alert, got %+v", alerts)
+	}
+
+	// t=240s: genuine goroutine leak (800 > 3*260=780) -> MUST fire runtime_goroutines_high.
+	sampleMu.Lock()
+	curSample.NumGoroutine = 800
+	sampleMu.Unlock()
+	curTime.Store(baseTime.Add(4 * time.Minute).UnixNano())
+	_, alerts = s.SampleOnce()
+	if len(alerts) != 1 || alerts[0].Code != "runtime_goroutines_high" {
+		t.Fatalf("t=240s expected runtime_goroutines_high alert, got %+v", alerts)
+	}
+}
+
 func TestRuntimeSamplerConcurrentSampleAndSnapshot(t *testing.T) {
 	s := NewRuntimeSampler(RuntimeSamplerOptions{
 		TrendGranularity: time.Millisecond,

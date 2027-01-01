@@ -1368,6 +1368,7 @@ var mirrorStageSeq atomic.Uint64
 type mirrorRefMeta struct {
 	sha      string
 	commitTS int64
+	symref   string
 }
 
 func runMirrorGitCmd(ctx context.Context, mirrorPath string, env []string, stdin string, args ...string) (string, string, error) {
@@ -1395,7 +1396,7 @@ func runMirrorGitCmd(ctx context.Context, mirrorPath string, env []string, stdin
 }
 
 func listMirrorRefsWithTimestamps(ctx context.Context, mirrorPath string, env []string, prefixes ...string) map[string]mirrorRefMeta {
-	args := append([]string{"for-each-ref", "--format=%(refname)\t%(objectname)\t%(committerdate:unix)"}, prefixes...)
+	args := append([]string{"for-each-ref", "--format=%(refname)\t%(objectname)\t%(committerdate:unix)\t%(symref)"}, prefixes...)
 	out, _, err := runMirrorGitCmd(ctx, mirrorPath, env, "", args...)
 	res := make(map[string]mirrorRefMeta)
 	if err != nil || out == "" {
@@ -1414,12 +1415,60 @@ func listMirrorRefsWithTimestamps(ctx context.Context, mirrorPath string, env []
 		if len(parts) >= 3 {
 			ts, _ = strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
 		}
+		var sym string
+		if len(parts) >= 4 {
+			sym = strings.TrimSpace(parts[3])
+		}
 		res[strings.TrimSpace(parts[0])] = mirrorRefMeta{
 			sha:      strings.TrimSpace(parts[1]),
 			commitTS: ts,
+			symref:   sym,
 		}
 	}
 	return res
+}
+
+func isMirrorSymrefPath(refName string) bool {
+	return refName == project.UpstreamRefsPrefix+"/HEAD" || strings.HasSuffix(refName, "/HEAD")
+}
+
+func isSyncableUpstreamMirrorRef(refName string) bool {
+	return strings.HasPrefix(refName, project.UpstreamRefsPrefix+"/heads/") ||
+		strings.HasPrefix(refName, project.UpstreamRefsPrefix+"/tags/")
+}
+
+// healMirrorUpstreamHeadSymref restores refs/upstream/HEAD to a proper symbolic
+// ref if a prior run left it detached as a regular ref (or missing) while
+// refs/upstream/heads/* branches exist.
+func healMirrorUpstreamHeadSymref(ctx context.Context, mirrorPath string, env []string, localRefs map[string]mirrorRefMeta) {
+	upstreamHead := project.UpstreamRefsPrefix + "/HEAD"
+	if meta, exists := localRefs[upstreamHead]; exists && meta.symref != "" {
+		return
+	}
+	headsPrefix := project.UpstreamRefsPrefix + "/heads/"
+	var targetBranch string
+	for _, preferred := range []string{"main", "master"} {
+		cand := headsPrefix + preferred
+		if _, ok := localRefs[cand]; ok {
+			targetBranch = cand
+			break
+		}
+	}
+	if targetBranch == "" {
+		// If refs/upstream/HEAD existed as a detached ref, prefer any branch matching its SHA.
+		if meta, exists := localRefs[upstreamHead]; exists && meta.sha != "" {
+			for refName, rMeta := range localRefs {
+				if strings.HasPrefix(refName, headsPrefix) && strings.EqualFold(rMeta.sha, meta.sha) {
+					if targetBranch == "" || refName < targetBranch {
+						targetBranch = refName
+					}
+				}
+			}
+		}
+	}
+	if targetBranch != "" {
+		_, _, _ = runMirrorGitCmd(ctx, mirrorPath, env, "", "symbolic-ref", upstreamHead, targetBranch)
+	}
 }
 
 func isMirrorAncestor(ctx context.Context, mirrorPath string, env []string, olderSHA, newerSHA string) bool {
@@ -1439,7 +1488,10 @@ func isSelfNodeMirrorRef(refName, ns, selfNodeID string) bool {
 }
 
 func isEssentialMirrorRef(refName, ns string) bool {
-	if strings.HasPrefix(refName, project.UpstreamRefsPrefix+"/") {
+	if isMirrorSymrefPath(refName) {
+		return false
+	}
+	if isSyncableUpstreamMirrorRef(refName) {
 		return true
 	}
 	nsPrefix := strings.TrimRight(ns, "/") + "/"
@@ -1459,7 +1511,10 @@ func isEssentialMirrorRef(refName, ns string) bool {
 }
 
 func essentialMirrorStageRefspec(refName, ns, stagePrefix string) (string, bool) {
-	if strings.HasPrefix(refName, project.UpstreamRefsPrefix+"/") {
+	if isMirrorSymrefPath(refName) {
+		return "", false
+	}
+	if isSyncableUpstreamMirrorRef(refName) {
 		suffix := strings.TrimPrefix(refName, project.UpstreamRefsPrefix+"/")
 		return fmt.Sprintf("+%s:%s/upstream/%s", refName, stagePrefix, suffix), true
 	}
@@ -1488,10 +1543,22 @@ func reconcileStagedMirrorRefs(ctx context.Context, mirrorPath, stagePrefix, ns,
 			targetRef = strings.TrimRight(ns, "/") + "/" + strings.TrimPrefix(stageRef, pebbleStagePrefix)
 		case strings.HasPrefix(stageRef, upstreamStagePrefix):
 			targetRef = project.UpstreamRefsPrefix + "/" + strings.TrimPrefix(stageRef, upstreamStagePrefix)
+			if !isSyncableUpstreamMirrorRef(targetRef) {
+				continue
+			}
 		default:
 			continue
 		}
+		if isMirrorSymrefPath(targetRef) {
+			continue
+		}
 		localMeta, exists := localRefs[targetRef]
+		if exists && localMeta.symref != "" {
+			// Never pass a symbolic ref to git update-ref --stdin: git dereferences
+			// symrefs, causing fatal "multiple updates for '<target>' (including one
+			// via symref '...')" collisions with the real target ref.
+			continue
+		}
 		if !exists {
 			updates.WriteString("update ")
 			updates.WriteString(targetRef)
@@ -1542,8 +1609,11 @@ func reconcileStagedMirrorRefs(ctx context.Context, mirrorPath, stagePrefix, ns,
 		if _, uStderr, uErr := runMirrorGitCmd(ctx, mirrorPath, baseEnv, updates.String(), "update-ref", "--stdin"); uErr != nil {
 			return rejected, false, fmt.Errorf("apply safe mirror updates: %s (%w)", uStderr, uErr)
 		}
+		afterUpstream := listMirrorRefsWithTimestamps(ctx, mirrorPath, baseEnv, project.UpstreamRefsPrefix)
+		healMirrorUpstreamHeadSymref(ctx, mirrorPath, baseEnv, afterUpstream)
 		return rejected, true, nil
 	}
+	healMirrorUpstreamHeadSymref(ctx, mirrorPath, baseEnv, localRefs)
 	return rejected, false, nil
 }
 
@@ -1551,7 +1621,8 @@ func syncEssentialMirrorRefsFallback(ctx context.Context, mirrorPath, peerGitURL
 	lsOut, lsStderr, lsErr := runMirrorGitCmd(ctx, mirrorPath, baseEnv, "",
 		"ls-remote", "--refs", peerGitURL,
 		strings.TrimRight(ns, "/")+"/*",
-		project.UpstreamRefsPrefix+"/*",
+		project.UpstreamRefsPrefix+"/heads/*",
+		project.UpstreamRefsPrefix+"/tags/*",
 	)
 	if lsErr != nil {
 		if lsStderr != "" {
@@ -1635,7 +1706,8 @@ func syncMirrorRefsSafelyFromPeer(ctx context.Context, mirrorPath, peerGitURL, n
 	_, stderr, err := runMirrorGitCmd(ctx, mirrorPath, baseEnv, "",
 		"fetch", "--no-tags", peerGitURL,
 		fmt.Sprintf("+%s/*:%s/pebble/*", ns, stagePrefix),
-		fmt.Sprintf("+%s/*:%s/upstream/*", project.UpstreamRefsPrefix, stagePrefix),
+		fmt.Sprintf("+%s/heads/*:%s/upstream/heads/*", project.UpstreamRefsPrefix, stagePrefix),
+		fmt.Sprintf("+%s/tags/*:%s/upstream/tags/*", project.UpstreamRefsPrefix, stagePrefix),
 	)
 	if err != nil {
 		orphanRemoved, orphanReclaimed := project.CleanOrphanMirrorTmpArtifacts(mirrorPath, preTmp)

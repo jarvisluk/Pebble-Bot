@@ -6,7 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/fxamacker/cbor/v2 v2.9.3
-	github.com/jarvisluk/pebble-kit v0.14.1-0.20270101153844-0abe541529c4
+	github.com/jarvisluk/pebble-kit v0.14.9-0.20270101164258-db8c0fa419e1
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/tailscale/tailcat v0.7.1-0.20261007201807-52fbad323e9d
 	github.com/wailsapp/wails/v3 v3.1.0

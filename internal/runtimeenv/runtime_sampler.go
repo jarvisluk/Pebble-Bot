@@ -25,6 +25,7 @@ const (
 	DefaultRSSLimitMultiplier   = 1.5
 	DefaultGoroutineMultiplier  = 3.0
 	DefaultGoroutineMinAbsolute = 300
+	DefaultBaselineWarmup       = 2 * time.Minute
 	DefaultFDRatioThreshold     = 0.70
 )
 
@@ -87,6 +88,7 @@ type RuntimeSamplerOptions struct {
 	RSSLimitMultiplier  float64
 	GoroutineMultiplier float64
 	GoroutineMinAbs     int
+	BaselineWarmup      time.Duration
 	FDRatioThreshold    float64
 	OnAlert             func(sample RuntimeSample, alerts []RuntimeAlert, dump *PprofDumpRecord)
 
@@ -105,7 +107,9 @@ type RuntimeSampler struct {
 	mu                 sync.RWMutex
 	latest             RuntimeSample
 	hasSample          bool
+	startedAt          time.Time
 	baselineGoroutines int
+	baselineLocked     bool
 	lastAlerts         []RuntimeAlert
 	ring               []RuntimeSample
 	ringHead           int
@@ -163,6 +167,9 @@ func NewRuntimeSampler(opts RuntimeSamplerOptions) *RuntimeSampler {
 	}
 	if opts.GoroutineMinAbs <= 0 {
 		opts.GoroutineMinAbs = DefaultGoroutineMinAbsolute
+	}
+	if opts.BaselineWarmup == 0 {
+		opts.BaselineWarmup = DefaultBaselineWarmup
 	}
 	if opts.FDRatioThreshold <= 0 {
 		opts.FDRatioThreshold = DefaultFDRatioThreshold
@@ -225,10 +232,24 @@ func (s *RuntimeSampler) SampleOnce() (RuntimeSample, []RuntimeAlert) {
 		if base < 1 {
 			base = 1
 		}
+		s.startedAt = now
 		s.baselineGoroutines = base
 		s.hasSample = true
+		if s.opts.BaselineWarmup <= 0 {
+			s.baselineLocked = true
+		}
+	} else if !s.baselineLocked {
+		base := sample.NumGoroutine
+		if base < 1 {
+			base = 1
+		}
+		s.baselineGoroutines = base
+		if now.Sub(s.startedAt) >= s.opts.BaselineWarmup {
+			s.baselineLocked = true
+		}
 	}
 	baseline := s.baselineGoroutines
+	baselineLocked := s.baselineLocked
 	s.latest = sample
 
 	if s.lastTrendAt.IsZero() || now.Sub(s.lastTrendAt) >= s.opts.TrendGranularity {
@@ -244,7 +265,7 @@ func (s *RuntimeSampler) SampleOnce() (RuntimeSample, []RuntimeAlert) {
 		s.lastTrendAt = now
 	}
 
-	alerts := s.evaluateThresholdsLocked(sample, baseline)
+	alerts := s.evaluateThresholdsLocked(sample, baseline, baselineLocked)
 	s.lastAlerts = alerts
 
 	shouldDump := len(alerts) > 0 && s.opts.PprofDir != "" && (s.lastPprofAt.IsZero() || now.Sub(s.lastPprofAt) >= s.opts.PprofCooldown)
@@ -281,7 +302,7 @@ func (s *RuntimeSampler) SampleOnce() (RuntimeSample, []RuntimeAlert) {
 	return sample, alerts
 }
 
-func (s *RuntimeSampler) evaluateThresholdsLocked(sample RuntimeSample, baseline int) []RuntimeAlert {
+func (s *RuntimeSampler) evaluateThresholdsLocked(sample RuntimeSample, baseline int, baselineLocked bool) []RuntimeAlert {
 	var alerts []RuntimeAlert
 	if sample.GoMemLimitBytes > 0 && sample.GoMemLimitBytes < math.MaxInt64/2 && sample.RSSBytes > 0 {
 		limitThreshold := uint64(float64(sample.GoMemLimitBytes) * s.opts.RSSLimitMultiplier)
@@ -294,7 +315,7 @@ func (s *RuntimeSampler) evaluateThresholdsLocked(sample RuntimeSample, baseline
 			})
 		}
 	}
-	if baseline > 0 {
+	if baselineLocked && baseline > 0 {
 		gThresh := int(math.Ceil(float64(baseline) * s.opts.GoroutineMultiplier))
 		if sample.NumGoroutine > gThresh && sample.NumGoroutine > s.opts.GoroutineMinAbs {
 			alerts = append(alerts, RuntimeAlert{
