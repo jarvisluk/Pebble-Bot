@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "repo": "jarvisluk/Pebble-Bot",
+  "generatedAt": "2027-01-01T19:05:45Z",
+  "channels": {
+    "stable": {
+      "version": "0.3.277",
+      "tag": "v0.3.277",
+      "name": "v0.3.277",
+      "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.3.277",
+      "notes": "### Features\n- **desktop**: sync pebble-kit trackpad scroll fidelity and add remote Space/Mission Control controls (`8fda0bea3`)\n- **windows**: add dedicated 32px desktop titlebar and remove topbar right-avoidance (`beaf6e563`)\n- **update**: redesign approval cards and runtime upgrade flow (1A+2A+3A) (`970bf4b4a`)\n- **update**: async persistent update-apply approvals with direct callback swap (`20a6e0bc6`)\n- **settings**: unify 4-layer host-local settings ownership and cross-host confirmation cards (`4c107a992`)\n- **cluster**: expose per-node hardware specs and live task counts to bots (`62fce1f07`)\n- **telemetry**: implement P0+P1+P2 kernel, memory, storage, stream, sync, hub & mobile telemetry (`3f2841ef3`)\n\n### Bug Fixes\n- **sync**: fix mirror staging ref leak, stale ref storm, remote settings 403, and idle runnerd drift (`61889b092`)\n- **hub**: harden cross-host workdir routing and call_tool telemetry (`4d2c33695`)\n- **intranet**: strict HTTP web probing, PID dedup, Windows process names, and StageNewTab scroll (`3508abca3`)\n- **desktop**: sync Windows WebView2 parent position and defer focus to keep CJK IME attached (`7afe5efd0`)\n- **channel**: guard HTTPServer.updater read in bootstrap against concurrent init (`34faa95bd`)\n- **hub**: retire leaked mesh QUIC conns, warm up goroutine baseline, and skip refs/upstream/HEAD symref (`04bb1be62`)\n- **hub**: eliminate lane deadlock/reset race and add lock-free telemetry (`1724c861b`)\n- **eventlog**: wait briefly for inbound sync slot release to avoid back-to-back EOF race (`4722d30b1`)\n- **auth**: prevent local desktop auth deadlock and add auto-refresh loop across Windows, Web, and macOS (`bfb4411ea`)\n- **live-turn**: isolate streaming turn buffers across turns, handoff, steer, and remote sync (`19f069011`)\n- **mesh**: read early-reject RPC responses even when server closes stream during write (`37a6b02a7`)\n- **mobile**: replace remaining jsonDecoder refs and add missing Compose imports (`958c07036`)\n- **memory**: detach search cache singleflight rebuild and preserve project scope on dream supersede (`ea80591ac`)\n- **hub**: guard lane bot race, align cliff model, and gate computer_use split instructions (`7d692336d`)\n- **hub**: preserve dream lesson incremental cursor and batch task error notes (`f88edc85d`)\n- **project**: harden peer mirror fetch teardown, essential-ref fallback, and local git proxy reuse (`b642b9acf`)\n- **cluster**: gate cluster prompt to multi-node, serialize compute probe, and harden race stress tests (`b1208ae61`)\n\n### Performance\n- **web**: single-pass ChatMessageList scans, DesktopStage polling guards, and BotInfoView memoization (PB2-D) (`9bdcda237`)\n- **channel**: optimize mesh stream queue, framing/JSON pools, sync delta decode & add telemetry (`a64498b31`)\n- **storage**: optimize message JSON encoding, compaction scans, and eventlog projection (`b2d26f2a0`)\n- **memory**: add singleflight cache rebuilds, preserve text caches on embed sync, and pool search scratch (`cea3a1830`)\n- **core**: add cluster observability and reduce hot-path allocations (`37d97916c`)\n- **mobile**: reuse Apple formatters/codecs and trim Android Compose churn (`4bd8e19e5`)\n- **web**: split chat-view chunk and isolate streaming turn hot path (`b08837967`)\n- **state**: push down GetContextStats aggregation and reduce scan allocs (`7047db8d3`)\n- **memory**: singleflight searchCache rebuild and keep text cache on embedding sync (`02fbcc101`)\n- **kernel**: add Linux inotify memory watch, cache capability probes, pool search scratch, and batch access writes (`5f0824f88`)\n\n### Documentation\n- **prompt**: sync list_devices hardware/load specs, task_spawn requires/scatter placement, and async update approval cards (`3244602a9`)\n\n### Maintenance\n- bump version to 0.3.277 (build 670) (`1b30b796d`)\n- bump version to 0.3.276 (build 669) (`5d0b7a852`)\n- bump version to 0.3.275 (build 668) (`dc3f17cf7`)\n- **deps**: sync pebble-kit Apple generated helpers (db8c0fa) (`1f26ad819`)\n- bump version to 0.3.274 (build 667) (`db8d5d50a`)\n- bump version to 0.3.273 (build 666) (`69d4fb53c`)\n- **deps**: sync pebble-kit 0.14.8 (0abe541) (`cc9aca58b`)\n- bump version to 0.3.272 (build 665) (`8364a983b`)\n- bump version to 0.3.271 (build 664) (`3ec3d43c3`)\n- bump version to 0.3.270 (build 663) (`4b8a4631f`)\n- bump version to 0.3.269 (build 662) (`478dffb22`)\n- bump version to 0.3.268 (build 661) (`9cfd649d6`)\n- bump version to 0.3.267 (build 660) (`1a5313c24`)\n- bump version to v0.3.266 (build 659) (`9547dd126`)\n- **memory**: replace time.Sleep with channel sync in search cache day8 tests (`0ddb5a8c3`)\n- **sync**: revert direct edits to pebble-kit generated Swift files (`98169bb49`)\n- bump version to 0.3.265 (build 658) (`ededef92d`)\n- bump version to 0.3.264 (build 657) (`68126d7ff`)\n\n### Downloads\n\n**Recommended (Desktop & Mobile)**\n- **macOS (Apple Silicon)**: `Pebble_*_macos_arm64.dmg` (Developer ID notarized native app)\n- **Windows (x64 / ARM64)**: `Pebble_*_windows_desktop_{amd64,arm64}.zip` (portable `Pebble.exe` — desktop tray + full CLI subcommands)\n- **Android**: `Pebble_*_android.apk`\n- **iOS & iPadOS**: [App Store](https://apps.apple.com/app/id6847233705) (174 regions) · [TestFlight](https://testflight.apple.com/join/kdArxvms) (incl. Mainland China)\n\n**CLI, Auto-Update & Sideload**\n- **Linux (x64 / ARM64)**: `pebble_*_linux_{amd64,arm64}.tar.gz` (single headless binary + embedded Web UI + `pebble ssh`)\n- **macOS CLI / Intel Mac**: `pebble_*_darwin_{amd64,arm64}.tar.gz`\n- **macOS Auto-Update Archive**: `Pebble_*_macos_arm64.zip` (used by in-app updater)\n- **iOS Unsigned IPA**: `Pebble_*_ios_unsigned.ipa` (for AltStore / SideStore / TrollStore)",
+      "publishedAt": "2027-01-01T19:05:26Z",
+      "assets": [
+        {
+          "name": "Pebble_0.3.277_android.apk",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_android.apk",
+          "size": 67208237
+        },
+        {
+          "name": "pebble_0.3.277_darwin_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_darwin_amd64.tar.gz",
+          "size": 25167774
+        },
+        {
+          "name": "pebble_0.3.277_darwin_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_darwin_arm64.tar.gz",
+          "size": 23432619
+        },
+        {
+          "name": "Pebble_0.3.277_ios_unsigned.ipa",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_ios_unsigned.ipa",
+          "size": 22054177
+        },
+        {
+          "name": "pebble_0.3.277_linux_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_linux_amd64.tar.gz",
+          "size": 25233890
+        },
+        {
+          "name": "pebble_0.3.277_linux_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_linux_arm64.tar.gz",
+          "size": 22966368
+        },
+        {
+          "name": "Pebble_0.3.277_macos_arm64.dmg",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_macos_arm64.dmg",
+          "size": 56619474
+        },
+        {
+          "name": "Pebble_0.3.277_macos_arm64.zip",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_macos_arm64.zip",
+          "size": 48961918
+        },
+        {
+          "name": "Pebble_0.3.277_windows_desktop_amd64.zip",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_windows_desktop_amd64.zip",
+          "size": 28956457
+        },
+        {
+          "name": "Pebble_0.3.277_windows_desktop_arm64.zip",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_windows_desktop_arm64.zip",
+          "size": 26180238
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/SHA256SUMS.txt",
+          "size": 1001
+        }
+      ]
+    },
+    "prerelease": {
+      "version": "0.3.277",
+      "tag": "v0.3.277",
+      "name": "v0.3.277",
+      "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.3.277",
+      "notes": "### Features\n- **desktop**: sync pebble-kit trackpad scroll fidelity and add remote Space/Mission Control controls (`8fda0bea3`)\n- **windows**: add dedicated 32px desktop titlebar and remove topbar right-avoidance (`beaf6e563`)\n- **update**: redesign approval cards and runtime upgrade flow (1A+2A+3A) (`970bf4b4a`)\n- **update**: async persistent update-apply approvals with direct callback swap (`20a6e0bc6`)\n- **settings**: unify 4-layer host-local settings ownership and cross-host confirmation cards (`4c107a992`)\n- **cluster**: expose per-node hardware specs and live task counts to bots (`62fce1f07`)\n- **telemetry**: implement P0+P1+P2 kernel, memory, storage, stream, sync, hub & mobile telemetry (`3f2841ef3`)\n\n### Bug Fixes\n- **sync**: fix mirror staging ref leak, stale ref storm, remote settings 403, and idle runnerd drift (`61889b092`)\n- **hub**: harden cross-host workdir routing and call_tool telemetry (`4d2c33695`)\n- **intranet**: strict HTTP web probing, PID dedup, Windows process names, and StageNewTab scroll (`3508abca3`)\n- **desktop**: sync Windows WebView2 parent position and defer focus to keep CJK IME attached (`7afe5efd0`)\n- **channel**: guard HTTPServer.updater read in bootstrap against concurrent init (`34faa95bd`)\n- **hub**: retire leaked mesh QUIC conns, warm up goroutine baseline, and skip refs/upstream/HEAD symref (`04bb1be62`)\n- **hub**: eliminate lane deadlock/reset race and add lock-free telemetry (`1724c861b`)\n- **eventlog**: wait briefly for inbound sync slot release to avoid back-to-back EOF race (`4722d30b1`)\n- **auth**: prevent local desktop auth deadlock and add auto-refresh loop across Windows, Web, and macOS (`bfb4411ea`)\n- **live-turn**: isolate streaming turn buffers across turns, handoff, steer, and remote sync (`19f069011`)\n- **mesh**: read early-reject RPC responses even when server closes stream during write (`37a6b02a7`)\n- **mobile**: replace remaining jsonDecoder refs and add missing Compose imports (`958c07036`)\n- **memory**: detach search cache singleflight rebuild and preserve project scope on dream supersede (`ea80591ac`)\n- **hub**: guard lane bot race, align cliff model, and gate computer_use split instructions (`7d692336d`)\n- **hub**: preserve dream lesson incremental cursor and batch task error notes (`f88edc85d`)\n- **project**: harden peer mirror fetch teardown, essential-ref fallback, and local git proxy reuse (`b642b9acf`)\n- **cluster**: gate cluster prompt to multi-node, serialize compute probe, and harden race stress tests (`b1208ae61`)\n\n### Performance\n- **web**: single-pass ChatMessageList scans, DesktopStage polling guards, and BotInfoView memoization (PB2-D) (`9bdcda237`)\n- **channel**: optimize mesh stream queue, framing/JSON pools, sync delta decode & add telemetry (`a64498b31`)\n- **storage**: optimize message JSON encoding, compaction scans, and eventlog projection (`b2d26f2a0`)\n- **memory**: add singleflight cache rebuilds, preserve text caches on embed sync, and pool search scratch (`cea3a1830`)\n- **core**: add cluster observability and reduce hot-path allocations (`37d97916c`)\n- **mobile**: reuse Apple formatters/codecs and trim Android Compose churn (`4bd8e19e5`)\n- **web**: split chat-view chunk and isolate streaming turn hot path (`b08837967`)\n- **state**: push down GetContextStats aggregation and reduce scan allocs (`7047db8d3`)\n- **memory**: singleflight searchCache rebuild and keep text cache on embedding sync (`02fbcc101`)\n- **kernel**: add Linux inotify memory watch, cache capability probes, pool search scratch, and batch access writes (`5f0824f88`)\n\n### Documentation\n- **prompt**: sync list_devices hardware/load specs, task_spawn requires/scatter placement, and async update approval cards (`3244602a9`)\n\n### Maintenance\n- bump version to 0.3.277 (build 670) (`1b30b796d`)\n- bump version to 0.3.276 (build 669) (`5d0b7a852`)\n- bump version to 0.3.275 (build 668) (`dc3f17cf7`)\n- **deps**: sync pebble-kit Apple generated helpers (db8c0fa) (`1f26ad819`)\n- bump version to 0.3.274 (build 667) (`db8d5d50a`)\n- bump version to 0.3.273 (build 666) (`69d4fb53c`)\n- **deps**: sync pebble-kit 0.14.8 (0abe541) (`cc9aca58b`)\n- bump version to 0.3.272 (build 665) (`8364a983b`)\n- bump version to 0.3.271 (build 664) (`3ec3d43c3`)\n- bump version to 0.3.270 (build 663) (`4b8a4631f`)\n- bump version to 0.3.269 (build 662) (`478dffb22`)\n- bump version to 0.3.268 (build 661) (`9cfd649d6`)\n- bump version to 0.3.267 (build 660) (`1a5313c24`)\n- bump version to v0.3.266 (build 659) (`9547dd126`)\n- **memory**: replace time.Sleep with channel sync in search cache day8 tests (`0ddb5a8c3`)\n- **sync**: revert direct edits to pebble-kit generated Swift files (`98169bb49`)\n- bump version to 0.3.265 (build 658) (`ededef92d`)\n- bump version to 0.3.264 (build 657) (`68126d7ff`)\n\n### Downloads\n\n**Recommended (Desktop & Mobile)**\n- **macOS (Apple Silicon)**: `Pebble_*_macos_arm64.dmg` (Developer ID notarized native app)\n- **Windows (x64 / ARM64)**: `Pebble_*_windows_desktop_{amd64,arm64}.zip` (portable `Pebble.exe` — desktop tray + full CLI subcommands)\n- **Android**: `Pebble_*_android.apk`\n- **iOS & iPadOS**: [App Store](https://apps.apple.com/app/id6847233705) (174 regions) · [TestFlight](https://testflight.apple.com/join/kdArxvms) (incl. Mainland China)\n\n**CLI, Auto-Update & Sideload**\n- **Linux (x64 / ARM64)**: `pebble_*_linux_{amd64,arm64}.tar.gz` (single headless binary + embedded Web UI + `pebble ssh`)\n- **macOS CLI / Intel Mac**: `pebble_*_darwin_{amd64,arm64}.tar.gz`\n- **macOS Auto-Update Archive**: `Pebble_*_macos_arm64.zip` (used by in-app updater)\n- **iOS Unsigned IPA**: `Pebble_*_ios_unsigned.ipa` (for AltStore / SideStore / TrollStore)",
+      "publishedAt": "2027-01-01T19:05:26Z",
+      "assets": [
+        {
+          "name": "Pebble_0.3.277_android.apk",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_android.apk",
+          "size": 67208237
+        },
+        {
+          "name": "pebble_0.3.277_darwin_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_darwin_amd64.tar.gz",
+          "size": 25167774
+        },
+        {
+          "name": "pebble_0.3.277_darwin_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_darwin_arm64.tar.gz",
+          "size": 23432619
+        },
+        {
+          "name": "Pebble_0.3.277_ios_unsigned.ipa",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_ios_unsigned.ipa",
+          "size": 22054177
+        },
+        {
+          "name": "pebble_0.3.277_linux_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_linux_amd64.tar.gz",
+          "size": 25233890
+        },
+        {
+          "name": "pebble_0.3.277_linux_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/pebble_0.3.277_linux_arm64.tar.gz",
+          "size": 22966368
+        },
+        {
+          "name": "Pebble_0.3.277_macos_arm64.dmg",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_macos_arm64.dmg",
+          "size": 56619474
+        },
+        {
+          "name": "Pebble_0.3.277_macos_arm64.zip",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_macos_arm64.zip",
+          "size": 48961918
+        },
+        {
+          "name": "Pebble_0.3.277_windows_desktop_amd64.zip",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_windows_desktop_amd64.zip",
+          "size": 28956457
+        },
+        {
+          "name": "Pebble_0.3.277_windows_desktop_arm64.zip",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/Pebble_0.3.277_windows_desktop_arm64.zip",
+          "size": 26180238
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.277/SHA256SUMS.txt",
+          "size": 1001
+        }
+      ]
+    }
+  }
+}
