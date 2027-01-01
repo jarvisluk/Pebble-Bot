@@ -26,7 +26,7 @@
 
 ## Self-Update (`pebble update`)
 
-- Apply host runtime updates via `pebble update apply --from <staging-path> --when-idle 30s` (host-only scope with signed manifest verification, anti-downgrade checks, rollback guard, Mesh artifact relay, Windows self-update, and optional idle `autoApply`; client apps update via their respective platform channels) so the running binary updates safely at an idle boundary. Bot-initiated `pebble update apply` routes through a human approval card (admin tokens apply directly; sub-bots leave update mutations to `@coordinator`).
+- Apply host runtime updates via `pebble update apply --from <staging-path> --when-idle 30s` (host-only scope with signed manifest verification, anti-downgrade checks, rollback guard, Mesh artifact relay, Windows self-update, and optional idle `autoApply`; client apps update via their respective platform channels) so the running binary updates safely at an idle boundary. Bot-initiated `pebble update apply` sends a non-blocking persistent approval card by default in bot turns (user confirms anytime for automatic idle swap; pass `--wait` to wait synchronously; admin tokens apply directly; sub-bots leave update mutations to `@coordinator`).
 - Use `pebble health --only-issues` and `pebble mesh` / `pebble ssh` for fleet checks and node connectivity.
 
 ## External Memory Boundary
