@@ -159,6 +159,102 @@ func TestQuotaAlertStateEventLogFailoverPreventsDuplicateAlert(t *testing.T) {
 	}
 }
 
+func TestQuotaAlertDispatchMeshMultiRoundAndHeterogeneousConvergence(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	meshEnabled := true
+	hubNewA, _ := newTaskTestHub(t, &taskTestHarness{kind: "codex"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "leader-new-a"}
+		cfg.Mesh = &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	hubNewB, _ := newTaskTestHub(t, &taskTestHarness{kind: "codex"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "leader-new-b"}
+		cfg.Mesh = &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	hubOld, _ := newTaskTestHub(t, &taskTestHarness{kind: "codex"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "peer-old"}
+		cfg.Mesh = &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+
+	day := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	dayStart := formatFixedUTCString(day.UTC().Truncate(24 * time.Hour))
+
+	// New Leader A sends 2 dispatches for the SAME bucket and publishes state + dispatches.
+	hubNewA.publishMeshQuotaAlertState(state.QuotaAlertState{
+		AccountKey:       "acct:codex:id:0123456789abcdef",
+		HarnessID:        "codex",
+		BucketID:         "codex-primary-5h",
+		CycleKey:         "acct:codex:id:0123456789abcdef:codex-primary-5h:c2",
+		LastLevel:        quotaLevelOK,
+		LastRemainingPct: 100,
+		ResetSentAt:      formatFixedUTCString(day.Add(10 * time.Minute)),
+		ResetSentCycle:   "c1",
+		LastObservedAt:   formatFixedUTCString(day.Add(10 * time.Minute)),
+		UpdatedAt:        formatFixedUTCString(day.Add(10 * time.Minute)),
+	})
+	for i, suffix := range []string{"c0:reset", "c1:reset"} {
+		d := state.QuotaAlertDispatch{
+			DispatchKey: "acct:codex:id:0123456789abcdef:codex-primary-5h:" + suffix,
+			AccountKey:  "acct:codex:id:0123456789abcdef",
+			HarnessID:   "codex",
+			BucketID:    "codex-primary-5h",
+			Kind:        "quota_reset",
+			SentAt:      formatFixedUTCString(day.Add(time.Duration(i*10) * time.Minute)),
+		}
+		if err := hubNewA.Store().RecordQuotaAlertDispatch(d); err != nil {
+			t.Fatalf("RecordQuotaAlertDispatch A[%d]: %v", i, err)
+		}
+		hubNewA.publishMeshQuotaAlertDispatch(d)
+	}
+
+	// Simulate 3 consecutive reconciliation rounds between New A <-> New B and New A -> Old peer.
+	evLogA, evLogB, evLogOld := hubNewA.EventLog(), hubNewB.EventLog(), hubOld.EventLog()
+	var cursorB, cursorOld eventlog.HLC
+	for round := 1; round <= 3; round++ {
+		// Replicate A -> B
+		evsForB, err := evLogA.QueryStream(ctx, meshQuotaAlertStateStreamID, cursorB, 0)
+		if err != nil {
+			t.Fatalf("round %d QueryStream A->B: %v", round, err)
+		}
+		if round >= 2 && len(evsForB) != 0 {
+			t.Fatalf("round %d expected 0 delta events A->B after convergence, got %d", round, len(evsForB))
+		}
+		for _, ev := range evsForB {
+			if _, err := evLogB.Append(ctx, ev); err != nil {
+				t.Fatalf("round %d Append B: %v", round, err)
+			}
+			if ev.HLC.Compare(cursorB) > 0 {
+				cursorB = ev.HLC
+			}
+		}
+		hubNewB.SyncMeshQuotaAlertState(ctx)
+
+		// Heterogeneous simulation: Old peer stores events, advances HLC, ignores unknown dispatch kind.
+		evsForOld, err := evLogA.QueryStream(ctx, meshQuotaAlertStateStreamID, cursorOld, 0)
+		if err != nil {
+			t.Fatalf("round %d QueryStream A->Old: %v", round, err)
+		}
+		if round >= 2 && len(evsForOld) != 0 {
+			t.Fatalf("round %d expected 0 delta events A->Old after convergence, got %d", round, len(evsForOld))
+		}
+		for _, ev := range evsForOld {
+			if _, err := evLogOld.Append(ctx, ev); err != nil {
+				t.Fatalf("round %d Append Old: %v", round, err)
+			}
+			if ev.HLC.Compare(cursorOld) > 0 {
+				cursorOld = ev.HLC
+			}
+		}
+	}
+
+	// Verify New Leader B converged to exact dispatch count = 2 (no double counting across 3 rounds).
+	cntB, err := hubNewB.Store().CountQuotaAlertsSentSince(dayStart)
+	if err != nil || cntB != 2 {
+		t.Fatalf("expected hubNewB CountQuotaAlertsSentSince=2 after 3 rounds, got cnt=%d err=%v", cntB, err)
+	}
+}
+
 func TestVaultAPIKeyAutoHostAndCrossNodeSync(t *testing.T) {
 	t.Parallel()
 

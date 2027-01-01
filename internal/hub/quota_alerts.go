@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -20,6 +21,12 @@ const (
 	quotaAlertsPollInterval = 5 * time.Minute
 	quotaAlertsPeerTimeout  = 10 * time.Second
 	quotaAlertsDedupWindow  = 7 * 24 * time.Hour
+
+	// quotaResetMinRecoveryPct requires a genuine upward replenishment (>= 1.5%,
+	// matching harness.quotaResetJumpThreshold) from a genuinely consumed state
+	// before emitting a quota_reset notification, preventing false positives from
+	// idle full buckets whose estimated resetAt slides forward or minor rounding jitter.
+	quotaResetMinRecoveryPct = 1.5
 
 	quotaLevelOK       = "ok"
 	quotaLevelWarn     = "warn"
@@ -67,6 +74,59 @@ func quotaCycleKey(accountKey, bucketID, resetAt string) string {
 		return accountKey + ":" + bucketID + ":" + t.UTC().Format(time.RFC3339)
 	}
 	return accountKey + ":" + bucketID + ":" + rt
+}
+
+// resetAtRolledForward reports whether next advances strictly more than 5 minutes
+// past prev. Unlike symmetric harness.ResetAtRolledOver, backwards jumps from stale
+// snapshots never count as a forward cycle rollover for reset notifications.
+func resetAtRolledForward(prev, next string) bool {
+	prev = strings.TrimSpace(prev)
+	next = strings.TrimSpace(next)
+	if prev == "" || next == "" || prev == next {
+		return false
+	}
+	t1, err1 := time.Parse(time.RFC3339Nano, prev)
+	t2, err2 := time.Parse(time.RFC3339Nano, next)
+	if err1 != nil || err2 != nil {
+		return prev != next
+	}
+	return t2.Sub(t1) > 5*time.Minute
+}
+
+func hasValidObservedRemaining(prev *state.QuotaAlertState) bool {
+	if prev == nil {
+		return false
+	}
+	if math.IsNaN(prev.LastRemainingPct) || math.IsInf(prev.LastRemainingPct, 0) {
+		return false
+	}
+	if prev.LastRemainingPct < 0 || prev.LastRemainingPct > 100 {
+		return false
+	}
+	if strings.TrimSpace(prev.LastObservedAt) != "" {
+		return true
+	}
+	// Legacy persisted rows predating last_observed_at still carry UpdatedAt;
+	// reject uninitialized structs (both timestamps empty) and guard against an
+	// unobserved 0% default unless LastLevel was critical.
+	if strings.TrimSpace(prev.UpdatedAt) != "" {
+		return prev.LastRemainingPct > 0 || prev.LastLevel == quotaLevelCritical
+	}
+	return false
+}
+
+// isQuotaReplenished reports whether curRem reflects a genuine recovery from a
+// previously observed consumed state, filtering out idle full buckets (100% -> 100%),
+// floating/rounding jitter (< 1.5%), and unchanged or still-draining buckets.
+func isQuotaReplenished(prev *state.QuotaAlertState, curRem float64) bool {
+	if !hasValidObservedRemaining(prev) {
+		return false
+	}
+	if math.IsNaN(curRem) || math.IsInf(curRem, 0) {
+		return false
+	}
+	prevRem := prev.LastRemainingPct
+	return prevRem <= 100.0-quotaResetMinRecoveryPct && curRem-prevRem >= quotaResetMinRecoveryPct
 }
 
 func parseHHMMMinutes(hhmm string) (int, bool) {
@@ -130,7 +190,8 @@ func quotaDisplayTarget(sample QuotaAlertSample) string {
 // It enforces:
 //   - Credit-only harness exclusion (grok, dsh).
 //   - Synthetic reset suppression (never fires quota_reset from Claude synthetic 100% snapshots).
-//   - Cycle rollover via harness.ResetAtRolledOver (abs(cur - prev) > 5m); no fixed 5m/1h buckets.
+//   - Cycle rollover via forward resetAt shift (> 5m) gated by genuine upward quota replenishment
+//     (>= 1.5% recovery from a consumed state), preventing false resets on idle full buckets.
 //   - Warn/critical hysteresis to prevent boundary flapping.
 //   - Reset-soon gating (low quota only by default).
 //   - Quiet hours / DND with optional critical time-sensitive bypass.
@@ -179,14 +240,9 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 	// Cycle initialization & rollover detection (no fixed 5m rounding, no hourly no-reset bucket).
 	curResetAt := strings.TrimSpace(sample.ResetAt)
 	prevResetAt := strings.TrimSpace(next.LastResetAt)
-	if prev == nil || next.CycleKey == "" {
-		next.LastResetAt = curResetAt
-		next.CycleKey = quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
-	} else if curResetAt != "" && prevResetAt != "" && harness.ResetAtRolledOver(prevResetAt, curResetAt) {
-		oldCycle := next.CycleKey
-		newCycle := quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
-		if cfg.ResetNotify && next.ResetSentCycle != oldCycle {
-			dedupKey := oldCycle + ":reset"
+	emitQuotaReset := func(resetCycleKey string) {
+		if cfg.ResetNotify && next.ResetSentCycle != resetCycleKey {
+			dedupKey := resetCycleKey + ":reset"
 			events = append(events, QuotaAlertEvent{
 				Kind:       "quota_reset",
 				Level:      "active",
@@ -197,40 +253,46 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 				Body:       fmt.Sprintf("%s is back to %.0f%% remaining.", bucketName, rem),
 				Suppressed: inDND,
 			})
-			next.ResetSentCycle = oldCycle
+			next.ResetSentCycle = resetCycleKey
 			next.ResetSentAt = formatFixedUTCString(nowUTC)
 		}
-		next.LastResetAt = curResetAt
-		next.CycleKey = newCycle
 		next.LastLevel = quotaLevelOK
 		next.WarnSentAt = ""
 		next.CriticalSentAt = ""
 		next.ResetSoonSentAt = ""
 		next.BurnFastSentAt = ""
+	}
+	if prev == nil || next.CycleKey == "" {
+		next.LastResetAt = curResetAt
+		next.CycleKey = quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
+	} else if curResetAt != "" && prevResetAt != "" && resetAtRolledForward(prevResetAt, curResetAt) {
+		oldCycle := next.CycleKey
+		newCycle := quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
+		if isQuotaReplenished(prev, rem) {
+			emitQuotaReset(oldCycle)
+		}
+		next.LastResetAt = curResetAt
+		next.CycleKey = newCycle
 	} else if curResetAt != "" && prevResetAt == "" {
 		// Real resetAt appeared after a no-reset or synthetic state: bind to this real cycle.
 		next.LastResetAt = curResetAt
 		next.CycleKey = quotaCycleKey(sample.AccountKey, sample.BucketID, curResetAt)
-		if next.LastSyntheticReset && rem >= 80 && prev.LastRemainingPct < 50 && cfg.ResetNotify && next.ResetSentCycle != next.CycleKey {
-			// Real post-reset event arrived with replenished quota.
+		if isQuotaReplenished(prev, rem) {
+			emitQuotaReset(next.CycleKey)
+		}
+	} else if curResetAt == "" && prevResetAt != "" && isQuotaReplenished(prev, rem) {
+		// Providers like Antigravity omit reset_time after a consumed cycle resets back to 100%.
+		passedBoundary := rem >= 100.0-quotaResetMinRecoveryPct
+		if !passedBoundary {
+			if prevRT, err := time.Parse(time.RFC3339Nano, prevResetAt); err == nil {
+				passedBoundary = !nowUTC.Before(prevRT.UTC().Add(-5 * time.Minute))
+			}
+		}
+		if passedBoundary {
 			oldCycle := next.CycleKey
-			events = append(events, QuotaAlertEvent{
-				Kind:       "quota_reset",
-				Level:      "active",
-				DedupKey:   oldCycle + ":reset",
-				CollapseID: harness.QuotaCollapseID(sample.AccountKey, sample.BucketID, "quota_reset"),
-				DeepLink:   deepLink,
-				Title:      fmt.Sprintf("%s quota reset", target),
-				Body:       fmt.Sprintf("%s is back to %.0f%% remaining.", bucketName, rem),
-				Suppressed: inDND,
-			})
-			next.ResetSentCycle = oldCycle
-			next.ResetSentAt = formatFixedUTCString(nowUTC)
-			next.LastLevel = quotaLevelOK
-			next.WarnSentAt = ""
-			next.CriticalSentAt = ""
-			next.ResetSoonSentAt = ""
-			next.BurnFastSentAt = ""
+			emitQuotaReset(oldCycle)
+			next.LastResetAt = ""
+			next.CycleKey = quotaCycleKey(sample.AccountKey, sample.BucketID, "")
 		}
 	}
 
@@ -807,7 +869,18 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 					log.Printf("[quota-alerts] persist state failed acct=%s bucket=%s: %v", acctKey, bucketID, err)
 					continue
 				}
-				stateMeaningfullyChanged := prev == nil ||
+				idleFullCycleSlide := prev != nil &&
+					len(events) == 0 &&
+					prev.LastLevel == next.LastLevel &&
+					prev.WarnSentAt == next.WarnSentAt &&
+					prev.CriticalSentAt == next.CriticalSentAt &&
+					prev.ResetSoonSentAt == next.ResetSoonSentAt &&
+					prev.BurnFastSentAt == next.BurnFastSentAt &&
+					prev.ResetSentAt == next.ResetSentAt &&
+					prev.ResetSentCycle == next.ResetSentCycle &&
+					prev.LastRemainingPct >= 100.0-quotaResetMinRecoveryPct &&
+					next.LastRemainingPct >= 100.0-quotaResetMinRecoveryPct
+				stateMeaningfullyChanged := !idleFullCycleSlide && (prev == nil ||
 					prev.CycleKey != next.CycleKey ||
 					prev.LastLevel != next.LastLevel ||
 					prev.WarnSentAt != next.WarnSentAt ||
@@ -816,7 +889,7 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 					prev.BurnFastSentAt != next.BurnFastSentAt ||
 					prev.ResetSentAt != next.ResetSentAt ||
 					prev.ResetSentCycle != next.ResetSentCycle ||
-					len(events) > 0
+					len(events) > 0)
 				if stateMeaningfullyChanged {
 					h.publishMeshQuotaAlertState(next)
 				}
@@ -841,6 +914,19 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 						DedupWindow: quotaAlertsDedupWindow,
 					}) {
 						sentToday++
+						dispatch := state.QuotaAlertDispatch{
+							DispatchKey: strings.TrimSpace(ev.DedupKey),
+							AccountKey:  acctKey,
+							HarnessID:   strings.ToLower(strings.TrimSpace(q.HarnessID)),
+							BucketID:    bucketID,
+							Kind:        ev.Kind,
+							SentAt:      formatFixedUTCString(now),
+						}
+						if err := h.store.RecordQuotaAlertDispatch(dispatch); err != nil {
+							log.Printf("[quota-alerts] persist dispatch failed acct=%s bucket=%s kind=%s: %v", acctKey, bucketID, ev.Kind, err)
+						} else {
+							h.publishMeshQuotaAlertDispatch(dispatch)
+						}
 					}
 				}
 			}

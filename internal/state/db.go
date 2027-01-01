@@ -706,6 +706,14 @@ CREATE TABLE IF NOT EXISTS quota_alert_state (
   updated_at            TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account_key, bucket_id)
 );
+CREATE TABLE IF NOT EXISTS quota_alert_dispatches (
+  dispatch_key TEXT PRIMARY KEY,
+  account_key  TEXT NOT NULL,
+  harness_id   TEXT NOT NULL DEFAULT '',
+  bucket_id    TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  sent_at      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS turn_telemetry (
   session_id                TEXT NOT NULL,
   turn                      INTEGER NOT NULL,
@@ -975,6 +983,9 @@ CREATE INDEX IF NOT EXISTS idx_composer_predictions_updated ON composer_predicti
 -- bot_pinned_artifacts
 CREATE INDEX IF NOT EXISTS idx_bot_pinned_artifacts_sync ON bot_pinned_artifacts(updated_at ASC, bot_id ASC, path ASC);
 CREATE INDEX IF NOT EXISTS idx_bot_pinned_artifacts_bot ON bot_pinned_artifacts(bot_id, deleted, updated_at DESC);
+
+-- quota_alert_dispatches
+CREATE INDEX IF NOT EXISTS idx_quota_alert_dispatches_sent_at ON quota_alert_dispatches(sent_at);
 `
 
 // Phase 3 triggers executed alongside schemaIndexesSQL after all column migrations complete.

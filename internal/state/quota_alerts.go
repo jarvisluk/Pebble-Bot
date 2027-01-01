@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var quotaAlertDispatchFallbackSeq atomic.Uint64
 
 const QuotaAlertsConfigMetaKey = "quota_alerts_config_v1"
 
@@ -204,24 +207,120 @@ func (s *Store) GetQuotaAlertState(accountKey, bucketID string) (*QuotaAlertStat
 	return &st, nil
 }
 
+// QuotaAlertDispatch records a single actual quota alert push dispatch.
+type QuotaAlertDispatch struct {
+	DispatchKey string `json:"dispatchKey"`
+	AccountKey  string `json:"accountKey"`
+	HarnessID   string `json:"harnessId,omitempty"`
+	BucketID    string `json:"bucketId"`
+	Kind        string `json:"kind"`
+	SentAt      string `json:"sentAt"`
+}
+
+const quotaAlertDispatchRetention = 30 * 24 * time.Hour
+
+// RecordQuotaAlertDispatch persists an individual quota alert dispatch row
+// idempotently (by dispatch_key) so dailyCap counts true sends even when the
+// same bucket fires multiple alerts on the same day.
+func (s *Store) RecordQuotaAlertDispatch(rec QuotaAlertDispatch) error {
+	if s == nil || s.db == nil {
+		return errors.New("store is nil")
+	}
+	acctKey := strings.TrimSpace(rec.AccountKey)
+	bucketID := strings.TrimSpace(rec.BucketID)
+	kind := strings.TrimSpace(rec.Kind)
+	if acctKey == "" || bucketID == "" || kind == "" {
+		return errors.New("quota alert dispatch requires accountKey, bucketId, and kind")
+	}
+	sentAt := strings.TrimSpace(rec.SentAt)
+	var parsedSent time.Time
+	if sentAt == "" {
+		parsedSent = time.Now().UTC()
+		sentAt = formatFixedUTC(parsedSent)
+	} else if t, err := time.Parse(time.RFC3339Nano, sentAt); err == nil {
+		parsedSent = t.UTC()
+		if !isFixedWidthUTC(sentAt) {
+			sentAt = formatFixedUTC(parsedSent)
+		}
+	}
+	dispatchKey := strings.TrimSpace(rec.DispatchKey)
+	if dispatchKey == "" {
+		seq := quotaAlertDispatchFallbackSeq.Add(1)
+		dispatchKey = fmt.Sprintf("%s|%s|%s|%s|%d", acctKey, bucketID, kind, sentAt, seq)
+	}
+	harnessID := strings.ToLower(strings.TrimSpace(rec.HarnessID))
+	if _, err := s.db.Exec(`
+		INSERT OR IGNORE INTO quota_alert_dispatches (
+			dispatch_key, account_key, harness_id, bucket_id, kind, sent_at
+		) VALUES (?, ?, ?, ?, ?, ?)
+	`, dispatchKey, acctKey, harnessID, bucketID, kind, sentAt); err != nil {
+		return err
+	}
+	if !parsedSent.IsZero() {
+		cutoff := formatFixedUTC(parsedSent.Add(-quotaAlertDispatchRetention))
+		_, _ = s.db.Exec(`DELETE FROM quota_alert_dispatches WHERE sent_at < ?`, cutoff)
+	}
+	return nil
+}
+
 // CountQuotaAlertsSentSince returns the total number of quota alert dispatches
 // recorded at or after sinceUTC across all accounts and buckets.
+// It counts actual rows in quota_alert_dispatches (so repeated dispatches for the
+// same bucket accumulate accurately) and includes any pre-upgrade quota_alert_state
+// timestamps recorded strictly before the earliest dispatch log entry.
 func (s *Store) CountQuotaAlertsSentSince(sinceUTC string) (int, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(sinceUTC) == "" {
 		return 0, nil
 	}
-	var count int
-	err := s.reader().QueryRow(`
-		SELECT COALESCE(SUM(
-			(CASE WHEN warn_sent_at >= ? THEN 1 ELSE 0 END) +
-			(CASE WHEN critical_sent_at >= ? THEN 1 ELSE 0 END) +
-			(CASE WHEN reset_soon_sent_at >= ? THEN 1 ELSE 0 END) +
-			(CASE WHEN burn_fast_sent_at >= ? THEN 1 ELSE 0 END) +
-			(CASE WHEN reset_sent_at >= ? THEN 1 ELSE 0 END)
-		), 0)
-		FROM quota_alert_state
-	`, sinceUTC, sinceUTC, sinceUTC, sinceUTC, sinceUTC).Scan(&count)
-	return count, err
+	since := strings.TrimSpace(sinceUTC)
+	if !isFixedWidthUTC(since) {
+		if t, err := time.Parse(time.RFC3339Nano, since); err == nil {
+			since = formatFixedUTC(t)
+		}
+	}
+	var dispatchCount int
+	if err := s.reader().QueryRow(`
+		SELECT COUNT(*)
+		FROM quota_alert_dispatches
+		WHERE sent_at >= ?
+	`, since).Scan(&dispatchCount); err != nil {
+		return 0, err
+	}
+
+	var minDispatchAt sql.NullString
+	if err := s.reader().QueryRow(`SELECT MIN(sent_at) FROM quota_alert_dispatches`).Scan(&minDispatchAt); err != nil {
+		return 0, err
+	}
+
+	legacyCount := 0
+	if !minDispatchAt.Valid || strings.TrimSpace(minDispatchAt.String) == "" {
+		if err := s.reader().QueryRow(`
+			SELECT COALESCE(SUM(
+				(CASE WHEN warn_sent_at >= ? THEN 1 ELSE 0 END) +
+				(CASE WHEN critical_sent_at >= ? THEN 1 ELSE 0 END) +
+				(CASE WHEN reset_soon_sent_at >= ? THEN 1 ELSE 0 END) +
+				(CASE WHEN burn_fast_sent_at >= ? THEN 1 ELSE 0 END) +
+				(CASE WHEN reset_sent_at >= ? THEN 1 ELSE 0 END)
+			), 0)
+			FROM quota_alert_state
+		`, since, since, since, since, since).Scan(&legacyCount); err != nil {
+			return 0, err
+		}
+	} else if minAt := strings.TrimSpace(minDispatchAt.String); since < minAt {
+		if err := s.reader().QueryRow(`
+			SELECT COALESCE(SUM(
+				(CASE WHEN warn_sent_at >= ? AND warn_sent_at < ? THEN 1 ELSE 0 END) +
+				(CASE WHEN critical_sent_at >= ? AND critical_sent_at < ? THEN 1 ELSE 0 END) +
+				(CASE WHEN reset_soon_sent_at >= ? AND reset_soon_sent_at < ? THEN 1 ELSE 0 END) +
+				(CASE WHEN burn_fast_sent_at >= ? AND burn_fast_sent_at < ? THEN 1 ELSE 0 END) +
+				(CASE WHEN reset_sent_at >= ? AND reset_sent_at < ? THEN 1 ELSE 0 END)
+			), 0)
+			FROM quota_alert_state
+		`, since, minAt, since, minAt, since, minAt, since, minAt, since, minAt).Scan(&legacyCount); err != nil {
+			return 0, err
+		}
+	}
+	return dispatchCount + legacyCount, nil
 }
 
 // UpsertQuotaAlertState inserts or replaces a row in quota_alert_state using fixed-width UTC timestamps.

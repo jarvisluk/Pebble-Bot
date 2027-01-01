@@ -119,6 +119,53 @@ func TestEvaluateQuotaBucketAlertBurnFastAndCap(t *testing.T) {
 	if err != nil || cnt != 3 {
 		t.Fatalf("expected CountQuotaAlertsSentSince=3, got cnt=%d err=%v", cnt, err)
 	}
+
+	// 7. Verify quota_alert_dispatches accumulates repeated dispatches for the SAME bucket,
+	// preserves pre-upgrade legacy timestamps (< minDispatchAt) without double counting,
+	// deduplicates identical dispatch keys, and resets cleanly on the next UTC day.
+	tDispatchBase := t0.Add(3 * time.Hour)
+	for i := 0; i < 10; i++ {
+		ts := formatFixedUTCString(tDispatchBase.Add(time.Duration(i*5) * time.Minute))
+		rec := state.QuotaAlertDispatch{
+			DispatchKey: "codex:acct-2:weekly:cycle-" + string(rune('a'+i)) + ":reset",
+			AccountKey:  "codex:acct-2",
+			HarnessID:   "codex",
+			BucketID:    "weekly",
+			Kind:        "quota_reset",
+			SentAt:      ts,
+		}
+		if err := store.RecordQuotaAlertDispatch(rec); err != nil {
+			t.Fatalf("RecordQuotaAlertDispatch %d: %v", i, err)
+		}
+		// Replaying the exact same dispatch key must remain idempotent.
+		if err := store.RecordQuotaAlertDispatch(rec); err != nil {
+			t.Fatalf("RecordQuotaAlertDispatch replay %d: %v", i, err)
+		}
+	}
+	// Updating quota_alert_state with a newer reset_sent_at >= minDispatchAt must NOT add
+	// an extra legacy count on top of quota_alert_dispatches.
+	if err := store.UpsertQuotaAlertState(state.QuotaAlertState{
+		AccountKey:     "codex:acct-2",
+		HarnessID:      "codex",
+		BucketID:       "weekly",
+		WarnSentAt:     formatFixedUTCString(t0.Add(time.Hour)),
+		CriticalSentAt: formatFixedUTCString(t0.Add(2 * time.Hour)),
+		ResetSentAt:    formatFixedUTCString(tDispatchBase.Add(45 * time.Minute)),
+		UpdatedAt:      formatFixedUTCString(tDispatchBase.Add(45 * time.Minute)),
+	}); err != nil {
+		t.Fatalf("UpsertQuotaAlertState post-dispatch: %v", err)
+	}
+	// Total today = 3 pre-upgrade legacy markers (< tDispatchBase) + 10 actual dispatches = 13.
+	cnt, err = store.CountQuotaAlertsSentSince(dayStart)
+	if err != nil || cnt != 13 {
+		t.Fatalf("expected CountQuotaAlertsSentSince=13 (3 legacy + 10 dispatches), got cnt=%d err=%v", cnt, err)
+	}
+	// Next UTC day starts fresh at 0.
+	nextDayStart := formatFixedUTCString(t0.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour))
+	cnt, err = store.CountQuotaAlertsSentSince(nextDayStart)
+	if err != nil || cnt != 0 {
+		t.Fatalf("expected CountQuotaAlertsSentSince(nextDay)=0, got cnt=%d err=%v", cnt, err)
+	}
 }
 
 func TestProjectUpstreamFailureBroadcastThresholdAndReset(t *testing.T) {
