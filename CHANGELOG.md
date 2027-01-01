@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.277] - 2027-01-01
+
+### Features
+- **desktop**: sync pebble-kit trackpad scroll fidelity and add remote Space/Mission Control controls (`8fda0bea3`)
+- **windows**: add dedicated 32px desktop titlebar and remove topbar right-avoidance (`beaf6e563`)
+- **update**: redesign approval cards and runtime upgrade flow (1A+2A+3A) (`970bf4b4a`)
+- **update**: async persistent update-apply approvals with direct callback swap (`20a6e0bc6`)
+- **settings**: unify 4-layer host-local settings ownership and cross-host confirmation cards (`4c107a992`)
+- **cluster**: expose per-node hardware specs and live task counts to bots (`62fce1f07`)
+- **telemetry**: implement P0+P1+P2 kernel, memory, storage, stream, sync, hub & mobile telemetry (`3f2841ef3`)
+
+### Bug Fixes
+- **sync**: fix mirror staging ref leak, stale ref storm, remote settings 403, and idle runnerd drift (`61889b092`)
+- **hub**: harden cross-host workdir routing and call_tool telemetry (`4d2c33695`)
+- **intranet**: strict HTTP web probing, PID dedup, Windows process names, and StageNewTab scroll (`3508abca3`)
+- **desktop**: sync Windows WebView2 parent position and defer focus to keep CJK IME attached (`7afe5efd0`)
+- **channel**: guard HTTPServer.updater read in bootstrap against concurrent init (`34faa95bd`)
+- **hub**: retire leaked mesh QUIC conns, warm up goroutine baseline, and skip refs/upstream/HEAD symref (`04bb1be62`)
+- **hub**: eliminate lane deadlock/reset race and add lock-free telemetry (`1724c861b`)
+- **eventlog**: wait briefly for inbound sync slot release to avoid back-to-back EOF race (`4722d30b1`)
+- **auth**: prevent local desktop auth deadlock and add auto-refresh loop across Windows, Web, and macOS (`bfb4411ea`)
+- **live-turn**: isolate streaming turn buffers across turns, handoff, steer, and remote sync (`19f069011`)
+- **mesh**: read early-reject RPC responses even when server closes stream during write (`37a6b02a7`)
+- **mobile**: replace remaining jsonDecoder refs and add missing Compose imports (`958c07036`)
+- **memory**: detach search cache singleflight rebuild and preserve project scope on dream supersede (`ea80591ac`)
+- **hub**: guard lane bot race, align cliff model, and gate computer_use split instructions (`7d692336d`)
+- **hub**: preserve dream lesson incremental cursor and batch task error notes (`f88edc85d`)
+- **project**: harden peer mirror fetch teardown, essential-ref fallback, and local git proxy reuse (`b642b9acf`)
+- **cluster**: gate cluster prompt to multi-node, serialize compute probe, and harden race stress tests (`b1208ae61`)
+
+### Performance
+- **web**: single-pass ChatMessageList scans, DesktopStage polling guards, and BotInfoView memoization (PB2-D) (`9bdcda237`)
+- **channel**: optimize mesh stream queue, framing/JSON pools, sync delta decode & add telemetry (`a64498b31`)
+- **storage**: optimize message JSON encoding, compaction scans, and eventlog projection (`b2d26f2a0`)
+- **memory**: add singleflight cache rebuilds, preserve text caches on embed sync, and pool search scratch (`cea3a1830`)
+- **core**: add cluster observability and reduce hot-path allocations (`37d97916c`)
+- **mobile**: reuse Apple formatters/codecs and trim Android Compose churn (`4bd8e19e5`)
+- **web**: split chat-view chunk and isolate streaming turn hot path (`b08837967`)
+- **state**: push down GetContextStats aggregation and reduce scan allocs (`7047db8d3`)
+- **memory**: singleflight searchCache rebuild and keep text cache on embedding sync (`02fbcc101`)
+- **kernel**: add Linux inotify memory watch, cache capability probes, pool search scratch, and batch access writes (`5f0824f88`)
+
+### Documentation
+- **prompt**: sync list_devices hardware/load specs, task_spawn requires/scatter placement, and async update approval cards (`3244602a9`)
+
+### Maintenance
+- bump version to 0.3.277 (build 670) (`1b30b796d`)
+- bump version to 0.3.276 (build 669) (`5d0b7a852`)
+- bump version to 0.3.275 (build 668) (`dc3f17cf7`)
+- **deps**: sync pebble-kit Apple generated helpers (db8c0fa) (`1f26ad819`)
+- bump version to 0.3.274 (build 667) (`db8d5d50a`)
+- bump version to 0.3.273 (build 666) (`69d4fb53c`)
+- **deps**: sync pebble-kit 0.14.8 (0abe541) (`cc9aca58b`)
+- bump version to 0.3.272 (build 665) (`8364a983b`)
+- bump version to 0.3.271 (build 664) (`3ec3d43c3`)
+- bump version to 0.3.270 (build 663) (`4b8a4631f`)
+- bump version to 0.3.269 (build 662) (`478dffb22`)
+- bump version to 0.3.268 (build 661) (`9cfd649d6`)
+- bump version to 0.3.267 (build 660) (`1a5313c24`)
+- bump version to v0.3.266 (build 659) (`9547dd126`)
+- **memory**: replace time.Sleep with channel sync in search cache day8 tests (`0ddb5a8c3`)
+- **sync**: revert direct edits to pebble-kit generated Swift files (`98169bb49`)
+- bump version to 0.3.265 (build 658) (`ededef92d`)
+- bump version to 0.3.264 (build 657) (`68126d7ff`)
+
 ## [v0.3.263] - 2027-01-01
 
 ### Features
