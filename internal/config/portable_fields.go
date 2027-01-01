@@ -402,6 +402,19 @@ func applyPortableWorkerFieldLevel(
 	return nextH, nextM, maxTS, changed
 }
 
+func seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS map[string]string, prefix string) {
+	if mergedFieldTS == nil || len(remoteFieldTS) == 0 {
+		return
+	}
+	for k, ts := range remoteFieldTS {
+		if strings.HasPrefix(k, prefix) {
+			if ts = strings.TrimSpace(ts); ts != "" {
+				mergedFieldTS[k] = ts
+			}
+		}
+	}
+}
+
 func applyPortableSessionContextFieldLevel(
 	dst, src *SessionContextConfig,
 	localFieldTS, remoteFieldTS map[string]string,
@@ -409,7 +422,11 @@ func applyPortableSessionContextFieldLevel(
 	mergedFieldTS map[string]string,
 ) (*SessionContextConfig, bool) {
 	if len(remoteFieldTS) == 0 || len(localFieldTS) == 0 {
-		return applyPortableSessionContext(dst, src, remoteHost, localHost)
+		next, changed := applyPortableSessionContext(dst, src, remoteHost, localHost)
+		if changed {
+			seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS, "sessionContext.")
+		}
+		return next, changed
 	}
 	cleanSrc := ExportPortableSessionContext(src)
 	if cleanSrc == nil || ValidateSessionContextConfig(cleanSrc) != nil {
@@ -417,7 +434,11 @@ func applyPortableSessionContextFieldLevel(
 	}
 	cur := ExportPortableSessionContext(dst)
 	if cur == nil {
-		return applyPortableSessionContext(dst, src, remoteHost, localHost)
+		next, changed := applyPortableSessionContext(dst, src, remoteHost, localHost)
+		if changed {
+			seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS, "sessionContext.")
+		}
+		return next, changed
 	}
 	locAt := strings.TrimSpace(cur.UpdatedAt)
 	remAt := strings.TrimSpace(cleanSrc.UpdatedAt)
@@ -576,7 +597,11 @@ func applyPortableMemoryFieldLevel(
 	mergedFieldTS map[string]string,
 ) (*MemoryConfig, bool) {
 	if len(remoteFieldTS) == 0 || len(localFieldTS) == 0 || dst == nil || src == nil {
-		return applyPortableMemory(dst, src, remoteHost, localHost)
+		next, changed := applyPortableMemory(dst, src, remoteHost, localHost)
+		if changed {
+			seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS, "memory.")
+		}
+		return next, changed
 	}
 	next := cloneMemoryConfigPlan(dst)
 	locAt := strings.TrimSpace(dst.UpdatedAt)
@@ -656,7 +681,11 @@ func applyPortableVaultSecurityFieldLevel(
 	mergedFieldTS map[string]string,
 ) (*VaultSecurityConfig, bool) {
 	if len(remoteFieldTS) == 0 || len(localFieldTS) == 0 || dst == nil || src == nil {
-		return applyPortableVaultSecurity(dst, src, remoteHost, localHost)
+		next, changed := applyPortableVaultSecurity(dst, src, remoteHost, localHost)
+		if changed {
+			seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS, "vaultSecurity.")
+		}
+		return next, changed
 	}
 	in, ok := sanitizePortableVaultSecurity(src)
 	if !ok {
@@ -714,7 +743,11 @@ func applyPortableUIModeFieldLevel(
 	mergedFieldTS map[string]string,
 ) (*UIModeConfig, bool) {
 	if len(remoteFieldTS) == 0 || len(localFieldTS) == 0 || dst == nil || src == nil {
-		return applyPortableUIMode(dst, src, remoteHost, localHost)
+		next, changed := applyPortableUIMode(dst, src, remoteHost, localHost)
+		if changed {
+			seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS, "uiMode.")
+		}
+		return next, changed
 	}
 	in := NormalizeUIModeConfig(&UIModeConfig{
 		Mode:               src.Mode,
@@ -888,7 +921,11 @@ func applyPortableVoicePrefsFieldLevel(
 	mergedFieldTS map[string]string,
 ) (*VoicePrefsConfig, bool) {
 	if len(remoteFieldTS) == 0 || len(localFieldTS) == 0 || dst == nil || src == nil {
-		return applyPortableVoicePrefs(dst, src, remoteHost, localHost)
+		next, changed := applyPortableVoicePrefs(dst, src, remoteHost, localHost)
+		if changed {
+			seedMergedFieldTSFromRemotePrefix(mergedFieldTS, remoteFieldTS, "voicePrefs.")
+		}
+		return next, changed
 	}
 	cleanSrc := exportPortableVoicePrefs(src)
 	if cleanSrc == nil || ValidateVoicePrefsConfig(cleanSrc) != nil {

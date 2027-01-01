@@ -1502,6 +1502,7 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		Projects:                        config.CloneProjects(h.cfg.Projects),
 		Bots:                            cloneBotsSlice(h.cfg.Bots),
 	}
+	inMemTS := maps.Clone(h.settingsFieldTS)
 	h.lanesMu.RUnlock()
 	host := strings.TrimSpace(sourceHost)
 	if host == "" {
@@ -1519,7 +1520,7 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		botMeta = conv.botMeta
 		projectMeta = conv.projMeta
 		primaryBotUpdatedAt = conv.primaryBotUpdatedAt
-		settingsFieldUpdatedAt = h.reconcileSettingsFieldMeta(cfgSnap, now)
+		settingsFieldUpdatedAt = h.reconcileSettingsFieldMetaWithInMem(cfgSnap, inMemTS, now)
 	}
 	b := config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{
 		BotMeta:                botMeta,
