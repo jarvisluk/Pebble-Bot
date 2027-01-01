@@ -644,6 +644,12 @@ func (h *Hub) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	}
 	return false
 }
+var (
+	meshDialRelayFn            = mesh.DialRelay
+	meshStartRetryInitialDelay = 2 * time.Second
+	meshStartRetryMaxDelay     = 60 * time.Second
+)
+
 func shouldPersistMeshListenPort(explicitListenAddr string, boundPort int) bool {
 	return mesh.ShouldPersistMeshListenPort(explicitListenAddr, boundPort)
 }
@@ -684,7 +690,12 @@ func (h *Hub) StartMesh() error {
 	manifest := h.meshManifest
 	h.meshMu.Unlock()
 	stateDir := h.meshStateDir()
-	_, _ = h.RunMeshMigration()
+	if _, migErr := h.RunMeshMigration(); migErr != nil {
+		log.Printf("[mesh] startup migration failed: %v", migErr)
+		h.LogDiag("error", "mesh", fmt.Sprintf("mesh startup migration failed: %v", migErr), map[string]string{
+			"err": migErr.Error(),
+		})
+	}
 	var (
 		id  *mesh.Identity
 		err error
@@ -717,7 +728,7 @@ func (h *Hub) StartMesh() error {
 			relayToken = strings.TrimSpace(os.Getenv("PEBBLE_RELAY_TOKEN"))
 		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		rc, rerr := mesh.DialRelay(rctx, id.PeerID, relayAddr, relayToken)
+		rc, rerr := meshDialRelayFn(rctx, id.PeerID, relayAddr, relayToken)
 		rcancel()
 		if rerr != nil {
 			h.setMeshStartError(rerr)
@@ -924,12 +935,17 @@ func (h *Hub) StartMesh() error {
 		return nil
 	}
 	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshRelay, h.meshErr, h.meshIPv6Warnings = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, projectRPCSrv, relay, "", ipv6Warnings
+	retryCancel := h.meshRetryCancel
+	h.meshRetryCancel = nil
 	if len(h.meshReadyHooks) > 0 {
 		hooks = make([]func(*mesh.Node), len(h.meshReadyHooks))
 		copy(hooks, h.meshReadyHooks)
 		h.meshReadyHooks = nil
 	}
 	h.meshMu.Unlock()
+	if retryCancel != nil {
+		retryCancel()
+	}
 	h.rebuildMeshTrustSnapshot()
 	for _, fn := range hooks {
 		fn(mn)
@@ -955,6 +971,98 @@ func (h *Hub) StartMesh() error {
 	}
 	return nil
 }
+func meshStartRetryBackoff(attempt int) time.Duration {
+	base := meshStartRetryInitialDelay
+	if base <= 0 {
+		base = 2 * time.Second
+	}
+	maxDelay := meshStartRetryMaxDelay
+	if maxDelay <= 0 {
+		maxDelay = 60 * time.Second
+	}
+	shift := attempt
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 10 {
+		shift = 10
+	}
+	delay := base << shift
+	if delay <= 0 || delay > maxDelay {
+		delay = maxDelay
+	}
+	return delay
+}
+
+// scheduleMeshStartRetry launches a single background retry loop with
+// exponential backoff when initial Mesh startup fails (e.g. relay unreachable
+// at boot) so the node self-heals instead of staying permanently disconnected.
+func (h *Hub) scheduleMeshStartRetry() {
+	if h == nil || !h.ownsStateDir || h.isClosed() {
+		return
+	}
+	h.lanesMu.RLock()
+	enabled := h.cfg != nil && h.cfg.Mesh != nil && h.cfg.Mesh.IsEnabled()
+	h.lanesMu.RUnlock()
+	if !enabled {
+		return
+	}
+	h.meshMu.Lock()
+	if h.meshClosed || h.meshNode != nil || h.meshRetryCancel != nil {
+		h.meshMu.Unlock()
+		return
+	}
+	baseCtx := h.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	rctx, rcancel := context.WithCancel(baseCtx)
+	h.meshRetryCancel = rcancel
+	h.meshMu.Unlock()
+
+	h.GoBackground(func() {
+		defer func() {
+			rcancel()
+			h.meshMu.Lock()
+			if h.meshRetryCancel != nil {
+				h.meshRetryCancel = nil
+			}
+			h.meshMu.Unlock()
+		}()
+		for attempt := 0; ; attempt++ {
+			delay := meshStartRetryBackoff(attempt)
+			timer := time.NewTimer(delay)
+			select {
+			case <-rctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if h.isClosed() || h.MeshNode() != nil {
+				return
+			}
+			h.lanesMu.RLock()
+			stillEnabled := h.cfg != nil && h.cfg.Mesh != nil && h.cfg.Mesh.IsEnabled()
+			h.lanesMu.RUnlock()
+			if !stillEnabled {
+				return
+			}
+			if err := h.StartMesh(); err != nil {
+				if errors.Is(err, ErrHubClosed) || errors.Is(err, ErrHubInstanceLocked) {
+					return
+				}
+				log.Printf("[mesh] background startup retry %d failed (next in %s): %v", attempt+1, meshStartRetryBackoff(attempt+1), err)
+				continue
+			}
+			log.Printf("[mesh] background startup recovered after %d retry attempt(s)", attempt+1)
+			h.LogDiag("info", "mesh", fmt.Sprintf("Mesh recovered after %d startup retry attempt(s)", attempt+1), map[string]string{
+				"attempts": strconv.Itoa(attempt + 1),
+			})
+			return
+		}
+	})
+}
+
 func (h *Hub) setMeshStartError(err error) {
 	if h == nil || err == nil {
 		return
@@ -1452,9 +1560,13 @@ func (h *Hub) closeMesh() {
 		return
 	}
 	h.meshClosed = true
+	retryCancel := h.meshRetryCancel
 	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, projectRPCSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshNode, h.meshRelay
-	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	h.meshRetryCancel, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	h.meshMu.Unlock()
+	if retryCancel != nil {
+		retryCancel()
+	}
 	h.rebuildMeshTrustSnapshot()
 	if projectRPCSrv != nil {
 		projectRPCSrv.Close()

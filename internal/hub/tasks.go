@@ -80,6 +80,7 @@ type TaskSpawnRequest struct {
 	hopResolved                             bool
 	ManagedDelivery                         bool                  `json:"-"`
 	OnFinished                              func(state.BotTask)   `json:"-"`
+	beforeLaunch                            func(state.BotTask)
 	OnToolUse                               func(toolName string) `json:"-"`
 	OnText                                  func(chunk string)    `json:"-"`
 	AttachRunID, InFlightRunID              string                `json:"-"`
@@ -1619,6 +1620,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	taskSnapshot := task
+	if req.beforeLaunch != nil {
+		req.beforeLaunch(taskSnapshot)
+	}
 	go func(t state.BotTask) {
 		if releaseSplitInFlight != nil {
 			defer releaseSplitInFlight()
@@ -3201,7 +3205,7 @@ func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, erro
 			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 		}
 		active := h.activeTaskRunLocked(taskID) != nil
-		if (state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusPausedOffline) && !active {
+		if (state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusPausedOffline || t.Status == state.TaskStatusPausedQuota) && !active {
 			h.tasksMu.Unlock()
 			return &t, nil
 		}
@@ -4438,8 +4442,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if preserved > 0 {
 				errMsg = fmt.Sprintf("%s (%d queued follow-up message(s) preserved)", errMsg, preserved)
 			}
-			if task.RippleID != "" && isRippleQuotaError(err) {
-				if notify := h.finalizeTaskPausedQuota(&task, errMsg, fence.dispatchSeq, preserved); notify != nil {
+			if task.Kind != state.TaskKindRoutine && !req.ManagedDelivery && isRippleQuotaError(err) {
+				if notify := h.finalizeTaskPausedQuota(&task, errMsg, fence.dispatchSeq, preserved, run.hop); notify != nil {
 					postCleanup = append(postCleanup, notify)
 				}
 				return
@@ -4447,10 +4451,18 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if isRemoteAgentTask(task.Kind, task.DeviceID) && isRemoteOfflineTaskError(errMsg) {
 				hostID := firstNonEmptyTrimmed(task.DeviceID, firstNonEmptyTrimmed(task.OriginHost, "remote"))
 				hostName := h.resolveDeviceDisplayName(hostID)
-				if paused, deps, changed := h.pauseTaskForOfflineHost(task, hostID, hostName); changed {
+				paused, deps, changed := h.pauseTaskForOfflineHost(task, hostID, hostName)
+				if changed {
 					postCleanup = append(postCleanup, func() {
-						h.wakeMainBotsForOfflineHost(hostID, hostName, []state.BotTask{paused}, deps)
+						if paused.Kind == state.TaskKindRoutine && strings.TrimSpace(paused.RoutineID) != "" {
+							h.handleInterruptedRoutineForOfflineHost(paused, hostID, hostName)
+						} else {
+							h.wakeMainBotsForOfflineHost(hostID, hostName, []state.BotTask{paused}, deps)
+						}
 					})
+					return
+				}
+				if paused.Status == state.TaskStatusPausedOffline {
 					return
 				}
 			}
@@ -4529,11 +4541,13 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if pendingTakeover != nil || pendingSecret != nil || pendingCard != nil {
 			var resumePrompt string
 			var resumed bool
+			var abortReason interactiveAbortReason
 			switch {
 			case pendingSecret != nil && pendingTakeover == nil && pendingCard == nil:
-				resumePrompt, resumed = h.waitTaskSecretResume(taskCtx, run, &task, pendingSecret)
+				resumePrompt, abortReason, resumed = h.waitTaskSecretResume(taskCtx, run, &task, pendingSecret)
 			case pendingTakeover != nil && pendingSecret == nil && pendingCard == nil:
-				note, target, reason, revoked, ok := h.waitTaskTakeoverResume(taskCtx, run, &task, pendingTakeover)
+				note, target, reason, revoked, abort, ok := h.waitTaskTakeoverResume(taskCtx, run, &task, pendingTakeover)
+				abortReason = abort
 				if ok {
 					if revoked {
 						resumePrompt = buildTaskTakeoverRevokedRedirectPrompt(task, target, reason, note)
@@ -4543,7 +4557,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 					resumed = true
 				}
 			case pendingCard != nil && pendingTakeover == nil && pendingSecret == nil:
-				cardPrompt, ok := h.waitTaskCardResume(taskCtx, run, &task, pendingCard)
+				cardPrompt, abort, ok := h.waitTaskCardResume(taskCtx, run, &task, pendingCard)
+				abortReason = abort
 				if ok {
 					if task.Kind == state.TaskKindDesktop {
 						resumePrompt = buildDesktopFollowUpPrompt(task, cardPrompt, false)
@@ -4553,12 +4568,16 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 					resumed = true
 				}
 			default:
-				resumePrompt, resumed = h.waitTaskInteractiveResume(taskCtx, run, &task, pendingTakeover, pendingSecret, pendingCard)
+				resumePrompt, abortReason, resumed = h.waitTaskInteractiveResume(taskCtx, run, &task, pendingTakeover, pendingSecret, pendingCard)
 			}
 			if !resumed {
 				resumeChk := fence.checkCancelOrFenced(taskCtx, false, "on interactive resume")
 				if resumeChk.fenced || resumeChk.shutdown {
 					return
+				}
+				if !resumeChk.alreadyCancelled && abortReason.code != "" {
+					task.Error = abortReason.message
+					task.StatusReason = state.NewLocalizedNotice(abortReason.code, nil)
 				}
 				fence.exitCancelled(resumeChk, taskCancelExitOpts{})
 				return
@@ -4757,7 +4776,17 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	h.CancelSecretsByTask(task.ID)
 	h.CancelVaultSaveProposalsByTask(task.ID)
 	h.cleanupTaskHarnessState(task.ID)
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
+	cancelEvPayload := map[string]any{"status": state.TaskStatusCancelled}
+	if strings.TrimSpace(task.Error) != "" {
+		cancelEvPayload["error"] = task.Error
+	}
+	if task.StatusReason.HasContent() {
+		cancelEvPayload["reasonCode"] = task.StatusReason.Code
+		if len(task.StatusReason.Params) > 0 {
+			cancelEvPayload["reasonParams"] = task.StatusReason.Params
+		}
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, cancelEvPayload)
 	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
@@ -4777,7 +4806,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 		req.OnFinished(*task)
 	}
 }
-func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispatchSeq int64, preservedFollowUps int) func() {
+func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispatchSeq int64, preservedFollowUps int, hop int) func() {
 	var quotaAlertCardID string
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTaskFresh(task.ID); ok {
@@ -4828,18 +4857,38 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		"taskId":  task.ID,
 		"botId":   task.BotID,
 		"alias":   task.Alias,
+		"title":   task.Title,
 		"harness": task.Harness,
 		"model":   task.Model,
 		"error":   firstLineSummary(errMsg, 160),
 	}})
+	if task.RippleID != "" {
+		h.broadcastRippleUpdated(task.RippleID)
+	}
+	h.notifyTaskWaiters(task.ID)
+	h.SyncSystemAlerts()
 	pausedTask := *task
 	modelCtx := h.FormatModelHarnessFailureContext(pausedTask.Harness, pausedTask.Model, pausedTask.ID, errors.New(errMsg), false)
-	return func() {
-		body := fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias)
-		if modelCtx != "" {
-			body += "\n" + modelCtx
+	if pausedTask.RippleID != "" {
+		return func() {
+			body := fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias)
+			if modelCtx != "" {
+				body += "\n" + modelCtx
+			}
+			_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: body})
 		}
-		_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: body})
+	}
+	if strings.TrimSpace(pausedTask.ReplyToBotID) != "" || !h.hasBot(pausedTask.BotID) || hop >= MaxBotHopDepth {
+		return nil
+	}
+	return func() {
+		label := firstNonEmptyTrimmed(pausedTask.Title, pausedTask.ID)
+		summary := fmt.Sprintf("[Task paused (quota limit): %s (id=%s, kind=%s)]\nModel: %s/%s\nError: %s", label, pausedTask.ID, pausedTask.Kind, pausedTask.Harness, pausedTask.Model, boundWakeOutput(errMsg, pausedTask.ID))
+		if modelCtx != "" {
+			summary += "\n" + modelCtx
+		}
+		summary += "\n\n[Coordinator action: this background task was gently paused in `paused_quota` due to a model quota/rate limit. Switch its model or harness (`task_update`) and resume it via `task_send`, or inform the user concisely in plain language. Reply with ONLY `NO_REPLY` to stay silent.]"
+		h.enqueueTaskWakeCoalesced(pausedTask, summary, hop+1)
 	}
 }
 func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *activeTaskRun, req TaskSpawnRequest, hop int, dispatchSeq int64, preservedFollowUps int) bool {
@@ -5922,9 +5971,14 @@ func (h *Hub) resolveTaskCard(taskID, cardID, prompt string) bool {
 	}
 	return run.resolveCard(cardID, prompt)
 }
-func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *taskCardHandle) (string, bool) {
+type interactiveAbortReason struct {
+	code    string
+	message string
+}
+
+func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *taskCardHandle) (string, interactiveAbortReason, bool) {
 	if h == nil || pending == nil || task == nil {
-		return "", false
+		return "", interactiveAbortReason{}, false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -5943,12 +5997,18 @@ func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *
 		case res, ok := <-cur.ResultCh:
 			run.clearWaitingCard(cur)
 			if !ok {
-				return "", false
+				if ctx.Err() == nil && (run == nil || !run.isCancelled()) {
+					return "", interactiveAbortReason{
+						code:    state.TaskReasonCardCancelled,
+						message: "Interactive card cancelled before response",
+					}, false
+				}
+				return "", interactiveAbortReason{}, false
 			}
 			if res.Replaced {
 				next := run.takePendingCard()
 				if next == nil {
-					return "", false
+					return "", interactiveAbortReason{}, false
 				}
 				cur = next
 				continue
@@ -5957,16 +6017,16 @@ func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *
 				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventQuestion, map[string]any{"cardId": cur.CardID, "state": "resolved"})
 			}
 			h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingQuestion)
-			return res.Prompt, true
+			return res.Prompt, interactiveAbortReason{}, true
 		case <-ctx.Done():
 			run.clearWaitingCard(cur)
-			return "", false
+			return "", interactiveAbortReason{}, false
 		}
 	}
 }
-func (h *Hub) waitTaskSecretResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *taskSecretHandle) (string, bool) {
+func (h *Hub) waitTaskSecretResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *taskSecretHandle) (string, interactiveAbortReason, bool) {
 	if h == nil || pending == nil || task == nil {
-		return "", false
+		return "", interactiveAbortReason{}, false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -5980,22 +6040,51 @@ func (h *Hub) waitTaskSecretResume(ctx context.Context, run *activeTaskRun, task
 	}
 	select {
 	case res, ok := <-pending.ResultCh:
-		if !ok || res.Status == SecretStatusCancelled || res.Status == SecretStatusTimedOut {
-			return "", false
+		if !ok {
+			if ctx.Err() == nil && (run == nil || !run.isCancelled()) {
+				return "", interactiveAbortReason{
+					code:    state.TaskReasonSecretCancelled,
+					message: "Secret request closed before completion",
+				}, false
+			}
+			return "", interactiveAbortReason{}, false
+		}
+		if res.Status == SecretStatusTimedOut {
+			if h.store != nil {
+				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventSecret, map[string]any{
+					"secretId": pending.SecretID,
+					"label":    pending.Item.Label,
+					"status":   SecretStatusTimedOut,
+					"reason":   "timeout",
+				})
+			}
+			return "", interactiveAbortReason{
+				code:    state.TaskReasonSecretTimeout,
+				message: "Secret request timed out",
+			}, false
+		}
+		if res.Status == SecretStatusCancelled {
+			if ctx.Err() == nil && (run == nil || !run.isCancelled()) {
+				return "", interactiveAbortReason{
+					code:    state.TaskReasonSecretCancelled,
+					message: "Secret request cancelled",
+				}, false
+			}
+			return "", interactiveAbortReason{}, false
 		}
 		if pending.PostProcess != nil {
 			res = pending.PostProcess(ctx, res)
 		}
 		h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingSecret)
-		return buildTaskSecretResumePrompt(*task, pending.Item, res), true
+		return buildTaskSecretResumePrompt(*task, pending.Item, res), interactiveAbortReason{}, true
 	case <-ctx.Done():
 		h.CancelSecretsByTask(task.ID)
-		return "", false
+		return "", interactiveAbortReason{}, false
 	}
 }
-func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pendingTakeover *desktop.TakeoverHandle, pendingSecret *taskSecretHandle, pendingCard *taskCardHandle) (string, bool) {
+func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pendingTakeover *desktop.TakeoverHandle, pendingSecret *taskSecretHandle, pendingCard *taskCardHandle) (string, interactiveAbortReason, bool) {
 	if h == nil || task == nil {
-		return "", false
+		return "", interactiveAbortReason{}, false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -6007,7 +6096,7 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 	curTakeover, curSecret, curCard := pendingTakeover, pendingSecret, pendingCard
 	for {
 		if curTakeover == nil && curSecret == nil && curCard == nil {
-			return "", false
+			return "", interactiveAbortReason{}, false
 		}
 		if curCard != nil {
 			run.setWaitingCard(curCard)
@@ -6033,11 +6122,30 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 				run.clearWaitingCard(curCard)
 			}
 			if !ok {
-				h.MarkTakeoverCardCancelled(curTakeover.ID)
+				isExited := ctx.Err() == nil && (run == nil || !run.isCancelled())
+				eventState := "cancelled"
+				abort := interactiveAbortReason{}
+				if isExited {
+					eventState = "exited"
+					h.MarkTakeoverCardExited(curTakeover.ID)
+					abort = interactiveAbortReason{
+						code:    state.TaskReasonTakeoverExited,
+						message: "Takeover exited before completion",
+					}
+				} else {
+					h.MarkTakeoverCardCancelled(curTakeover.ID)
+				}
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(task.ID)
 				}
-				return "", false
+				if h.store != nil {
+					ev := map[string]any{"target": curTakeover.Req.Target, "state": eventState}
+					if isExited {
+						ev["reason"] = "exited"
+					}
+					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, ev)
+				}
+				return "", abort, false
 			}
 			if res.Replaced {
 				h.MarkTakeoverCardSuperseded(curTakeover.ID)
@@ -6047,7 +6155,10 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 						curTakeover = nil
 						continue
 					}
-					return "", false
+					return "", interactiveAbortReason{
+						code:    state.TaskReasonTakeoverExited,
+						message: "Takeover ended before replacement was ready",
+					}, false
 				}
 				curTakeover = next
 				continue
@@ -6078,17 +6189,37 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 				default:
 				}
 			}
-			return resumePrompt, true
+			return resumePrompt, interactiveAbortReason{}, true
 		case secRes, ok := <-secretCh:
 			if curCard != nil {
 				run.clearWaitingCard(curCard)
 			}
 			if !ok || secRes.Status == SecretStatusCancelled || secRes.Status == SecretStatusTimedOut {
+				if ok && secRes.Status == SecretStatusTimedOut && h.store != nil {
+					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventSecret, map[string]any{
+						"secretId": curSecret.SecretID,
+						"label":    curSecret.Item.Label,
+						"status":   SecretStatusTimedOut,
+						"reason":   "timeout",
+					})
+				}
 				if curTakeover != nil || curCard != nil {
 					curSecret = nil
 					continue
 				}
-				return "", false
+				if ok && secRes.Status == SecretStatusTimedOut {
+					return "", interactiveAbortReason{
+						code:    state.TaskReasonSecretTimeout,
+						message: "Secret request timed out",
+					}, false
+				}
+				if ctx.Err() == nil && (run == nil || !run.isCancelled()) {
+					return "", interactiveAbortReason{
+						code:    state.TaskReasonSecretCancelled,
+						message: "Secret request cancelled",
+					}, false
+				}
+				return "", interactiveAbortReason{}, false
 			}
 			if curSecret.PostProcess != nil {
 				secRes = curSecret.PostProcess(ctx, secRes)
@@ -6098,7 +6229,7 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 				h.NotifyTaskTakeoverEnded(task.ID)
 			}
 			h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingSecret)
-			return buildTaskSecretResumePrompt(*task, curSecret.Item, secRes), true
+			return buildTaskSecretResumePrompt(*task, curSecret.Item, secRes), interactiveAbortReason{}, true
 		case cardRes, ok := <-cardCh:
 			if curCard != nil {
 				run.clearWaitingCard(curCard)
@@ -6108,7 +6239,13 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 					curCard = nil
 					continue
 				}
-				return "", false
+				if ctx.Err() == nil && (run == nil || !run.isCancelled()) {
+					return "", interactiveAbortReason{
+						code:    state.TaskReasonCardCancelled,
+						message: "Interactive card cancelled before response",
+					}, false
+				}
+				return "", interactiveAbortReason{}, false
 			}
 			if cardRes.Replaced {
 				next := run.takePendingCard()
@@ -6117,7 +6254,7 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 						curCard = nil
 						continue
 					}
-					return "", false
+					return "", interactiveAbortReason{}, false
 				}
 				curCard = next
 				continue
@@ -6133,9 +6270,9 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 			}
 			h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingQuestion)
 			if task.Kind == state.TaskKindDesktop {
-				return buildDesktopFollowUpPrompt(*task, cardRes.Prompt, false), true
+				return buildDesktopFollowUpPrompt(*task, cardRes.Prompt, false), interactiveAbortReason{}, true
 			}
-			return cardRes.Prompt, true
+			return cardRes.Prompt, interactiveAbortReason{}, true
 		case <-ctx.Done():
 			if curCard != nil {
 				run.clearWaitingCard(curCard)
@@ -6146,15 +6283,22 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 			if h.desktop != nil && curTakeover != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
-			return "", false
+			return "", interactiveAbortReason{}, false
 		}
 	}
 }
 func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pendingTakeover *desktop.TakeoverHandle, pendingCard *taskCardHandle) (string, bool) {
-	return h.waitTaskInteractiveResume(ctx, run, task, pendingTakeover, nil, pendingCard)
+	prompt, _, ok := h.waitTaskInteractiveResume(ctx, run, task, pendingTakeover, nil, pendingCard)
+	return prompt, ok
 }
 func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
-	if (task.Status == state.TaskStatusFailed || task.Status == state.TaskStatusCancelled) && shouldEmitTaskStageCard(task, false) {
+	return h.appendTaskDirectReceiptWithFallback(task, label, false)
+}
+func (h *Hub) appendTaskDirectReceiptWithFallback(task state.BotTask, label string, allowFailedWithStageCard bool) bool {
+	if task.Status == state.TaskStatusCancelled && shouldEmitTaskStageCard(task, false) {
+		return false
+	}
+	if task.Status == state.TaskStatusFailed && !allowFailedWithStageCard && shouldEmitTaskStageCard(task, false) {
 		return false
 	}
 	if task.Status == state.TaskStatusCompleted && (h.TaskOutboundSentCount(task.ID) > 0 || h.TaskCardSentCount(task.ID) > 0) {
@@ -6292,6 +6436,13 @@ func (h *Hub) deliverTaskCancellationOutcome(run *activeTaskRun, task state.BotT
 	deliver()
 }
 
+func isStandaloneBackgroundSubtask(task state.BotTask) bool {
+	if strings.TrimSpace(task.RippleID) != "" || strings.TrimSpace(task.ReplyToBotID) != "" {
+		return false
+	}
+	return task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindDesktop
+}
+
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	if h == nil {
 		return
@@ -6306,18 +6457,25 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			delivery = state.TaskDeliveryReceipt
 		}
 	}
+	// Proactively dispatched standalone background sub-tasks that fail must
+	// always wake the owning main Bot to take over (retry another route or
+	// report in plain language), eliminating invisible receipt failures and
+	// silent failure drops.
+	if task.Status == state.TaskStatusFailed && isStandaloneBackgroundSubtask(task) {
+		delivery = state.TaskDeliveryWake
+	}
 	switch delivery {
 	case state.TaskDeliverySilent:
 		return
 	case state.TaskDeliveryReceipt:
-		_ = h.appendTaskDirectReceipt(task, label)
+		_ = h.appendTaskDirectReceiptWithFallback(task, label, task.Status == state.TaskStatusFailed)
 	case state.TaskDeliveryWake:
 		if hop >= MaxBotHopDepth {
 			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)
 			if task.Delivery = state.TaskDeliveryReceipt; h.store != nil {
 				_ = h.store.UpdateBotTask(task)
 			}
-			_ = h.appendTaskDirectReceipt(task, label)
+			_ = h.appendTaskDirectReceiptWithFallback(task, label, true)
 			return
 		}
 		var summary string

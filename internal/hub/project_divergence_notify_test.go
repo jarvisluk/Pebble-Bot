@@ -185,12 +185,27 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 		},
 	}
 
+	nextDivergedEvent := func() (Event, bool) {
+		for {
+			select {
+			case evt := <-ch:
+				if evt.Type == "system_alerts" {
+					continue
+				}
+				return evt, true
+			default:
+				return Event{}, false
+			}
+		}
+	}
+
 	// 1. First divergence emits exactly one event.
 	if !h.evaluateProjectDivergence(proj, divergedV1) {
 		t.Fatal("expected first divergence to emit event")
 	}
-	select {
-	case evt := <-ch:
+	if evt, ok := nextDivergedEvent(); !ok {
+		t.Fatal("expected project_diverged event on subscriber channel")
+	} else {
 		if evt.Type != "project_diverged" {
 			t.Fatalf("expected event type project_diverged, got %q", evt.Type)
 		}
@@ -201,18 +216,14 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 		if payload.ProjectID != "proj-1" || payload.ProjectName != "Bot Hub" || !slices.Equal(payload.Branches, []string{"main"}) || !slices.Equal(payload.DivergedPeers, []string{"predator"}) || payload.Fingerprint == "" {
 			t.Fatalf("unexpected event payload: %+v", payload)
 		}
-	default:
-		t.Fatal("expected project_diverged event on subscriber channel")
 	}
 
 	// 2. Identical divergence is suppressed.
 	if h.evaluateProjectDivergence(proj, divergedV1) {
 		t.Fatal("expected identical divergence fingerprint to be suppressed")
 	}
-	select {
-	case evt := <-ch:
+	if evt, ok := nextDivergedEvent(); ok {
 		t.Fatalf("unexpected duplicate event: %+v", evt)
-	default:
 	}
 
 	// 3. Volatile BaselineSHA / node tip SHA change on the same diverged branch
@@ -237,10 +248,8 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 	if h.evaluateProjectDivergence(proj, divergedV2) {
 		t.Fatal("expected volatile SHA change on same diverged branch to be suppressed")
 	}
-	select {
-	case evt := <-ch:
+	if evt, ok := nextDivergedEvent(); ok {
 		t.Fatalf("unexpected event for volatile SHA change: %+v", evt)
-	default:
 	}
 
 	// 4. Newly diverged branch changes the set of diverged branches and emits.
@@ -270,13 +279,10 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 	if !h.evaluateProjectDivergence(proj, divergedV3) {
 		t.Fatal("expected new diverged branch to emit new event")
 	}
-	select {
-	case evt := <-ch:
-		if evt.Type != "project_diverged" {
-			t.Fatalf("expected project_diverged, got %q", evt.Type)
-		}
-	default:
+	if evt, ok := nextDivergedEvent(); !ok {
 		t.Fatal("expected event for new diverged branch")
+	} else if evt.Type != "project_diverged" {
+		t.Fatalf("expected project_diverged, got %q", evt.Type)
 	}
 
 	// 4. Resolved divergence clears cached state without emitting.
@@ -289,12 +295,9 @@ func TestEvaluateProjectDivergenceDedupAndReset(t *testing.T) {
 	if !h.evaluateProjectDivergence(proj, divergedV1) {
 		t.Fatal("expected divergence after resolution to emit again")
 	}
-	select {
-	case evt := <-ch:
-		if evt.Type != "project_diverged" {
-			t.Fatalf("expected project_diverged after reset, got %q", evt.Type)
-		}
-	default:
+	if evt, ok := nextDivergedEvent(); !ok {
 		t.Fatal("expected event after divergence resolution and re-occurrence")
+	} else if evt.Type != "project_diverged" {
+		t.Fatalf("expected project_diverged after reset, got %q", evt.Type)
 	}
 }

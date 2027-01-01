@@ -1527,6 +1527,8 @@ extension HubStore {
             }
         case let .primaryHostOfflineAlerts(alerts):
             self.liveOfflinePrimaryHosts = alerts
+        case let .systemAlerts(alerts):
+            self.systemAlerts = alerts
         case let .cacheProbeUpdated(job):
             upsertCacheProbe(job)
             if job.isTerminal {

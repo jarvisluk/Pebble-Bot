@@ -214,6 +214,9 @@ func (h *Hub) SelectNextStep(ctx context.Context, msgID, optionID, source string
 	if chosen == nil || strings.TrimSpace(chosen.Prompt) == "" {
 		return state.ChatMessage{}, false, ErrNextStepInvalidOption
 	}
+	origCard := *msg.NextSteps
+	origCard.Options = append([]state.NextStepOption(nil), msg.NextSteps.Options...)
+
 	card.SelectedOptionID = chosen.ID
 	card.SelectedLabel = chosen.Label
 	card.SelectedAt = time.Now().UTC().Format(time.RFC3339)
@@ -225,16 +228,19 @@ func (h *Hub) SelectNextStep(ctx context.Context, msgID, optionID, source string
 		}
 		return state.ChatMessage{}, false, err
 	}
-	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
-	h.enqueueEventLogMessage(updated, false)
-	h.notifyLocalSyncChange("messages", updated.ID)
 
 	if source == "" {
 		source = "web"
 	}
-	woke := false
-	if _, sendErr := h.SendAsync(updated.BotID, chosen.Prompt, SendOptions{Source: source}); sendErr == nil {
-		woke = true
+	if _, sendErr := h.SendAsync(updated.BotID, chosen.Prompt, SendOptions{Source: source}); sendErr != nil {
+		// Roll back selection so the user can retry once the bot/hub is available.
+		_, _ = h.store.UpdateMessageNextStepsWithBase(updated, &origCard)
+		return state.ChatMessage{}, false, sendErr
 	}
-	return updated, woke, nil
+
+	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
+	h.enqueueEventLogMessage(updated, false)
+	h.notifyLocalSyncChange("messages", updated.ID)
+
+	return updated, true, nil
 }

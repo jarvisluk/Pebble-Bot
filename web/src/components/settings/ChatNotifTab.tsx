@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BackgroundModelConfig,
   BotStatus,
+  PushErrorInfo,
+  PushStatusInfo,
   ResolvedLang,
   RunningSendMode,
 } from '../../types';
@@ -75,6 +77,7 @@ export const ChatNotifTab: React.FC<ChatNotifTabProps> = ({
   pushCatsRef.current = pushCats;
   const [pushCatsLoaded, setPushCatsLoaded] = useState(false);
   const [pushCatsSaving, setPushCatsSaving] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushStatusInfo | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,10 +92,49 @@ export const ChatNotifTab: React.FC<ChatNotifTabProps> = ({
       .catch(() => {
         if (!cancelled) setPushCatsLoaded(false);
       });
+    api<PushStatusInfo>('/api/push/status')
+      .then((st) => {
+        if (cancelled) return;
+        if (st && typeof st === 'object') setPushStatus(st);
+      })
+      .catch(() => {
+        if (!cancelled) setPushStatus(null);
+      });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const formatPushErrorTitle = useCallback((err: PushErrorInfo): string => {
+    const code = (err.code || '').trim();
+    if (code) {
+      const key = `pushErr_${code}`;
+      const localized = t(key);
+      if (localized && localized !== key) return localized;
+    }
+    return (err.message || '').trim() || t('pushErr_push_delivery_failed');
+  }, [t]);
+
+  const formatPushProvider = useCallback((provider?: string): string => {
+    const p = (provider || '').trim().toLowerCase();
+    if (p === 'apns') return t('pushProviderApns');
+    if (p === 'relay') return t('pushProviderRelay');
+    return provider ? provider.trim().toUpperCase() : '';
+  }, [t]);
+
+  const formatPushTime = useCallback((iso?: string): string => {
+    const raw = (iso || '').trim();
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleString(lang === 'en' ? 'en-US' : lang, {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }, [lang]);
 
   const persistPushCats = useCallback(async (next: PushCategoriesConfig) => {
     const prev = pushCatsRef.current;
@@ -251,40 +293,70 @@ export const ChatNotifTab: React.FC<ChatNotifTabProps> = ({
         </section>
       </div>
 
-      {pushCatsLoaded && (
+      {(pushCatsLoaded || pushStatus) && (
         <div className="set-group" data-testid="notifications-card">
           <div className="set-group-hd">
             <h2>{t('notificationsSection')}</h2>
           </div>
           <section className="set-card set-card-rows">
-            <div className="set-row">
-              <div className="set-row-main">
-                <span className="set-row-lbl">{t('pushCategoriesTitle')}</span>
-                <span className="set-row-sub">{t('pushCategoriesHint')}</span>
+            {pushStatus && (
+              <div className="set-row" data-testid="push-status-row">
+                <div className="set-row-main">
+                  {pushStatus.lastPushError && (pushStatus.lastPushError.code || pushStatus.lastPushError.message) ? (
+                    <div className="push-err-banner" role="status" data-testid="push-last-error">
+                      <div className="push-err-head">
+                        <span className="push-err-title">{t('pushStatusErrorTitle')}: {formatPushErrorTitle(pushStatus.lastPushError)}</span>
+                        <span className="push-err-meta">
+                          {[formatPushProvider(pushStatus.lastPushError.provider), formatPushTime(pushStatus.lastPushError.occurredAt)]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                      {pushStatus.lastPushError.message &&
+                        pushStatus.lastPushError.message.trim() !== formatPushErrorTitle(pushStatus.lastPushError) && (
+                          <span className="push-err-detail">{pushStatus.lastPushError.message}</span>
+                        )}
+                    </div>
+                  ) : (
+                    <span className="push-status-ok" data-testid="push-status-healthy">
+                      {pushStatus.configured ? t('pushStatusHealthy') : t('pushStatusNotConfigured')}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-            {PUSH_CATEGORY_ITEMS.map(({ field, labelKey }) => {
-              const on = pushCats[field];
-              const switchId = `sPushCat_${field}`;
-              return (
-                <div className="set-row" key={field}>
+            )}
+            {pushCatsLoaded && (
+              <>
+                <div className="set-row">
                   <div className="set-row-main">
-                    <label htmlFor={switchId} className="set-row-lbl">{t(labelKey)}</label>
-                  </div>
-                  <div className="set-row-ctrl">
-                    <button
-                      type="button"
-                      id={switchId}
-                      role="switch"
-                      aria-checked={on}
-                      className={`sw${on ? ' on' : ''}`}
-                      disabled={pushCatsSaving}
-                      onClick={() => void persistPushCats({ ...pushCats, [field]: !on })}
-                    />
+                    <span className="set-row-lbl">{t('pushCategoriesTitle')}</span>
+                    <span className="set-row-sub">{t('pushCategoriesHint')}</span>
                   </div>
                 </div>
-              );
-            })}
+                {PUSH_CATEGORY_ITEMS.map(({ field, labelKey }) => {
+                  const on = pushCats[field];
+                  const switchId = `sPushCat_${field}`;
+                  return (
+                    <div className="set-row" key={field}>
+                      <div className="set-row-main">
+                        <label htmlFor={switchId} className="set-row-lbl">{t(labelKey)}</label>
+                      </div>
+                      <div className="set-row-ctrl">
+                        <button
+                          type="button"
+                          id={switchId}
+                          role="switch"
+                          aria-checked={on}
+                          className={`sw${on ? ' on' : ''}`}
+                          disabled={pushCatsSaving}
+                          onClick={() => void persistPushCats({ ...pushCats, [field]: !on })}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            )}
           </section>
         </div>
       )}

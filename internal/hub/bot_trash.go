@@ -488,9 +488,21 @@ func (h *Hub) purgeTrashedRecord(rec state.TrashedBotRecord) error {
 	}
 	h.lanesMu.RUnlock()
 	if !active {
-		if _ = h.store.PurgeBotData(id); managed && !wsInUse {
+		if err := h.store.PurgeBotData(id); err != nil {
+			log.Printf("[bot-trash] purge bot data %s failed: %v", id, err)
+			h.LogDiag("warn", "storage", fmt.Sprintf("purge trashed bot data %s failed: %v", id, err), map[string]string{
+				"botId": id,
+				"err":   err.Error(),
+			})
+		}
+		if managed && !wsInUse {
 			if err := os.RemoveAll(wsTarget); err != nil {
 				log.Printf("[bot-trash] remove workspace %s failed: %v", wsTarget, err)
+				h.LogDiag("warn", "storage", fmt.Sprintf("remove trashed bot workspace %s failed: %v", wsTarget, err), map[string]string{
+					"botId": id,
+					"path":  wsTarget,
+					"err":   err.Error(),
+				})
 			}
 		}
 	}
@@ -523,16 +535,29 @@ func (h *Hub) PurgeExpiredTrashedBots(now time.Time) int {
 		now = time.Now().UTC()
 	}
 	expired, err := h.store.ListExpiredTrashedBots(now)
-	if err != nil || len(expired) == 0 {
+	if err != nil {
+		log.Printf("[bot-trash] list expired trashed bots failed: %v", err)
+		h.LogDiag("warn", "storage", fmt.Sprintf("list expired trashed bots failed: %v", err), map[string]string{
+			"err": err.Error(),
+		})
+		return 0
+	}
+	if len(expired) == 0 {
 		return 0
 	}
 	purged := 0
 	for _, rec := range expired {
-		if err := h.purgeTrashedRecord(rec); err == nil {
-			purged++
-			h.recordMeshBotTrashClearedToEventLog(rec.ID, "expired")
-			h.broadcast(Event{Type: "bot_trash_updated", BotID: rec.ID, Payload: map[string]any{"id": rec.ID, "action": "expired"}})
+		if err := h.purgeTrashedRecord(rec); err != nil {
+			log.Printf("[bot-trash] purge expired trashed bot %s failed: %v", rec.ID, err)
+			h.LogDiag("warn", "storage", fmt.Sprintf("purge expired trashed bot %s failed: %v", rec.ID, err), map[string]string{
+				"botId": rec.ID,
+				"err":   err.Error(),
+			})
+			continue
 		}
+		purged++
+		h.recordMeshBotTrashClearedToEventLog(rec.ID, "expired")
+		h.broadcast(Event{Type: "bot_trash_updated", BotID: rec.ID, Payload: map[string]any{"id": rec.ID, "action": "expired"}})
 	}
 	return purged
 }

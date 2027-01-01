@@ -596,9 +596,9 @@ func buildDesktopFollowUpPrompt(task state.BotTask, userFollowUp string, hasAtta
 	parts = append(parts, strings.Join(followLines, "\n"))
 	return strings.Join(parts, "\n\n")
 }
-func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *desktop.TakeoverHandle) (string, string, string, bool, bool) {
+func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *desktop.TakeoverHandle) (string, string, string, bool, interactiveAbortReason, bool) {
 	if h == nil || pending == nil || task == nil {
-		return "", "", "", false, false
+		return "", "", "", false, interactiveAbortReason{}, false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -615,20 +615,39 @@ func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, ta
 		select {
 		case res, ok := <-cur.ResultCh:
 			if !ok {
-				h.MarkTakeoverCardCancelled(cur.ID)
+				isExited := ctx.Err() == nil && (run == nil || !run.isCancelled())
+				eventState := "cancelled"
+				abort := interactiveAbortReason{}
+				if isExited {
+					eventState = "exited"
+					h.MarkTakeoverCardExited(cur.ID)
+					abort = interactiveAbortReason{
+						code:    state.TaskReasonTakeoverExited,
+						message: "Takeover exited before completion",
+					}
+				} else {
+					h.MarkTakeoverCardCancelled(cur.ID)
+				}
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(task.ID)
 				}
 				if h.store != nil {
-					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": "cancelled"})
+					ev := map[string]any{"target": cur.Req.Target, "state": eventState}
+					if isExited {
+						ev["reason"] = "exited"
+					}
+					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, ev)
 				}
-				return "", "", "", false, false
+				return "", "", "", false, abort, false
 			}
 			if res.Replaced {
 				h.MarkTakeoverCardSuperseded(cur.ID)
 				next := run.takePendingTakeover()
 				if next == nil {
-					return "", "", "", false, false
+					return "", "", "", false, interactiveAbortReason{
+						code:    state.TaskReasonTakeoverExited,
+						message: "Takeover ended before replacement was ready",
+					}, false
 				}
 				cur = next
 				continue
@@ -644,13 +663,13 @@ func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, ta
 				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": eventState, "note": res.Note})
 			}
 			h.NotifyTaskTakeoverEnded(task.ID)
-			return res.Note, cur.Req.Target, cur.Req.Reason, res.Revoked, true
+			return res.Note, cur.Req.Target, cur.Req.Reason, res.Revoked, interactiveAbortReason{}, true
 		case <-ctx.Done():
 			h.MarkTakeoverCardCancelled(cur.ID)
 			if h.desktop != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
-			return "", "", "", false, false
+			return "", "", "", false, interactiveAbortReason{}, false
 		}
 	}
 }
@@ -971,6 +990,15 @@ func (h *Hub) MarkTakeoverCardCancelled(takeoverID string) {
 		actionID:      "cancelled",
 		resolvedLabel: "Cancelled",
 		summary:       "Cancelled",
+	}, false)
+}
+
+func (h *Hub) MarkTakeoverCardExited(takeoverID string) {
+	h.markTakeoverCardTransition(takeoverID, takeoverCardResolution{
+		status:        state.ChatCardStatusDismissed,
+		actionID:      state.CardResolveReasonExited,
+		resolvedLabel: "Exited",
+		summary:       "Takeover exited before completion",
 	}, false)
 }
 

@@ -14,6 +14,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +33,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.COMMON_IANA_TIMEZONES
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.PushErrorInfo
+import ai.pebble.android.data.PushStatusInfo
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LocalPalette
@@ -57,6 +60,9 @@ data class PushCategoriesDto(
 private suspend fun PebbleStore.loadPushCategories(): PushCategoriesDto =
     api.call("/api/push/categories")
 
+private suspend fun PebbleStore.loadPushStatus(): PushStatusInfo =
+    api.call("/api/push/status")
+
 private suspend fun PebbleStore.savePushCategories(cats: PushCategoriesDto): PushCategoriesDto =
     api.call(
         "/api/push/categories",
@@ -78,10 +84,12 @@ fun GeneralSettingsTab(store: PebbleStore, router: ai.pebble.android.ui.nav.Pebb
     var pushCats by remember { mutableStateOf(PushCategoriesDto()) }
     var pushCatsLoaded by remember { mutableStateOf(false) }
     var pushCatsSaving by remember { mutableStateOf(false) }
+    var pushStatus by remember { mutableStateOf<PushStatusInfo?>(null) }
 
     LaunchedEffect(store.isConnected) {
         if (!store.isConnected) {
             pushCatsLoaded = false
+            pushStatus = null
             return@LaunchedEffect
         }
         runCatching { store.loadPushCategories() }
@@ -92,6 +100,9 @@ fun GeneralSettingsTab(store: PebbleStore, router: ai.pebble.android.ui.nav.Pebb
             .onFailure {
                 pushCatsLoaded = false
             }
+        runCatching { store.loadPushStatus() }
+            .onSuccess { pushStatus = it }
+            .onFailure { pushStatus = null }
     }
 
     fun savePushCategories(next: PushCategoriesDto) {
@@ -195,44 +206,108 @@ fun GeneralSettingsTab(store: PebbleStore, router: ai.pebble.android.ui.nav.Pebb
         }
     }
 
-    if (pushCatsLoaded) {
+    if (pushCatsLoaded || pushStatus != null) {
         SectionHeader(store.t("pushCategoriesTitle"))
         SectionCard {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = store.t("pushCategoriesHint"),
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                )
-                val categoryRows = listOf(
-                    Triple("pushCatBot", pushCats.bot) { v: Boolean -> pushCats.copy(bot = v) },
-                    Triple("pushCatApprovals", pushCats.approvalsAndTakeover) { v: Boolean -> pushCats.copy(approvalsAndTakeover = v) },
-                    Triple("pushCatProjectSync", pushCats.projectSync) { v: Boolean -> pushCats.copy(projectSync = v) },
-                    Triple("pushCatQuota", pushCats.quota) { v: Boolean -> pushCats.copy(quota = v) },
-                    Triple("pushCatSystem", pushCats.systemAndMesh) { v: Boolean -> pushCats.copy(systemAndMesh = v) },
-                )
-                categoryRows.forEachIndexed { idx, (labelKey, checked, updater) ->
-                    if (idx > 0) CardDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = store.t(labelKey),
-                            color = p.text,
-                            fontSize = PebbleFont.body,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PebbleSwitch(
-                            checked = checked,
-                            enabled = !pushCatsSaving,
-                            onCheckedChange = { savePushCategories(updater(it)) },
-                        )
+                pushStatus?.let { st ->
+                    PushStatusCallout(store = store, status = st)
+                    if (pushCatsLoaded) CardDivider()
+                }
+                if (pushCatsLoaded) {
+                    Text(
+                        text = store.t("pushCategoriesHint"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
+                    val categoryRows = listOf(
+                        Triple("pushCatBot", pushCats.bot) { v: Boolean -> pushCats.copy(bot = v) },
+                        Triple("pushCatApprovals", pushCats.approvalsAndTakeover) { v: Boolean -> pushCats.copy(approvalsAndTakeover = v) },
+                        Triple("pushCatProjectSync", pushCats.projectSync) { v: Boolean -> pushCats.copy(projectSync = v) },
+                        Triple("pushCatQuota", pushCats.quota) { v: Boolean -> pushCats.copy(quota = v) },
+                        Triple("pushCatSystem", pushCats.systemAndMesh) { v: Boolean -> pushCats.copy(systemAndMesh = v) },
+                    )
+                    categoryRows.forEachIndexed { idx, (labelKey, checked, updater) ->
+                        if (idx > 0) CardDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = store.t(labelKey),
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PebbleSwitch(
+                                checked = checked,
+                                enabled = !pushCatsSaving,
+                                onCheckedChange = { savePushCategories(updater(it)) },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PushStatusCallout(store: PebbleStore, status: PushStatusInfo) {
+    val p = LocalPalette.current
+    val err = status.lastPushError
+    val hasErr = err != null && (!err.code.isNullOrBlank() || !err.message.isNullOrBlank())
+    if (hasErr && err != null) {
+        val code = err.code?.trim().orEmpty()
+        val localizedTitle = if (code.isNotEmpty()) {
+            val key = "pushErr_$code"
+            val tr = store.t(key)
+            if (tr.isNotEmpty() && tr != key) tr else err.message?.trim().orEmpty().ifEmpty { store.t("pushErr_push_delivery_failed") }
+        } else {
+            err.message?.trim().orEmpty().ifEmpty { store.t("pushErr_push_delivery_failed") }
+        }
+        val providerLabel = when (err.provider?.trim()?.lowercase()) {
+            "apns" -> store.t("pushProviderApns")
+            "relay" -> store.t("pushProviderRelay")
+            else -> err.provider?.trim()?.uppercase().orEmpty()
+        }
+        val timeLabel = err.occurredAt?.trim().orEmpty().let { raw ->
+            if (raw.length >= 16 && raw[10] == 'T') raw.substring(5, 16).replace('T', ' ') else raw
+        }
+        val metaLine = listOf(providerLabel, timeLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+        Surface(color = p.pink, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        painter = painterResource(PebbleIcons.Warning),
+                        contentDescription = null,
+                        tint = p.pinkInk,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "${store.t("pushStatusErrorTitle")}: $localizedTitle",
+                        color = p.pinkInk,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (metaLine.isNotEmpty()) {
+                    Text(text = metaLine, color = p.pinkInk, fontSize = PebbleFont.caption)
+                }
+                val detail = err.message?.trim().orEmpty()
+                if (detail.isNotEmpty() && detail != localizedTitle) {
+                    Text(text = detail, color = p.pinkInk, fontSize = PebbleFont.caption)
+                }
+            }
+        }
+    } else {
+        Text(
+            text = if (status.configured) store.t("pushStatusHealthy") else store.t("pushStatusNotConfigured"),
+            color = p.mute,
+            fontSize = PebbleFont.caption,
+        )
     }
 }
 

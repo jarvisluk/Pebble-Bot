@@ -481,8 +481,37 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: dns unreachable"), 0o644))
 	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "dns-watch", Name: "DNS Watch", EveryMinutes: 5, WatchCommand: `cat probe.txt 2>/dev/null || true`, WatchTimeoutSec: 10, Prompt: "Investigate alert.", MainDelivery: config.RoutineDeliveryReceipt})
 	tbMust(t, err)
+	countRoutineCalls := func() int {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		n := 0
+		for _, c := range fh.calls {
+			if c.Ephemeral && strings.Contains(c.Prompt, "[Scheduled Routine:") {
+				n++
+			}
+		}
+		return n
+	}
+	countWakeAlerts := func(name string) []string {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		var out []string
+		for _, c := range fh.calls {
+			if !c.Ephemeral && strings.Contains(c.Prompt, "[Background Failure Alert: "+name+"]") {
+				out = append(out, c.Prompt)
+			}
+		}
+		return out
+	}
+	waitForWakes := func(name string, want int) []string {
+		t.Helper()
+		waitForCondition(t, 10*time.Second, "main bot wakes for "+name, func() bool {
+			return len(countWakeAlerts(name)) >= want
+		})
+		return countWakeAlerts(name)
+	}
 	countErrorCards := func() []state.ChatMessage {
-		msgs := tbVal(h.Messages("ops", 50))(t)
+		msgs := tbVal(h.Messages("ops", 100))(t)
 		var out []state.ChatMessage
 		for _, m := range msgs {
 			if m.Role == "system" && m.From == "error" {
@@ -494,11 +523,15 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected failure #1 error run, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 1 {
-		t.Fatalf("expected 1 LLM call, got %d", fh.callCount())
+	if countRoutineCalls() != 1 {
+		t.Fatalf("expected 1 routine LLM call, got %d", countRoutineCalls())
 	}
-	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "DNS Watch" failed:`) || !strings.Contains(errs[0].Text, "acp initialize timeout") {
-		t.Fatalf("expected 1 routine error card in chat, got %+v", errs)
+	// Single transient timeout stays silent in chat (no raw error bar, no wake).
+	if errs := countErrorCards(); len(errs) != 0 {
+		t.Fatalf("expected 0 raw chat error bars on single transient failure, got %+v", errs)
+	}
+	if wakes := countWakeAlerts("DNS Watch"); len(wakes) != 0 {
+		t.Fatalf("expected 0 main bot wakes on single transient failure, got %+v", wakes)
 	}
 	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
 		t.Fatalf("expected RoutineErrorCount=1 after failure, got %+v err=%v", sts, err)
@@ -507,31 +540,36 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t5, "interval"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected failure #2 error run, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected 2 LLM calls after confirmation retry, got %d", fh.callCount())
+	if countRoutineCalls() != 2 {
+		t.Fatalf("expected 2 routine LLM calls after confirmation retry, got %d", countRoutineCalls())
 	}
-	if errs := countErrorCards(); len(errs) != 1 {
-		t.Fatalf("identical consecutive error must be deduplicated in chat, got %d cards", len(errs))
+	if errs := countErrorCards(); len(errs) != 0 {
+		t.Fatalf("expected 0 raw chat error bars after failure #2, got %d", len(errs))
 	}
 	t10 := advance(5 * time.Minute)
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval"); err != nil || run != nil {
 		t.Fatalf("expected backoff skip at +10m, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected 0 extra LLM calls during backoff, got %d", fh.callCount())
+	if countRoutineCalls() != 2 {
+		t.Fatalf("expected 0 extra routine LLM calls during backoff, got %d", countRoutineCalls())
 	}
 	if run, err := s.RunNow(context.Background(), "ops", "dns-watch"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected manual RunNow to execute and fail, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 3 {
-		t.Fatalf("expected manual RunNow to bypass backoff (3 calls), got %d", fh.callCount())
+	if countRoutineCalls() != 3 {
+		t.Fatalf("expected manual RunNow to bypass backoff (3 routine calls), got %d", countRoutineCalls())
 	}
-	if errs := countErrorCards(); len(errs) != 2 {
-		t.Fatalf("manual failure should post a fresh error card, got %d", len(errs))
+	// Failure #3 hits persistent threshold -> escalates via triage -> main bot wake (0 raw error bars).
+	s.Wait()
+	if wakes := waitForWakes("DNS Watch", 1); len(wakes) != 1 {
+		t.Fatalf("expected 1 main bot wake after 3rd consecutive failure, got %d", len(wakes))
+	}
+	if errs := countErrorCards(); len(errs) != 0 {
+		t.Fatalf("expected 0 raw chat error bars, got %d", len(errs))
 	}
 	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: secondary endpoint down"), 0o644))
 	fh.mu.Lock()
-	fh.failEphemeral = errors.New("acp auth rejected")
+	fh.failEphemeral = errors.New("HTTP 401 Unauthorized: token expired")
 	fh.mu.Unlock()
 	t15 := advance(5 * time.Minute)
 	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t15, "interval")
@@ -539,19 +577,20 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if wantTS := t15.UTC().Format(state.FixedWidthUTCFormat); run.StartedAt != wantTS {
 		t.Fatalf("expected error run StartedAt=%q (scheduler clock), got %q", wantTS, run.StartedAt)
 	}
-	if fh.callCount() != 4 {
-		t.Fatalf("expected 4 LLM calls on new probe hash, got %d", fh.callCount())
+	if countRoutineCalls() != 4 {
+		t.Fatalf("expected 4 routine LLM calls on new probe hash, got %d", countRoutineCalls())
 	}
-	if errs := countErrorCards(); len(errs) != 3 || !strings.Contains(errs[2].Text, "acp auth rejected") {
-		t.Fatalf("expected new error message card in chat, got %+v", errs)
+	// Distinct failure class (auth_required) triggers a new wake immediately.
+	if wakes := waitForWakes("DNS Watch", 2); len(wakes) != 2 || !strings.Contains(wakes[1], "auth_required") {
+		t.Fatalf("expected 2nd wake for distinct auth_required failure class, got %+v", wakes)
 	}
 	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
 	t20 := advance(5 * time.Minute)
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t20, "interval"); err != nil || run == nil || run.Status != "silent" {
 		t.Fatalf("expected watch recovery silent run, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 4 {
-		t.Fatalf("expected 0 extra LLM calls on recovery, got %d", fh.callCount())
+	if countRoutineCalls() != 4 {
+		t.Fatalf("expected 0 extra routine LLM calls on recovery, got %d", countRoutineCalls())
 	}
 	lastRun, ok := store.LatestRoutineRun("ops", "dns-watch")
 	tbFailIf(t, !ok || lastRun.Status != "silent", "expected silent recovery run recorded after error -> empty watch, got ok=%v run=%+v", ok, lastRun)
@@ -579,28 +618,48 @@ func TestWatchMissingScriptFailsFastPostsChatErrorAndRecovers(t *testing.T) {
 	scriptPath := filepath.Join(ws, "scripts", "check_mail.sh")
 	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "mail-watch", Name: "Mail Watch", EveryMinutes: 10, WatchCommand: scriptPath, WatchTimeoutSec: 10, Prompt: "Notify on urgent emails, otherwise reply NO_REPLY.", MainDelivery: config.RoutineDeliveryReceipt})
 	tbMust(t, err)
-	countErrorCards := func() []state.ChatMessage {
-		msgs, _ := store.ListMessages("ops", 50)
-		var out []state.ChatMessage
-		for _, m := range msgs {
-			if m.Role == "system" && m.From == "error" {
-				out = append(out, m)
+	countRoutineCalls := func() int {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		n := 0
+		for _, c := range fh.calls {
+			if c.Ephemeral && strings.Contains(c.Prompt, "[Scheduled Routine:") {
+				n++
+			}
+		}
+		return n
+	}
+	countWakeAlerts := func(name string) []string {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		var out []string
+		for _, c := range fh.calls {
+			if !c.Ephemeral && strings.Contains(c.Prompt, "[Background Failure Alert: "+name+"]") {
+				out = append(out, c.Prompt)
 			}
 		}
 		return out
 	}
+	waitForWakes := func(name string, want int) []string {
+		t.Helper()
+		waitForCondition(t, 10*time.Second, "main bot wakes for "+name, func() bool {
+			return len(countWakeAlerts(name)) >= want
+		})
+		return countWakeAlerts(name)
+	}
 	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
 	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected error run on missing watch script, got run=%+v err=%v", run, err)
-	if fh.callCount() != 0 {
-		t.Fatalf("expected 0 LLM calls when watch script is missing, got %d", fh.callCount())
+	if countRoutineCalls() != 0 {
+		t.Fatalf("expected 0 routine LLM calls when watch script is missing, got %d", countRoutineCalls())
 	}
 	if !strings.Contains(run.Error, "watch probe failed") {
 		t.Fatalf("expected watch probe failure detail in run.Error, got %q", run.Error)
 	}
 	wsState, ok := store.GetRoutineWatchState("ops", "mail-watch")
 	tbFailIf(t, !ok || wsState.LastExitCode == 0, "expected non-zero watch LastExitCode, got ok=%v state=%+v", ok, wsState)
-	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "Mail Watch" failed:`) {
-		t.Fatalf("expected 1 chat error card for missing watch script, got %+v", errs)
+	s.Wait()
+	if wakes := waitForWakes("Mail Watch", 1); len(wakes) != 1 {
+		t.Fatalf("expected 1 main bot wake for missing watch script hard failure, got %+v", wakes)
 	}
 	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
 		t.Fatalf("expected RoutineErrorCount=1, got %+v err=%v", sts, err)
@@ -608,19 +667,21 @@ func TestWatchMissingScriptFailsFastPostsChatErrorAndRecovers(t *testing.T) {
 	t10 := advance(10 * time.Minute)
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval")
 	tbFailIf(t, err != nil || run != nil, "expected unchanged missing-script error to deduplicate on schedule tick, got run=%+v err=%v", run, err)
-	if fh.callCount() != 0 {
-		t.Fatalf("expected 0 LLM calls on repeated missing script, got %d", fh.callCount())
+	if countRoutineCalls() != 0 {
+		t.Fatalf("expected 0 routine LLM calls on repeated missing script, got %d", countRoutineCalls())
 	}
-	if errs := countErrorCards(); len(errs) != 1 {
-		t.Fatalf("expected deduplicated chat error card count=1, got %d", len(errs))
+	s.Wait()
+	if wakes := countWakeAlerts("Mail Watch"); len(wakes) != 1 {
+		t.Fatalf("expected folded main bot wake count=1, got %d", len(wakes))
 	}
 	run, err = s.RunNow(context.Background(), "ops", "mail-watch")
 	tbFailIf(t, err == nil || run == nil || run.Status != "error" || run.Trigger != "manual", "expected manual RunNow on missing script to fail with error, got run=%+v err=%v", run, err)
-	if fh.callCount() != 0 {
-		t.Fatalf("expected 0 LLM calls on manual RunNow with missing script, got %d", fh.callCount())
+	if countRoutineCalls() != 0 {
+		t.Fatalf("expected 0 routine LLM calls on manual RunNow with missing script, got %d", countRoutineCalls())
 	}
-	if errs := countErrorCards(); len(errs) != 2 {
-		t.Fatalf("expected manual RunNow failure to post fresh error card (count=2), got %d", len(errs))
+	s.Wait()
+	if wakes := countWakeAlerts("Mail Watch"); len(wakes) != 1 {
+		t.Fatalf("expected repeated same-cause wake to remain folded (count=1), got %d", len(wakes))
 	}
 	tbMust(t, os.MkdirAll(filepath.Dir(scriptPath), 0o755))
 	tbMust(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
@@ -632,8 +693,8 @@ func TestWatchMissingScriptFailsFastPostsChatErrorAndRecovers(t *testing.T) {
 	}
 	interpSched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "py-mail-watch", Name: "Python Mail Watch", EveryMinutes: 10, WatchCommand: `echo "python3: can't open file '/tmp/missing_mail.py': [Errno 2] No such file or directory" >&2; exit 2`, WatchTimeoutSec: 10, Prompt: "Check mail.", MainDelivery: config.RoutineDeliveryReceipt})
 	tbMust(t, err)
-	if run, err = s.executeWithSlotKind(context.Background(), "ops", interpSched, "schedule", "", advance(10*time.Minute), "interval"); err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
-		t.Fatalf("expected interpreter missing-script error to fail fast with 0 LLM calls, got run=%+v err=%v calls=%d", run, err, fh.callCount())
+	if run, err = s.executeWithSlotKind(context.Background(), "ops", interpSched, "schedule", "", advance(10*time.Minute), "interval"); err == nil || run == nil || run.Status != "error" || countRoutineCalls() != 0 {
+		t.Fatalf("expected interpreter missing-script error to fail fast with 0 routine LLM calls, got run=%+v err=%v calls=%d", run, err, countRoutineCalls())
 	}
 	if !strings.Contains(run.Error, "No such file or directory") {
 		t.Fatalf("expected stderr detail in run.Error, got %q", run.Error)
@@ -665,7 +726,10 @@ func TestWatchNonZeroExitNotSwallowedBySilentLLMReply(t *testing.T) {
 			errCards++
 		}
 	}
-	tbFailIf(t, errCards != 1, "expected 1 chat error card when LLM replied NO_REPLY to failing watch probe, got %d", errCards)
+	tbFailIf(t, errCards != 0, "expected 0 raw chat error bars on single transient watch probe failure, got %d", errCards)
+	if sts, stErr := h.Status("ops"); stErr != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
+		t.Fatalf("expected RoutineErrorCount=1 so non-zero watch error is preserved in history/status, got %+v err=%v", sts, stErr)
+	}
 }
 func TestWatchSyntaxAndImportErrorsFailFast(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -676,27 +740,51 @@ func TestWatchSyntaxAndImportErrorsFailFast(t *testing.T) {
 		id, stderr string
 	}{{id: "py-syntax", stderr: `SyntaxError: invalid syntax`}, {id: "py-import", stderr: `ModuleNotFoundError: No module named 'httpx'`}, {id: "sh-syntax", stderr: `sh: 1: Syntax error: unexpected end of file`}}
 	fh := &controllableRoutineHarness{reply: "looks fine"}
-	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	h, _, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
 	s, t0 := New(h), time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	countRoutineCalls := func() int {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		n := 0
+		for _, c := range fh.calls {
+			if c.Ephemeral && strings.Contains(c.Prompt, "[Scheduled Routine:") {
+				n++
+			}
+		}
+		return n
+	}
 	for i, tc := range cases {
 		sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: tc.id, Name: "Watch " + tc.id, EveryMinutes: 10, WatchCommand: fmt.Sprintf(`printf '%%s\n' %q >&2; exit 1`, tc.stderr), WatchTimeoutSec: 10, Prompt: "Handle watch output.", MainDelivery: config.RoutineDeliveryReceipt})
 		tbMust(t, err)
 		run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(time.Duration(i)*time.Minute), "interval")
-		if err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
-			t.Fatalf("%s: expected fail-fast error with 0 LLM calls, got run=%+v err=%v calls=%d", tc.id, run, err, fh.callCount())
+		if err == nil || run == nil || run.Status != "error" || countRoutineCalls() != 0 {
+			t.Fatalf("%s: expected fail-fast error with 0 routine LLM calls, got run=%+v err=%v calls=%d", tc.id, run, err, countRoutineCalls())
 		}
 		if !strings.Contains(run.Error, tc.stderr) {
 			t.Fatalf("%s: expected stderr in run.Error, got %q", tc.id, run.Error)
 		}
 	}
-	msgs, _ := store.ListMessages("ops", 20)
-	errCards := 0
-	for _, m := range msgs {
-		if m.Role == "system" && m.From == "error" {
-			errCards++
+	s.Wait()
+	allCasesAlerted := func() int {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		seen := make(map[string]bool, len(cases))
+		for _, c := range fh.calls {
+			if c.Ephemeral {
+				continue
+			}
+			for _, tc := range cases {
+				if strings.Contains(c.Prompt, "[Background Failure Alert: Watch "+tc.id+"]") {
+					seen[tc.id] = true
+				}
+			}
 		}
+		return len(seen)
 	}
-	tbFailIf(t, errCards != len(cases), "expected %d chat error cards, got %d", len(cases), errCards)
+	waitForCondition(t, 10*time.Second, "all hard watch script errors alerted to main bot", func() bool {
+		return allCasesAlerted() == len(cases)
+	})
+	tbFailIf(t, allCasesAlerted() != len(cases), "expected all %d hard watch script errors alerted to main bot, got %d", len(cases), allCasesAlerted())
 }
 func TestOutboundWebhookFailureNotifiesChatAndDeduplicates(t *testing.T) {
 	t.Parallel()
@@ -712,20 +800,51 @@ func TestOutboundWebhookFailureNotifiesChatAndDeduplicates(t *testing.T) {
 	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "webhook-report", Name: "Webhook Report", EveryMinutes: 10, Prompt: "Generate report.", MainDelivery: config.RoutineDeliveryReceipt, WebhookURL: srv.URL})
 	tbMust(t, err)
 	t0 := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
-	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0, "interval"); err != nil || run == nil || run.Status != "ok" {
-		t.Fatalf("expected routine run itself to succeed even when webhook fails, got run=%+v err=%v", run, err)
+	s.nowFn = func() time.Time { return t0 }
+	countWebhookWakes := func() int {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		n := 0
+		for _, c := range fh.calls {
+			if !c.Ephemeral && strings.Contains(c.Prompt, "[Background Failure Alert: Webhook Report]") && strings.Contains(c.Prompt, "webhook_delivery_failed") {
+				n++
+			}
+		}
+		return n
 	}
-	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(10*time.Minute), "interval"); err != nil || run == nil || run.Status != "ok" {
-		t.Fatalf("expected second run to succeed, got run=%+v err=%v", run, err)
-	}
-	msgs, _ := store.ListMessages("ops", 20)
-	errCards := 0
-	for _, m := range msgs {
-		if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, "webhook delivery failed:") {
-			errCards++
+	// 1st & 2nd transient 500 webhook failures truthfully record status="error" and stay silent in chat/wake.
+	for i := 0; i < 2; i++ {
+		s.nowFn = func() time.Time { return t0.Add(time.Duration(i*10) * time.Minute) }
+		run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(time.Duration(i*10)*time.Minute), "interval")
+		if err == nil || run == nil || run.Status != "error" || !strings.Contains(run.Error, "webhook delivery failed:") {
+			t.Fatalf("attempt %d: expected truthful webhook error run, got run=%+v err=%v", i+1, run, err)
 		}
 	}
-	tbFailIf(t, errCards != 1, "expected 1 deduplicated chat error card for repeated webhook failure, got %d", errCards)
+	if sts, stErr := h.Status("ops"); stErr != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
+		t.Fatalf("expected RoutineErrorCount=1 after webhook failure, got %+v err=%v", sts, stErr)
+	}
+	msgs, _ := store.ListMessages("ops", 50)
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" {
+			t.Fatalf("unexpected raw system error bar on transient webhook failure: %+v", m)
+		}
+	}
+	tbFailIf(t, countWebhookWakes() != 0, "unexpected early wake before 3rd consecutive transient webhook failure")
+	// 3rd consecutive webhook failure triggers tiered governance -> wakes main bot once; 4th is folded.
+	s.nowFn = func() time.Time { return t0.Add(20 * time.Minute) }
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(20*time.Minute), "interval"); err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected 3rd run webhook error, got run=%+v err=%v", run, err)
+	}
+	s.Wait()
+	waitForCondition(t, 10*time.Second, "webhook failure wake", func() bool {
+		return countWebhookWakes() >= 1
+	})
+	s.nowFn = func() time.Time { return t0.Add(30 * time.Minute) }
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(30*time.Minute), "interval"); err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected 4th run webhook error, got run=%+v err=%v", run, err)
+	}
+	s.Wait()
+	tbFailIf(t, countWebhookWakes() != 1, "expected 1 folded main bot wake across repeated webhook failures, got %d", countWebhookWakes())
 }
 
 func TestWatchUnchangedOutputClearsStaleErrorAndCrossNodeClockSkew(t *testing.T) {

@@ -135,7 +135,7 @@ func TestTaskAutoRetryCrashRecoveryAndGlobalWindowInWakeSummary(t *testing.T) {
 
 	finished, err := h.WaitTask(context.Background(), tk.ID)
 	tbMust(t, err)
-	tbGotEq(t, finished.Status, state.TaskStatusFailed, "expected task failed, got %s")
+	tbGotEq(t, finished.Status, state.TaskStatusPausedQuota, "expected task paused_quota, got %s")
 
 	stats := h.TaskRetryCrashSnapshot(tk.ID)
 	tbFailIf(t, stats.AutoRetries < 1, "expected cumulative autoRetries >= 1, got %+v", stats)

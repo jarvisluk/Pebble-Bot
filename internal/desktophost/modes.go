@@ -66,17 +66,24 @@ func (h *Host) startLocked(p Prefs) (string, bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.setActiveStartCancel(cancel)
 	defer h.setActiveStartCancel(nil)
+	h.mu.Lock()
+	h.localSessionGen++
+	sessionGen := h.localSessionGen
+	h.mu.Unlock()
+	committed := make(chan struct{})
 	done := make(chan struct{})
-	modeURL, tok, err := h.startLocal(ctx, p, done)
+	modeURL, tok, err := h.startLocal(ctx, p, sessionGen, committed, done)
 	if err != nil {
 		preempted := ctx.Err() != nil
 		cancel()
+		close(committed)
 		<-done
 		zzIf(!preempted, func() { h.setStatusState("error", err.Error()) })
 		return "", false
 	}
 	if ctx.Err() != nil {
 		cancel()
+		close(committed)
 		<-done
 		return "", false
 	}
@@ -90,6 +97,7 @@ func (h *Host) startLocked(p Prefs) (string, bool) {
 	h.stop = func() { cancel(); <-done }
 	h.mu.Unlock()
 	h.setStatusState("", "")
+	close(committed)
 	zzIf(prefsChanged, func() { h.Save() })
 	return modeURL, true
 }
@@ -262,7 +270,45 @@ func (h *Host) watchReusedLocalService(ctx context.Context, p Prefs, base, token
 	}
 }
 
-func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (string, string, error) {
+func (h *Host) watchEmbeddedLocalExit(ctx context.Context, sessionGen uint64, committed <-chan struct{}, attemptDone <-chan struct{}, errc <-chan error, done chan struct{}) {
+	defer close(done)
+	<-attemptDone
+	var serveErr error
+	select {
+	case serveErr = <-errc:
+	default:
+	}
+	select {
+	case <-committed:
+	case <-ctx.Done():
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	errMsg := "local service exited unexpectedly"
+	if serveErr != nil {
+		errMsg = fmt.Sprintf("local service exited: %v", serveErr)
+	}
+	log.Printf("[desktophost] embedded local service exited unexpectedly: %s", errMsg)
+	notify := false
+	h.mu.Lock()
+	if h.localSessionGen == sessionGen {
+		h.activeURL = ""
+		h.activeToken = ""
+		h.stop = nil
+		h.status = ""
+		h.statusState = "error"
+		h.statusError = errMsg
+		notify = true
+	}
+	h.mu.Unlock()
+	if notify {
+		h.notify()
+	}
+}
+
+func (h *Host) startLocal(ctx context.Context, p Prefs, sessionGen uint64, committed <-chan struct{}, done chan struct{}) (string, string, error) {
 	if h.hooks.ServeLocal == nil {
 		close(done)
 		return "", "", errors.New("local server handler not configured")
@@ -361,7 +407,7 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 			probe := probeLocalMeta(ctx, warmClient, base, cfg.HTTP.APIToken)
 			if probe.err == nil && probe.status == http.StatusOK {
 				if (probe.pid == "" || probe.pid == myPID) && !probe.draining {
-					go func() { <-attemptDone; close(done) }()
+					go h.watchEmbeddedLocalExit(ctx, sessionGen, committed, attemptDone, errc, done)
 					warmSettingsAsync()
 					return base + "/", cfg.HTTP.APIToken, nil
 				}

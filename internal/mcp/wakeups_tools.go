@@ -101,8 +101,8 @@ func wakeupToolDefinitions() []map[string]any {
 					},
 					"status": map[string]any{
 						"type":        "string",
-						"enum":        []string{"pending", "fired", "cancelled", "expired"},
-						"description": "Optional status filter (e.g. 'pending').",
+						"enum":        []string{"all", "pending", "delivering", "fired", "failed", "cancelled", "expired"},
+						"description": "Optional status filter (omit or pass 'all' to include terminal states).",
 					},
 					"limit": map[string]any{
 						"type":        "integer",

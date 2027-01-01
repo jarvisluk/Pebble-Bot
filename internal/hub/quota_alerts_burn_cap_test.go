@@ -181,45 +181,54 @@ func TestProjectUpstreamFailureBroadcastThresholdAndReset(t *testing.T) {
 	fp := "https://example.com/repo.git\x00"
 	errNet := errors.New("connection refused")
 
+	nextSyncFailedEvent := func() (Event, bool) {
+		for {
+			select {
+			case evt := <-ch:
+				if evt.Type == "system_alerts" {
+					continue
+				}
+				return evt, true
+			default:
+				return Event{}, false
+			}
+		}
+	}
+
 	// Failures 1 & 2 do not broadcast yet.
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0, errNet)
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0.Add(5*time.Minute), errNet)
-	select {
-	case evt := <-ch:
+	if evt, ok := nextSyncFailedEvent(); ok {
 		t.Fatalf("expected no alert before threshold, got %+v", evt)
-	default:
 	}
 
 	// Failure 3 broadcasts project_sync_failed once.
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0.Add(15*time.Minute), errNet)
-	select {
-	case evt := <-ch:
-		if evt.Type != "project_sync_failed" {
-			t.Fatalf("expected project_sync_failed, got %q", evt.Type)
-		}
-	default:
+	if evt, ok := nextSyncFailedEvent(); !ok {
 		t.Fatal("expected project_sync_failed event on 3rd consecutive failure")
+	} else if evt.Type != "project_sync_failed" {
+		t.Fatalf("expected project_sync_failed, got %q", evt.Type)
 	}
 
 	// Failure 4 with identical error is suppressed.
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0.Add(35*time.Minute), errNet)
-	select {
-	case evt := <-ch:
+	if evt, ok := nextSyncFailedEvent(); ok {
 		t.Fatalf("expected duplicate error to be suppressed, got %+v", evt)
-	default:
 	}
 
 	// Recovery resets state; 3 new failures alert again.
 	h.recordProjectUpstreamSuccess("p1", &project.UpstreamConfig{URL: "https://example.com/repo.git"}, t0.Add(40*time.Minute))
+	for {
+		if _, ok := nextSyncFailedEvent(); !ok {
+			break
+		}
+	}
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0.Add(45*time.Minute), errNet)
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0.Add(50*time.Minute), errNet)
 	h.recordProjectUpstreamFailure("p1", fp, 5*time.Minute, t0.Add(60*time.Minute), errNet)
-	select {
-	case evt := <-ch:
-		if evt.Type != "project_sync_failed" {
-			t.Fatalf("expected project_sync_failed after recovery, got %q", evt.Type)
-		}
-	default:
+	if evt, ok := nextSyncFailedEvent(); !ok {
 		t.Fatal("expected project_sync_failed after recovery and 3 new failures")
+	} else if evt.Type != "project_sync_failed" {
+		t.Fatalf("expected project_sync_failed after recovery, got %q", evt.Type)
 	}
 }

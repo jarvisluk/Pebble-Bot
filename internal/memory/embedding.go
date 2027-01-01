@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"sort"
@@ -958,8 +960,29 @@ func (s *Store) triggerEmbedBackfill() {
 			s.bgEmbedActive = false
 			s.bgMu.Unlock()
 		}()
-		_, _ = s.SyncEmbeddings(ctx)
+		if _, err := s.SyncEmbeddings(ctx); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				log.Printf("[memory] background embedding backfill failed: %v", err)
+				s.backfillErrMu.Lock()
+				s.lastBackfillErr = err.Error()
+				s.lastBackfillErrAt = time.Now().UTC()
+				s.backfillErrMu.Unlock()
+			}
+			return
+		}
+		s.backfillErrMu.Lock()
+		s.lastBackfillErr = ""
+		s.lastBackfillErrAt = time.Time{}
+		s.backfillErrMu.Unlock()
 	}()
+}
+func (s *Store) LastEmbedBackfillError() (string, time.Time) {
+	if s == nil {
+		return "", time.Time{}
+	}
+	s.backfillErrMu.RLock()
+	defer s.backfillErrMu.RUnlock()
+	return s.lastBackfillErr, s.lastBackfillErrAt
 }
 func (s *Store) semanticStatus(ctx context.Context) *SemanticStatus {
 	cfg, embedClient := s.runtimeConfig()
@@ -992,6 +1015,11 @@ func (s *Store) semanticStatus(ctx context.Context) *SemanticStatus {
 			st.EmbeddedChunks = snap.embeddedTotal
 		}
 		st.IndexReady = st.EmbeddedChunks > 0
+	}
+	if st.Error == "" {
+		if lastErr, _ := s.LastEmbedBackfillError(); lastErr != "" {
+			st.Error = lastErr
+		}
 	}
 	st.Active = st.Enabled && st.ModelReady && (st.IndexReady || st.TotalChunks == 0)
 	return st

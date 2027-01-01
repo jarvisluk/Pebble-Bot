@@ -2783,6 +2783,7 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 	var lostTasks []*agentTaskEntry
 	var offlineHook func(string, []string)
 	var notifyChange bool
+	var wentOffline bool
 	if hasActiveTasks && grace > 0 {
 		e.inGrace, e.connected = true, true
 		zzIf(e.graceTimer != nil, func() { e.graceTimer.Stop() })
@@ -2790,7 +2791,10 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		notifyChange = true
 	} else {
 		e.inGrace, e.reportedActiveTasks = false, 0
-		zzIf(e.activePolls == 0, func() { notifyChange, e.connected = e.connected, false })
+		if e.activePolls == 0 {
+			wentOffline = e.connected
+			notifyChange, e.connected = e.connected, false
+		}
 		lostTasks, offlineHook = r.failNodeTasksLocked(e)
 		r.clearPendingPromptFramesLocked(nodeID, "")
 	}
@@ -2801,7 +2805,7 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		default:
 		}
 	}
-	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node disconnected")
+	r.notifyLostTasks(nodeID, lostTasks, offlineHook, wentOffline, "remote device node disconnected")
 	discLevel := "info"
 	if activeTaskCount > 0 {
 		discLevel = "warn"
@@ -2820,7 +2824,7 @@ func (r *Registry) expireGrace(nodeID string, targetEntry *nodeEntry) {
 	lostTasks, offlineHook := r.failNodeTasksLocked(e)
 	r.clearPendingPromptFramesLocked(nodeID, "")
 	r.mu.Unlock()
-	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node offline (disconnect grace period expired)")
+	r.notifyLostTasks(nodeID, lostTasks, offlineHook, true, "remote device node offline (disconnect grace period expired)")
 	r.notify()
 }
 func (r *Registry) sendWSFrameToNode(ctx context.Context, nodeID, frameType string, payload any) error {

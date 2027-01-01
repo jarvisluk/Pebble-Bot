@@ -900,6 +900,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 				case res := <-waitCh:
 					return res, nil
 				case <-ctx.Done():
+					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						return SecretRequestResult{Status: SecretStatusTimedOut}, ctx.Err()
+					}
 					return SecretRequestResult{Status: SecretStatusCancelled}, ctx.Err()
 				}
 			}
@@ -932,6 +935,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 					res.Note = appendSecretNote(res.Note, "deduped identical pending request; pass clientRequestId or parentSecretId for distinct steps")
 					return res, nil
 				case <-ctx.Done():
+					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						return SecretRequestResult{Status: SecretStatusTimedOut}, ctx.Err()
+					}
 					return SecretRequestResult{Status: SecretStatusCancelled}, ctx.Err()
 				}
 			}
@@ -1106,6 +1112,12 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		}
 		return SecretRequestResult{Status: SecretStatusTimedOut, SecretID: id}, nil
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if h.expirePendingSecret(id) {
+				h.appendSecretReceipt(item, SecretStatusTimedOut)
+			}
+			return SecretRequestResult{Status: SecretStatusTimedOut, SecretID: id}, ctx.Err()
+		}
 		if h.cancelPendingSecretOnContext(id) {
 			h.appendSecretReceipt(item, SecretStatusCancelled)
 		}

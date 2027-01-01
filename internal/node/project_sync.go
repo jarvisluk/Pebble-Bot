@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,7 @@ const (
 	defaultNodeProjectDebounce          = 3 * time.Second
 	defaultNodeProjectReconcileInterval = 300 * time.Second
 	defaultNodeProjectWIPInterval       = 5 * time.Second
+	nodeProjectSyncErrLogCooldown       = 60 * time.Second
 	nodePush413FirstBackoff             = 5 * time.Minute
 	nodePush413SecondBackoff            = 30 * time.Minute
 	nodePush413ChurnFirstCooldown       = 5 * time.Minute
@@ -91,6 +93,10 @@ type nodeWorkspaceSyncState struct {
 	push413MinCooldownUntil         time.Time
 	push413LastFailAt               time.Time
 	push413Suppressed               bool
+	lastSyncErr                     string
+	lastSyncErrOp                   string
+	lastSyncErrAt                   time.Time
+	lastSyncErrLoggedAt             time.Time
 }
 
 func (st *nodeWorkspaceSyncState) shouldSuppressPush413(digest string, now time.Time) bool {
@@ -178,6 +184,9 @@ type WorkspaceSyncDiagnostic struct {
 	LastFetchAt   time.Time `json:"lastFetchAt,omitempty"`
 	LastPushAt    time.Time `json:"lastPushAt,omitempty"`
 	FetchQueued   bool      `json:"fetchQueued,omitempty"`
+	LastError     string    `json:"lastError,omitempty"`
+	LastErrorOp   string    `json:"lastErrorOp,omitempty"`
+	LastErrorAt   time.Time `json:"lastErrorAt,omitempty"`
 }
 type ProjectProbeArgs struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
@@ -849,6 +858,9 @@ func (a *Agent) recordWorkspaceFetch(projectID, dir string, skippedFF []string, 
 	st.fetchQueued = false
 	st.lastFetchAt = at
 	st.lastBusyOp = ""
+	st.lastSyncErr = ""
+	st.lastSyncErrOp = ""
+	st.lastSyncErrAt = time.Time{}
 	st.lastSkippedFF = append([]string(nil), skippedFF...)
 	if updateReconcile {
 		st.lastReconcile = at
@@ -869,8 +881,32 @@ func (a *Agent) recordWorkspacePush(projectID, dir, refsDigest, wipDigest string
 	st.pendingWIPDigest = ""
 	st.lastPushAt = at
 	st.lastBusyOp = ""
+	st.lastSyncErr = ""
+	st.lastSyncErrOp = ""
+	st.lastSyncErrAt = time.Time{}
 	st.lastReconcile = at
 	a.projSyncMu.Unlock()
+}
+
+func (a *Agent) recordWorkspaceSyncError(projectID, dir, op string, err error, at time.Time) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	errMsg := err.Error()
+	shouldLog := false
+	a.projSyncMu.Lock()
+	st := a.ensureWorkspaceSyncStateLocked(projectID, dir)
+	if st.lastSyncErr != errMsg || st.lastSyncErrOp != op || st.lastSyncErrLoggedAt.IsZero() || at.Sub(st.lastSyncErrLoggedAt) >= nodeProjectSyncErrLogCooldown {
+		st.lastSyncErrLoggedAt = at
+		shouldLog = true
+	}
+	st.lastSyncErr = errMsg
+	st.lastSyncErrOp = op
+	st.lastSyncErrAt = at
+	a.projSyncMu.Unlock()
+	if shouldLog {
+		log.Printf("[node-project-sync] %s failed node=%s project=%s path=%s: %v", op, a.nodeID, projectID, dir, err)
+	}
 }
 
 func (a *Agent) WorkspaceSyncDiagnostics() []WorkspaceSyncDiagnostic {
@@ -903,6 +939,9 @@ func (a *Agent) WorkspaceSyncDiagnostics() []WorkspaceSyncDiagnostic {
 			LastFetchAt:   st.lastFetchAt,
 			LastPushAt:    st.lastPushAt,
 			FetchQueued:   st.fetchQueued,
+			LastError:     st.lastSyncErr,
+			LastErrorOp:   st.lastSyncErrOp,
+			LastErrorAt:   st.lastSyncErrAt,
 		})
 	}
 	a.projSyncMu.Unlock()
@@ -1110,6 +1149,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		}
 		remoteURL, bearerToken, credEnv, err := a.projectRelayURLAndAuth(projectID, mode, meta.RelayURL, meta.CredEnvVar)
 		if err != nil {
+			a.recordWorkspaceSyncError(projectID, ws.Path, "resolve_relay", err, now)
 			continue
 		}
 		refNS, shadowWIP := meta.effectiveRefNamespace(), false
@@ -1145,13 +1185,15 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
 				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, AutoFastForward: autoFF})
 				fcancel()
-				if ferr == nil && fres != nil {
+				if ferr != nil {
+					a.recordWorkspaceSyncError(projectID, ws.Path, "fetch", ferr, now)
+				} else if fres != nil {
 					if fres.Deferred {
 						a.recordWorkspaceBusyOp(projectID, ws.Path, fres.BusyOp)
 					} else {
 						a.recordWorkspaceFetch(projectID, ws.Path, fres.SkippedFF, now, dueReconcile)
 					}
-				} else if ferr == nil {
+				} else {
 					a.recordWorkspaceFetch(projectID, ws.Path, nil, now, dueReconcile)
 				}
 			}
@@ -1166,7 +1208,11 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
 		digest, derr := project.ComputeSyncRefsDigest(dctx, ws.Path, true)
 		dcancel()
-		if derr != nil || digest == "" {
+		if derr != nil {
+			a.recordWorkspaceSyncError(projectID, ws.Path, "refs_digest", derr, now)
+			continue
+		}
+		if digest == "" {
 			continue
 		}
 		effectiveWIPDigest := lastWIPDigest
@@ -1178,7 +1224,9 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
 			wipDigest, werr := project.ComputeWorktreesWIPDigest(wctx, ws.Path, shadowWIP, true)
 			wcancel()
-			if werr == nil && wipDigest != "" {
+			if werr != nil {
+				a.recordWorkspaceSyncError(projectID, ws.Path, "wip_digest", werr, now)
+			} else if wipDigest != "" {
 				a.projSyncMu.Lock()
 				st.lastWIPCheck = now
 				if st.lastWIPDigest == "" && wipDigest == wipCleanDigest {
@@ -1228,6 +1276,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && meta.isShadowWIPUntracked(), SyncWorktrees: true, ExpectedRoot: expectedRoot})
 		pcancel()
 		if perr != nil {
+			a.recordWorkspaceSyncError(projectID, ws.Path, "push", perr, now)
 			if project.IsPayloadTooLargeError(perr) {
 				a.projSyncMu.Lock()
 				st.recordPush413Failure(push413Digest, now)

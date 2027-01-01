@@ -87,6 +87,8 @@ func classifyAttachmentHTTPStatus(err error) (int, string, string) {
 		return http.StatusConflict, "upload_offset_mismatch", err.Error()
 	case errors.Is(err, hub.ErrUploadHashMismatch):
 		return http.StatusConflict, "upload_hash_mismatch", err.Error()
+	case errors.Is(err, hub.ErrAttachmentStorageFailed):
+		return http.StatusInternalServerError, "attachment_storage_failed", "failed to persist attachment"
 	case errors.Is(err, hub.ErrUploadTimeout), isReadTimeoutErr(err):
 		return http.StatusRequestTimeout, "upload_timeout", "upload timed out while receiving file data; please retry"
 	case errors.Is(err, hub.ErrUploadInterrupted), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, context.Canceled), errors.Is(err, net.ErrClosed), errors.Is(err, http.ErrBodyReadAfterClose):
