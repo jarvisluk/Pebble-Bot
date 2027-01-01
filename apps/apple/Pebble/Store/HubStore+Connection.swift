@@ -1065,40 +1065,95 @@ extension HubStore {
             )
         }
     }
+    private func isExistingPreviewNewer(currentCreatedAt: String?, incomingCreatedAt: String?) -> Bool {
+        guard let curRaw = currentCreatedAt, !curRaw.isEmpty,
+              let inRaw = incomingCreatedAt, !inRaw.isEmpty else { return false }
+        if let curMs = parseFastRFC3339EpochMs(curRaw),
+           let inMs = parseFastRFC3339EpochMs(inRaw) {
+            return curMs > inMs
+        }
+        guard let curD = parseISO(curRaw),
+              let inD = parseISO(inRaw) else { return false }
+        return curD > inD
+    }
+    private func fetchSecondaryBotData(for b: BotStatus, seq: Int, fetchPreview: Bool) async {
+        guard seq == self.connSeq else { return }
+        if fetchPreview {
+            if let r: MessagesResp = try? await self.callAPI("/api/bots/\(enc(b.id))/messages?limit=10"),
+               seq == self.connSeq {
+                let items = r.messages ?? []
+                if items.count < 10 && !self.hydratedMessageBots.contains(b.id) {
+                    let inMem = self.msgs[b.id] ?? []
+                    let (merged, _) = mergeCachedWithInMemory(cached: items, inMemory: inMem)
+                    let withOutbox = self.reconcileBotOutbox(botId: b.id, messages: merged, queuedItems: b.queuedItems)
+                    self.hydratedMessageBots.insert(b.id)
+                    if self.msgs[b.id] != withOutbox { self.msgs[b.id] = withOutbox }
+                    self.persistBotCacheImmediate(botId: b.id, messages: withOutbox, etag: "")
+                }
+                if let m = pickLastPreviewMessage(from: items), self.last[b.id] != m {
+                    let existingIsNewer = self.last[b.id].map { self.isExistingPreviewNewer(currentCreatedAt: $0.createdAt, incomingCreatedAt: m.createdAt) } ?? false
+                    if !existingIsNewer { self.last[b.id] = m; self.scheduleBotSnapshotPersist() }
+                }
+            }
+        }
+        guard seq == self.connSeq else { return }
+        if let t: TasksResp = try? await self.callAPI("/api/bots/\(enc(b.id))/tasks?limit=50"),
+           seq == self.connSeq {
+            let taskList = t.tasks ?? []
+            self.tasks[b.id] = taskList
+            self.syncBotTaskChannels(for: b.id, tasks: taskList)
+            for tk in taskList { self.syncTaskLiveState(tk) }
+            LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList, botName: b.displayName)
+        }
+        guard seq == self.connSeq else { return }
+        if let r: RipplesResp = try? await self.callAPI("/api/bots/\(enc(b.id))/ripples?limit=20"),
+           seq == self.connSeq {
+            self.ripples[b.id] = r.ripples ?? []
+        }
+    }
     private func refreshSecondaryState(bots list: [BotStatus], seq: Int, skipPreviewFor: String? = nil, previewsIncluded: Bool = false) {
+        let activeBotId = skipPreviewFor ?? activeChat
+        var deferredBots: [BotStatus] = []
+        deferredBots.reserveCapacity(list.count)
         for b in list {
-            if !previewsIncluded && b.id != skipPreviewFor {
+            if b.id == activeBotId {
+                // Active bot first-screen hydration: keep tasks/ripples immediate without starving previews.
                 Task {
                     guard seq == self.connSeq else { return }
-                    if let r: MessagesResp = try? await self.callAPI("/api/bots/\(enc(b.id))/messages?limit=10"),
-                       seq == self.connSeq {
-                        let items = r.messages ?? []
-                        if items.count < 10 && !self.hydratedMessageBots.contains(b.id) { let inMem = self.msgs[b.id] ?? []; let (merged, _) = mergeCachedWithInMemory(cached: items, inMemory: inMem); let withOutbox = self.reconcileBotOutbox(botId: b.id, messages: merged, queuedItems: b.queuedItems); self.hydratedMessageBots.insert(b.id); if self.msgs[b.id] != withOutbox { self.msgs[b.id] = withOutbox }; self.persistBotCacheImmediate(botId: b.id, messages: withOutbox, etag: "") }
-                        if let m = pickLastPreviewMessage(from: items), self.last[b.id] != m {
-                            let existingIsNewer: Bool = {
-                                guard let cur = self.last[b.id] else { return false }
-                                if let curMs = parseFastRFC3339EpochMs(cur.createdAt ?? ""),
-                                   let inMs = parseFastRFC3339EpochMs(m.createdAt ?? "") {
-                                    return curMs > inMs
-                                }
-                                guard let curD = parseISO(cur.createdAt),
-                                      let inD = parseISO(m.createdAt) else { return false }
-                                return curD > inD
-                            }()
-                            if !existingIsNewer { self.last[b.id] = m; self.scheduleBotSnapshotPersist() }
+                    await self.fetchSecondaryBotData(for: b, seq: seq, fetchPreview: !previewsIncluded && b.id != skipPreviewFor)
+                }
+            } else {
+                deferredBots.append(b)
+            }
+        }
+        if !deferredBots.isEmpty {
+            let maxConcurrentBots = 3
+            Task { [weak self] in
+                guard let self, seq == self.connSeq else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    var nextIndex = 0
+                    let initialCount = min(maxConcurrentBots, deferredBots.count)
+                    for _ in 0..<initialCount {
+                        let bot = deferredBots[nextIndex]
+                        nextIndex += 1
+                        group.addTask { [weak self] in
+                            await self?.fetchSecondaryBotData(for: bot, seq: seq, fetchPreview: !previewsIncluded && bot.id != skipPreviewFor)
+                        }
+                    }
+                    while await group.next() != nil {
+                        guard seq == self.connSeq else {
+                            group.cancelAll()
+                            return
+                        }
+                        if nextIndex < deferredBots.count {
+                            let bot = deferredBots[nextIndex]
+                            nextIndex += 1
+                            group.addTask { [weak self] in
+                                await self?.fetchSecondaryBotData(for: bot, seq: seq, fetchPreview: !previewsIncluded && bot.id != skipPreviewFor)
+                            }
                         }
                     }
                 }
-            }
-            Task {
-                guard seq == self.connSeq else { return }
-                if let t: TasksResp = try? await self.callAPI("/api/bots/\(enc(b.id))/tasks?limit=50"),
-                   seq == self.connSeq { let taskList = t.tasks ?? []; self.tasks[b.id] = taskList; self.syncBotTaskChannels(for: b.id, tasks: taskList); for tk in taskList { self.syncTaskLiveState(tk) }; LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList, botName: b.displayName) }
-            }
-            Task {
-                guard seq == self.connSeq else { return }
-                if let r: RipplesResp = try? await self.callAPI("/api/bots/\(enc(b.id))/ripples?limit=20"),
-                   seq == self.connSeq { self.ripples[b.id] = r.ripples ?? [] }
             }
         }
         Task { guard seq == self.connSeq else { return }; if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq { self.applySettings(s) } }
