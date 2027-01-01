@@ -47,6 +47,65 @@ func TestHasDailyRunOnDateInLocationAndCompletedSlotKey(t *testing.T) {
 	tbFailNowIf(t, !st.HasCompletedRoutineSlotKey("ops:r2:once:2026-12-13T02:00:00"), "silent run must satisfy HasCompletedRoutineSlotKey")
 	tbFailNowIf(t, !st.HasCompletedRoutineSlotKey("ops:combo:once:2026-12-13T01:00:00"), "ok run must satisfy HasCompletedRoutineSlotKey")
 }
+func TestHasDailyRunOnDateInLocationHighFrequencyMixedSchedules(t *testing.T) {
+	t.Parallel()
+	st := tbVal(NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer st.Close()
+	shLoc := tbVal(time.LoadLocation("Asia/Shanghai"))(t)
+
+	// 1 daily run early in the day (00:30 CST = 2026-12-12T16:30:00Z).
+	tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{
+		BotID:     "ops",
+		RoutineID: "mixed",
+		Trigger:   "schedule",
+		Status:    "ok",
+		StartedAt: "2026-12-12T16:30:00Z",
+		SlotKey:   "ops:mixed:daily:2026-12-13T00:30",
+	})))
+	// >25 newer non-daily runs on the same day (mix of interval, cron, once).
+	base := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
+	kinds := []string{"interval", "cron", "once"}
+	for i := 0; i < 30; i++ {
+		kind := kinds[i%len(kinds)]
+		ts := base.Add(time.Duration(i*10) * time.Minute)
+		tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{
+			BotID:     "ops",
+			RoutineID: "mixed",
+			Trigger:   "schedule",
+			Status:    "ok",
+			StartedAt: ts.Format(time.RFC3339),
+			SlotKey:   "ops:mixed:" + kind + ":" + ts.Format("2006-01-02T15:04"),
+		})))
+	}
+	// Also add >25 newer daily runs on subsequent days to verify LIMIT 20 truncation is gone.
+	for i := 1; i <= 25; i++ {
+		ts := time.Date(2026, 12, 13+i, 1, 0, 0, 0, time.UTC)
+		tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{
+			BotID:     "ops",
+			RoutineID: "mixed",
+			Trigger:   "schedule",
+			Status:    "ok",
+			StartedAt: ts.Format(time.RFC3339),
+			SlotKey:   "ops:mixed:daily:" + ts.Format("2006-01-02T15:04"),
+		})))
+	}
+	tbFailNowIf(t, !st.HasDailyRunOnDateInLocation("ops", "mixed", "2026-12-13", shLoc), "expected daily run on 2026-12-13 despite >25 non-daily and newer daily runs")
+	tbFailNowIf(t, st.HasDailyRunOnDateInLocation("ops", "mixed", "2026-12-11", shLoc), "did not expect daily run on 2026-12-11")
+	tbFailNowIf(t, st.HasDailyRunOnDateInLocation("ops", "mixed", "not-a-date", shLoc), "invalid localDate must return false")
+	// Routine with only >25 non-daily runs must still return false.
+	for i := 0; i < 26; i++ {
+		ts := base.Add(time.Duration(i*5) * time.Minute)
+		tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{
+			BotID:     "ops",
+			RoutineID: "only_nondaily",
+			Trigger:   "schedule",
+			Status:    "ok",
+			StartedAt: ts.Format(time.RFC3339),
+			SlotKey:   "ops:only_nondaily:" + kinds[i%len(kinds)] + ":" + ts.Format("2006-01-02T15:04"),
+		})))
+	}
+	tbFailNowIf(t, st.HasDailyRunOnDateInLocation("ops", "only_nondaily", "2026-12-13", shLoc), "non-daily runs must not satisfy HasDailyRunOnDateInLocation")
+}
 func TestCountRoutineErrorsMatchesPerRoutineQueries(t *testing.T) {
 	t.Parallel()
 	st := tbVal(NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)

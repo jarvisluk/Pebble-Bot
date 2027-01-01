@@ -1336,14 +1336,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	lane.mcpToolTelemetry = nil
 	lane.liveMu.Unlock()
 	toolMu.Lock()
-	for _, label := range mcpTel {
-		if toolCounts[label] == 0 {
-			toolOrder = append(toolOrder, label)
-		}
-		toolCounts[label]++
-	}
-	tools := formatToolCounts(toolOrder, toolCounts)
-	observedToolCalls := totalToolCalls
+	tools, observedToolCalls := mergeMCPToolTelemetry(toolOrder, toolCounts, mcpTel, totalToolCalls)
 	toolMu.Unlock()
 
 	return &turnInvocation{

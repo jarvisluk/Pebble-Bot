@@ -346,6 +346,9 @@ type Hub struct {
 	peerMirrorPushFn                                             func(ctx context.Context, projectID, refNamespace, sourceNodeID string)
 	projectPeerPushInFlight                                      map[string]bool
 	projectPeerPushPending                                       map[string]peerMirrorPushReq
+	staleMirrorSyncs                                             staleMirrorSyncTracker
+	push413Backoffs                                              push413BackoffTracker
+	mirrorDigestCaches                                           mirrorDigestCache
 	bgCtx                                                        context.Context
 	bgCancel                                                     context.CancelCauseFunc
 	bgWG                                                         sync.WaitGroup
