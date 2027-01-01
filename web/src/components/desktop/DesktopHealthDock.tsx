@@ -93,16 +93,58 @@ interface PebbleAvatarSvgProps {
   gaze: PebbleGaze;
 }
 
+function applyPebbleFrameToSvg(
+  frame: ReturnType<typeof computePebbleHealthFrame>,
+  groupEl: SVGGElement | null,
+  pathEl: SVGPathElement | null,
+  eyeEls: Array<SVGRectElement | null>
+) {
+  if (groupEl) {
+    groupEl.setAttribute('transform', `rotate(${frame.bodyRotDeg.toFixed(2)} 50 50)`);
+  }
+  if (pathEl) {
+    pathEl.setAttribute('d', frame.pathD);
+  }
+  for (let i = 0; i < frame.eyes.length; i += 1) {
+    const rect = eyeEls[i];
+    if (!rect) continue;
+    const e = frame.eyes[i];
+    rect.setAttribute('x', e.x.toFixed(2));
+    rect.setAttribute('y', e.y.toFixed(2));
+    rect.setAttribute('width', e.width.toFixed(2));
+    rect.setAttribute('height', e.height.toFixed(2));
+    rect.setAttribute('rx', e.rx.toFixed(2));
+    rect.setAttribute('transform', `rotate(${e.lean.toFixed(1)} ${e.cx.toFixed(1)} ${e.cy.toFixed(1)})`);
+  }
+}
+
 function PebbleAvatarSvg({ mood, fillColor, outline, waitDot, gaze }: PebbleAvatarSvgProps) {
-  const [tickSec, setTickSec] = useState(0);
+  const groupRef = useRef<SVGGElement | null>(null);
+  const pathRef = useRef<SVGPathElement | null>(null);
+  const eyeRefs = useRef<Array<SVGRectElement | null>>([]);
+  const gazeRef = useRef<PebbleGaze>(gaze);
+  gazeRef.current = gaze;
+
+  const staticFrame = useMemo(
+    () => computePebbleHealthFrame(0, mood, gaze),
+    [mood, gaze]
+  );
 
   useEffect(() => {
+    const paintStatic = () => {
+      applyPebbleFrameToSvg(
+        computePebbleHealthFrame(0, mood, gazeRef.current),
+        groupRef.current,
+        pathRef.current,
+        eyeRefs.current
+      );
+    };
     if (!mood) {
-      setTickSec(0);
+      paintStatic();
       return;
     }
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setTickSec(0);
+      paintStatic();
       return;
     }
     let raf = 0;
@@ -124,7 +166,8 @@ function PebbleAvatarSvg({ mood, fillColor, outline, waitDot, gaze }: PebbleAvat
       }
       if (now - lastEmit >= MIN_FRAME_MS) {
         lastEmit = now;
-        setTickSec((now - t0) / 1000);
+        const frame = computePebbleHealthFrame((now - t0) / 1000, mood, gazeRef.current);
+        applyPebbleFrameToSvg(frame, groupRef.current, pathRef.current, eyeRefs.current);
       }
       raf = window.requestAnimationFrame(step);
     };
@@ -155,27 +198,26 @@ function PebbleAvatarSvg({ mood, fillColor, outline, waitDot, gaze }: PebbleAvat
     };
   }, [mood]);
 
-  const frame = useMemo(
-    () => computePebbleHealthFrame(mood ? tickSec : 0, mood, gaze),
-    [mood, tickSec, gaze]
-  );
-
   const eyeFill = outline ? fillColor : 'rgba(28, 20, 14, 0.88)';
 
   return (
     <svg viewBox="0 0 100 100" className="phd-pebble-svg" aria-hidden="true">
-      <g transform={`rotate(${frame.bodyRotDeg.toFixed(2)} 50 50)`}>
+      <g ref={groupRef} transform={`rotate(${staticFrame.bodyRotDeg.toFixed(2)} 50 50)`}>
         <path
-          d={frame.pathD}
+          ref={pathRef}
+          d={staticFrame.pathD}
           fill={fillColor}
           fillOpacity={outline ? 0.2 : 1}
           stroke={outline ? fillColor : undefined}
           strokeWidth={outline ? 7 : undefined}
           strokeDasharray={outline ? '12 7' : undefined}
         />
-        {frame.eyes.map((e, idx) => (
+        {staticFrame.eyes.map((e, idx) => (
           <rect
             key={idx}
+            ref={(el) => {
+              eyeRefs.current[idx] = el;
+            }}
             x={e.x.toFixed(2)}
             y={e.y.toFixed(2)}
             width={e.width.toFixed(2)}

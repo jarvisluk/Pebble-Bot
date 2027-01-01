@@ -283,6 +283,19 @@ export default defineConfig({
           if (id.includes('node_modules/@xterm/')) {
             return 'xterm-vendor';
           }
+          if (id.includes('/src/lib/markdown.ts')) {
+            return 'markdown-core';
+          }
+          if (
+            id.includes('/src/components/ChatView.tsx') ||
+            id.includes('/src/components/chat/MessageRow.tsx') ||
+            id.includes('/src/components/chat/ChatMessageList.tsx') ||
+            id.includes('/src/components/chat/ChatComposer.tsx') ||
+            id.includes('/src/components/chat/ChatComposerController.tsx') ||
+            id.includes('/src/components/chat/ChatHeader.tsx')
+          ) {
+            return 'chat-view';
+          }
           return undefined;
         },
       },
