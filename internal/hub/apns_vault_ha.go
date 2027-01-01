@@ -228,6 +228,7 @@ func (h *Hub) ReloadAPNsSenderFromVault() bool {
 	})
 	if err != nil {
 		log.Printf("[push] vault APNs credential validation failed")
+		h.push.RecordInitError("apns", errors.New("APNs key from vault is invalid or malformed"))
 		return false
 	}
 	h.push.SetSender(sender)

@@ -1009,7 +1009,7 @@ func (c PushCategoriesConfig) IsKindEnabled(kind string) bool {
 	switch {
 	case k == "quota_test":
 		return true
-	case k == "approval" || k == "question" || k == "secret" || k == "takeover":
+	case k == "approval" || k == "question" || k == "secret" || k == "takeover" || k == "card":
 		return boolPtrDefaultTrue(c.ApprovalsAndTakeover)
 	case k == "project_diverged" || k == "project_sync_failed":
 		return boolPtrDefaultTrue(c.ProjectSync)

@@ -15,6 +15,45 @@ var (
 	ErrTransient           = errors.New("transient push delivery error")
 )
 
+// DeliveryError carries structured error classification for APNs and push relay failures
+// so Manager can expose actionable lastPushError diagnostics without string guessing.
+type DeliveryError struct {
+	Code     string
+	Provider string
+	Message  string
+	Err      error
+}
+
+func (e *DeliveryError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Code
+}
+
+func (e *DeliveryError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// PushErrorStatus represents the most recent non-token push delivery or
+// configuration error (such as an invalid APNs key or unreachable push relay).
+// It is cleared automatically on the next successful push delivery.
+type PushErrorStatus struct {
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	Provider   string `json:"provider"`
+	OccurredAt string `json:"occurredAt"`
+}
+
 func isRetryablePushError(err error) bool {
 	if err == nil {
 		return false
@@ -58,9 +97,10 @@ type PlatformFilter interface {
 	SupportsPlatform(platform string) bool
 }
 type Status struct {
-	Configured  bool   `json:"configured"`
-	Mode        string `json:"mode"`
-	DeviceCount int    `json:"deviceCount"`
+	Configured    bool             `json:"configured"`
+	Mode          string           `json:"mode"`
+	DeviceCount   int              `json:"deviceCount"`
+	LastPushError *PushErrorStatus `json:"lastPushError,omitempty"`
 }
 type LiveActivitySubBotItem struct {
 	TaskID     string `json:"taskId"`

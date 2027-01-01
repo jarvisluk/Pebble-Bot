@@ -344,7 +344,7 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 			Suppressed: suppressed,
 		})
 		next.CriticalSentAt = formatFixedUTCString(nowUTC)
-	} else if newLevel == quotaLevelWarn && curLevel == quotaLevelOK && next.WarnSentAt == "" {
+	} else if newLevel == quotaLevelWarn && curLevel != quotaLevelCritical && next.WarnSentAt == "" {
 		events = append(events, QuotaAlertEvent{
 			Kind:       "quota_warn",
 			Level:      "active",
@@ -865,6 +865,103 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 					SyntheticReset:   b.SyntheticReset,
 				}
 				next, events := EvaluateQuotaBucketAlert(cfg, prev, sample, now)
+				var failedKinds map[string]bool
+				var anyPushSucceeded bool
+				for _, ev := range events {
+					if ev.Suppressed {
+						continue
+					}
+					if cfg.DailyCap > 0 && sentToday >= cfg.DailyCap {
+						log.Printf("[quota-alerts] daily cap (%d) reached; suppressing %s for acct=%s bucket=%s", cfg.DailyCap, ev.Kind, acctKey, bucketID)
+						continue
+					}
+					if h.push.SendQuotaAlert(push.QuotaAlertOptions{
+						Alert: push.APSAlert{
+							Title: ev.Title,
+							Body:  ev.Body,
+						},
+						Level:       ev.Level,
+						CollapseID:  ev.CollapseID,
+						DeepLink:    ev.DeepLink,
+						Kind:        ev.Kind,
+						DedupKey:    ev.DedupKey,
+						DedupWindow: quotaAlertsDedupWindow,
+					}) {
+						anyPushSucceeded = true
+						sentToday++
+						dispatch := state.QuotaAlertDispatch{
+							DispatchKey: strings.TrimSpace(ev.DedupKey),
+							AccountKey:  acctKey,
+							HarnessID:   strings.ToLower(strings.TrimSpace(q.HarnessID)),
+							BucketID:    bucketID,
+							Kind:        ev.Kind,
+							SentAt:      formatFixedUTCString(now),
+						}
+						if err := h.store.RecordQuotaAlertDispatch(dispatch); err != nil {
+							log.Printf("[quota-alerts] persist dispatch failed acct=%s bucket=%s kind=%s: %v", acctKey, bucketID, ev.Kind, err)
+						} else {
+							h.publishMeshQuotaAlertDispatch(dispatch)
+						}
+					} else {
+						if failedKinds == nil {
+							failedKinds = make(map[string]bool, len(events))
+						}
+						failedKinds[ev.Kind] = true
+					}
+				}
+				if len(failedKinds) > 0 {
+					var (
+						prevLevel          = quotaLevelOK
+						prevWarnSentAt     string
+						prevCriticalSentAt string
+						prevResetSoonSent  string
+						prevBurnFastSent   string
+						prevResetSentCycle string
+						prevResetSentAt    string
+					)
+					if prev != nil {
+						if prev.LastLevel != "" {
+							prevLevel = prev.LastLevel
+						}
+						prevWarnSentAt = prev.WarnSentAt
+						prevCriticalSentAt = prev.CriticalSentAt
+						prevResetSoonSent = prev.ResetSoonSentAt
+						prevBurnFastSent = prev.BurnFastSentAt
+						prevResetSentCycle = prev.ResetSentCycle
+						prevResetSentAt = prev.ResetSentAt
+					}
+					if failedKinds["quota_warn"] {
+						next.WarnSentAt = prevWarnSentAt
+					}
+					if failedKinds["quota_critical"] {
+						next.CriticalSentAt = prevCriticalSentAt
+					}
+					if failedKinds["quota_reset_soon"] {
+						next.ResetSoonSentAt = prevResetSoonSent
+					}
+					if failedKinds["quota_burn_fast"] {
+						next.BurnFastSentAt = prevBurnFastSent
+						if prev != nil && !anyPushSucceeded {
+							next.LastObservedAt = prev.LastObservedAt
+							next.LastRemainingPct = prev.LastRemainingPct
+						}
+					}
+					if failedKinds["quota_reset"] {
+						next.ResetSentCycle = prevResetSentCycle
+						next.ResetSentAt = prevResetSentAt
+						if prev != nil && !anyPushSucceeded {
+							next.CycleKey = prev.CycleKey
+							next.LastResetAt = prev.LastResetAt
+							next.LastRemainingPct = prev.LastRemainingPct
+							next.LastObservedAt = prev.LastObservedAt
+							next.LastLevel = prevLevel
+							next.WarnSentAt = prevWarnSentAt
+							next.CriticalSentAt = prevCriticalSentAt
+							next.ResetSoonSentAt = prevResetSoonSent
+							next.BurnFastSentAt = prevBurnFastSent
+						}
+					}
+				}
 				if err := h.store.UpsertQuotaAlertState(next); err != nil {
 					log.Printf("[quota-alerts] persist state failed acct=%s bucket=%s: %v", acctKey, bucketID, err)
 					continue
@@ -889,45 +986,9 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 					prev.BurnFastSentAt != next.BurnFastSentAt ||
 					prev.ResetSentAt != next.ResetSentAt ||
 					prev.ResetSentCycle != next.ResetSentCycle ||
-					len(events) > 0)
+					anyPushSucceeded)
 				if stateMeaningfullyChanged {
 					h.publishMeshQuotaAlertState(next)
-				}
-				for _, ev := range events {
-					if ev.Suppressed {
-						continue
-					}
-					if cfg.DailyCap > 0 && sentToday >= cfg.DailyCap {
-						log.Printf("[quota-alerts] daily cap (%d) reached; suppressing %s for acct=%s bucket=%s", cfg.DailyCap, ev.Kind, acctKey, bucketID)
-						continue
-					}
-					if h.push.SendQuotaAlert(push.QuotaAlertOptions{
-						Alert: push.APSAlert{
-							Title: ev.Title,
-							Body:  ev.Body,
-						},
-						Level:       ev.Level,
-						CollapseID:  ev.CollapseID,
-						DeepLink:    ev.DeepLink,
-						Kind:        ev.Kind,
-						DedupKey:    ev.DedupKey,
-						DedupWindow: quotaAlertsDedupWindow,
-					}) {
-						sentToday++
-						dispatch := state.QuotaAlertDispatch{
-							DispatchKey: strings.TrimSpace(ev.DedupKey),
-							AccountKey:  acctKey,
-							HarnessID:   strings.ToLower(strings.TrimSpace(q.HarnessID)),
-							BucketID:    bucketID,
-							Kind:        ev.Kind,
-							SentAt:      formatFixedUTCString(now),
-						}
-						if err := h.store.RecordQuotaAlertDispatch(dispatch); err != nil {
-							log.Printf("[quota-alerts] persist dispatch failed acct=%s bucket=%s kind=%s: %v", acctKey, bucketID, ev.Kind, err)
-						} else {
-							h.publishMeshQuotaAlertDispatch(dispatch)
-						}
-					}
 				}
 			}
 		}
