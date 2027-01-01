@@ -628,8 +628,10 @@ func (s *Syncer) ExportPortableCoalesced(exportFn func(hostID string) config.Por
 	bundle := exportFn(hostID)
 	raw, err := json.Marshal(bundle)
 	var etag string
-	if sh := stablePortablePushKey(bundle); sh != "" {
-		etag = `W/"` + sh + `"`
+	if err == nil {
+		if sh := stablePortablePushKey(bundle); sh != "" {
+			etag = `W/"` + sh + `"`
+		}
 	}
 	call.snap = PortableExportSnapshot{
 		Bundle:    bundle,

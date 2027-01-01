@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type VCOrder int
@@ -96,14 +97,64 @@ func parseSimpleVectorClock(s string, dst VectorClock) bool {
 		i++
 	}
 }
-func isSimpleJSONKey(k string) bool {
-	for i := 0; i < len(k); i++ {
-		c := k[i]
-		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			return false
+func appendVCJSONKey(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', syncerHexDigits[b>>4], syncerHexDigits[b&0x0f])
+			}
+			i++
+			start = i
+			continue
 		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, "\xef\xbf\xbd"...)
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, '\\', 'u', '2', '0', '2', syncerHexDigits[c&0xf])
+			i += size
+			start = i
+			continue
+		}
+		i += size
 	}
-	return true
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	dst = append(dst, '"')
+	return dst
 }
 
 func (vc VectorClock) appendJSON(dst []byte) []byte {
@@ -113,15 +164,9 @@ func (vc VectorClock) appendJSON(dst []byte) []byte {
 	}
 	if n == 1 {
 		for k, v := range vc {
-			if !isSimpleJSONKey(k) {
-				if b, err := json.Marshal(vc); err == nil {
-					return append(dst, b...)
-				}
-				return append(dst, '{', '}')
-			}
-			dst = append(dst, '{', '"')
-			dst = append(dst, k...)
-			dst = append(dst, '"', ':')
+			dst = append(dst, '{')
+			dst = appendVCJSONKey(dst, k)
+			dst = append(dst, ':')
 			dst = strconv.AppendUint(dst, v, 10)
 			dst = append(dst, '}')
 			return dst
@@ -135,12 +180,6 @@ func (vc VectorClock) appendJSON(dst []byte) []byte {
 		keys = make([]string, 0, n)
 	}
 	for k := range vc {
-		if !isSimpleJSONKey(k) {
-			if b, err := json.Marshal(vc); err == nil {
-				return append(dst, b...)
-			}
-			return append(dst, '{', '}')
-		}
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
@@ -149,9 +188,8 @@ func (vc VectorClock) appendJSON(dst []byte) []byte {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		dst = append(dst, '"')
-		dst = append(dst, k...)
-		dst = append(dst, '"', ':')
+		dst = appendVCJSONKey(dst, k)
+		dst = append(dst, ':')
 		dst = strconv.AppendUint(dst, vc[k], 10)
 	}
 	dst = append(dst, '}')
