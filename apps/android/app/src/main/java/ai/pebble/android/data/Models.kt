@@ -222,13 +222,13 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class ChatCardField(val label: String, val value: String, val mono: Boolean? = null)
 @Immutable @Serializable data class ChatCardOption(val id: String, val label: String, val description: String? = null, val badge: String? = null)
 @Immutable @Serializable data class ChatCardChoice(val value: String, val labelKey: String? = null, val label: String? = null)
-@Immutable @Serializable data class ChatCardSetting(val key: String, val target: String? = null, val control: String? = null, val labelKey: String? = null, val label: String? = null, val harnessKey: String? = null, val harness: String? = null, val allowEmpty: Boolean? = null, val min: Int? = null, val max: Int? = null, val unit: String? = null, val choices: List<ChatCardChoice>? = null, val value: JsonElement? = null, val applied: JsonElement? = null) {
+@Immutable @Serializable data class ChatCardSetting(val key: String, val target: String? = null, val scope: String? = null, val targetName: String? = null, val control: String? = null, val labelKey: String? = null, val label: String? = null, val harnessKey: String? = null, val harness: String? = null, val allowEmpty: Boolean? = null, val min: Int? = null, val max: Int? = null, val unit: String? = null, val choices: List<ChatCardChoice>? = null, val currentValue: JsonElement? = null, val hasCurrent: Boolean? = null, val value: JsonElement? = null, val applied: JsonElement? = null) {
     val slotKey: String
         get() { val t = target?.trim().orEmpty(); val k = key.trim(); return if (t.isEmpty()) k else "$t::$k" }
 }
 @Immutable @Serializable data class ChatCardAction(val id: String, val label: String, val style: String? = null, val kind: String? = null, val payload: JsonObject? = null)
 @Immutable @Serializable data class ChatCardItem(val id: String, val title: String, val description: String? = null, val badge: String? = null, val actions: List<ChatCardAction>? = null, val status: String? = null, val resolvedActionId: String? = null, val resolvedActionKind: String? = null, val resolvedLabel: String? = null, val resultSummary: String? = null, val errorText: String? = null, val resolvedAt: String? = null)
-@Immutable @Serializable data class ChatCard(val id: String, val kind: String? = null, val code: String? = null, val badge: String? = null, val title: String, val description: String? = null, val fields: List<ChatCardField>? = null, val settings: List<ChatCardSetting>? = null, val options: List<ChatCardOption>? = null, val items: List<ChatCardItem>? = null, val selectedOption: String? = null, val actions: List<ChatCardAction>? = null, val status: String, val revision: Int? = null, val resolvedActionId: String? = null, val resolvedLabel: String? = null, val resolvedReason: String? = null, val resultSummary: String? = null, val errorText: String? = null, val resolvedAt: String? = null, val wakeOnResolve: Boolean? = null, val continuePrompt: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null)
+@Immutable @Serializable data class ChatCard(val id: String, val kind: String? = null, val code: String? = null, val badge: String? = null, val scope: String? = null, val targetHostId: String? = null, val targetHostName: String? = null, val title: String, val description: String? = null, val fields: List<ChatCardField>? = null, val settings: List<ChatCardSetting>? = null, val options: List<ChatCardOption>? = null, val items: List<ChatCardItem>? = null, val selectedOption: String? = null, val actions: List<ChatCardAction>? = null, val status: String, val revision: Int? = null, val resolvedActionId: String? = null, val resolvedLabel: String? = null, val resolvedReason: String? = null, val resultSummary: String? = null, val errorText: String? = null, val resolvedAt: String? = null, val wakeOnResolve: Boolean? = null, val continuePrompt: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null)
 @Immutable @Serializable data class NextStepOption(val id: String = "", val label: String = "", val description: String = "", val prompt: String = "", val style: String = "")
 @Immutable @Serializable data class NextStepCard(val title: String = "", val options: List<NextStepOption> = emptyList(), val selectedOptionId: String = "", val selectedLabel: String = "", val selectedAt: String = "")
 @Serializable enum class MessageSendStatus {
@@ -398,8 +398,8 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class LocalASRStatus(val supported: Boolean = false, val platform: String? = null, val runtimeTag: String? = null, val runtimeInstalled: Boolean = false, val runtimeBytes: Long = 0L, val running: Boolean = false, val runningModel: String? = null, val idleTimeoutSec: Int = 300, val install: LocalASRInstallState? = null, val models: List<LocalASRModelInfo> = emptyList())
 @Immutable @Serializable data class LocalASRActionResp(val ok: Boolean? = null, val cancelled: Boolean? = null, val stopped: Boolean? = null, val status: LocalASRStatus? = null, val error: String? = null)
 @Immutable @Serializable data class VoiceASRConfig(val provider: String? = null, val localModel: String? = null, val preferredHost: String? = null, val ownerHostId: String? = null, val ownerHostName: String? = null, val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val configured: Boolean = false, val available: Boolean? = null, val hostOffline: Boolean = false, val effectiveLabel: String? = null, val routePeerId: String? = null, val routePeerName: String? = null, val routeIsLocal: Boolean? = null, val recommendedHostId: String? = null, val meshPeers: List<MeshASRPeerInfo> = emptyList(), val local: LocalASRStatus? = null)
-@Immutable @Serializable data class HostLocalEmbedSettings(val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null)
-@Immutable @Serializable data class HostLocalASRSettings(val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null)
+@Immutable @Serializable data class HostLocalEmbedSettings(val enabled: Boolean? = null, val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean? = null, val apiKeyEnvRef: String? = null, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val configured: Boolean? = null, val active: Boolean? = null)
+@Immutable @Serializable data class HostLocalASRSettings(val enabled: Boolean? = null, val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean? = null, val apiKeyEnvRef: String? = null, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val configured: Boolean? = null, val active: Boolean? = null)
 @Immutable @Serializable data class HostSettingsResponse(
     val peerId: String = "",
     val isSelf: Boolean = false,
@@ -411,6 +411,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
     val localEmbed: HostLocalEmbedSettings? = null,
     val memoryLocalEmbed: HostLocalEmbedSettings? = null,
     val localAsrPrefs: HostLocalASRSettings? = null,
+    val localAsr: HostLocalASRSettings? = null,
     val name: String? = null,
     val priorityTier: String? = null,
     val priorityWeight: Int? = null,
@@ -426,10 +427,10 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
     val effectiveAllowPeerView: Boolean get() = desktop?.allowPeerView ?: allowPeerView ?: true
     val effectiveAllowPeerControl: Boolean get() = desktop?.allowPeerControl ?: allowPeerControl ?: true
     val effectiveAllowPeerAccess: Boolean get() = intranet?.allowPeerAccess ?: allowPeerAccess ?: true
-    val effectiveIdleTimeoutSec: Int get() = localEmbedPrefs?.idleTimeoutSec ?: localEmbed?.idleTimeoutSec ?: memoryLocalEmbed?.idleTimeoutSec ?: idleTimeoutSec ?: 300
-    val effectiveMirrorUrl: String get() = localEmbedPrefs?.mirrorUrl ?: localEmbed?.mirrorUrl ?: memoryLocalEmbed?.mirrorUrl ?: mirrorUrl.orEmpty()
-    val effectiveAsrIdleTimeoutSec: Int get() = localAsrPrefs?.idleTimeoutSec ?: 300
-    val effectiveAsrMirrorUrl: String get() = localAsrPrefs?.mirrorUrl.orEmpty()
+    val effectiveIdleTimeoutSec: Int get() = localEmbed?.idleTimeoutSec ?: localEmbedPrefs?.idleTimeoutSec ?: memoryLocalEmbed?.idleTimeoutSec ?: idleTimeoutSec ?: 300
+    val effectiveMirrorUrl: String get() = localEmbed?.mirrorUrl ?: localEmbedPrefs?.mirrorUrl ?: memoryLocalEmbed?.mirrorUrl ?: mirrorUrl.orEmpty()
+    val effectiveAsrIdleTimeoutSec: Int get() = localAsr?.idleTimeoutSec ?: localAsrPrefs?.idleTimeoutSec ?: 300
+    val effectiveAsrMirrorUrl: String get() = localAsr?.mirrorUrl ?: localAsrPrefs?.mirrorUrl.orEmpty()
 }
 data class HostSettingsPatch(
     val name: String? = null,
@@ -440,6 +441,11 @@ data class HostSettingsPatch(
     val allowPeerAccess: Boolean? = null,
     val idleTimeoutSec: Int? = null,
     val mirrorUrl: String? = null,
+    val asrEnabled: Boolean? = null,
+    val asrBaseUrl: String? = null,
+    val asrModel: String? = null,
+    val asrApiKey: String? = null,
+    val asrClearApiKey: Boolean? = null,
     val asrIdleTimeoutSec: Int? = null,
     val asrMirrorUrl: String? = null,
 ) {
@@ -461,11 +467,21 @@ data class HostSettingsPatch(
             mirrorUrl?.let { put("mirrorUrl", it.trim()) }
         }
         if (embedMap.isNotEmpty()) put("localEmbedPrefs", embedMap)
-        val asrMap = buildMap<String, Any?> {
+        val asrPrefsMap = buildMap<String, Any?> {
             asrIdleTimeoutSec?.let { put("idleTimeoutSec", it) }
             asrMirrorUrl?.let { put("mirrorUrl", it.trim()) }
         }
-        if (asrMap.isNotEmpty()) put("localAsrPrefs", asrMap)
+        if (asrPrefsMap.isNotEmpty()) put("localAsrPrefs", asrPrefsMap)
+        val asrLocalMap = buildMap<String, Any?> {
+            asrEnabled?.let { put("enabled", it) }
+            asrBaseUrl?.let { put("baseUrl", it.trim()) }
+            asrModel?.let { put("model", it.trim()) }
+            asrApiKey?.takeIf { it.isNotBlank() }?.let { put("apiKey", it.trim()) }
+            if (asrClearApiKey == true) put("clearApiKey", true)
+            asrIdleTimeoutSec?.let { put("idleTimeoutSec", it) }
+            asrMirrorUrl?.let { put("mirrorUrl", it.trim()) }
+        }
+        if (asrLocalMap.isNotEmpty()) put("localAsr", asrLocalMap)
     }
 }
 @Immutable @Serializable data class VoiceASRTestResp(val ok: Boolean = false, val endpoint: String? = null, val model: String? = null, val latencyMs: Long? = null, val routePeerId: String? = null, val routePeerName: String? = null, val error: String? = null)

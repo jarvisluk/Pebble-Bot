@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -736,10 +735,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		nextPrimaryBotID = trimmed
 	}
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalScoped && !p.IsChief && body.PrimaryBotID != nil && nextPrimaryBotID != curPrimaryBotID {
-		writeForbidden(w, "primary_bot_reassign_forbidden", "only Chief (Primary Bot) or an admin/owner token can reassign primaryBotId")
-		return
-	}
+	isDryRun := queryBool(r, "dryRun")
 	if body.CoordinatorCanApprove != nil && !canPrincipalProxyPeer(p) {
 		writeForbidden(w, "approval_permission_required", "only an administrator or full-access device can change global coordinatorCanApprove")
 		return
@@ -747,6 +743,10 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	hasDeviceGatePatch := body.Desktop != nil || body.Intranet != nil || (body.Node != nil && (body.Node.PriorityTier != nil || body.Node.PriorityWeight != nil || body.Node.Permissions != nil || body.Node.MaxPermissionMode != nil))
 	if hasDeviceGatePatch && !canPrincipalProxyPeer(p) {
 		writeForbidden(w, "device_gate_admin_required", "only an administrator or full-access device can change device gates")
+		return
+	}
+	if isBotPrincipal(p) && !isDryRun {
+		writeForbidden(w, "settings_card_required", "bot tokens cannot directly modify global or host settings; propose changes via send_card(kind=\"settings\", ...) so the user can review and confirm")
 		return
 	}
 	if body.CustomHarnesses != nil {
@@ -1037,17 +1037,9 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if queryBool(r, "dryRun") {
+	if isDryRun {
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "subagentHarness": nextSubHarness, "subagentModel": nextSubModel, "affectedBots": s.hub.PreviewDefaultModelsImpactForHarness(nextDefaultHarness, nextDefaultModel, nextPerHarness)})
 		return
-	}
-	if p.Kind == principalScoped && !p.IsChief {
-		if fields := settingsPatchFields(body); len(fields) > 0 {
-			summary := fmt.Sprintf("Bot %q requests permission to update global Pebble settings (%s).", p.BotID, strings.Join(fields, ", "))
-			if !s.requireSettingsApproval(w, r, p, summary, fields) {
-				return
-			}
-		}
 	}
 	s.hub.BeginSettingsBatch()
 	defer s.hub.EndSettingsBatch()
@@ -1356,17 +1348,43 @@ func (s *HTTPServer) handleVoicePolish(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 func (s *HTTPServer) handleTestVoiceASR(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var patch *hub.VoiceASRConfigPatch
+	var hostLocal bool
+	var hostLocalPatch *hub.HostLocalASRConfigPatch
 	if r.Body != nil && r.ContentLength != 0 {
-		var body hub.VoiceASRConfigPatch
+		var body struct {
+			hub.VoiceASRConfigPatch
+			HostLocal bool `json:"hostLocal,omitempty"`
+		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 			return
 		}
-		zzSet(body.Provider != nil || body.LocalModel != nil || body.PreferredHost != nil || body.OwnerHostID != nil || body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.APIKeyVaultRef != nil || body.ClearAPIKey != nil, &patch, &body)
+		hostLocal = body.HostLocal
+		if hostLocal {
+			if body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.APIKeyVaultRef != nil || body.ClearAPIKey != nil {
+				hostLocalPatch = &hub.HostLocalASRConfigPatch{
+					BaseURL:        body.BaseURL,
+					Model:          body.Model,
+					APIKey:         body.APIKey,
+					APIKeyVaultRef: body.APIKeyVaultRef,
+					ClearAPIKey:    body.ClearAPIKey,
+				}
+			}
+		} else {
+			zzSet(body.Provider != nil || body.LocalModel != nil || body.PreferredHost != nil || body.OwnerHostID != nil || body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.APIKeyVaultRef != nil || body.ClearAPIKey != nil, &patch, &body.VoiceASRConfigPatch)
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	if hostLocal {
+		res := s.hub.TestHostLocalASR(ctx, hostLocalPatch)
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	if !isPeerForwardedRequest(r) {
 		_, cands, needsMesh, err := s.hub.ResolveVoiceASRCandidatesWithPatch(ctx, patch)
 		if err != nil {

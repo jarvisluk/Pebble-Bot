@@ -82,6 +82,26 @@ func (h *Hub) buildMemoryEngineConfigResolved(m *config.MemoryConfig, localEmbed
 	emb := m.EffectiveEmbedding()
 	if h != nil {
 		cfg.Semantic.APIKey = h.ResolveConfigAPIKey(emb.APIKey, emb.APIKeyVaultRef)
+		// Overlay strictly host-local embedding preferences (idle timeout, mirror URL,
+		// and host-local custom endpoint when enabled on this host).
+		if h.cfg != nil && h.cfg.Node != nil && h.cfg.Node.LocalEmbed != nil {
+			le := h.cfg.Node.LocalEmbed
+			if le.IdleTimeoutSec > 0 {
+				cfg.Semantic.IdleTimeoutSec = le.IdleTimeoutSec
+			}
+			if strings.TrimSpace(le.MirrorURL) != "" {
+				cfg.Semantic.MirrorURL = strings.TrimSpace(le.MirrorURL)
+			}
+			if le.IsActive() && strings.TrimSpace(cfg.Semantic.BaseURL) == "" {
+				cfg.Semantic.BaseURL = strings.TrimSpace(le.BaseURL)
+				if strings.TrimSpace(le.Model) != "" {
+					cfg.Semantic.Model = strings.TrimSpace(le.Model)
+				}
+				if k := h.ResolveConfigAPIKey(le.APIKey, le.APIKeyVaultRef); k != "" {
+					cfg.Semantic.APIKey = k
+				}
+			}
+		}
 	}
 	return cfg
 }

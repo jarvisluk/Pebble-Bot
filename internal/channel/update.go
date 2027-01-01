@@ -201,6 +201,10 @@ func (s *HTTPServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 func (s *HTTPServer) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	if isBotPrincipal(authPrincipalFromRequest(r)) {
+		writeForbidden(w, "settings_card_required", "bot tokens cannot directly modify update settings; propose changes via send_card(kind=\"settings\", scope=\"host\", ...) so the user can review and confirm")
+		return
+	}
 	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
 		return
 	}

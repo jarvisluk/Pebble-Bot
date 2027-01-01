@@ -834,9 +834,9 @@ internal suspend fun PebbleStore.polishVoiceTranscriptImpl(
         ),
     )
 
-internal suspend fun PebbleStore.testVoiceASRImpl(override: Map<String, Any?>? = null): VoiceASRTestResp =
+internal suspend fun PebbleStore.testVoiceASRImpl(override: Map<String, Any?>? = null, peerId: String? = null): VoiceASRTestResp =
     api.call(
-        "/api/settings/voice-asr/test",
+        appendPeerIdParam("/api/settings/voice-asr/test", peerId),
         method = "POST",
         body = override ?: emptyMap<String, Any?>(),
     )

@@ -14,6 +14,7 @@ import type {
   UpdateStatus,
   VaultInstallAgentResult,
   VaultStatus,
+  VoiceASRTestResult,
 } from '../../types';
 import {
   APIError,
@@ -125,6 +126,13 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   const [unloadingAsrServer, setUnloadingAsrServer] = useState(false);
   const [asrIdleSecIn, setAsrIdleSecIn] = useState(String(DEFAULT_LOCAL_EMBED_IDLE_SEC));
   const [asrMirrorUrlIn, setAsrMirrorUrlIn] = useState('');
+  const [asrCustomEnabled, setAsrCustomEnabled] = useState(false);
+  const [asrCustomBaseUrl, setAsrCustomBaseUrl] = useState('');
+  const [asrCustomModel, setAsrCustomModel] = useState('');
+  const [asrCustomApiKey, setAsrCustomApiKey] = useState('');
+  const [asrClearCustomApiKey, setAsrClearCustomApiKey] = useState(false);
+  const [asrCustomTesting, setAsrCustomTesting] = useState(false);
+  const [asrCustomTestMsg, setAsrCustomTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [asrCfgSaving, setAsrCfgSaving] = useState(false);
   const [asrErr, setAsrErr] = useState('');
   const [settingPrimaryAsr, setSettingPrimaryAsr] = useState(false);
@@ -163,10 +171,16 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
     const rawMirror = hostSettings?.localEmbedPrefs?.mirrorUrl ?? '';
     setIdleSecIn(typeof rawIdle === 'number' && rawIdle >= 0 ? String(rawIdle) : String(DEFAULT_LOCAL_EMBED_IDLE_SEC));
     setMirrorUrlIn(rawMirror);
-    const rawAsrIdle = hostSettings?.localAsrPrefs?.idleTimeoutSec;
-    const rawAsrMirror = hostSettings?.localAsrPrefs?.mirrorUrl ?? '';
+    const rawAsrIdle = hostSettings?.localAsr?.idleTimeoutSec ?? hostSettings?.localAsrPrefs?.idleTimeoutSec;
+    const rawAsrMirror = hostSettings?.localAsr?.mirrorUrl ?? hostSettings?.localAsrPrefs?.mirrorUrl ?? '';
     setAsrIdleSecIn(typeof rawAsrIdle === 'number' && rawAsrIdle >= 0 ? String(rawAsrIdle) : String(DEFAULT_LOCAL_EMBED_IDLE_SEC));
     setAsrMirrorUrlIn(rawAsrMirror);
+    setAsrCustomEnabled(Boolean(hostSettings?.localAsr?.enabled));
+    setAsrCustomBaseUrl(hostSettings?.localAsr?.baseUrl ?? '');
+    setAsrCustomModel(hostSettings?.localAsr?.model ?? '');
+    setAsrCustomApiKey('');
+    setAsrClearCustomApiKey(false);
+    setAsrCustomTestMsg(null);
   }, [hostId, hostSettings]);
 
   const loadMaintenanceData = useCallback(async () => {
@@ -429,18 +443,78 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
     setAsrCfgSaving(true);
     setAsrErr('');
     try {
+      const localAsrPatch: {
+        enabled: boolean;
+        baseUrl: string;
+        model: string;
+        idleTimeoutSec: number;
+        mirrorUrl: string;
+        apiKey?: string;
+        clearApiKey?: boolean;
+      } = {
+        enabled: asrCustomEnabled,
+        baseUrl: asrCustomBaseUrl.trim(),
+        model: asrCustomModel.trim(),
+        idleTimeoutSec: parsedIdle,
+        mirrorUrl: asrMirrorUrlIn.trim(),
+      };
+      if (asrClearCustomApiKey) {
+        localAsrPatch.clearApiKey = true;
+      } else if (asrCustomApiKey.trim()) {
+        localAsrPatch.apiKey = asrCustomApiKey.trim();
+      }
       const updated = await patchHostSettings(
         {
+          localAsr: localAsrPatch,
           localAsrPrefs: { idleTimeoutSec: parsedIdle, mirrorUrl: asrMirrorUrlIn.trim() },
         },
         hostId,
       );
       onHostSettingsUpdated(updated);
+      setAsrCustomApiKey('');
+      setAsrClearCustomApiKey(false);
       onToast(t('nodeSettingsSaved'));
     } catch (e) {
       if (e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
     } finally {
       setAsrCfgSaving(false);
+    }
+  };
+
+  const handleTestHostCustomAsr = async () => {
+    if (readOnly || asrCustomTesting) return;
+    setAsrCustomTesting(true);
+    setAsrCustomTestMsg(null);
+    setAsrErr('');
+    try {
+      const body: Record<string, unknown> = {
+        hostLocal: true,
+        baseUrl: asrCustomBaseUrl.trim(),
+        model: asrCustomModel.trim(),
+      };
+      if (asrClearCustomApiKey) {
+        body.clearApiKey = true;
+      } else if (asrCustomApiKey.trim()) {
+        body.apiKey = asrCustomApiKey.trim();
+      }
+      const q = hostId && !isSelf ? `?peerId=${encodeURIComponent(hostId)}` : '';
+      const res = await api<VoiceASRTestResult>(`/api/settings/voice-asr/test${q}`, {
+        method: 'POST',
+        body,
+      });
+      if (!mountedRef.current) return;
+      if (res.ok) {
+        const ms = typeof res.latencyMs === 'number' ? ` (${res.latencyMs} ms)` : '';
+        setAsrCustomTestMsg({ ok: true, text: `${t('voiceAsrTestOk')}${ms}` });
+      } else {
+        setAsrCustomTestMsg({ ok: false, text: res.error || t('voiceAsrTestFailed') });
+      }
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') {
+        setAsrCustomTestMsg({ ok: false, text: e.message });
+      }
+    } finally {
+      if (mountedRef.current) setAsrCustomTesting(false);
     }
   };
 
@@ -890,12 +964,20 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
           <LocalASRSection
             localAsr={localAsr}
             voiceAsr={settings?.voiceAsr ?? null}
+            hostLocalAsr={hostSettings?.localAsr ?? null}
             hostId={hostId}
             hostName={hostName}
             loading={localAsrLoading}
             readOnly={readOnly}
             idleSec={asrIdleSecIn}
             mirrorUrl={asrMirrorUrlIn}
+            customEnabled={asrCustomEnabled}
+            customBaseUrl={asrCustomBaseUrl}
+            customModel={asrCustomModel}
+            customApiKey={asrCustomApiKey}
+            clearCustomApiKey={asrClearCustomApiKey}
+            customTesting={asrCustomTesting}
+            customTestMsg={asrCustomTestMsg}
             installingModelId={installingAsrModelId}
             cancellingInstall={cancellingAsrInstall}
             switchingModelId={switchingAsrModelId}
@@ -905,6 +987,12 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
             lang={lang}
             onIdleSecChange={setAsrIdleSecIn}
             onMirrorUrlChange={setAsrMirrorUrlIn}
+            onCustomEnabledChange={(v) => { setAsrCustomEnabled(v); setAsrCustomTestMsg(null); }}
+            onCustomBaseUrlChange={(v) => { setAsrCustomBaseUrl(v); setAsrCustomTestMsg(null); }}
+            onCustomModelChange={(v) => { setAsrCustomModel(v); setAsrCustomTestMsg(null); }}
+            onCustomApiKeyChange={(v) => { setAsrCustomApiKey(v); setAsrClearCustomApiKey(false); setAsrCustomTestMsg(null); }}
+            onClearCustomApiKey={() => { setAsrCustomApiKey(''); setAsrClearCustomApiKey(true); setAsrCustomTestMsg(null); }}
+            onTestCustomService={() => void handleTestHostCustomAsr()}
             onInstallModel={(id, activate) => void handleInstallLocalAsrModel(id, activate)}
             onCancelInstall={() => void handleCancelLocalAsrInstall()}
             onUseModel={(m) => void handleUseLocalAsrModel(m)}

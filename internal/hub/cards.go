@@ -494,6 +494,10 @@ type ChatCardCreateRequest struct {
 	Badge          string                  `json:"badge,omitempty"`
 	Title          string                  `json:"title"`
 	Description    string                  `json:"description,omitempty"`
+	Scope          string                  `json:"scope,omitempty"`
+	TargetHost     string                  `json:"targetHost,omitempty"`
+	DeviceID       string                  `json:"deviceId,omitempty"`
+	NodeID         string                  `json:"nodeId,omitempty"`
 	Fields         []state.ChatCardField   `json:"fields,omitempty"`
 	Settings       []state.ChatCardSetting `json:"settings,omitempty"`
 	Options        []state.ChatCardOption  `json:"options,omitempty"`
@@ -893,7 +897,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 	if err != nil {
 		return state.ChatMessage{}, err
 	}
-	settingsItems, err := h.normalizeCardSettings(botID, req.Settings)
+	settingsItems, cardScope, targetHostID, targetHostName, err := h.normalizeCardSettingsWithScope(botID, req.Scope, cmp.Or(strings.TrimSpace(req.TargetHost), strings.TrimSpace(req.DeviceID), strings.TrimSpace(req.NodeID)), req.Settings)
 	if err != nil {
 		return state.ChatMessage{}, err
 	}
@@ -1141,7 +1145,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 			fields = append(fields, state.ChatCardField{Label: "Request", Value: fmt.Sprintf("#%d for this task", taskReqSeq)})
 		}
 	}
-	card := state.ChatCard{ID: cardID, Kind: kind, Code: cardCode, Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID}
+	card := state.ChatCard{ID: cardID, Kind: kind, Code: cardCode, Badge: badge, Title: title, Description: description, Scope: cardScope, TargetHostID: targetHostID, TargetHostName: targetHostName, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID}
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()

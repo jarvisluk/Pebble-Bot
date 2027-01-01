@@ -411,10 +411,115 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			_, err := s.updateManager().UpdateConfig(patch)
 			return err
 		})
+		h.SetLocalUpdateStatusHook(func() *update.Status {
+			st := s.updateManager().Status()
+			return &st
+		})
+		h.SetRemoteUpdateConfigHook(func(ctx context.Context, hostID string, patch update.ConfigPatch) error {
+			cleanID := normalizePeerTargetID(hostID)
+			if s.isSelfPeerTarget(cleanID) {
+				_, err := s.updateManager().UpdateConfig(patch)
+				return err
+			}
+			var resp update.Status
+			if err := s.callPeerJSON(ctx, cleanID, http.MethodPatch, "/api/update/config", patch, &resp); err != nil {
+				return fmt.Errorf("update settings on host %q failed (host offline or unreachable): %w", cleanID, err)
+			}
+			return nil
+		})
 		h.SetRemoteNodePriorityHook(func(nodeID string, tier *string, weight *int) error {
 			_, err := s.nodes().SetPriority(nodeID, tier, weight)
 			return err
 		})
+		h.SetRemoteHostSettingsHooks(
+			func(ctx context.Context, hostID string) (*hub.RemoteHostSettingsSnapshot, error) {
+				cleanID := normalizePeerTargetID(hostID)
+				if s.isSelfPeerTarget(cleanID) {
+					st := s.updateManager().Status()
+					return &hub.RemoteHostSettingsSnapshot{
+						HostID:                  s.selfHostID(),
+						Name:                    s.localDeviceDisplayName(),
+						Node:                    s.hub.NodeSettings(),
+						Desktop:                 s.hub.DesktopSharingSnapshot(),
+						IntranetAllowPeerAccess: s.peerIntranetAllowed(),
+						LocalAsr:                s.hub.HostLocalASRConfig(),
+						LocalEmbed:              s.hub.HostLocalEmbedConfig(),
+						Update:                  &st,
+					}, nil
+				}
+				var hs hostSettingsResponse
+				if err := s.callPeerJSON(ctx, cleanID, http.MethodGet, "/api/host/settings", nil, &hs); err != nil {
+					return nil, err
+				}
+				snap := &hub.RemoteHostSettingsSnapshot{
+					HostID:                  cmp.Or(strings.TrimSpace(hs.HostID), cleanID),
+					Name:                    cmp.Or(strings.TrimSpace(hs.Name), strings.TrimSpace(hs.Node.Name), cleanID),
+					Node:                    hs.Node,
+					Desktop:                 hs.Desktop,
+					IntranetAllowPeerAccess: hs.Intranet.AllowPeerAccess,
+					LocalAsr:                hs.LocalAsr,
+					LocalEmbed:              hs.LocalEmbed,
+				}
+				var updSt update.Status
+				if err := s.callPeerJSON(ctx, cleanID, http.MethodGet, "/api/update", nil, &updSt); err == nil {
+					snap.Update = &updSt
+				}
+				return snap, nil
+			},
+			func(ctx context.Context, hostID string, patch hub.RemoteHostSettingsPatch) error {
+				cleanID := normalizePeerTargetID(hostID)
+				if s.isSelfPeerTarget(cleanID) {
+					return nil
+				}
+				body := hostSettingsPatch{
+					LocalAsr:   patch.LocalAsr,
+					LocalEmbed: patch.LocalEmbed,
+				}
+				if patch.NodeName != nil || patch.PriorityTier != nil || patch.PriorityWeight != nil || patch.Permissions != nil || patch.MaxPermissionMode != nil {
+					body.Node = &settingsNodePatch{
+						Name:              patch.NodeName,
+						PriorityTier:      patch.PriorityTier,
+						PriorityWeight:    patch.PriorityWeight,
+						Permissions:       patch.Permissions,
+						MaxPermissionMode: patch.MaxPermissionMode,
+					}
+				}
+				if patch.AllowPeerView != nil || patch.AllowPeerControl != nil {
+					body.Desktop = &settingsDesktopPatch{
+						AllowPeerView:    patch.AllowPeerView,
+						AllowPeerControl: patch.AllowPeerControl,
+					}
+				}
+				if patch.AllowPeerIntranet != nil {
+					body.Intranet = &settingsIntranetPatch{
+						AllowPeerAccess: patch.AllowPeerIntranet,
+					}
+				}
+				var hs hostSettingsResponse
+				if err := s.callPeerJSON(ctx, cleanID, http.MethodPatch, "/api/host/settings", body, &hs); err != nil {
+					// Fallback to thin node priority/gate update when only node fields were patched.
+					if patch.LocalAsr == nil && patch.LocalEmbed == nil && patch.AllowPeerView == nil && patch.AllowPeerControl == nil && patch.AllowPeerIntranet == nil && patch.NodeName == nil && s.nodes() != nil {
+						if _, nErr := s.nodes().UpdateNodeConfig(ctx, cleanID, node.NodeConfigUpdatePayload{
+							PriorityTier:      patch.PriorityTier,
+							PriorityWeight:    patch.PriorityWeight,
+							Permissions:       patch.Permissions,
+							MaxPermissionMode: patch.MaxPermissionMode,
+						}); nErr == nil {
+							s.invalidateSettingsTopoCache()
+							s.hub.BroadcastEvent("cluster_status", "", map[string]any{"nodeId": cleanID})
+							return nil
+						}
+					}
+					return fmt.Errorf("apply host settings on %q failed (host offline or unreachable): %w", cleanID, err)
+				}
+				s.invalidateSettingsTopoCache()
+				s.invalidateBootstrapSubCache("settings")
+				s.wakeFleetHeartbeat()
+				s.hub.BroadcastEvent("settings_changed", "", map[string]any{"section": "node", "peerId": cleanID})
+				s.hub.BroadcastEvent("cluster_status", "", map[string]any{"peerId": cleanID})
+				return nil
+			},
+		)
 		h.SetRemoteTerminalHook(s.openPeerTerminal)
 		h.SetPeerQuotaFetcher(s.fetchPeerQuotasForAlerts)
 		h.SetOnVaultChanged(s.triggerAsyncVaultSync)

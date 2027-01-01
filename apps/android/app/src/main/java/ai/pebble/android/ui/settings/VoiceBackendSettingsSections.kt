@@ -287,6 +287,11 @@ internal fun VoiceASRSettingsCard(store: PebbleStore, router: PebbleRouter? = nu
                     }
                 }
             } else {
+                Text(
+                    text = store.t("voiceAsrGlobalCustomHint"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
                 if (ownerHostName.isNotEmpty()) {
                     Text(
                         text = store.t("loopbackMeshOwnerHint", mapOf("host" to ownerHostName)),

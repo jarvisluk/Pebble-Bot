@@ -22,7 +22,7 @@ import {
   resolveVaultCardErrorText,
   resolveVaultSaveTerminalState,
 } from '../lib/actionCardModel';
-import { ActionCardSettings, buildInitialSettingValues, formatAppliedSettingsSummary } from './ActionCardSettings';
+import { ActionCardSettings, buildInitialSettingValues, formatAppliedSettingsSummary, resolveCardScopeLabel } from './ActionCardSettings';
 
 interface ActionCardProps {
   card: ChatCard;
@@ -103,6 +103,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   const displayTitle = sysCopy.title;
   const displayDesc = sysCopy.description;
   const taskOrigin = card.taskAlias?.trim() ? `@${card.taskAlias.trim()}` : (card.taskTitle?.trim() || '');
+  const scopeLabel = isSettingsCard ? resolveCardScopeLabel(card, lang) : '';
   const eyebrow = resolveCardEyebrow(card, explicitBadge);
 
   const handleItemAction = async (item: ChatCardItem, act: ChatCardAction) => {
@@ -280,7 +281,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
       );
     }
     const settingsDetail = card.status === 'confirmed' && settingsItems.length > 0
-      ? formatAppliedSettingsSummary(settingsItems, lang, settings, harnesses)
+      ? formatAppliedSettingsSummary(settingsItems, lang, settings, harnesses, scopeLabel)
       : '';
     const detail = card.status === 'confirmed'
       ? (settingsDetail || card.resultSummary || card.resolvedLabel || '').trim()
@@ -331,6 +332,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
 
       <div className="ac-hd">
         <h4 className="ac-title">{displayTitle}</h4>
+        {scopeLabel ? <span className="ac-scope-pill">{scopeLabel}</span> : null}
         {card.status === 'failed' ? (
           <span className="ac-status failed">
             <span className="ac-status-dot" aria-hidden="true" />

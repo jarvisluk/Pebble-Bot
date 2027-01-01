@@ -72,13 +72,33 @@ func (h *Hub) MemoryConfig() RedactedMemoryConfig {
 	h.ReconcileMeshEmbeddingPolicy()
 	h.lanesMu.RLock()
 	m, cfgPath := cloneMemoryConfig(h.cfg.Memory), h.cfg.ConfigPath
+	hostLocalEmbed := h.effectiveHostLocalEmbedLocked()
 	h.lanesMu.RUnlock()
 	out := redactMemoryConfig(m, cfgPath)
-	vaultRef := strings.TrimSpace(out.Embedding.APIKeyVaultRef)
 	rawKey := ""
 	if m != nil && m.Embedding != nil {
 		rawKey = m.Embedding.APIKey
 	}
+	if hostLocalEmbed != nil {
+		if hostLocalEmbed.IdleTimeoutSec > 0 {
+			out.Embedding.IdleTimeoutSec = hostLocalEmbed.IdleTimeoutSec
+		}
+		if strings.TrimSpace(hostLocalEmbed.MirrorURL) != "" {
+			out.Embedding.MirrorURL = strings.TrimSpace(hostLocalEmbed.MirrorURL)
+		}
+		if strings.TrimSpace(out.Embedding.BaseURL) == "" && hostLocalEmbed.IsActive() {
+			if rawKey == "" && strings.TrimSpace(hostLocalEmbed.APIKey) != "" {
+				rawKey = hostLocalEmbed.APIKey
+			}
+			if out.Embedding.APIKeyVaultRef == "" && strings.TrimSpace(hostLocalEmbed.APIKeyVaultRef) != "" {
+				out.Embedding.APIKeyVaultRef = strings.TrimSpace(hostLocalEmbed.APIKeyVaultRef)
+			}
+			if out.Embedding.APIKeyEnvRef == "" {
+				out.Embedding.APIKeyEnvRef = config.RawHostLocalEmbedAPIKeyEnvRef(cfgPath)
+			}
+		}
+	}
+	vaultRef := strings.TrimSpace(out.Embedding.APIKeyVaultRef)
 	configured, synced, syncMode := computeAPIKeySyncMeta(rawKey, vaultRef, out.Embedding.APIKeyEnvRef, h.HasVaultAPIKey(vaultRef))
 	out.Embedding.HasAPIKey = configured
 	out.Embedding.APIKeyConfigured = configured
@@ -160,6 +180,13 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 			}
 		}
 	}
+	var hostLocalEmbedPatch *HostLocalEmbedConfigPatch
+	if patch.Embedding != nil && (patch.Embedding.IdleTimeoutSec != nil || patch.Embedding.MirrorURL != nil) {
+		hostLocalEmbedPatch = &HostLocalEmbedConfigPatch{
+			IdleTimeoutSec: patch.Embedding.IdleTimeoutSec,
+			MirrorURL:      patch.Embedding.MirrorURL,
+		}
+	}
 	h.lanesMu.Lock()
 	prevExpanded := cloneMemoryConfig(h.cfg.Memory)
 	nextExpanded := mergeMemoryConfigExpanded(prevExpanded, patch)
@@ -172,6 +199,22 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 				if patch.Embedding.OwnerHostID == nil || strings.TrimSpace(*patch.Embedding.OwnerHostID) == "" {
 					nextExpanded.Embedding.OwnerHostID = strings.TrimSpace(h.HostID())
 				}
+				en := nextExpanded.Embedding.Enabled
+				bu := base
+				md := strings.TrimSpace(nextExpanded.Embedding.Model)
+				if hostLocalEmbedPatch == nil {
+					hostLocalEmbedPatch = &HostLocalEmbedConfigPatch{}
+				}
+				hostLocalEmbedPatch.Enabled = &en
+				hostLocalEmbedPatch.BaseURL = &bu
+				hostLocalEmbedPatch.Model = &md
+				if nextExpanded.Embedding.APIKeyVaultRef != "" {
+					vr := nextExpanded.Embedding.APIKeyVaultRef
+					hostLocalEmbedPatch.APIKeyVaultRef = &vr
+				} else if nextExpanded.Embedding.APIKey != "" {
+					ak := nextExpanded.Embedding.APIKey
+					hostLocalEmbedPatch.APIKey = &ak
+				}
 			} else if patch.Embedding.OwnerHostID == nil {
 				nextExpanded.Embedding.OwnerHostID = ""
 			}
@@ -182,6 +225,18 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	if err := config.ValidateMemoryConfig(nextExpanded); err != nil {
 		h.lanesMu.Unlock()
 		return err
+	}
+	var hostLocalEmbedSnap *config.HostLocalEmbedConfig
+	if hostLocalEmbedPatch != nil {
+		if h.cfg.Node == nil {
+			h.cfg.Node = &config.NodeConfig{}
+		}
+		h.cfg.Node.LocalEmbed = mergeHostLocalEmbedExpanded(h.effectiveHostLocalEmbedLocked(), *hostLocalEmbedPatch)
+		hostLocalEmbedSnap = config.CloneHostLocalEmbedConfig(h.cfg.Node.LocalEmbed)
+		if nextExpanded.Embedding != nil {
+			nextExpanded.Embedding.IdleTimeoutSec = 0
+			nextExpanded.Embedding.MirrorURL = ""
+		}
 	}
 	topLevelPatched := patch.Enabled != nil || patch.Coexistence != nil || patch.SnapshotMaxChars != nil || patch.DisableClaudeAutoMemory != nil || patch.Dream != nil
 	if topLevelPatched || strings.TrimSpace(nextExpanded.UpdatedAt) == "" {
@@ -209,6 +264,16 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	if cfgPath != "" {
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
 			raw.Memory = mergeMemoryConfigOnDisk(raw.Memory, prevExpanded, nextExpandedSnap, patch)
+			if hostLocalEmbedPatch != nil {
+				if raw.Node == nil {
+					raw.Node = &config.NodeConfig{}
+				}
+				raw.Node.LocalEmbed = mergeHostLocalEmbedOnDisk(raw.Node.LocalEmbed, nil, hostLocalEmbedSnap, *hostLocalEmbedPatch)
+				if raw.Memory != nil && raw.Memory.Embedding != nil {
+					raw.Memory.Embedding.IdleTimeoutSec = 0
+					raw.Memory.Embedding.MirrorURL = ""
+				}
+			}
 			return nil
 		})
 	}

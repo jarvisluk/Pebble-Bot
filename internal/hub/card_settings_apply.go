@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/update"
@@ -70,6 +71,14 @@ func applySessionContextField(sc *config.SessionContextConfig, field string, val
 		zzIf(n == 0, func() { sc.ClearContextWindow = true })
 	case "autoCompactThresholdPct":
 		sc.AutoCompactThresholdPct = val.(int)
+	case "compactionMode":
+		sc.CompactionMode = val.(string)
+	case "minCompactGrowthTokens":
+		sc.MinCompactGrowthTokens = val.(int)
+	case "softCompactThresholdPct":
+		sc.SoftCompactThresholdPct = val.(int)
+	case "idleCompactGraceSec":
+		sc.IdleCompactGraceSec = val.(int)
 	}
 }
 func formatSettingValueSummary(val any) string {
@@ -122,34 +131,83 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		defCoordApproveVal    bool
 		hasDefComposerPred    bool
 		defComposerPredVal    bool
-		defPerHarness     map[string]string
-		botPatches        = make(map[string]*BotUpdate)
-		botSC             = make(map[string]*config.SessionContextConfig)
-		botOrder          []string
-		globalSC          *config.SessionContextConfig
-		memPatch          *MemoryConfigPatch
-		nodePatches       = make(map[string]*struct {
-			tier   *string
-			weight *int
-		})
-		nodeOrder   []string
-		hasUserMD   bool
-		userMDVal   string
-		updatePatch *update.ConfigPatch
+		hasDefTimezone        bool
+		defTimezoneVal        string
+		hasDefStrictIsolation bool
+		defStrictIsolationVal bool
+		hasDefPrimaryBot      bool
+		defPrimaryBotVal      string
+		defPerHarness         map[string]string
+		bgModelPatch          *BackgroundModelConfigPatch
+		voicePolishPatch      *BackgroundModelConfigPatch
+		voicePrefsPatch       *VoicePrefsConfigPatch
+		voiceASRPatch         *VoiceASRConfigPatch
+		pushCatsDirty         bool
+		pushCatsVal           PushCategoriesView
+		quotaAlertsDirty      bool
+		quotaAlertsVal        state.QuotaAlertsConfig
+		botPatches            = make(map[string]*BotUpdate)
+		botSC                 = make(map[string]*config.SessionContextConfig)
+		botOrder              []string
+		globalSC              *config.SessionContextConfig
+		memPatch              *MemoryConfigPatch
+		hostPatches           = make(map[string]*RemoteHostSettingsPatch)
+		hostOrder             []string
+		hasUserMD             bool
+		userMDVal             string
 	)
-	ensureNodePatch := func(nodeID string) *struct {
-		tier   *string
-		weight *int
-	} {
-		if p, ok := nodePatches[nodeID]; ok {
+	ensureHostPatch := func(nodeID string) *RemoteHostSettingsPatch {
+		if p, ok := hostPatches[nodeID]; ok {
 			return p
 		}
-		p := &struct {
-			tier   *string
-			weight *int
-		}{}
-		nodePatches[nodeID], nodeOrder = p, append(nodeOrder, nodeID)
+		p := &RemoteHostSettingsPatch{}
+		hostPatches[nodeID], hostOrder = p, append(hostOrder, nodeID)
 		return p
+	}
+	ensureHostLocalASR := func(nodeID string) *HostLocalASRConfigPatch {
+		hp := ensureHostPatch(nodeID)
+		zzIf(hp.LocalAsr == nil, func() { hp.LocalAsr = &HostLocalASRConfigPatch{} })
+		return hp.LocalAsr
+	}
+	ensureHostLocalEmbed := func(nodeID string) *HostLocalEmbedConfigPatch {
+		hp := ensureHostPatch(nodeID)
+		zzIf(hp.LocalEmbed == nil, func() { hp.LocalEmbed = &HostLocalEmbedConfigPatch{} })
+		return hp.LocalEmbed
+	}
+	ensureHostUpdate := func(nodeID string) *update.ConfigPatch {
+		hp := ensureHostPatch(nodeID)
+		zzIf(hp.Update == nil, func() { hp.Update = &update.ConfigPatch{} })
+		return hp.Update
+	}
+	ensureBgModelPatch := func() *BackgroundModelConfigPatch {
+		zzIf(bgModelPatch == nil, func() { bgModelPatch = &BackgroundModelConfigPatch{} })
+		return bgModelPatch
+	}
+	ensureVoicePolishPatch := func() *BackgroundModelConfigPatch {
+		zzIf(voicePolishPatch == nil, func() { voicePolishPatch = &BackgroundModelConfigPatch{} })
+		return voicePolishPatch
+	}
+	ensureVoicePrefsPatch := func() *VoicePrefsConfigPatch {
+		zzIf(voicePrefsPatch == nil, func() { voicePrefsPatch = &VoicePrefsConfigPatch{} })
+		return voicePrefsPatch
+	}
+	ensureVoiceASRPatch := func() *VoiceASRConfigPatch {
+		zzIf(voiceASRPatch == nil, func() { voiceASRPatch = &VoiceASRConfigPatch{} })
+		return voiceASRPatch
+	}
+	ensurePushCats := func() *PushCategoriesView {
+		if !pushCatsDirty {
+			pushCatsVal = h.GetPushCategories()
+			pushCatsDirty = true
+		}
+		return &pushCatsVal
+	}
+	ensureQuotaAlerts := func() *state.QuotaAlertsConfig {
+		if !quotaAlertsDirty {
+			quotaAlertsVal = h.GetQuotaAlertsConfig()
+			quotaAlertsDirty = true
+		}
+		return &quotaAlertsVal
 	}
 	ensureBotPatch := func(bid string) *BotUpdate {
 		if p, ok := botPatches[bid]; ok {
@@ -178,10 +236,6 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	ensureMemPatch := func() *MemoryConfigPatch {
 		zzIf(memPatch == nil, func() { memPatch = &MemoryConfigPatch{} })
 		return memPatch
-	}
-	ensureUpdatePatch := func() *update.ConfigPatch {
-		zzIf(updatePatch == nil, func() { updatePatch = &update.ConfigPatch{} })
-		return updatePatch
 	}
 	for i := range resolved {
 		item := &resolved[i]
@@ -225,6 +279,60 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			hasDefCoordApprove, defCoordApproveVal = true, val.(bool)
 		case item.Key == "defaults.composerPredictionsEnabled":
 			hasDefComposerPred, defComposerPredVal = true, val.(bool)
+		case item.Key == "defaults.timezone":
+			hasDefTimezone, defTimezoneVal = true, val.(string)
+		case item.Key == "defaults.strictHarnessIsolation":
+			hasDefStrictIsolation, defStrictIsolationVal = true, val.(bool)
+		case item.Key == "defaults.primaryBotId":
+			hasDefPrimaryBot, defPrimaryBotVal = true, val.(string)
+		case strings.HasPrefix(item.Key, "backgroundModel."):
+			applyBackgroundModelSettingField(ensureBgModelPatch(), strings.TrimPrefix(item.Key, "backgroundModel."), val)
+		case strings.HasPrefix(item.Key, "voicePolishModel."):
+			applyBackgroundModelSettingField(ensureVoicePolishPatch(), strings.TrimPrefix(item.Key, "voicePolishModel."), val)
+		case item.Key == "voice.language":
+			s := val.(string)
+			ensureVoicePrefsPatch().Language = &s
+		case item.Key == "voice.polishEnabled":
+			b := val.(bool)
+			ensureVoicePrefsPatch().PolishEnabled = &b
+		case item.Key == "voice.customVocabulary":
+			terms := parseCardVocabularyTerms(val.(string))
+			ensureVoicePrefsPatch().CustomVocabulary = &terms
+		case strings.HasPrefix(item.Key, "voice.asr."):
+			applyVoiceASRSettingField(ensureVoiceASRPatch(), strings.TrimPrefix(item.Key, "voice.asr."), val)
+		case strings.HasPrefix(item.Key, "push.categories."):
+			pc := ensurePushCats()
+			b := val.(bool)
+			switch strings.TrimPrefix(item.Key, "push.categories.") {
+			case "bot":
+				pc.Bot = b
+			case "approvalsAndTakeover":
+				pc.ApprovalsAndTakeover = b
+			case "projectSync":
+				pc.ProjectSync = b
+			case "quota":
+				pc.Quota = b
+			case "systemAndMesh":
+				pc.SystemAndMesh = b
+			}
+		case strings.HasPrefix(item.Key, "quotaAlerts."):
+			qa := ensureQuotaAlerts()
+			switch strings.TrimPrefix(item.Key, "quotaAlerts.") {
+			case "enabled":
+				qa.Enabled = val.(bool)
+			case "warnPercent":
+				qa.WarnPercent = val.(int)
+			case "criticalPercent":
+				qa.CriticalPercent = val.(int)
+			case "dailyCap":
+				qa.DailyCap = val.(int)
+			case "quietHoursEnabled":
+				qa.QuietHoursEnabled = val.(bool)
+			case "quietHoursStart":
+				qa.QuietHoursStart = val.(string)
+			case "quietHoursEnd":
+				qa.QuietHoursEnd = val.(string)
+			}
 		case strings.HasPrefix(item.Key, "defaults.models."):
 			zzIf(defPerHarness == nil, func() { defPerHarness = make(map[string]string) })
 			defPerHarness[strings.TrimPrefix(item.Key, "defaults.models.")] = val.(string)
@@ -295,22 +403,89 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		case strings.HasPrefix(item.Key, "sessionContext."):
 			field := strings.TrimPrefix(item.Key, "sessionContext.")
 			applySessionContextField(ensureGlobalSC(), field, val)
+		case item.Key == "memory.embedding.idleTimeoutSec":
+			nodeTarget := ""
+			if !h.isLocalCardHostTarget(item.Target) {
+				nodeTarget = strings.TrimSpace(item.Target)
+			}
+			n := val.(int)
+			ensureHostLocalEmbed(nodeTarget).IdleTimeoutSec = &n
+		case item.Key == "memory.embedding.mirrorUrl":
+			nodeTarget := ""
+			if !h.isLocalCardHostTarget(item.Target) {
+				nodeTarget = strings.TrimSpace(item.Target)
+			}
+			s := val.(string)
+			ensureHostLocalEmbed(nodeTarget).MirrorURL = &s
 		case strings.HasPrefix(item.Key, "memory."):
 			applyMemorySettingPatch(ensureMemPatch(), item.Key, val)
-		case item.Key == "node.priorityTier":
-			nodeTarget := strings.TrimSpace(item.Target)
-			zzIf(strings.EqualFold(nodeTarget, "local"), func() { nodeTarget = "" })
-			s := val.(string)
-			ensureNodePatch(nodeTarget).tier = &s
-		case item.Key == "node.priorityWeight":
-			nodeTarget := strings.TrimSpace(item.Target)
-			zzIf(strings.EqualFold(nodeTarget, "local"), func() { nodeTarget = "" })
-			n := val.(int)
-			ensureNodePatch(nodeTarget).weight = &n
+		case spec.isNodeScoped:
+			nodeTarget := ""
+			if !h.isLocalCardHostTarget(item.Target) {
+				nodeTarget = strings.TrimSpace(item.Target)
+			}
+			switch item.Key {
+			case "node.name":
+				s := val.(string)
+				ensureHostPatch(nodeTarget).NodeName = &s
+			case "node.priorityTier":
+				s := val.(string)
+				ensureHostPatch(nodeTarget).PriorityTier = &s
+			case "node.priorityWeight":
+				n := val.(int)
+				ensureHostPatch(nodeTarget).PriorityWeight = &n
+			case "node.maxPermissionMode":
+				s := val.(string)
+				ensureHostPatch(nodeTarget).MaxPermissionMode = &s
+			case "node.permissions":
+				list := append([]string(nil), val.([]string)...)
+				ensureHostPatch(nodeTarget).Permissions = &list
+			case "desktop.allowPeerView":
+				b := val.(bool)
+				ensureHostPatch(nodeTarget).AllowPeerView = &b
+			case "desktop.allowPeerControl":
+				b := val.(bool)
+				ensureHostPatch(nodeTarget).AllowPeerControl = &b
+			case "intranet.allowPeerAccess":
+				b := val.(bool)
+				ensureHostPatch(nodeTarget).AllowPeerIntranet = &b
+			case "host.localAsr.enabled":
+				b := val.(bool)
+				ensureHostLocalASR(nodeTarget).Enabled = &b
+			case "host.localAsr.baseUrl":
+				s := val.(string)
+				ensureHostLocalASR(nodeTarget).BaseURL = &s
+			case "host.localAsr.model":
+				s := val.(string)
+				ensureHostLocalASR(nodeTarget).Model = &s
+			case "host.localAsr.idleTimeoutSec":
+				n := val.(int)
+				ensureHostLocalASR(nodeTarget).IdleTimeoutSec = &n
+			case "host.localAsr.mirrorUrl":
+				s := val.(string)
+				ensureHostLocalASR(nodeTarget).MirrorURL = &s
+			case "host.localEmbed.enabled":
+				b := val.(bool)
+				ensureHostLocalEmbed(nodeTarget).Enabled = &b
+			case "host.localEmbed.baseUrl":
+				s := val.(string)
+				ensureHostLocalEmbed(nodeTarget).BaseURL = &s
+			case "host.localEmbed.model":
+				s := val.(string)
+				ensureHostLocalEmbed(nodeTarget).Model = &s
+			case "host.localEmbed.idleTimeoutSec":
+				n := val.(int)
+				ensureHostLocalEmbed(nodeTarget).IdleTimeoutSec = &n
+			case "host.localEmbed.mirrorUrl":
+				s := val.(string)
+				ensureHostLocalEmbed(nodeTarget).MirrorURL = &s
+			default:
+				if strings.HasPrefix(item.Key, "update.") {
+					applyUpdateSettingField(ensureHostUpdate(nodeTarget), item.Key, val)
+				}
+			}
 		case item.Key == "general.sharedUserMd":
 			hasUserMD, userMDVal = true, val.(string)
-		case strings.HasPrefix(item.Key, "update."):
-			applyUpdateSettingField(ensureUpdatePatch(), item.Key, val)
 		}
 	}
 	curDeskHarness, curDeskModel := h.DesktopWorkerSnapshot()
@@ -418,36 +593,115 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			return nil, "", false, false, err
 		}
 	}
-	hasRemoteNodePatch := false
-	for _, nid := range nodeOrder {
-		np := nodePatches[nid]
-		if np.tier != nil {
-			if _, err := protocol.NormalizePriorityTier(*np.tier); err != nil {
+	if bgModelPatch != nil {
+		if err := h.ValidateBackgroundModelPatch(*bgModelPatch); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	if voicePolishPatch != nil {
+		if err := h.ValidateVoicePolishModelPatch(*voicePolishPatch); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	if voicePrefsPatch != nil {
+		if err := h.ValidateVoicePrefsPatch(*voicePrefsPatch); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	if voiceASRPatch != nil {
+		if err := h.ValidateVoiceASRPatch(*voiceASRPatch); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	if hasDefPrimaryBot {
+		if _, ok := h.GetBot(defPrimaryBotVal); !ok {
+			return nil, "", false, false, fmt.Errorf("bot %q not found: %w", defPrimaryBotVal, ErrBotNotFound)
+		}
+	}
+	if quotaAlertsDirty {
+		if err := state.NormalizeAndValidateQuotaAlertsConfig(&quotaAlertsVal); err != nil {
+			return nil, "", false, false, err
+		}
+	}
+	hasLocalUpdate := false
+	hasRemoteHost := false
+	hasRemoteUpdate := false
+	for _, nid := range hostOrder {
+		hp := hostPatches[nid]
+		if hp.NodeName != nil && len(strings.TrimSpace(*hp.NodeName)) > 64 {
+			return nil, "", false, false, fmt.Errorf("device name must be at most 64 characters")
+		}
+		if hp.PriorityTier != nil {
+			if _, err := protocol.NormalizePriorityTier(*hp.PriorityTier); err != nil {
 				return nil, "", false, false, err
 			}
 		}
-		if np.weight != nil {
-			if err := protocol.ValidatePriorityWeight(*np.weight); err != nil {
+		if hp.PriorityWeight != nil {
+			if err := protocol.ValidatePriorityWeight(*hp.PriorityWeight); err != nil {
 				return nil, "", false, false, err
 			}
 		}
-		zzIf(nid != "", func() { hasRemoteNodePatch = true })
-	}
-	if hasRemoteNodePatch {
-		h.cardHooksMu.RLock()
-		hasHook := h.remoteNodePriorityHook != nil
-		h.cardHooksMu.RUnlock()
-		if !hasHook {
-			return nil, "", false, false, fmt.Errorf("remote node priority unavailable")
+		if hp.Permissions != nil {
+			if _, err := node.ValidatePermissionsList(*hp.Permissions); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.MaxPermissionMode != nil {
+			if _, err := config.NormalizePermissionMode(*hp.MaxPermissionMode); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.LocalAsr != nil {
+			if err := config.ValidateHostLocalASRConfig(mergeHostLocalASRExpanded(nil, *hp.LocalAsr)); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.LocalEmbed != nil {
+			if err := config.ValidateHostLocalEmbedConfig(mergeHostLocalEmbedExpanded(nil, *hp.LocalEmbed)); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if nid == "" {
+			zzIf(hp.Update != nil, func() { hasLocalUpdate = true })
+		} else {
+			zzIf(hp.HasHostSettingsFields(), func() { hasRemoteHost = true })
+			zzIf(hp.Update != nil, func() { hasRemoteUpdate = true })
 		}
 	}
-	if updatePatch != nil {
+	if hasLocalUpdate {
 		h.cardHooksMu.RLock()
 		hasHook := h.updateConfigHook != nil
 		h.cardHooksMu.RUnlock()
 		if !hasHook {
 			return nil, "", false, false, fmt.Errorf("update settings unavailable")
 		}
+	}
+	if hasRemoteHost {
+		h.cardHooksMu.RLock()
+		hasApply := h.remoteHostSettingsApplyHook != nil || h.remoteNodePriorityHook != nil
+		h.cardHooksMu.RUnlock()
+		if !hasApply {
+			return nil, "", false, false, fmt.Errorf("remote host settings unavailable")
+		}
+	}
+	if hasRemoteUpdate {
+		h.cardHooksMu.RLock()
+		hasHook := h.remoteUpdateConfigHook != nil
+		h.cardHooksMu.RUnlock()
+		if !hasHook {
+			return nil, "", false, false, fmt.Errorf("remote host update settings unavailable")
+		}
+	}
+	// Apply remote host patches first so an offline/unreachable remote host fails
+	// cleanly before mutating local/global state.
+	for _, nid := range hostOrder {
+		if nid == "" {
+			continue
+		}
+		if err := h.applyRemoteHostSettings(ctx, nid, *hostPatches[nid]); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
 	}
 	h.cfgPersist.beginBatch()
 	batchEnded := false
@@ -502,6 +756,61 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		}
 		mutatedSettings = true
 	}
+	if hasDefTimezone {
+		if err := h.SetDefaultTimezone(defTimezoneVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if hasDefStrictIsolation {
+		if err := h.SetStrictHarnessIsolation(defStrictIsolationVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if hasDefPrimaryBot {
+		if err := h.SetPrimaryBotID(defPrimaryBotVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+		mutatedBots = true
+	}
+	if bgModelPatch != nil {
+		if err := h.SetBackgroundModelConfig(*bgModelPatch); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if voicePolishPatch != nil {
+		if err := h.SetVoicePolishModelConfig(*voicePolishPatch); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if voicePrefsPatch != nil {
+		if err := h.SetVoicePrefsConfig(*voicePrefsPatch); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if voiceASRPatch != nil {
+		if err := h.SetVoiceASRConfig(*voiceASRPatch); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if pushCatsDirty {
+		if _, err := h.SetPushCategories(pushCatsVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
+	if quotaAlertsDirty {
+		if err := h.SetQuotaAlertsConfig(quotaAlertsVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+	}
 	if hasDefModel || len(defPerHarness) > 0 {
 		if err := h.SetDefaultModels(nextDefModel, nextPerHarness); err != nil {
 			return nil, "", false, false, err
@@ -527,13 +836,49 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		}
 		mutatedSettings = true
 	}
-	for _, nid := range nodeOrder {
-		if np := nodePatches[nid]; nid == "" {
-			if err := h.SetNodePriority(np.tier, np.weight); err != nil {
+	if hp, ok := hostPatches[""]; ok {
+		if hp.NodeName != nil {
+			if err := h.SetNodeName(*hp.NodeName); err != nil {
 				return nil, "", false, false, err
 			}
-		} else {
-			if err := h.applyRemoteNodePriority(nid, np.tier, np.weight); err != nil {
+		}
+		if hp.PriorityTier != nil || hp.PriorityWeight != nil {
+			if err := h.SetNodePriority(hp.PriorityTier, hp.PriorityWeight); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.Permissions != nil {
+			if err := h.SetNodePermissions(*hp.Permissions); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.MaxPermissionMode != nil {
+			if err := h.SetNodeMaxPermissionMode(*hp.MaxPermissionMode); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.AllowPeerView != nil || hp.AllowPeerControl != nil {
+			if _, err := h.SetDesktopSharing(hp.AllowPeerView, hp.AllowPeerControl); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.AllowPeerIntranet != nil {
+			if _, err := h.SetIntranetAllowPeerAccess(hp.AllowPeerIntranet); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.LocalAsr != nil {
+			if err := h.SetHostLocalASRConfig(*hp.LocalAsr); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.LocalEmbed != nil {
+			if err := h.SetHostLocalEmbedConfig(*hp.LocalEmbed); err != nil {
+				return nil, "", false, false, err
+			}
+		}
+		if hp.Update != nil {
+			if err := h.applyUpdateConfigPatch(*hp.Update); err != nil {
 				return nil, "", false, false, err
 			}
 		}
@@ -541,12 +886,6 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	}
 	if hasUserMD {
 		if err := h.SetSharedUserMD(userMDVal); err != nil {
-			return nil, "", false, false, err
-		}
-		mutatedSettings = true
-	}
-	if updatePatch != nil {
-		if err := h.applyUpdateConfigPatch(*updatePatch); err != nil {
 			return nil, "", false, false, err
 		}
 		mutatedSettings = true
@@ -614,6 +953,10 @@ func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		s := val.(string)
 		mp.Embedding.LocalModel = &s
+	case "memory.embedding.preferredHost":
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
+		s := val.(string)
+		mp.Embedding.PreferredHost = &s
 	case "memory.embedding.idleTimeoutSec":
 		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		n := val.(int)
@@ -631,6 +974,45 @@ func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 		s := val.(string)
 		mp.Embedding.Model = &s
 	}
+}
+func applyBackgroundModelSettingField(p *BackgroundModelConfigPatch, field string, val any) {
+	s := val.(string)
+	switch field {
+	case "provider":
+		p.Provider = &s
+	case "harness":
+		p.Harness = &s
+	case "model":
+		p.Model = &s
+	case "baseUrl":
+		p.BaseURL = &s
+	}
+}
+func applyVoiceASRSettingField(p *VoiceASRConfigPatch, field string, val any) {
+	s := val.(string)
+	switch field {
+	case "provider":
+		p.Provider = &s
+	case "localModel":
+		p.LocalModel = &s
+	case "preferredHost":
+		p.PreferredHost = &s
+	case "baseUrl":
+		p.BaseURL = &s
+	case "model":
+		p.Model = &s
+	}
+}
+func parseCardVocabularyTerms(raw string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ',' || r == ';'
+	}) {
+		if t := strings.TrimSpace(part); t != "" {
+			out = append(out, t)
+		}
+	}
+	return config.NormalizeVoiceVocabulary(out)
 }
 func applyUpdateSettingField(up *update.ConfigPatch, key string, val any) {
 	switch key {

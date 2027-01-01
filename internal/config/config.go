@@ -539,6 +539,58 @@ func CloneProjects(in []project.ProjectConfig) []project.ProjectConfig {
 	return out
 }
 
+// HostLocalASRConfig stores voice recognition service configuration strictly
+// scoped to a single host (e.g. a local FunASR/MLX-Whisper/faster-whisper
+// endpoint, managed whisper-server idle timeout, and model download mirror).
+// It lives under NodeConfig and is NEVER exported in PortableBundle.
+type HostLocalASRConfig struct {
+	Enabled        bool   `json:"enabled,omitempty"`
+	BaseURL        string `json:"baseUrl,omitempty"`
+	Model          string `json:"model,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	APIKeyVaultRef string `json:"apiKeyVaultRef,omitempty"`
+	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL      string `json:"mirrorUrl,omitempty"`
+}
+
+func (c *HostLocalASRConfig) IsActive() bool {
+	return c != nil && c.Enabled && strings.TrimSpace(c.BaseURL) != ""
+}
+
+func CloneHostLocalASRConfig(c *HostLocalASRConfig) *HostLocalASRConfig {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	return &cp
+}
+
+// HostLocalEmbedConfig stores local embedding service configuration strictly
+// scoped to a single host (e.g. a local Ollama/vLLM embedding endpoint,
+// managed llama-server idle timeout, and model download mirror).
+// It lives under NodeConfig and is NEVER exported in PortableBundle.
+type HostLocalEmbedConfig struct {
+	Enabled        bool   `json:"enabled,omitempty"`
+	BaseURL        string `json:"baseUrl,omitempty"`
+	Model          string `json:"model,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	APIKeyVaultRef string `json:"apiKeyVaultRef,omitempty"`
+	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL      string `json:"mirrorUrl,omitempty"`
+}
+
+func (c *HostLocalEmbedConfig) IsActive() bool {
+	return c != nil && c.Enabled && strings.TrimSpace(c.BaseURL) != ""
+}
+
+func CloneHostLocalEmbedConfig(c *HostLocalEmbedConfig) *HostLocalEmbedConfig {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	return &cp
+}
+
 type NodeConfig struct {
 	Enabled            bool                  `json:"enabled,omitempty"`
 	ID                 string                `json:"id,omitempty"`
@@ -550,6 +602,8 @@ type NodeConfig struct {
 	Workspaces         []NodeWorkspaceConfig `json:"workspaces,omitempty"`
 	RestrictWorkspaces bool                  `json:"restrictWorkspaces,omitempty"`
 	MaxPermissionMode  string                `json:"maxPermissionMode,omitempty"`
+	LocalASR           *HostLocalASRConfig   `json:"localAsr,omitempty"`
+	LocalEmbed         *HostLocalEmbedConfig `json:"localEmbed,omitempty"`
 }
 
 func (n *NodeConfig) EffectivePriorityTier() string {
@@ -1872,6 +1926,7 @@ type HubConfig struct {
 	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	GlobalPermissionModeMigrated    bool                    `json:"globalPermissionModeMigrated,omitempty"`
 	GlobalModelHarnessMigrated      bool                    `json:"globalModelHarnessMigrated,omitempty"`
+	HostLocalServicesMigrated       bool                    `json:"hostLocalServicesMigrated,omitempty"`
 	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
 	DefaultTimezone                 string                  `json:"defaultTimezone,omitempty"`

@@ -34,8 +34,14 @@ var (
 	memoryEmbedProviderChoices   = []state.ChatCardChoice{{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}
 	memoryEmbedLocalModelChoices = []state.ChatCardChoice{{Value: "embeddinggemma-300m", Label: "EmbeddingGemma 300M (Q8_0)"}, {Value: "qwen3-embedding-0.6b", Label: "Qwen3-Embedding 0.6B (Q8_0)"}}
 	nodePriorityTierChoices      = []state.ChatCardChoice{{Value: protocol.PeerPriorityPrimary, LabelKey: "nodePriorityPrimary"}, {Value: protocol.PeerPriorityStandard, LabelKey: "nodePriorityStandard"}, {Value: protocol.PeerPriorityOnDemand, LabelKey: "nodePriorityOnDemand"}, {Value: protocol.PeerPriorityClientOnly, LabelKey: "nodePriorityClientOnly"}}
+	nodeMaxPermModeChoices       = []state.ChatCardChoice{{Value: "", LabelKey: "cardSettingFollowDefault"}, {Value: config.PermissionModeAuto, LabelKey: "permMode_auto"}, {Value: config.PermissionModeAsk, LabelKey: "permMode_ask"}, {Value: config.PermissionModePlan, LabelKey: "permMode_plan"}}
 	updateIntervalChoices        = []state.ChatCardChoice{{Value: "30m", LabelKey: "updateInterval_30m"}, {Value: "1h", LabelKey: "updateInterval_1h"}, {Value: "6h", LabelKey: "updateInterval_6h"}, {Value: "24h", LabelKey: "updateInterval_24h"}}
 	updateChannelChoices         = []state.ChatCardChoice{{Value: update.ChannelStable, LabelKey: "updateChannel_stable"}, {Value: update.ChannelPrerelease, LabelKey: "updateChannel_prerelease"}}
+	bgModelProviderChoices       = []state.ChatCardChoice{{Value: config.BackgroundModelProviderHarness, LabelKey: "bgModelProviderHarness"}, {Value: config.BackgroundModelProviderOpenAI, LabelKey: "bgModelProviderOpenAI"}}
+	voiceLanguageChoices         = []state.ChatCardChoice{{Value: "auto", LabelKey: "voiceLangAuto"}, {Value: "zh", LabelKey: "voiceLangZh"}, {Value: "en", LabelKey: "voiceLangEn"}}
+	voiceASRProviderChoices      = []state.ChatCardChoice{{Value: config.VoiceASRProviderLocal, LabelKey: "voiceAsrProviderLocal"}, {Value: config.VoiceASRProviderCustom, LabelKey: "voiceAsrProviderCustom"}}
+	voiceASRLocalModelChoices    = []state.ChatCardChoice{{Value: "whisper-large-v3-turbo-q5", Label: "Whisper Large v3 Turbo (Q5_0)"}, {Value: "whisper-medium-q5", Label: "Whisper Medium (Q5_0)"}, {Value: "whisper-small-q5", Label: "Whisper Small (Q5_0)"}}
+	compactionModeChoices        = []state.ChatCardChoice{{Value: config.CompactionModeAuto, LabelKey: "compactionModeAuto"}, {Value: config.CompactionModePebbleRollover, LabelKey: "compactionModePebbleRollover"}, {Value: config.CompactionModeNative, LabelKey: "compactionModeNative"}}
 )
 
 func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, bool) {
@@ -56,6 +62,14 @@ func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, boo
 		return cardSettingSpec{control: "int", labelKey: "cardSettingContextWindowTokens", min: intPtr(0), max: intPtr(config.MaxSessionContextWindowTokens), isBotScoped: botScoped}, true
 	case "autoCompactThresholdPct":
 		return cardSettingSpec{control: "int", labelKey: "ctxAutoCompactThresholdLabel", min: intPtr(config.MinSessionAutoCompactThreshold), max: intPtr(config.MaxSessionAutoCompactThreshold), unit: "%", isBotScoped: botScoped}, true
+	case "compactionMode":
+		return cardSettingSpec{control: "enum", labelKey: "cardSettingCompactionMode", choices: compactionModeChoices, isBotScoped: botScoped}, true
+	case "minCompactGrowthTokens":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingMinCompactGrowthTokens", min: intPtr(config.MinSessionMinCompactGrowthTokens), max: intPtr(config.MaxSessionMinCompactGrowthTokens), isBotScoped: botScoped}, true
+	case "softCompactThresholdPct":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingSoftCompactThresholdPct", min: intPtr(config.MinSessionSoftCompactThresholdPct), max: intPtr(config.MaxSessionSoftCompactThresholdPct), unit: "%", isBotScoped: botScoped}, true
+	case "idleCompactGraceSec":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingIdleCompactGraceSec", min: intPtr(0), max: intPtr(config.MaxSessionIdleCompactGraceSec), unit: "s", isBotScoped: botScoped}, true
 	default:
 		return cardSettingSpec{}, false
 	}
@@ -109,6 +123,44 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingCoordinatorCanApprove"}, nil
 	case "defaults.composerPredictionsEnabled":
 		return cardSettingSpec{control: "bool", labelKey: "composerPredictionsLabel"}, nil
+	case "defaults.timezone":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingDefaultTimezone", allowEmpty: true}, nil
+	case "defaults.strictHarnessIsolation":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingStrictHarnessIsolation"}, nil
+	case "defaults.primaryBotId":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingPrimaryBotId"}, nil
+	case "backgroundModel.provider":
+		return cardSettingSpec{control: "enum", labelKey: "bgModelProvider", choices: bgModelProviderChoices}, nil
+	case "backgroundModel.harness":
+		return cardSettingSpec{control: "harness", labelKey: "cardSettingBgModelHarness", allowEmpty: true}, nil
+	case "backgroundModel.model":
+		return cardSettingSpec{control: "model", labelKey: "bgModelModel", harnessKey: "backgroundModel.harness", allowEmpty: true}, nil
+	case "backgroundModel.baseUrl":
+		return cardSettingSpec{control: "text", labelKey: "bgModelBaseUrl", allowEmpty: true}, nil
+	case "voicePolishModel.provider":
+		return cardSettingSpec{control: "enum", labelKey: "cardSettingVoicePolishProvider", choices: bgModelProviderChoices}, nil
+	case "voicePolishModel.harness":
+		return cardSettingSpec{control: "harness", labelKey: "cardSettingVoicePolishHarness", allowEmpty: true}, nil
+	case "voicePolishModel.model":
+		return cardSettingSpec{control: "model", labelKey: "cardSettingVoicePolishModel", harnessKey: "voicePolishModel.harness", allowEmpty: true}, nil
+	case "voicePolishModel.baseUrl":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingVoicePolishBaseUrl", allowEmpty: true}, nil
+	case "voice.language":
+		return cardSettingSpec{control: "enum", labelKey: "voiceLanguageLabel", choices: voiceLanguageChoices}, nil
+	case "voice.polishEnabled":
+		return cardSettingSpec{control: "bool", labelKey: "voicePolishToggle"}, nil
+	case "voice.customVocabulary":
+		return cardSettingSpec{control: "textarea", labelKey: "voiceDictionaryTitle", allowEmpty: true}, nil
+	case "voice.asr.provider":
+		return cardSettingSpec{control: "enum", labelKey: "cardSettingVoiceAsrProvider", choices: voiceASRProviderChoices}, nil
+	case "voice.asr.localModel":
+		return cardSettingSpec{control: "enum", labelKey: "voiceLocalAsrModelLabel", choices: voiceASRLocalModelChoices}, nil
+	case "voice.asr.preferredHost":
+		return cardSettingSpec{control: "text", labelKey: "modelHostRunLocationLabel", allowEmpty: true}, nil
+	case "voice.asr.baseUrl":
+		return cardSettingSpec{control: "text", labelKey: "voiceAsrBaseUrl", allowEmpty: true}, nil
+	case "voice.asr.model":
+		return cardSettingSpec{control: "text", labelKey: "voiceAsrModel", allowEmpty: true}, nil
 	case "bot.harness":
 		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotHarness", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.model":
@@ -169,30 +221,88 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "enum", labelKey: "cardSettingMemoryEmbedProvider", choices: memoryEmbedProviderChoices}, nil
 	case "memory.embedding.localModel":
 		return cardSettingSpec{control: "enum", labelKey: "cardSettingMemoryEmbedLocalModel", choices: memoryEmbedLocalModelChoices}, nil
+	case "memory.embedding.preferredHost":
+		return cardSettingSpec{control: "text", labelKey: "modelHostRunLocationLabel", allowEmpty: true}, nil
 	case "memory.embedding.idleTimeoutSec":
-		return cardSettingSpec{control: "int", labelKey: "cardSettingMemoryEmbedIdleSec", min: intPtr(0), max: intPtr(config.MaxMemoryEmbedIdleSec), unit: "s"}, nil
+		return cardSettingSpec{control: "int", labelKey: "cardSettingMemoryEmbedIdleSec", min: intPtr(0), max: intPtr(config.MaxMemoryEmbedIdleSec), unit: "s", isNodeScoped: true}, nil
 	case "memory.embedding.mirrorUrl":
-		return cardSettingSpec{control: "text", labelKey: "cardSettingMemoryEmbedMirrorUrl", allowEmpty: true}, nil
+		return cardSettingSpec{control: "text", labelKey: "cardSettingMemoryEmbedMirrorUrl", allowEmpty: true, isNodeScoped: true}, nil
 	case "memory.embedding.baseUrl":
 		return cardSettingSpec{control: "text", labelKey: "cardSettingMemoryEmbedBaseUrl", allowEmpty: true}, nil
 	case "memory.embedding.model":
 		return cardSettingSpec{control: "text", labelKey: "cardSettingMemoryEmbedModel", allowEmpty: true}, nil
+	case "push.categories.bot":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingPushCatBot"}, nil
+	case "push.categories.approvalsAndTakeover":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingPushCatApprovals"}, nil
+	case "push.categories.projectSync":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingPushCatProjectSync"}, nil
+	case "push.categories.quota":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingPushCatQuota"}, nil
+	case "push.categories.systemAndMesh":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingPushCatSystem"}, nil
+	case "quotaAlerts.enabled":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingQuotaAlertsEnabled"}, nil
+	case "quotaAlerts.warnPercent":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingQuotaAlertsWarnPct", min: intPtr(1), max: intPtr(100), unit: "%"}, nil
+	case "quotaAlerts.criticalPercent":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingQuotaAlertsCriticalPct", min: intPtr(1), max: intPtr(100), unit: "%"}, nil
+	case "quotaAlerts.dailyCap":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingQuotaAlertsDailyCap", min: intPtr(0), max: intPtr(1000)}, nil
+	case "quotaAlerts.quietHoursEnabled":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingQuotaAlertsQuietEnabled"}, nil
+	case "quotaAlerts.quietHoursStart":
+		return cardSettingSpec{control: "time", labelKey: "cardSettingQuotaAlertsQuietStart"}, nil
+	case "quotaAlerts.quietHoursEnd":
+		return cardSettingSpec{control: "time", labelKey: "cardSettingQuotaAlertsQuietEnd"}, nil
+	case "node.name":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingNodeName", isNodeScoped: true}, nil
 	case "node.priorityTier":
 		return cardSettingSpec{control: "enum", labelKey: "nodePriorityLabel", choices: nodePriorityTierChoices, isNodeScoped: true}, nil
 	case "node.priorityWeight":
 		return cardSettingSpec{control: "int", labelKey: "cardSettingNodePriorityWeight", min: intPtr(1), max: intPtr(1000), isNodeScoped: true}, nil
+	case "node.maxPermissionMode":
+		return cardSettingSpec{control: "enum", labelKey: "cardSettingNodeMaxPermMode", choices: nodeMaxPermModeChoices, allowEmpty: true, isNodeScoped: true}, nil
+	case "node.permissions":
+		return cardSettingSpec{control: "permissions", labelKey: "cardSettingNodePermissions", isNodeScoped: true}, nil
+	case "desktop.allowPeerView":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingDesktopAllowPeerView", isNodeScoped: true}, nil
+	case "desktop.allowPeerControl":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingDesktopAllowPeerControl", isNodeScoped: true}, nil
+	case "intranet.allowPeerAccess":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingIntranetAllowPeerAccess", isNodeScoped: true}, nil
+	case "host.localAsr.enabled":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingHostLocalAsrEnabled", isNodeScoped: true}, nil
+	case "host.localAsr.baseUrl":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingHostLocalAsrBaseUrl", allowEmpty: true, isNodeScoped: true}, nil
+	case "host.localAsr.model":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingHostLocalAsrModel", allowEmpty: true, isNodeScoped: true}, nil
+	case "host.localAsr.idleTimeoutSec":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingHostLocalAsrIdleSec", min: intPtr(0), max: intPtr(config.MaxVoiceASRIdleSec), unit: "s", isNodeScoped: true}, nil
+	case "host.localAsr.mirrorUrl":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingHostLocalAsrMirrorUrl", allowEmpty: true, isNodeScoped: true}, nil
+	case "host.localEmbed.enabled":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingHostLocalEmbedEnabled", isNodeScoped: true}, nil
+	case "host.localEmbed.baseUrl":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingHostLocalEmbedBaseUrl", allowEmpty: true, isNodeScoped: true}, nil
+	case "host.localEmbed.model":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingHostLocalEmbedModel", allowEmpty: true, isNodeScoped: true}, nil
+	case "host.localEmbed.idleTimeoutSec":
+		return cardSettingSpec{control: "int", labelKey: "cardSettingMemoryEmbedIdleSec", min: intPtr(0), max: intPtr(config.MaxMemoryEmbedIdleSec), unit: "s", isNodeScoped: true}, nil
+	case "host.localEmbed.mirrorUrl":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingMemoryEmbedMirrorUrl", allowEmpty: true, isNodeScoped: true}, nil
 	case "general.sharedUserMd":
 		return cardSettingSpec{control: "textarea", labelKey: "cardSettingSharedUserMd", allowEmpty: true}, nil
 	case "update.autoCheck":
-		return cardSettingSpec{control: "bool", labelKey: "updateAutoCheck"}, nil
+		return cardSettingSpec{control: "bool", labelKey: "updateAutoCheck", isNodeScoped: true}, nil
 	case "update.autoFollowPeers":
-		return cardSettingSpec{control: "bool", labelKey: "updateAutoFollowPeers"}, nil
+		return cardSettingSpec{control: "bool", labelKey: "updateAutoFollowPeers", isNodeScoped: true}, nil
 	case "update.interval":
-		return cardSettingSpec{control: "enum", labelKey: "updateInterval", choices: updateIntervalChoices}, nil
+		return cardSettingSpec{control: "enum", labelKey: "updateInterval", choices: updateIntervalChoices, isNodeScoped: true}, nil
 	case "update.channel":
-		return cardSettingSpec{control: "enum", labelKey: "updateChannel", choices: updateChannelChoices}, nil
+		return cardSettingSpec{control: "enum", labelKey: "updateChannel", choices: updateChannelChoices, isNodeScoped: true}, nil
 	case "update.proxy":
-		return cardSettingSpec{control: "text", labelKey: "cardSettingUpdateProxy", allowEmpty: true}, nil
+		return cardSettingSpec{control: "text", labelKey: "cardSettingUpdateProxy", allowEmpty: true, isNodeScoped: true}, nil
 	default:
 		return cardSettingSpec{}, fmt.Errorf("unsupported setting key %q", key)
 	}
@@ -402,6 +512,22 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 			return []string{}, nil
 		}
 		return norm, nil
+	case "permissions":
+		var list []string
+		var err error
+		if s, ok := raw.(string); ok {
+			for _, part := range strings.Split(s, ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					list = append(list, t)
+				}
+			}
+		} else {
+			list, err = coerceCardStringSlice(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+		}
+		return list, nil
 	case "textarea":
 		if raw == nil {
 			return "", nil
@@ -439,6 +565,19 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 			}
 			return norm, nil
 		}
+		if key == "defaults.timezone" {
+			norm, err := config.NormalizeTimezone(s)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+			return norm, nil
+		}
+		if key == "voice.asr.baseUrl" && config.IsLoopbackURL(s) {
+			return nil, fmt.Errorf("%s: loopback URLs belong to a single host; use host.localAsr.baseUrl with scope=\"host\" and targetHost", key)
+		}
+		if key == "memory.embedding.baseUrl" && config.IsLoopbackURL(s) {
+			return nil, fmt.Errorf("%s: loopback URLs belong to a single host; use host.localEmbed.baseUrl with scope=\"host\" and targetHost", key)
+		}
 		if s == "" && !spec.allowEmpty {
 			return nil, fmt.Errorf("%s cannot be empty", key)
 		}
@@ -446,48 +585,130 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 	}
 }
 func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) ([]state.ChatCardSetting, error) {
+	items, _, _, _, err := h.normalizeCardSettingsWithScope(botID, "", "", raw)
+	return items, err
+}
+func (h *Hub) normalizeCardSettingsWithScope(botID, reqScope, reqTargetHost string, raw []state.ChatCardSetting) ([]state.ChatCardSetting, string, string, string, error) {
+	normScope := strings.ToLower(strings.TrimSpace(reqScope))
+	switch normScope {
+	case "", "global", "host", "bot":
+	case "node", "device":
+		normScope = "host"
+	default:
+		return nil, "", "", "", fmt.Errorf("invalid card scope %q (expected global, host, or bot)", reqScope)
+	}
+	defaultHostID, defaultHostName, defaultHostLocal := "", "", true
+	if strings.TrimSpace(reqTargetHost) != "" {
+		defaultHostID, defaultHostName, defaultHostLocal = h.resolveCardTargetHost(reqTargetHost)
+		if normScope == "" {
+			normScope = "host"
+		}
+	}
 	if len(raw) == 0 {
-		return nil, nil
+		if normScope == "host" {
+			if defaultHostID == "" && defaultHostLocal {
+				defaultHostID, defaultHostName, _ = h.resolveCardTargetHost("local")
+			}
+			return nil, normScope, defaultHostID, defaultHostName, nil
+		}
+		return nil, normScope, "", "", nil
 	}
 	out, seen, presentBySlot := make([]state.ChatCardSetting, 0, len(raw)), make(map[string]bool, len(raw)), make(map[string]bool, len(raw))
-	for _, r := range raw {
-		k, t := strings.TrimSpace(r.Key), strings.TrimSpace(r.Target)
-		if t == "" && strings.HasPrefix(k, "bot.") {
-			t = botID
-		}
-		presentBySlot[cardSettingSlotKey(state.ChatCardSetting{Key: k, Target: t})] = true
-	}
-	curDeskHarness, _ := h.DesktopWorkerSnapshot()
-	curDefHarness := h.DefaultHarness()
-	for _, r := range raw {
+	remoteCache := make(map[string]*RemoteHostSettingsSnapshot)
+	// First pass: resolve targets so sibling harness lookups match canonical slot keys.
+	resolvedTargets := make([]string, len(raw))
+	resolvedTargetNames := make([]string, len(raw))
+	resolvedSpecs := make([]cardSettingSpec, len(raw))
+	for i, r := range raw {
 		key := strings.TrimSpace(r.Key)
 		spec, err := h.resolveCardSettingSpec(key)
 		if err != nil {
-			return nil, err
+			return nil, "", "", "", err
 		}
+		resolvedSpecs[i] = spec
 		target := strings.TrimSpace(r.Target)
+		targetName := ""
 		if spec.isBotScoped {
-			target = cmp.Or(target, botID)
-			if _, ok := h.GetBot(target); !ok {
-				return nil, fmt.Errorf("bot %q not found: %w", target, ErrBotNotFound)
+			if normScope == "global" || normScope == "host" {
+				return nil, "", "", "", fmt.Errorf("setting %q is bot-scoped and cannot be used with scope=%q", key, normScope)
 			}
+			target = cmp.Or(target, botID)
+			b, ok := h.GetBot(target)
+			if !ok {
+				return nil, "", "", "", fmt.Errorf("bot %q not found: %w", target, ErrBotNotFound)
+			}
+			targetName = cmp.Or(strings.TrimSpace(b.Name), target)
 		} else if spec.isNodeScoped {
-			if strings.EqualFold(target, "local") {
+			if normScope == "global" || normScope == "bot" {
+				return nil, "", "", "", fmt.Errorf("setting %q is host-scoped and cannot be used with scope=%q", key, normScope)
+			}
+			rawHost := cmp.Or(target, reqTargetHost)
+			canonID, dispName, isLocal := h.resolveCardTargetHost(rawHost)
+			if isLocal {
 				target = ""
+				targetName = dispName
+			} else {
+				target = canonID
+				targetName = dispName
 			}
 		} else {
+			if normScope == "host" || normScope == "bot" {
+				return nil, "", "", "", fmt.Errorf("setting %q is global-scoped and cannot be used with scope=%q", key, normScope)
+			}
 			target = ""
 		}
+		resolvedTargets[i] = target
+		resolvedTargetNames[i] = targetName
+		presentBySlot[cardSettingSlotKey(state.ChatCardSetting{Key: key, Target: target})] = true
+	}
+	curDeskHarness, _ := h.DesktopWorkerSnapshot()
+	curDefHarness := h.DefaultHarness()
+	scopeSet := make(map[string]bool, 3)
+	hostTargets := make(map[string]string)
+	for i, r := range raw {
+		key := strings.TrimSpace(r.Key)
+		spec := resolvedSpecs[i]
+		target := resolvedTargets[i]
+		targetName := resolvedTargetNames[i]
+		itemScope := "global"
+		if spec.isBotScoped {
+			itemScope = "bot"
+		} else if spec.isNodeScoped {
+			itemScope = "host"
+			canonID := target
+			if canonID == "" {
+				canonID, _, _ = h.resolveCardTargetHost("local")
+			}
+			hostTargets[canonID] = targetName
+		}
+		scopeSet[itemScope] = true
 		slot := cardSettingSlotKey(state.ChatCardSetting{Key: key, Target: target})
 		if seen[slot] {
-			return nil, fmt.Errorf("duplicate setting %q", key)
+			return nil, "", "", "", fmt.Errorf("duplicate setting %q", key)
 		}
 		seen[slot] = true
 		val, err := h.coerceAndValidateSettingValue(key, spec, r.Value)
 		if err != nil {
-			return nil, err
+			return nil, "", "", "", err
 		}
-		item := state.ChatCardSetting{Key: key, Target: target, Control: spec.control, LabelKey: spec.labelKey, Label: strings.TrimSpace(r.Label), AllowEmpty: spec.allowEmpty, Min: spec.min, Max: spec.max, Unit: spec.unit, Value: val}
+		item := state.ChatCardSetting{
+			Key:        key,
+			Scope:      itemScope,
+			Target:     target,
+			TargetName: targetName,
+			Control:    spec.control,
+			LabelKey:   spec.labelKey,
+			Label:      strings.TrimSpace(r.Label),
+			AllowEmpty: spec.allowEmpty,
+			Min:        spec.min,
+			Max:        spec.max,
+			Unit:       spec.unit,
+			Value:      val,
+		}
+		if curVal, hasCur := h.readCardSettingCurrentValue(item, spec, remoteCache); hasCur {
+			item.CurrentValue = curVal
+			item.HasCurrent = true
+		}
 		if len(spec.choices) > 0 {
 			item.Choices = append([]state.ChatCardChoice(nil), spec.choices...)
 		}
@@ -495,7 +716,7 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 			item.Harness = spec.harness
 		} else if explicitH := strings.TrimSpace(r.Harness); explicitH != "" && (spec.control == "model" || spec.harnessKey != "") {
 			if err := h.ValidateHarnessKey(explicitH); err != nil {
-				return nil, err
+				return nil, "", "", "", err
 			}
 			item.Harness = explicitH
 		}
@@ -511,14 +732,44 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 					item.Harness = curSubH
 				case "defaults.harness":
 					item.Harness = curDefHarness
+				case "backgroundModel.harness":
+					item.Harness = h.BackgroundModelConfig().Harness
+				case "voicePolishModel.harness":
+					item.Harness = h.VoicePolishModelConfig().Harness
 				case "bot.harness":
 					if b, ok := h.GetBot(target); ok {
 						item.Harness = b.Harness
+					}
+				case "bot.subagentHarness":
+					if b, ok := h.GetBot(target); ok {
+						item.Harness = b.SubagentHarness
 					}
 				}
 			}
 		}
 		out = append(out, item)
 	}
-	return out, nil
+	inferredScope := normScope
+	if inferredScope == "" {
+		if len(scopeSet) == 1 {
+			for s := range scopeSet {
+				inferredScope = s
+			}
+		} else if len(scopeSet) > 1 {
+			inferredScope = "mixed"
+		}
+	}
+	cardHostID, cardHostName := "", ""
+	if inferredScope == "host" {
+		if len(hostTargets) == 1 {
+			for hid, hname := range hostTargets {
+				cardHostID = hid
+				cardHostName = hname
+			}
+		} else if defaultHostID != "" {
+			cardHostID = defaultHostID
+			cardHostName = defaultHostName
+		}
+	}
+	return out, inferredScope, cardHostID, cardHostName, nil
 }

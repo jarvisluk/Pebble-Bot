@@ -342,6 +342,12 @@ func (h *Hub) LocalASRCapabilities() (models []string, warm bool) {
 		warm = h.localWhisper.IsWarm("")
 	}
 	h.lanesMu.RLock()
+	var hostLocalActive bool
+	var hostLocalModel string
+	if h.cfg != nil && h.cfg.Node != nil && h.cfg.Node.LocalASR != nil && h.cfg.Node.LocalASR.IsActive() {
+		hostLocalActive = true
+		hostLocalModel = strings.TrimSpace(h.cfg.Node.LocalASR.Model)
+	}
 	var isCustom bool
 	var customBaseURL, customModel string
 	if h.cfg != nil && h.cfg.VoiceASR != nil {
@@ -350,6 +356,20 @@ func (h *Hub) LocalASRCapabilities() (models []string, warm bool) {
 		customModel = strings.TrimSpace(h.cfg.VoiceASR.Model)
 	}
 	h.lanesMu.RUnlock()
+	if hostLocalActive {
+		tag := cmp.Or(hostLocalModel, "local-asr")
+		found := false
+		for _, m := range models {
+			if strings.EqualFold(m, tag) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			models = append(models, tag)
+		}
+		warm = true
+	}
 	if isCustom && customBaseURL != "" {
 		customTag := cmp.Or(customModel, "custom")
 		found := false
@@ -386,8 +406,8 @@ func (h *Hub) StartLocalASRInstall(modelID, mirrorURL string, activate bool) (Lo
 	}
 	if strings.TrimSpace(mirrorURL) == "" {
 		h.lanesMu.RLock()
-		if h.cfg != nil && h.cfg.VoiceASR != nil {
-			mirrorURL = strings.TrimSpace(h.cfg.VoiceASR.MirrorURL)
+		if la := h.effectiveHostLocalASRLocked(); la != nil {
+			mirrorURL = strings.TrimSpace(la.MirrorURL)
 		}
 		h.lanesMu.RUnlock()
 	}
@@ -495,6 +515,7 @@ func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *Voi
 	}
 	h.lanesMu.RLock()
 	prev := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	hostLocal := h.effectiveHostLocalASRLocked()
 	selfID := strings.TrimSpace(h.HostID())
 	h.lanesMu.RUnlock()
 
@@ -512,6 +533,11 @@ func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *Voi
 		v = prev
 	}
 	if v == nil || !v.IsConfigured() {
+		if patch == nil && hostLocal != nil && hostLocal.IsActive() {
+			peers := h.buildExecPlanePeers(ctx, "")
+			router := h.ExecPlane().Router()
+			return config.VoiceASRProviderLocal, router.SelectASRPeers(peers, "", "local", ""), true, nil
+		}
 		return "", nil, false, nil
 	}
 	prov := v.EffectiveProvider()
@@ -522,11 +548,22 @@ func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *Voi
 		if pref != "" && strings.EqualFold(pref, selfID) {
 			pref = "local"
 		}
-		primary := router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, "")
-		if patch == nil {
-			backup := router.SelectASRPeers(peers, "", pref, "")
-			primary = appendUniqueASRCandidates(primary, backup)
+		// Match preferred host or exact managed Whisper model first, then any online
+		// Mesh host exposing a local ASR service (host.localAsr.enabled) or Whisper model.
+		var primary []execplane.PeerCapability
+		if pref != "" {
+			prefPeers := router.SelectASRPeers(peers, "", pref, "")
+			for _, c := range prefPeers {
+				if (pref == "local" && c.IsLocal) || strings.EqualFold(strings.TrimSpace(c.PeerID), pref) || strings.EqualFold(strings.TrimSpace(c.Name), pref) {
+					primary = append(primary, c)
+					break
+				}
+			}
 		}
+		exact := router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, "")
+		primary = appendUniqueASRCandidates(primary, exact)
+		anyASR := router.SelectASRPeers(peers, "", pref, "")
+		primary = appendUniqueASRCandidates(primary, anyASR)
 		return prov, primary, true, nil
 	}
 	// Custom provider with an explicit non-empty BaseURL in the draft runs directly
@@ -564,15 +601,26 @@ func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *Voi
 func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
 	h.lanesMu.RLock()
 	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	hostLocal := h.effectiveHostLocalASRLocked()
 	cfgPath := h.cfg.ConfigPath
 	h.lanesMu.RUnlock()
 
 	envRef := config.RawVoiceASRAPIKeyEnvRef(cfgPath)
+	hostLocalActive := hostLocal != nil && hostLocal.IsActive()
+	effIdle := config.DefaultVoiceASRIdleSec
+	effMirror := ""
+	if hostLocal != nil {
+		if hostLocal.IdleTimeoutSec > 0 {
+			effIdle = hostLocal.IdleTimeoutSec
+		}
+		effMirror = strings.TrimSpace(hostLocal.MirrorURL)
+	}
 	out := RedactedVoiceASRConfig{
-		Configured:     v != nil && v.IsConfigured(),
-		EffectiveLabel: formatVoiceASREffectiveLabel(v),
+		Configured:     (v != nil && v.IsConfigured()) || hostLocalActive,
+		EffectiveLabel: cmp.Or(formatVoiceASREffectiveLabel(v), formatHostLocalASREffectiveLabel(hostLocal)),
 		APIKeyEnvRef:   envRef,
-		IdleTimeoutSec: config.DefaultVoiceASRIdleSec,
+		IdleTimeoutSec: effIdle,
+		MirrorURL:      effMirror,
 	}
 	rawKey, vaultRef := "", ""
 	if v != nil {
@@ -583,13 +631,17 @@ func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
 		if out.OwnerHostID != "" {
 			out.OwnerHostName = h.resolveHostDisplayName(out.OwnerHostID)
 		}
-		if v.IdleTimeoutSec > 0 {
+		if v.IdleTimeoutSec > 0 && effIdle == config.DefaultVoiceASRIdleSec {
 			out.IdleTimeoutSec = v.IdleTimeoutSec
 		}
-		out.MirrorURL = strings.TrimSpace(v.MirrorURL)
+		if effMirror == "" {
+			out.MirrorURL = strings.TrimSpace(v.MirrorURL)
+		}
 		out.BaseURL = strings.TrimSpace(v.BaseURL)
 		out.Model = strings.TrimSpace(v.Model)
 		rawKey, vaultRef = strings.TrimSpace(v.APIKey), strings.TrimSpace(v.APIKeyVaultRef)
+	} else if hostLocalActive {
+		out.Provider = config.VoiceASRProviderLocal
 	}
 	configured, synced, syncMode := computeAPIKeySyncMeta(rawKey, vaultRef, envRef, h.HasVaultAPIKey(vaultRef))
 	out.HasAPIKey = configured
@@ -699,6 +751,15 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 			}
 		}
 	}
+	// Keep host-local idleTimeoutSec and mirrorUrl strictly in Node.LocalASR
+	// rather than mixing them into global VoiceASR.
+	var hostLocalPatch *HostLocalASRConfigPatch
+	if patch.IdleTimeoutSec != nil || patch.MirrorURL != nil {
+		hostLocalPatch = &HostLocalASRConfigPatch{
+			IdleTimeoutSec: patch.IdleTimeoutSec,
+			MirrorURL:      patch.MirrorURL,
+		}
+	}
 	h.lanesMu.Lock()
 	prevExpanded := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
 	nextExpanded := mergeVoiceASRExpanded(prevExpanded, patch)
@@ -706,6 +767,47 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 	if err := config.ValidateVoiceASRConfig(nextExpanded); err != nil {
 		h.lanesMu.Unlock()
 		return err
+	}
+	// If a legacy caller submitted a loopback BaseURL via global VoiceASR, also mirror
+	// it into this host's Node.LocalASR so this host owns its local endpoint cleanly.
+	if patch.BaseURL != nil && config.IsLoopbackURL(strings.TrimSpace(nextExpanded.BaseURL)) {
+		en := true
+		bu := strings.TrimSpace(nextExpanded.BaseURL)
+		md := strings.TrimSpace(nextExpanded.Model)
+		if hostLocalPatch == nil {
+			hostLocalPatch = &HostLocalASRConfigPatch{}
+		}
+		hostLocalPatch.Enabled = &en
+		hostLocalPatch.BaseURL = &bu
+		hostLocalPatch.Model = &md
+		if nextExpanded.APIKeyVaultRef != "" {
+			vr := nextExpanded.APIKeyVaultRef
+			hostLocalPatch.APIKeyVaultRef = &vr
+		} else if nextExpanded.APIKey != "" {
+			ak := nextExpanded.APIKey
+			hostLocalPatch.APIKey = &ak
+		}
+	} else if patch.BaseURL != nil && strings.TrimSpace(*patch.BaseURL) == "" && patch.ClearAPIKey != nil && *patch.ClearAPIKey && strings.TrimSpace(nextExpanded.Model) == "" && nextExpanded.EffectiveProvider() != config.VoiceASRProviderLocal {
+		if curHost := h.effectiveHostLocalASRLocked(); curHost != nil && curHost.IsActive() {
+			en := false
+			empty := ""
+			clr := true
+			if hostLocalPatch == nil {
+				hostLocalPatch = &HostLocalASRConfigPatch{}
+			}
+			hostLocalPatch.Enabled = &en
+			hostLocalPatch.BaseURL = &empty
+			hostLocalPatch.Model = &empty
+			hostLocalPatch.ClearAPIKey = &clr
+		}
+	}
+	if hostLocalPatch != nil {
+		if h.cfg.Node == nil {
+			h.cfg.Node = &config.NodeConfig{}
+		}
+		h.cfg.Node.LocalASR = mergeHostLocalASRExpanded(h.effectiveHostLocalASRLocked(), *hostLocalPatch)
+		nextExpanded.IdleTimeoutSec = 0
+		nextExpanded.MirrorURL = ""
 	}
 	prevAt := ""
 	if prevExpanded != nil {
@@ -715,6 +817,7 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.VoiceASR = nextExpanded
 	nextExpandedSnap := config.CloneVoiceASRConfig(nextExpanded)
+	hostLocalSnap := config.CloneHostLocalASRConfig(h.effectiveHostLocalASRLocked())
 	whisperMgr := h.localWhisper
 	h.lanesMu.Unlock()
 
@@ -723,12 +826,26 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 		if nextExpandedSnap.EffectiveProvider() == config.VoiceASRProviderLocal {
 			activeModel = nextExpandedSnap.EffectiveLocalModel()
 		}
-		whisperMgr.SetConfig(activeModel, nextExpandedSnap.IdleTimeoutSec)
+		idleSec := config.DefaultVoiceASRIdleSec
+		if hostLocalSnap != nil && hostLocalSnap.IdleTimeoutSec > 0 {
+			idleSec = hostLocalSnap.IdleTimeoutSec
+		}
+		whisperMgr.SetConfig(activeModel, idleSec)
 	}
 
 	if cfgPath != "" {
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
 			raw.VoiceASR = mergeVoiceASROnDisk(raw.VoiceASR, prevExpanded, nextExpandedSnap, patch)
+			if hostLocalPatch != nil {
+				if raw.Node == nil {
+					raw.Node = &config.NodeConfig{}
+				}
+				raw.Node.LocalASR = mergeHostLocalASROnDisk(raw.Node.LocalASR, nil, hostLocalSnap, *hostLocalPatch)
+				if raw.VoiceASR != nil {
+					raw.VoiceASR.IdleTimeoutSec = 0
+					raw.VoiceASR.MirrorURL = ""
+				}
+			}
 			return nil
 		})
 	}
@@ -825,8 +942,10 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 	}
 	h.lanesMu.RLock()
 	cfg := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	hostLocal := h.effectiveHostLocalASRLocked()
 	h.lanesMu.RUnlock()
-	if cfg == nil || !cfg.IsConfigured() {
+	hostLocalActive := hostLocal != nil && hostLocal.IsActive()
+	if (cfg == nil || !cfg.IsConfigured()) && !hostLocalActive {
 		return nil, ErrVoiceASRNotConfigured
 	}
 	mergedLang, mergedHotwords := h.mergeGlobalVoicePrefs(req.Language, req.Hotwords)
@@ -840,9 +959,12 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 		res          *VoiceTranscribeResult
 		err          error
 		mdl          string
-		effectivePrv = cfg.EffectiveProvider()
+		effectivePrv = config.VoiceASRProviderLocal
 		fallbackUsed bool
 	)
+	if cfg != nil && cfg.IsConfigured() {
+		effectivePrv = cfg.EffectiveProvider()
+	}
 	transcribeLocalFallback := func(preferredModel string) (*VoiceTranscribeResult, string, bool, error) {
 		if h.localWhisper == nil {
 			return nil, preferredModel, false, ErrLocalASRNotReady
@@ -858,13 +980,47 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 		}
 		return nil, preferredModel, false, ErrLocalASRNotReady
 	}
+	transcribeHostLocalService := func() (*VoiceTranscribeResult, string, error) {
+		if !hostLocalActive {
+			return nil, "", ErrVoiceASRNotConfigured
+		}
+		localCfg := &config.VoiceASRConfig{
+			Provider: config.VoiceASRProviderCustom,
+			BaseURL:  strings.TrimSpace(hostLocal.BaseURL),
+			Model:    strings.TrimSpace(hostLocal.Model),
+			APIKey:   h.ResolveConfigAPIKey(hostLocal.APIKey, hostLocal.APIKeyVaultRef),
+		}
+		r, e := callOpenAITranscription(runCtx, localCfg, req, defaultVoiceASRTimeoutSec)
+		return r, localCfg.Model, e
+	}
 	if effectivePrv == config.VoiceASRProviderLocal {
-		mdl = cfg.EffectiveLocalModel()
-		res, mdl, fallbackUsed, err = transcribeLocalFallback(mdl)
+		if hostLocalActive {
+			res, mdl, err = transcribeHostLocalService()
+			if err != nil && h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
+				preferred := config.DefaultVoiceLocalModel
+				if cfg != nil {
+					preferred = cfg.EffectiveLocalModel()
+				}
+				if localRes, localMdl, _, localErr := transcribeLocalFallback(preferred); localErr == nil {
+					res = localRes
+					mdl = localMdl
+					fallbackUsed = true
+					err = nil
+				}
+			}
+		} else {
+			mdl = config.DefaultVoiceLocalModel
+			if cfg != nil {
+				mdl = cfg.EffectiveLocalModel()
+			}
+			res, mdl, fallbackUsed, err = transcribeLocalFallback(mdl)
+		}
 	} else if strings.TrimSpace(cfg.BaseURL) == "" {
-		// Non-owner host receiving a Mesh backup failover when the owner host is offline:
-		// serve via local installed Whisper if available on this backup node.
-		if h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
+		// Non-owner or migrated host receiving a Mesh request: prefer host-local custom
+		// ASR service if enabled on this host, else installed managed Whisper.
+		if hostLocalActive {
+			res, mdl, err = transcribeHostLocalService()
+		} else if h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
 			res, mdl, _, err = transcribeLocalFallback(cfg.EffectiveLocalModel())
 			effectivePrv = config.VoiceASRProviderLocal
 			fallbackUsed = true
@@ -875,14 +1031,24 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 		mdl = cfg.Model
 		cfg.APIKey = h.ResolveConfigAPIKey(cfg.APIKey, cfg.APIKeyVaultRef)
 		res, err = callOpenAITranscription(runCtx, cfg, req, defaultVoiceASRTimeoutSec)
-		if err != nil && (errors.Is(err, ErrVoiceASRHostOffline) || errors.Is(err, ErrVoiceASRTimeout)) &&
-			h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
-			if localRes, localMdl, _, localErr := transcribeLocalFallback(cfg.EffectiveLocalModel()); localErr == nil {
-				res = localRes
-				mdl = localMdl
-				effectivePrv = config.VoiceASRProviderLocal
-				fallbackUsed = true
-				err = nil
+		if err != nil && (errors.Is(err, ErrVoiceASRHostOffline) || errors.Is(err, ErrVoiceASRTimeout)) {
+			if hostLocalActive {
+				if localRes, localMdl, localErr := transcribeHostLocalService(); localErr == nil {
+					res = localRes
+					mdl = localMdl
+					effectivePrv = config.VoiceASRProviderLocal
+					fallbackUsed = true
+					err = nil
+				}
+			}
+			if err != nil && h.localWhisper != nil && len(h.localWhisper.InstalledModelIDs()) > 0 {
+				if localRes, localMdl, _, localErr := transcribeLocalFallback(cfg.EffectiveLocalModel()); localErr == nil {
+					res = localRes
+					mdl = localMdl
+					effectivePrv = config.VoiceASRProviderLocal
+					fallbackUsed = true
+					err = nil
+				}
 			}
 		}
 	}

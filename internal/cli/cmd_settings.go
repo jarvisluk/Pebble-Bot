@@ -13,7 +13,7 @@ import (
 
 func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble settings <get|models|set|snapshots|snapshot|diff|rollback> [flags]")
+		return errors.New("usage: pebble settings <get|models|propose|set|snapshots|snapshot|diff|rollback> [flags]")
 	}
 	action, rest := args[0], args[1:]
 	var co connOpts
@@ -21,11 +21,84 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 	case "get":
 		fs := newSubFlagSet("settings get", stderr, &co)
 		fresh := fs.Bool("fresh", false, "bypass cache and probe harnesses live")
+		host := fs.String("host", "", "target host ID or name to inspect host-local settings (e.g. local or mac-mini)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		c := resolveClient(co, cwd)
+		if h := strings.TrimSpace(*host); h != "" {
+			body, err := c.GetHostSettings(ctx, h)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		}
 		body, err := c.GetSettings(ctx, *fresh)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+	case "propose":
+		fs := newSubFlagSet("settings propose", stderr, &co)
+		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
+		scope := fs.String("scope", "", "setting scope (global|host|bot; auto-inferred when omitted)")
+		host := fs.String("host", "", "target host ID or display name for host-scoped settings (e.g. local or mac-mini)")
+		title := fs.String("title", "", "confirmation card title")
+		description := fs.String("description", "", "optional explanation shown on the card")
+		settingsJSON := fs.String("settings-json", "", "JSON array of Pebble setting items ([{key,value,target?,label?,harness?}])")
+		wakeOnResolve := fs.Bool("wake-on-resolve", true, "wake the bot when the user confirms")
+		continuePrompt := fs.String("continue-prompt", "", "optional instruction sent when waking the bot")
+		var kvFlags multiStringFlag
+		fs.Var(&kvFlags, "setting", "proposed setting in <key>=<value> form (repeatable; JSON literals parsed for bool/int/array)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		var items []pebbleapi.CardSetting
+		if s := strings.TrimSpace(*settingsJSON); s != "" {
+			if err := json.Unmarshal([]byte(s), &items); err != nil {
+				return fmt.Errorf("invalid --settings-json: %w", err)
+			}
+		}
+		for _, rawKV := range kvFlags {
+			k, vRaw, ok := strings.Cut(rawKV, "=")
+			k = strings.TrimSpace(k)
+			if !ok || k == "" {
+				return fmt.Errorf("invalid --setting %q (expected <key>=<value>)", rawKV)
+			}
+			var val any = vRaw
+			trimmed := strings.TrimSpace(vRaw)
+			if trimmed == "true" || trimmed == "false" || strings.HasPrefix(trimmed, "[") || (len(trimmed) > 0 && ((trimmed[0] >= '0' && trimmed[0] <= '9') || trimmed[0] == '-')) {
+				var parsed any
+				if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+					val = parsed
+				}
+			}
+			items = append(items, pebbleapi.CardSetting{Key: k, Value: val})
+		}
+		if len(items) == 0 {
+			return errors.New("specify at least one --setting <key>=<value> or --settings-json")
+		}
+		cardTitle := strings.TrimSpace(*title)
+		if cardTitle == "" {
+			if h := strings.TrimSpace(*host); h != "" {
+				cardTitle = fmt.Sprintf("Update %s settings", h)
+			} else {
+				cardTitle = "Update Pebble settings"
+			}
+		}
+		wake := *wakeOnResolve
+		c := resolveClient(co, cwd)
+		body, err := c.SendCard(ctx, pebbleapi.SendCardRequest{
+			BotID:          strings.TrimSpace(*botID),
+			Kind:           "settings",
+			Title:          cardTitle,
+			Description:    strings.TrimSpace(*description),
+			Scope:          strings.TrimSpace(*scope),
+			TargetHost:     strings.TrimSpace(*host),
+			Settings:       items,
+			WakeOnResolve:  &wake,
+			ContinuePrompt: strings.TrimSpace(*continuePrompt),
+		})
 		if err != nil {
 			return err
 		}
@@ -57,8 +130,14 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 			return err
 		}
 		c := resolveClient(co, cwd)
-		if err := c.Check(pebbleapi.CapSettingsMutate, "settings set"); err != nil {
-			return err
+		if *dryRun {
+			if err := c.Check(pebbleapi.CapSettingsRead, "settings set --dry-run"); err != nil {
+				return err
+			}
+		} else {
+			if err := c.Check(pebbleapi.CapSettingsMutate, "settings set"); err != nil {
+				return err
+			}
 		}
 		visited := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
@@ -300,6 +379,6 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		}
 		return writeJSONOut(stdout, body)
 	default:
-		return fmt.Errorf("unknown settings action %q (expected get|models|set|snapshots|snapshot|diff|rollback)", action)
+		return fmt.Errorf("unknown settings action %q (expected get|models|propose|set|snapshots|snapshot|diff|rollback)", action)
 	}
 }

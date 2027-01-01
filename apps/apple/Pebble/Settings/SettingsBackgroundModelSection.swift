@@ -754,6 +754,10 @@ extension SettingsModelsTab {
                     .controlSize(platformControlSize)
                 }
             } else {
+                Text(hub.t("voiceAsrGlobalCustomHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !ownerHostName.isEmpty {
                     Text(hub.t("loopbackMeshOwnerHint", ["host": ownerHostName]))
                         .font(AppFont.font(.caption))

@@ -44,6 +44,10 @@ func (p authPrincipal) canAccessProject(projectID string) bool {
 	return config.AllowedProjectsPermit(p.AllowedProjects, projectID)
 }
 
+func isBotPrincipal(p authPrincipal) bool {
+	return p.Kind == principalScoped || p.IsChief
+}
+
 const authPrincipalKey ctxKey = 2
 
 var (
@@ -1122,6 +1126,9 @@ func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
 }
 func isGlobalSettingsRoute(method, cp string) bool {
 	if cp == "/api/settings" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPatch) {
+		return true
+	}
+	if (cp == "/api/host/settings" || cp == "/api/update") && method == http.MethodGet {
 		return true
 	}
 	return (cp == "/api/config/snapshots" || strings.HasPrefix(cp, "/api/config/snapshots/")) && (method == http.MethodGet || method == http.MethodPost)

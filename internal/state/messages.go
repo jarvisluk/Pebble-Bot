@@ -79,20 +79,24 @@ type ChatCardChoice struct {
 	Label    string `json:"label,omitempty"`
 }
 type ChatCardSetting struct {
-	Key        string           `json:"key"`
-	Target     string           `json:"target,omitempty"`
-	Control    string           `json:"control,omitempty"`
-	LabelKey   string           `json:"labelKey,omitempty"`
-	Label      string           `json:"label,omitempty"`
-	HarnessKey string           `json:"harnessKey,omitempty"`
-	Harness    string           `json:"harness,omitempty"`
-	AllowEmpty bool             `json:"allowEmpty,omitempty"`
-	Min        *int             `json:"min,omitempty"`
-	Max        *int             `json:"max,omitempty"`
-	Unit       string           `json:"unit,omitempty"`
-	Choices    []ChatCardChoice `json:"choices,omitempty"`
-	Value      any              `json:"value,omitempty"`
-	Applied    any              `json:"applied,omitempty"`
+	Key          string           `json:"key"`
+	Scope        string           `json:"scope,omitempty"`
+	Target       string           `json:"target,omitempty"`
+	TargetName   string           `json:"targetName,omitempty"`
+	Control      string           `json:"control,omitempty"`
+	LabelKey     string           `json:"labelKey,omitempty"`
+	Label        string           `json:"label,omitempty"`
+	HarnessKey   string           `json:"harnessKey,omitempty"`
+	Harness      string           `json:"harness,omitempty"`
+	AllowEmpty   bool             `json:"allowEmpty,omitempty"`
+	Min          *int             `json:"min,omitempty"`
+	Max          *int             `json:"max,omitempty"`
+	Unit         string           `json:"unit,omitempty"`
+	Choices      []ChatCardChoice `json:"choices,omitempty"`
+	CurrentValue any              `json:"currentValue,omitempty"`
+	HasCurrent   bool             `json:"hasCurrent,omitempty"`
+	Value        any              `json:"value,omitempty"`
+	Applied      any              `json:"applied,omitempty"`
 }
 type ChatCardAction struct {
 	ID      string         `json:"id"`
@@ -122,6 +126,9 @@ type ChatCard struct {
 	Badge            string            `json:"badge,omitempty"`
 	Title            string            `json:"title"`
 	Description      string            `json:"description,omitempty"`
+	Scope            string            `json:"scope,omitempty"`
+	TargetHostID     string            `json:"targetHostId,omitempty"`
+	TargetHostName   string            `json:"targetHostName,omitempty"`
 	Fields           []ChatCardField   `json:"fields,omitempty"`
 	Settings         []ChatCardSetting `json:"settings,omitempty"`
 	Options          []ChatCardOption  `json:"options,omitempty"`

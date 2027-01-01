@@ -494,7 +494,11 @@ type Hub struct {
 	cardItemLocks                                                map[string]*sync.Mutex
 	cardHooksMu                                                  sync.RWMutex
 	updateConfigHook                                             func(update.ConfigPatch) error
+	localUpdateStatusHook                                        func() *update.Status
+	remoteUpdateConfigHook                                       func(ctx context.Context, hostID string, patch update.ConfigPatch) error
 	remoteNodePriorityHook                                       func(nodeID string, tier *string, weight *int) error
+	remoteHostSettingsReadHook                                   func(ctx context.Context, hostID string) (*RemoteHostSettingsSnapshot, error)
+	remoteHostSettingsApplyHook                                  func(ctx context.Context, hostID string, patch RemoteHostSettingsPatch) error
 	allowlistMu                                                  sync.RWMutex
 	sessionAllow                                                 map[string]map[string]bool
 	inboundAttsMu                                                sync.Mutex
@@ -718,11 +722,14 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if ownsStateDir {
 		localWhisperMgr = NewLocalWhisperManager(localASRDir)
 		activeASRModel, asrIdleSec := "", config.DefaultVoiceASRIdleSec
+		if cfg != nil && cfg.Node != nil && cfg.Node.LocalASR != nil && cfg.Node.LocalASR.IdleTimeoutSec > 0 {
+			asrIdleSec = cfg.Node.LocalASR.IdleTimeoutSec
+		}
 		if cfg != nil && cfg.VoiceASR != nil {
 			if cfg.VoiceASR.EffectiveProvider() == config.VoiceASRProviderLocal {
 				activeASRModel = cfg.VoiceASR.EffectiveLocalModel()
 			}
-			if cfg.VoiceASR.IdleTimeoutSec > 0 {
+			if asrIdleSec == config.DefaultVoiceASRIdleSec && cfg.VoiceASR.IdleTimeoutSec > 0 {
 				asrIdleSec = cfg.VoiceASR.IdleTimeoutSec
 			}
 		}
@@ -824,6 +831,22 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		if ownsStateDir && strings.TrimSpace(cfg.ConfigPath) != "" && !cfg.GlobalModelHarnessMigrated {
 			if _, merr := config.MigrateGlobalModelHarness(cfg, defH); merr != nil {
 				log.Printf("[hub] WARN: global model/harness migration persist failed: %v", merr)
+			}
+		}
+		if ownsStateDir && !cfg.HostLocalServicesMigrated {
+			if migrated, merr := config.MigrateHostLocalServices(cfg, h.HostID()); merr != nil {
+				log.Printf("[hub] WARN: host-local services migration persist failed: %v", merr)
+			} else if migrated {
+				if h.localWhisper != nil && cfg.Node != nil && cfg.Node.LocalASR != nil && cfg.Node.LocalASR.IdleTimeoutSec > 0 {
+					activeM := ""
+					if cfg.VoiceASR != nil && cfg.VoiceASR.EffectiveProvider() == config.VoiceASRProviderLocal {
+						activeM = cfg.VoiceASR.EffectiveLocalModel()
+					}
+					h.localWhisper.SetConfig(activeM, cfg.Node.LocalASR.IdleTimeoutSec)
+				}
+				if h.memory != nil {
+					h.memory.UpdateConfig(h.buildMemoryEngineConfigResolved(cfg.Memory, localEmbedDir, h.BackgroundModelEffectiveLabel()))
+				}
 			}
 		}
 		effDefaultPM := cfg.EffectiveDefaultPermissionMode()

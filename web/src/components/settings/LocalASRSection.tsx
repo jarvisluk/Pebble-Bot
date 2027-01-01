@@ -1,17 +1,25 @@
 import React from 'react';
-import type { LocalASRModelInfo, LocalASRStatus, ResolvedLang, VoiceASRConfig } from '../../types';
+import type { HostLocalASRSettings, LocalASRModelInfo, LocalASRStatus, ResolvedLang, VoiceASRConfig } from '../../types';
 import { translate } from '../../lib/i18n';
 import { formatInstallByteProgress, MAX_LOCAL_EMBED_IDLE_SEC } from '../../lib/localEmbed';
 
 interface LocalASRSectionProps {
   localAsr: LocalASRStatus | null;
   voiceAsr?: VoiceASRConfig | null;
+  hostLocalAsr?: HostLocalASRSettings | null;
   hostId: string;
   hostName?: string;
   loading: boolean;
   readOnly?: boolean;
   idleSec: string;
   mirrorUrl: string;
+  customEnabled: boolean;
+  customBaseUrl: string;
+  customModel: string;
+  customApiKey: string;
+  clearCustomApiKey: boolean;
+  customTesting: boolean;
+  customTestMsg: { ok: boolean; text: string } | null;
   installingModelId: string | null;
   cancellingInstall: boolean;
   switchingModelId: string | null;
@@ -21,6 +29,12 @@ interface LocalASRSectionProps {
   lang: ResolvedLang;
   onIdleSecChange: (value: string) => void;
   onMirrorUrlChange: (value: string) => void;
+  onCustomEnabledChange: (value: boolean) => void;
+  onCustomBaseUrlChange: (value: string) => void;
+  onCustomModelChange: (value: string) => void;
+  onCustomApiKeyChange: (value: string) => void;
+  onClearCustomApiKey: () => void;
+  onTestCustomService: () => void;
   onInstallModel: (modelId: string, activate: boolean) => void;
   onCancelInstall: () => void;
   onUseModel: (model: LocalASRModelInfo) => void;
@@ -38,11 +52,19 @@ function formatSizeMB(bytes: number): string {
 export const LocalASRSection: React.FC<LocalASRSectionProps> = ({
   localAsr,
   voiceAsr,
+  hostLocalAsr,
   hostId,
   loading,
   readOnly = false,
   idleSec,
   mirrorUrl,
+  customEnabled,
+  customBaseUrl,
+  customModel,
+  customApiKey,
+  clearCustomApiKey,
+  customTesting,
+  customTestMsg,
   installingModelId,
   cancellingInstall,
   switchingModelId,
@@ -52,6 +74,12 @@ export const LocalASRSection: React.FC<LocalASRSectionProps> = ({
   lang,
   onIdleSecChange,
   onMirrorUrlChange,
+  onCustomEnabledChange,
+  onCustomBaseUrlChange,
+  onCustomModelChange,
+  onCustomApiKeyChange,
+  onClearCustomApiKey,
+  onTestCustomService,
   onInstallModel,
   onCancelInstall,
   onUseModel,
@@ -259,6 +287,94 @@ export const LocalASRSection: React.FC<LocalASRSectionProps> = ({
             />
           </div>
         </div>
+      </div>
+
+      <div className="mem-local-device-sec" id="sHostCustomAsrSec">
+        <div className="mem-local-device-hd">
+          <span className="mem-local-device-title">{t('hostLocalAsrCustomTitle')}</span>
+          <span className="hint">{t('hostLocalAsrCustomDesc')}</span>
+        </div>
+
+        <div className="set-row">
+          <div className="set-row-main">
+            <div className="set-row-lbl">{t('hostLocalAsrEnableToggle')}</div>
+          </div>
+          <div className="set-row-ctrl">
+            <button
+              type="button"
+              id="sHostCustomAsrEnabled"
+              role="switch"
+              aria-checked={customEnabled}
+              aria-label={t('hostLocalAsrEnableToggle')}
+              disabled={readOnly}
+              className={`sw${customEnabled ? ' on' : ''}`}
+              onClick={() => onCustomEnabledChange(!customEnabled)}
+            />
+          </div>
+        </div>
+
+        <div className="two">
+          <div className="fld">
+            <label htmlFor="sHostCustomAsrBaseUrl">{t('voiceAsrBaseUrl')}</label>
+            <input
+              id="sHostCustomAsrBaseUrl"
+              className="mono"
+              spellCheck={false}
+              disabled={readOnly}
+              placeholder={t('hostLocalAsrBaseUrlPh')}
+              value={customBaseUrl}
+              onChange={(e) => onCustomBaseUrlChange(e.target.value)}
+            />
+          </div>
+          <div className="fld">
+            <label htmlFor="sHostCustomAsrModel">{t('voiceAsrModel')}</label>
+            <input
+              id="sHostCustomAsrModel"
+              className="mono"
+              spellCheck={false}
+              disabled={readOnly}
+              placeholder={t('hostLocalAsrModelPh')}
+              value={customModel}
+              onChange={(e) => onCustomModelChange(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="fld">
+          <label htmlFor="sHostCustomAsrApiKey">{t('voiceAsrApiKey')}</label>
+          <div className="bg-model-key-row">
+            <input
+              id="sHostCustomAsrApiKey"
+              type="password"
+              className="mono"
+              autoComplete="off"
+              disabled={readOnly}
+              placeholder={Boolean(hostLocalAsr?.hasApiKey) && !clearCustomApiKey ? t('voiceAsrApiKeySetPh') : t('hostLocalAsrApiKeyPh')}
+              value={customApiKey}
+              onChange={(e) => onCustomApiKeyChange(e.target.value)}
+            />
+            {Boolean(hostLocalAsr?.hasApiKey) && !clearCustomApiKey && (
+              <button type="button" className="mp" disabled={readOnly} onClick={onClearCustomApiKey}>
+                {t('bgModelApiKeyClear')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-model-actions">
+          <button
+            type="button"
+            id="sHostCustomAsrTestBtn"
+            className="mp"
+            disabled={readOnly || customTesting || (!customBaseUrl.trim() && !hostLocalAsr?.baseUrl)}
+            onClick={onTestCustomService}
+          >
+            {customTesting ? t('voiceAsrTesting') : t('hostLocalAsrTestBtn')}
+          </button>
+        </div>
+        {customTestMsg && (
+          <div className={customTestMsg.ok ? 'bg-model-test-ok' : 'msg-err'}>{customTestMsg.text}</div>
+        )}
       </div>
     </div>
   );

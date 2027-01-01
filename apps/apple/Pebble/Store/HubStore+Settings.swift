@@ -363,7 +363,7 @@ extension HubStore {
     func testVoicePolishModel(_ body: [String: Any]?) async throws -> BackgroundModelTestResp { try await callAPI("/api/settings/voice-polish-model/test", method: "POST", body: body ?? [:]) }
     @discardableResult func updateVoicePolishModel(_ body: [String: Any]) async throws -> SettingsData { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["voicePolishModel": body]); applySettings(updated); return updated }
     func polishVoiceTranscript(text: String, language: String, hotwords: [String]) async throws -> VoicePolishResult { try await callAPI("/api/voice/polish", method: "POST", body: ["text": text, "language": language, "hotwords": hotwords]) }
-    func testVoiceASR(_ body: [String: Any]?) async throws -> VoiceASRTestResp { try await callAPI("/api/settings/voice-asr/test", method: "POST", body: body ?? [:]) }
+    func testVoiceASR(_ body: [String: Any]?, peerId: String? = nil) async throws -> VoiceASRTestResp { try await callAPI("/api/settings/voice-asr/test\(peerQuery(peerId))", method: "POST", body: body ?? [:]) }
     @discardableResult func updateVoiceASR(_ body: [String: Any]) async throws -> SettingsData { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["voiceAsr": body]); applySettings(updated); return updated }
     @discardableResult func updateVoicePrefs(_ body: [String: Any]) async throws -> SettingsData { let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["voicePrefs": body]); applySettings(updated); return updated }
     @discardableResult func fetchLocalASRStatus(peerId: String? = nil) async throws -> LocalASRStatus { try await callAPI("/api/voice/local-asr\(peerQuery(peerId))") }

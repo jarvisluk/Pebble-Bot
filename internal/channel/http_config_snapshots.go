@@ -117,8 +117,13 @@ func (s *HTTPServer) handleConfigSnapshotRollback(w http.ResponseWriter, r *http
 			return
 		}
 	}
+	p := authPrincipalFromRequest(r)
+	if isBotPrincipal(p) && !req.DryRun {
+		writeForbidden(w, "settings_card_required", "bot tokens cannot silently roll back settings; use dryRun=true to preview and propose changes via send_card(kind=\"settings\", ...)")
+		return
+	}
 	actor := "api"
-	if p := authPrincipalFromRequest(r); p.BotID != "" {
+	if p.BotID != "" {
 		actor = "bot:" + p.BotID
 	} else if p.NodeID != "" {
 		actor = "node:" + p.NodeID

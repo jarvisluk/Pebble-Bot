@@ -369,7 +369,7 @@ struct ChatCardField: Codable, Hashable { var label: String; var value: String; 
 struct ChatCardOption: Codable, Identifiable, Hashable { var id: String; var label: String; var description: String?; var badge: String? }
 struct ChatCardChoice: Codable, Hashable { var value: String; var labelKey: String?; var label: String? }
 struct ChatCardSetting: Codable, Hashable, Identifiable {
-    var key: String; var target: String?; var control: String?; var labelKey: String?; var label: String?; var harnessKey: String?; var harness: String?; var allowEmpty: Bool?; var min: Int?; var max: Int?; var unit: String?; var choices: [ChatCardChoice]?; var value: JSONValue?; var applied: JSONValue?
+    var key: String; var target: String?; var scope: String? = nil; var targetName: String? = nil; var control: String?; var labelKey: String?; var label: String?; var harnessKey: String?; var harness: String?; var allowEmpty: Bool?; var min: Int?; var max: Int?; var unit: String?; var choices: [ChatCardChoice]?; var currentValue: JSONValue? = nil; var hasCurrent: Bool? = nil; var value: JSONValue?; var applied: JSONValue?
     var slotKey: String { let t = (target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let k = key.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? k : "\(t)::\(k)" }; var id: String { slotKey }
 }
 struct ChatCardAction: Codable, Identifiable, Hashable { var id: String; var label: String; var style: String?; var kind: String?; var payload: [String: JSONValue]? = nil }
@@ -377,7 +377,7 @@ struct ChatCardItem: Codable, Identifiable, Hashable {
     var id: String; var title: String; var description: String? = nil; var badge: String? = nil; var actions: [ChatCardAction]? = nil; var status: String? = nil; var resolvedActionId: String? = nil; var resolvedActionKind: String? = nil; var resolvedLabel: String? = nil; var resultSummary: String? = nil; var errorText: String? = nil; var resolvedAt: String? = nil
 }
 struct ChatCard: Codable, Identifiable, Hashable {
-    var id: String; var kind: String?; var code: String? = nil; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var items: [ChatCardItem]? = nil; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var revision: Int? = nil; var resolvedActionId: String?; var resolvedLabel: String?; var resolvedReason: String? = nil; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
+    var id: String; var kind: String?; var code: String? = nil; var badge: String?; var scope: String? = nil; var targetHostId: String? = nil; var targetHostName: String? = nil; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var items: [ChatCardItem]? = nil; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var revision: Int? = nil; var resolvedActionId: String?; var resolvedLabel: String?; var resolvedReason: String? = nil; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
     var continuePrompt: String?
     var taskId: String? = nil; var taskAlias: String? = nil; var taskTitle: String? = nil; var rippleId: String? = nil
 }
@@ -1223,8 +1223,32 @@ struct NodeSettingsSnapshot: Codable, Equatable, Hashable {
 }
 struct HostDesktopSettings: Codable, Equatable, Hashable { var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil }
 struct HostIntranetSettings: Codable, Equatable, Hashable { var allowPeerAccess: Bool? = nil }
-struct HostLocalEmbedSettings: Codable, Equatable, Hashable { var idleTimeoutSec: Int? = nil; var mirrorUrl: String? = nil }
-struct HostLocalASRSettings: Codable, Equatable, Hashable { var idleTimeoutSec: Int? = nil; var mirrorUrl: String? = nil }
+struct HostLocalEmbedSettings: Codable, Equatable, Hashable {
+    var enabled: Bool? = nil
+    var baseUrl: String? = nil
+    var model: String? = nil
+    var hasApiKey: Bool? = nil
+    var apiKey: String? = nil
+    var clearApiKey: Bool? = nil
+    var apiKeyEnvRef: String? = nil
+    var idleTimeoutSec: Int? = nil
+    var mirrorUrl: String? = nil
+    var configured: Bool? = nil
+    var active: Bool? = nil
+}
+struct HostLocalASRSettings: Codable, Equatable, Hashable {
+    var enabled: Bool? = nil
+    var baseUrl: String? = nil
+    var model: String? = nil
+    var hasApiKey: Bool? = nil
+    var apiKey: String? = nil
+    var clearApiKey: Bool? = nil
+    var apiKeyEnvRef: String? = nil
+    var idleTimeoutSec: Int? = nil
+    var mirrorUrl: String? = nil
+    var configured: Bool? = nil
+    var active: Bool? = nil
+}
 struct HostSettingsResponse: Codable, Equatable {
     var hostId: String? = nil
     var isSelf: Bool? = nil
@@ -1236,6 +1260,7 @@ struct HostSettingsResponse: Codable, Equatable {
     var localEmbedPrefs: HostLocalEmbedSettings? = nil
     var localEmbed: HostLocalEmbedSettings? = nil
     var localAsrPrefs: HostLocalASRSettings? = nil
+    var localAsr: HostLocalASRSettings? = nil
     var memory: MemoryConfig? = nil
     var version: String? = nil
     var commit: String? = nil
@@ -1247,22 +1272,26 @@ struct HostSettingsResponse: Codable, Equatable {
     var effectiveAllowPeerView: Bool { desktop?.allowPeerView ?? true }
     var effectiveAllowPeerControl: Bool { desktop?.allowPeerControl ?? effectiveAllowPeerView }
     var effectiveAllowPeerAccess: Bool { intranet?.allowPeerAccess ?? true }
-    var effectiveEmbedIdleTimeoutSec: Int { localEmbedPrefs?.idleTimeoutSec ?? localEmbed?.idleTimeoutSec ?? memory?.embedding?.idleTimeoutSec ?? 300 }
-    var effectiveEmbedMirrorUrl: String { localEmbedPrefs?.mirrorUrl ?? localEmbed?.mirrorUrl ?? memory?.embedding?.mirrorUrl ?? "" }
-    var effectiveAsrIdleTimeoutSec: Int { localAsrPrefs?.idleTimeoutSec ?? 300 }
-    var effectiveAsrMirrorUrl: String { localAsrPrefs?.mirrorUrl ?? "" }
+    var effectiveEmbedIdleTimeoutSec: Int { localEmbed?.idleTimeoutSec ?? localEmbedPrefs?.idleTimeoutSec ?? memory?.embedding?.idleTimeoutSec ?? 300 }
+    var effectiveEmbedMirrorUrl: String { localEmbed?.mirrorUrl ?? localEmbedPrefs?.mirrorUrl ?? memory?.embedding?.mirrorUrl ?? "" }
+    var effectiveAsrIdleTimeoutSec: Int { localAsr?.idleTimeoutSec ?? localAsrPrefs?.idleTimeoutSec ?? 300 }
+    var effectiveAsrMirrorUrl: String { localAsr?.mirrorUrl ?? localAsrPrefs?.mirrorUrl ?? "" }
 }
 struct HostSettingsPatch: Codable, Equatable {
     var node: NodeSettingsSnapshot? = nil
     var desktop: HostDesktopSettings? = nil
     var intranet: HostIntranetSettings? = nil
     var localEmbedPrefs: HostLocalEmbedSettings? = nil
+    var localEmbed: HostLocalEmbedSettings? = nil
     var localAsrPrefs: HostLocalASRSettings? = nil
-    init(node: NodeSettingsSnapshot? = nil, desktop: HostDesktopSettings? = nil, intranet: HostIntranetSettings? = nil, localEmbed: HostLocalEmbedSettings? = nil, localEmbedPrefs: HostLocalEmbedSettings? = nil, localAsrPrefs: HostLocalASRSettings? = nil) {
+    var localAsr: HostLocalASRSettings? = nil
+    init(node: NodeSettingsSnapshot? = nil, desktop: HostDesktopSettings? = nil, intranet: HostIntranetSettings? = nil, localEmbed: HostLocalEmbedSettings? = nil, localEmbedPrefs: HostLocalEmbedSettings? = nil, localAsr: HostLocalASRSettings? = nil, localAsrPrefs: HostLocalASRSettings? = nil) {
         self.node = node
         self.desktop = desktop
         self.intranet = intranet
+        self.localEmbed = localEmbed
         self.localEmbedPrefs = localEmbedPrefs ?? localEmbed
+        self.localAsr = localAsr
         self.localAsrPrefs = localAsrPrefs
     }
 }

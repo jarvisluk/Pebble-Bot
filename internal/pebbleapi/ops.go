@@ -66,6 +66,16 @@ func (c *Client) GetSettings(ctx context.Context, fresh bool) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
+func (c *Client) GetHostSettings(ctx context.Context, peerID string) ([]byte, error) {
+	if err := c.Check(CapSettingsRead, "settings get --host"); err != nil {
+		return nil, err
+	}
+	qb := newQueryPathBuilder("/api/host/settings")
+	if p := strings.TrimSpace(peerID); p != "" && !strings.EqualFold(p, "local") {
+		qb.Add("peerId", p)
+	}
+	return c.DoJSON(ctx, http.MethodGet, qb.String(), nil)
+}
 func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, error) {
 	if err := c.Check(CapSettingsRead, "settings models"); err != nil {
 		return nil, err
@@ -113,8 +123,14 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 	}{Harness: targetHarness, Models: mDoc.Models, ModelNames: mDoc.ModelNames})
 }
 func (c *Client) UpdateSettings(ctx context.Context, payload map[string]any, validate, dryRun bool) ([]byte, error) {
-	if err := c.Check(CapSettingsMutate, "settings set"); err != nil {
-		return nil, err
+	if dryRun {
+		if err := c.Check(CapSettingsRead, "settings set --dry-run"); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := c.Check(CapSettingsMutate, "settings set"); err != nil {
+			return nil, err
+		}
 	}
 	apiPath := AppendValidateDryRunQuery("/api/settings", validate, dryRun)
 	return c.DoJSON(ctx, http.MethodPatch, apiPath, payload)
@@ -150,8 +166,14 @@ func (c *Client) DiffConfigSnapshot(ctx context.Context, rev string) ([]byte, er
 	return c.DoJSON(ctx, http.MethodGet, "/api/config/snapshots/"+url.PathEscape(rev)+"/diff", nil)
 }
 func (c *Client) RollbackConfigSnapshot(ctx context.Context, rev string, dryRun bool, botIDs []string) ([]byte, error) {
-	if err := c.Check(CapSettingsMutate, "settings rollback"); err != nil {
-		return nil, err
+	if dryRun {
+		if err := c.Check(CapSettingsRead, "settings rollback --dry-run"); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := c.Check(CapSettingsMutate, "settings rollback"); err != nil {
+			return nil, err
+		}
 	}
 	rev = strings.TrimSpace(rev)
 	if rev == "" {
@@ -414,6 +436,9 @@ func (c *Client) DesktopWindowBorrowed(ctx context.Context, target string) ([]by
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
 func (c *Client) PatchUpdateConfig(ctx context.Context, patch any) ([]byte, error) {
+	if err := c.Check(CapSettingsMutate, "update config"); err != nil {
+		return nil, err
+	}
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err
 	}

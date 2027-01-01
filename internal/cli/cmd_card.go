@@ -20,7 +20,7 @@ func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 	switch action {
 	case "send":
 		fs := newSubFlagSet("card send", stderr, &co)
-		botID, kind, badge, title, description, fieldsJSON, settingsJSON, optionsJSON := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("kind", "", "card kind (settings|confirm|choice|config|info)"), fs.String("badge", "", "optional short category eyebrow"), fs.String("title", "", "card title"), fs.String("description", "", "optional description"), fs.String("fields-json", "", "JSON array of fields ([{label,value,mono?}])"), fs.String("settings-json", "", "JSON array of Pebble setting items ([{key,value,target?,label?,harness?}])"), fs.String("options-json", "", "JSON array of selectable options ([{id,label,description?,badge?,payload?}])")
+		botID, kind, badge, title, description, scope, targetHost, hostAlias, fieldsJSON, settingsJSON, optionsJSON := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("kind", "", "card kind (settings|confirm|choice|config|info)"), fs.String("badge", "", "optional short category eyebrow"), fs.String("title", "", "card title"), fs.String("description", "", "optional description"), fs.String("scope", "", "optional settings scope (global|host|bot)"), fs.String("target-host", "", "optional target host ID or name for host-scoped settings"), fs.String("host", "", "alias for --target-host"), fs.String("fields-json", "", "JSON array of fields ([{label,value,mono?}])"), fs.String("settings-json", "", "JSON array of Pebble setting items ([{key,value,target?,label?,harness?}])"), fs.String("options-json", "", "JSON array of selectable options ([{id,label,description?,badge?,payload?}])")
 		selectedOption, actionsJSON, wakeOnResolve, continuePrompt, rawJSON := fs.String("selected-option", "", "default selected option ID"), fs.String("actions-json", "", "JSON array of actions ([{id,label,style?,kind?,payload?}])"), fs.Bool("wake-on-resolve", true, "wake the bot as an internal turn when confirmed"), fs.String("continue-prompt", "", "instruction sent when waking the bot"), fs.String("json", "", "full JSON card payload object (flags override fields)")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -45,6 +45,14 @@ func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		}
 		if s := strings.TrimSpace(*description); s != "" {
 			req.Description = s
+		}
+		if s := strings.TrimSpace(*scope); s != "" {
+			req.Scope = s
+		}
+		if s := strings.TrimSpace(*targetHost); s != "" {
+			req.TargetHost = s
+		} else if s := strings.TrimSpace(*hostAlias); s != "" {
+			req.TargetHost = s
 		}
 		if s := strings.TrimSpace(*fieldsJSON); s != "" {
 			var fields []pebbleapi.CardField

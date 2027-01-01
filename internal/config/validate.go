@@ -806,6 +806,62 @@ func ValidateBackgroundModelConfig(b *BackgroundModelConfig) error {
 func ValidateVoicePolishModelConfig(b *BackgroundModelConfig) error {
 	return validateBackgroundModelConfigWithPrefix(b, "voicePolishModel")
 }
+func ValidateHostLocalASRConfig(c *HostLocalASRConfig) error {
+	if c == nil {
+		return nil
+	}
+	if c.IdleTimeoutSec < 0 || c.IdleTimeoutSec > MaxVoiceASRIdleSec {
+		return fmt.Errorf("node.localAsr idleTimeoutSec must be between 0 and %d", MaxVoiceASRIdleSec)
+	}
+	if mirror := strings.TrimSpace(c.MirrorURL); mirror != "" && !ContainsEnvRef(mirror) {
+		if u, err := url.ParseRequestURI(mirror); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid node.localAsr mirrorUrl %q (expected http:// or https:// URL)", c.MirrorURL)
+		}
+	}
+	if base := strings.TrimSpace(c.BaseURL); base != "" && !ContainsEnvRef(base) {
+		if u, err := url.ParseRequestURI(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid node.localAsr baseUrl %q (expected http:// or https:// URL)", c.BaseURL)
+		}
+	}
+	if m := strings.TrimSpace(c.Model); m != "" && !ContainsEnvRef(m) {
+		if err := ValidateModelID(m); err != nil {
+			return fmt.Errorf("invalid node.localAsr model: %w", err)
+		}
+	}
+	if ref := strings.TrimSpace(c.APIKeyVaultRef); ref != "" && !IsValidConfigVaultRef(ref) {
+		return fmt.Errorf("invalid node.localAsr apiKeyVaultRef %q (expected vault:<itemId>)", c.APIKeyVaultRef)
+	}
+	return nil
+}
+
+func ValidateHostLocalEmbedConfig(c *HostLocalEmbedConfig) error {
+	if c == nil {
+		return nil
+	}
+	if c.IdleTimeoutSec < 0 || c.IdleTimeoutSec > MaxMemoryEmbedIdleSec {
+		return fmt.Errorf("node.localEmbed idleTimeoutSec must be between 0 and %d", MaxMemoryEmbedIdleSec)
+	}
+	if mirror := strings.TrimSpace(c.MirrorURL); mirror != "" && !ContainsEnvRef(mirror) {
+		if u, err := url.ParseRequestURI(mirror); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid node.localEmbed mirrorUrl %q (expected http:// or https:// URL)", c.MirrorURL)
+		}
+	}
+	if base := strings.TrimSpace(c.BaseURL); base != "" && !ContainsEnvRef(base) {
+		if u, err := url.ParseRequestURI(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid node.localEmbed baseUrl %q (expected http:// or https:// URL)", c.BaseURL)
+		}
+	}
+	if m := strings.TrimSpace(c.Model); m != "" && !ContainsEnvRef(m) {
+		if err := ValidateModelID(m); err != nil {
+			return fmt.Errorf("invalid node.localEmbed model: %w", err)
+		}
+	}
+	if ref := strings.TrimSpace(c.APIKeyVaultRef); ref != "" && !IsValidConfigVaultRef(ref) {
+		return fmt.Errorf("invalid node.localEmbed apiKeyVaultRef %q (expected vault:<itemId>)", c.APIKeyVaultRef)
+	}
+	return nil
+}
+
 func ValidateVoiceASRConfig(v *VoiceASRConfig) error {
 	if v == nil {
 		return nil

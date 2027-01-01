@@ -40,6 +40,10 @@ type SendCardRequest struct {
 	Badge          string        `json:"badge,omitempty"`
 	Title          string        `json:"title"`
 	Description    string        `json:"description,omitempty"`
+	Scope          string        `json:"scope,omitempty"`
+	TargetHost     string        `json:"targetHost,omitempty"`
+	DeviceID       string        `json:"deviceId,omitempty"`
+	NodeID         string        `json:"nodeId,omitempty"`
 	Fields         []CardField   `json:"fields,omitempty"`
 	Settings       []CardSetting `json:"settings,omitempty"`
 	Options        []CardOption  `json:"options,omitempty"`

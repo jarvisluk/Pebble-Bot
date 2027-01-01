@@ -80,20 +80,16 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		rec := doReq(method, path, tok, body)
 		return rec, <-aprCh
 	}
-	// All regular bots can now read /api/settings and dry-run updates; actual mutations require human approval,
-	// and reassigning primaryBotId remains restricted to Chief/owner.
+	// All regular bots (and Chief) can read /api/settings and dry-run previews; direct silent writes
+	// are rejected (403 settings_card_required) so changes go through send_card(kind="settings").
 	if rec := doReq(http.MethodGet, "/api/settings", nonPrimaryTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("non-primary GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodPut, "/api/settings?dryRun=1", nonPrimaryTok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusOK {
 		t.Fatalf("non-primary PUT /api/settings?dryRun=1 = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/settings", nonPrimaryTok, `{"defaultRunningSendMode":"steer"}`, "worker", "cross_bot:update_settings:global_settings", "allow_once"); rec.Code != http.StatusOK {
-		t.Fatalf("approved non-primary PATCH /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
-	}
-	deniedSetRec, _ := doReqWithApproval(http.MethodPatch, "/api/settings", nonPrimaryTok, `{"defaultRunningSendMode":"queue"}`, "worker", "cross_bot:update_settings:global_settings", "reject")
-	assertForbiddenWithReason(deniedSetRec, "denied non-primary PATCH /api/settings", "denied by user")
-	assertForbiddenWithReason(doReq(http.MethodPut, "/api/settings", nonPrimaryTok, `{"primaryBotId":"worker"}`), "non-primary PUT /api/settings primaryBotId", "primaryBotId")
+	assertForbiddenWithReason(doReq(http.MethodPatch, "/api/settings", nonPrimaryTok, `{"defaultRunningSendMode":"steer"}`), "non-primary PATCH /api/settings", "send_card")
+	assertForbiddenWithReason(doReq(http.MethodPut, "/api/settings", nonPrimaryTok, `{"primaryBotId":"worker"}`), "non-primary PUT /api/settings primaryBotId", "send_card")
 	// Chief sub-task remains blocked from /api/settings with descriptive reason.
 	assertForbiddenWithReason(doReq(http.MethodGet, "/api/settings", subTaskPrimaryTok, ""), "subtask-primary GET /api/settings", "sub-task token")
 	assertForbiddenWithReason(doReq(http.MethodPatch, "/api/settings", subTaskPrimaryTok, `{"defaultRunningSendMode":"queue"}`), "subtask-primary PATCH /api/settings", "sub-task token")
@@ -105,13 +101,12 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		assertForbiddenWithReason(doReq(http.MethodPost, "/api/bots", tc.tok, `{"id":"blocked","name":"Blocked","harness":"opencode"}`), tc.name+" POST /api/bots", tc.wantReason)
 		assertForbiddenWithReason(doReq(http.MethodGet, "/api/bots/trash", tc.tok, ""), tc.name+" GET /api/bots/trash", tc.wantReason)
 	}
-	// Chief / Primary bot token has admin-equivalent permissions on /api/settings (GET/PATCH/PUT) and bot management.
+	// Chief / Primary bot token can read /api/settings and manage bots, but silent settings writes
+	// are strictly blocked (403 settings_card_required) and must be proposed via settings cards.
 	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("chief GET /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPatch, "/api/settings", chiefTok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusOK {
-		t.Fatalf("chief PATCH /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
-	}
+	assertForbiddenWithReason(doReq(http.MethodPatch, "/api/settings", chiefTok, `{"defaultRunningSendMode":"queue"}`), "chief silent PATCH /api/settings", "send_card")
 	// Chief cannot grant coordinatorCanApprove=true when coordinatorCanApprove is disabled for Chief itself (no privilege escalation).
 	if rec := doReq(http.MethodPost, "/api/bots", chiefTok, `{"id":"forge-blocked","name":"Forge","tag":"Dev","harness":"opencode","coordinatorCanApprove":true}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("chief POST /api/bots with coordinatorCanApprove=true while CanApprove=false = %d %s, want 403", rec.Code, rec.Body.String())
@@ -166,15 +161,20 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	}
 	// Raw vault plaintext reveal remains owner-only (403 vault_forbidden with reason even for Chief).
 	assertForbiddenWithReason(doReq(http.MethodPost, "/api/vault/items/any-id/reveal", chiefTok, ""), "chief POST /api/vault/items/any-id/reveal", "owner")
-	// Chief can reassign primaryBotId via PUT /api/settings, and immediately loses Chief admin access afterward
-	// (while keeping regular-bot GET /api/settings access).
-	recSet := doReq(http.MethodPut, "/api/settings", chiefTok, `{"primaryBotId":"worker"}`)
-	tbLazyF(t, recSet.Code != http.StatusOK, "chief PUT /api/settings primaryBotId = %d %s, want 200", func() []any { return []any{recSet.Code, recSet.Body.String()} })
-	var settingsResp struct {
-		PrimaryBotID string `json:"primaryBotId"`
+	// Chief cannot silently reassign primaryBotId via PUT /api/settings; proposing via settings card
+	// and confirming as human admin reassigns primaryBotId and transfers Chief access immediately.
+	assertForbiddenWithReason(doReq(http.MethodPut, "/api/settings", chiefTok, `{"primaryBotId":"worker"}`), "chief silent PUT /api/settings primaryBotId", "send_card")
+	cardRec := doReq(http.MethodPost, "/api/bots/assistant/cards", chiefTok, `{"kind":"settings","title":"Transfer Chief","settings":[{"key":"defaults.primaryBotId","value":"worker"}],"wakeOnResolve":false}`)
+	tbLazyF(t, cardRec.Code != http.StatusOK, "chief create primaryBotId card = %d %s, want 200", func() []any { return []any{cardRec.Code, cardRec.Body.String()} })
+	var createdCard struct {
+		Card struct {
+			ID string `json:"id"`
+		} `json:"card"`
 	}
-	tbMust(t, json.Unmarshal(recSet.Body.Bytes(), &settingsResp))
-	tbFailIf(t, settingsResp.PrimaryBotID != "worker", "expected primaryBotId=worker, got %q", settingsResp.PrimaryBotID)
+	tbMust(t, json.Unmarshal(cardRec.Body.Bytes(), &createdCard))
+	respCard := doReq(http.MethodPost, "/api/cards/"+createdCard.Card.ID+"/respond", adminTok, `{"actionId":"apply"}`)
+	tbLazyF(t, respCard.Code != http.StatusOK, "admin confirm primaryBotId card = %d %s, want 200", func() []any { return []any{respCard.Code, respCard.Body.String()} })
+	tbFailIf(t, h.PrimaryBotID() != "worker", "expected primaryBotId=worker, got %q", h.PrimaryBotID())
 	if rec := doReq(http.MethodGet, "/api/settings", chiefTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("former chief GET /api/settings after reassignment = %d %s, want 200", rec.Code, rec.Body.String())
 	}

@@ -728,7 +728,7 @@ fun ActionCardView(
             taskLifecycleTerminal != null -> resolveTaskCardTerminalDetail(card, statusText)
             card.status == "confirmed" -> {
                 val settingsDetail = if (settingsItems.isNotEmpty()) {
-                    formatAppliedCardSettingsSummary(settingsItems, store)
+                    formatAppliedCardSettingsSummary(settingsItems, store, scopeLabel = resolveCardScopeLabel(card, store))
                 } else {
                     ""
                 }
@@ -850,6 +850,24 @@ fun ActionCardView(
                     lineHeight = PebbleFont.body * 1.35f,
                     modifier = Modifier.weight(1f),
                 )
+                if (isSettingsCard) {
+                    resolveCardScopeLabel(card, store)?.let { scopeLbl ->
+                        Surface(
+                            color = p.s2,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = scopeLbl,
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 if (card.status == "failed") {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.danger))

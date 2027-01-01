@@ -321,10 +321,18 @@ func (s *HTTPServer) handlePatchClusterHost(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Request, allowThinNodeFallback bool) {
-	if !canPrincipalProxyPeer(authPrincipalFromRequest(r)) {
+	p := authPrincipalFromRequest(r)
+	if !canPrincipalProxyPeer(p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error": "updating host settings requires admin privileges",
 			"code":  "device_gate_admin_required",
+		})
+		return
+	}
+	if isBotPrincipal(p) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bot tokens cannot directly modify host settings; propose changes via send_card(kind=\"settings\", scope=\"host\", targetHost=...) so the user can review and confirm",
+			"code":  "settings_card_required",
 		})
 		return
 	}
@@ -610,20 +618,22 @@ type hostLocalASRPrefsDTO struct {
 }
 
 type hostSettingsResponse struct {
-	HostID              string                     `json:"hostId"`
-	Name                string                     `json:"name"`
-	OS                  string                     `json:"os"`
-	Arch                string                     `json:"arch"`
-	Version             string                     `json:"version"`
-	Commit              string                     `json:"commit,omitempty"`
-	InstallKind         string                     `json:"installKind,omitempty"`
-	IsSelf              bool                       `json:"isSelf"`
-	CanResetDesktopMode bool                       `json:"canResetDesktopMode"`
-	Node                hub.NodeSettingsSnapshot   `json:"node"`
-	Desktop             hub.DesktopSharingSettings `json:"desktop"`
-	Intranet            settingsIntranetDTO        `json:"intranet"`
-	LocalEmbedPrefs     hostLocalEmbedPrefsDTO     `json:"localEmbedPrefs"`
-	LocalAsrPrefs       hostLocalASRPrefsDTO       `json:"localAsrPrefs"`
+	HostID              string                           `json:"hostId"`
+	Name                string                           `json:"name"`
+	OS                  string                           `json:"os"`
+	Arch                string                           `json:"arch"`
+	Version             string                           `json:"version"`
+	Commit              string                           `json:"commit,omitempty"`
+	InstallKind         string                           `json:"installKind,omitempty"`
+	IsSelf              bool                             `json:"isSelf"`
+	CanResetDesktopMode bool                             `json:"canResetDesktopMode"`
+	Node                hub.NodeSettingsSnapshot         `json:"node"`
+	Desktop             hub.DesktopSharingSettings       `json:"desktop"`
+	Intranet            settingsIntranetDTO              `json:"intranet"`
+	LocalEmbedPrefs     hostLocalEmbedPrefsDTO           `json:"localEmbedPrefs"`
+	LocalAsrPrefs       hostLocalASRPrefsDTO             `json:"localAsrPrefs"`
+	LocalAsr            hub.RedactedHostLocalASRConfig   `json:"localAsr"`
+	LocalEmbed          hub.RedactedHostLocalEmbedConfig `json:"localEmbed"`
 }
 
 type hostLocalEmbedPrefsPatch struct {
@@ -632,18 +642,20 @@ type hostLocalEmbedPrefsPatch struct {
 }
 
 type hostSettingsPatch struct {
-	Node            *settingsNodePatch        `json:"node,omitempty"`
-	Desktop         *settingsDesktopPatch     `json:"desktop,omitempty"`
-	Intranet        *settingsIntranetPatch    `json:"intranet,omitempty"`
-	LocalEmbedPrefs *hostLocalEmbedPrefsPatch `json:"localEmbedPrefs,omitempty"`
-	LocalAsrPrefs   *hostLocalEmbedPrefsPatch `json:"localAsrPrefs,omitempty"`
+	Node            *settingsNodePatch             `json:"node,omitempty"`
+	Desktop         *settingsDesktopPatch          `json:"desktop,omitempty"`
+	Intranet        *settingsIntranetPatch         `json:"intranet,omitempty"`
+	LocalEmbedPrefs *hostLocalEmbedPrefsPatch      `json:"localEmbedPrefs,omitempty"`
+	LocalAsrPrefs   *hostLocalEmbedPrefsPatch      `json:"localAsrPrefs,omitempty"`
+	LocalAsr        *hub.HostLocalASRConfigPatch   `json:"localAsr,omitempty"`
+	LocalEmbed      *hub.HostLocalEmbedConfigPatch `json:"localEmbed,omitempty"`
 }
 
 func (s *HTTPServer) buildHostSettingsResponse(r *http.Request) hostSettingsResponse {
 	forwarded := isPeerForwardedRequest(r)
 	nodeSnap := s.hub.NodeSettings()
-	memCfg := s.hub.MemoryConfig()
-	asrCfg := s.hub.VoiceASRConfig()
+	hostAsr := s.hub.HostLocalASRConfig()
+	hostEmbed := s.hub.HostLocalEmbedConfig()
 	updSt := s.updateManager().Status()
 	hostID := cmp.Or(strings.TrimSpace(nodeSnap.ID), strings.TrimSpace(s.selfHostID()))
 	name := cmp.Or(strings.TrimSpace(nodeSnap.Name), strings.TrimSpace(s.localDeviceDisplayName()), hostID)
@@ -661,17 +673,44 @@ func (s *HTTPServer) buildHostSettingsResponse(r *http.Request) hostSettingsResp
 		Desktop:             s.hub.DesktopSharingSnapshot(),
 		Intranet:            settingsIntranetDTO{AllowPeerAccess: s.peerIntranetAllowed()},
 		LocalEmbedPrefs: hostLocalEmbedPrefsDTO{
-			IdleTimeoutSec: memCfg.Embedding.IdleTimeoutSec,
-			MirrorURL:      memCfg.Embedding.MirrorURL,
+			IdleTimeoutSec: hostEmbed.IdleTimeoutSec,
+			MirrorURL:      hostEmbed.MirrorURL,
 		},
 		LocalAsrPrefs: hostLocalASRPrefsDTO{
-			IdleTimeoutSec: asrCfg.IdleTimeoutSec,
-			MirrorURL:      asrCfg.MirrorURL,
+			IdleTimeoutSec: hostAsr.IdleTimeoutSec,
+			MirrorURL:      hostAsr.MirrorURL,
 		},
+		LocalAsr:   hostAsr,
+		LocalEmbed: hostEmbed,
 	}
 }
 
+func canPrincipalReadPeerSettings(p authPrincipal) bool {
+	if canPrincipalProxyPeer(p) {
+		return true
+	}
+	if isBotPrincipal(p) && p.TaskID == "" {
+		role := strings.ToLower(strings.TrimSpace(p.Role))
+		return role != "computer_use" && role != "watch_probe"
+	}
+	return false
+}
+
 func (s *HTTPServer) handleGetHostSettings(w http.ResponseWriter, r *http.Request) {
+	if rawPeerID := s.extractTargetPeerID(r); !s.isSelfPeerTarget(rawPeerID) && canPrincipalReadPeerSettings(authPrincipalFromRequest(r)) {
+		if isPeerForwardedRequest(r) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "peer forwarding loop prevented", "code": "peer_forward_loop"})
+			return
+		}
+		cleanPeerID := normalizePeerTargetID(rawPeerID)
+		var resp hostSettingsResponse
+		if err := s.callPeerJSON(r.Context(), cleanPeerID, http.MethodGet, "/api/host/settings", nil, &resp); err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
 		return
 	}
@@ -683,7 +722,15 @@ func (s *HTTPServer) handleGetHostSettings(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Request) {
-	if !canPrincipalProxyPeer(authPrincipalFromRequest(r)) {
+	p := authPrincipalFromRequest(r)
+	if isBotPrincipal(p) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "bot tokens cannot directly modify host settings; propose changes via send_card(kind=\"settings\", scope=\"host\", targetHost=...) so the user can review and confirm",
+			"code":  "settings_card_required",
+		})
+		return
+	}
+	if !canPrincipalProxyPeer(p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error": "updating host settings requires admin privileges",
 			"code":  "device_gate_admin_required",
@@ -732,39 +779,60 @@ func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
-	var memPatch *hub.MemoryConfigPatch
+
+	var hostEmbedPatch *hub.HostLocalEmbedConfigPatch
+	if body.LocalEmbed != nil {
+		cp := *body.LocalEmbed
+		hostEmbedPatch = &cp
+	}
 	if body.LocalEmbedPrefs != nil && (body.LocalEmbedPrefs.IdleTimeoutSec != nil || body.LocalEmbedPrefs.MirrorURL != nil) {
-		if body.LocalEmbedPrefs.MirrorURL != nil {
-			if err := validateLocalEmbedMirrorURL(*body.LocalEmbedPrefs.MirrorURL); err != nil {
+		if hostEmbedPatch == nil {
+			hostEmbedPatch = &hub.HostLocalEmbedConfigPatch{}
+		}
+		if hostEmbedPatch.IdleTimeoutSec == nil {
+			hostEmbedPatch.IdleTimeoutSec = body.LocalEmbedPrefs.IdleTimeoutSec
+		}
+		if hostEmbedPatch.MirrorURL == nil {
+			hostEmbedPatch.MirrorURL = body.LocalEmbedPrefs.MirrorURL
+		}
+	}
+	if hostEmbedPatch != nil {
+		if hostEmbedPatch.MirrorURL != nil {
+			if err := validateLocalEmbedMirrorURL(*hostEmbedPatch.MirrorURL); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
 		}
-		memPatch = &hub.MemoryConfigPatch{
-			Embedding: &hub.MemoryEmbedConfigPatch{
-				IdleTimeoutSec: body.LocalEmbedPrefs.IdleTimeoutSec,
-				MirrorURL:      body.LocalEmbedPrefs.MirrorURL,
-			},
-		}
-		if err := s.hub.ValidateMemoryConfigPatch(*memPatch); err != nil {
+		if err := s.hub.ValidateHostLocalEmbedPatch(*hostEmbedPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
 
-	var asrPatch *hub.VoiceASRConfigPatch
+	var hostAsrPatch *hub.HostLocalASRConfigPatch
+	if body.LocalAsr != nil {
+		cp := *body.LocalAsr
+		hostAsrPatch = &cp
+	}
 	if body.LocalAsrPrefs != nil && (body.LocalAsrPrefs.IdleTimeoutSec != nil || body.LocalAsrPrefs.MirrorURL != nil) {
-		if body.LocalAsrPrefs.MirrorURL != nil {
-			if err := validateLocalEmbedMirrorURL(*body.LocalAsrPrefs.MirrorURL); err != nil {
+		if hostAsrPatch == nil {
+			hostAsrPatch = &hub.HostLocalASRConfigPatch{}
+		}
+		if hostAsrPatch.IdleTimeoutSec == nil {
+			hostAsrPatch.IdleTimeoutSec = body.LocalAsrPrefs.IdleTimeoutSec
+		}
+		if hostAsrPatch.MirrorURL == nil {
+			hostAsrPatch.MirrorURL = body.LocalAsrPrefs.MirrorURL
+		}
+	}
+	if hostAsrPatch != nil {
+		if hostAsrPatch.MirrorURL != nil {
+			if err := validateLocalEmbedMirrorURL(*hostAsrPatch.MirrorURL); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
 		}
-		asrPatch = &hub.VoiceASRConfigPatch{
-			IdleTimeoutSec: body.LocalAsrPrefs.IdleTimeoutSec,
-			MirrorURL:      body.LocalAsrPrefs.MirrorURL,
-		}
-		if err := s.hub.ValidateVoiceASRPatch(*asrPatch); err != nil {
+		if err := s.hub.ValidateHostLocalASRPatch(*hostAsrPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -812,19 +880,19 @@ func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Requ
 			s.intranetMesh.DisconnectAllPeers()
 		}
 	}
-	if memPatch != nil {
-		if err := s.hub.SetMemoryConfig(*memPatch); err != nil {
+	if hostEmbedPatch != nil {
+		if err := s.hub.SetHostLocalEmbedConfig(*hostEmbedPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	if asrPatch != nil {
-		if err := s.hub.SetVoiceASRConfig(*asrPatch); err != nil {
+	if hostAsrPatch != nil {
+		if err := s.hub.SetHostLocalASRConfig(*hostAsrPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	if body.Node != nil || body.Intranet != nil {
+	if body.Node != nil || body.Intranet != nil || hostAsrPatch != nil || hostEmbedPatch != nil {
 		s.invalidateSettingsTopoCache()
 	}
 	if body.Desktop != nil {
@@ -836,7 +904,7 @@ func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Requ
 	s.invalidateBootstrapSubCache("settings")
 	_ = s.hub.FlushConfigPersistNoSync()
 	s.wakeFleetHeartbeat()
-	if body.Node != nil {
+	if body.Node != nil || hostAsrPatch != nil || hostEmbedPatch != nil {
 		s.hub.BroadcastEvent("settings_changed", "", map[string]any{"section": "node"})
 		s.hub.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": s.selfHostID()})
 	}

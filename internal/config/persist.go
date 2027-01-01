@@ -288,6 +288,26 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		if err := ValidatePriorityWeight(cfg.Node.PriorityWeight); err != nil {
 			return nil, cfgPath, fmt.Errorf("node priorityWeight: %w", err)
 		}
+		if cfg.Node.LocalASR != nil {
+			if err := ValidateHostLocalASRConfig(cfg.Node.LocalASR); err != nil {
+				return nil, cfgPath, err
+			}
+			cfg.Node.LocalASR.BaseURL = strings.TrimSpace(expandEnv(cfg.Node.LocalASR.BaseURL))
+			cfg.Node.LocalASR.Model = strings.TrimSpace(expandEnv(cfg.Node.LocalASR.Model))
+			cfg.Node.LocalASR.APIKey = strings.TrimSpace(expandEnv(cfg.Node.LocalASR.APIKey))
+			cfg.Node.LocalASR.APIKeyVaultRef = strings.TrimSpace(cfg.Node.LocalASR.APIKeyVaultRef)
+			cfg.Node.LocalASR.MirrorURL = strings.TrimSpace(expandEnv(cfg.Node.LocalASR.MirrorURL))
+		}
+		if cfg.Node.LocalEmbed != nil {
+			if err := ValidateHostLocalEmbedConfig(cfg.Node.LocalEmbed); err != nil {
+				return nil, cfgPath, err
+			}
+			cfg.Node.LocalEmbed.BaseURL = strings.TrimSpace(expandEnv(cfg.Node.LocalEmbed.BaseURL))
+			cfg.Node.LocalEmbed.Model = strings.TrimSpace(expandEnv(cfg.Node.LocalEmbed.Model))
+			cfg.Node.LocalEmbed.APIKey = strings.TrimSpace(expandEnv(cfg.Node.LocalEmbed.APIKey))
+			cfg.Node.LocalEmbed.APIKeyVaultRef = strings.TrimSpace(cfg.Node.LocalEmbed.APIKeyVaultRef)
+			cfg.Node.LocalEmbed.MirrorURL = strings.TrimSpace(expandEnv(cfg.Node.LocalEmbed.MirrorURL))
+		}
 		mpm, err := NormalizePermissionMode(cfg.Node.MaxPermissionMode)
 		if err != nil {
 			return nil, cfgPath, fmt.Errorf("node maxPermissionMode: %w", err)
@@ -508,6 +528,14 @@ type rawTokenDoc struct {
 	VoiceASR *struct {
 		APIKey string `json:"apiKey"`
 	} `json:"voiceAsr"`
+	Node *struct {
+		LocalASR *struct {
+			APIKey string `json:"apiKey"`
+		} `json:"localAsr"`
+		LocalEmbed *struct {
+			APIKey string `json:"apiKey"`
+		} `json:"localEmbed"`
+	} `json:"node"`
 }
 
 type cachedRawTokenDoc struct {
@@ -611,6 +639,26 @@ func RawVoiceASRAPIKeyEnvRef(configPath string) string {
 		return ""
 	}
 	if key := strings.TrimSpace(doc.VoiceASR.APIKey); ContainsEnvRef(key) {
+		return key
+	}
+	return ""
+}
+func RawHostLocalASRAPIKeyEnvRef(configPath string) string {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.Node == nil || doc.Node.LocalASR == nil {
+		return ""
+	}
+	if key := strings.TrimSpace(doc.Node.LocalASR.APIKey); ContainsEnvRef(key) {
+		return key
+	}
+	return ""
+}
+func RawHostLocalEmbedAPIKeyEnvRef(configPath string) string {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.Node == nil || doc.Node.LocalEmbed == nil {
+		return ""
+	}
+	if key := strings.TrimSpace(doc.Node.LocalEmbed.APIKey); ContainsEnvRef(key) {
 		return key
 	}
 	return ""

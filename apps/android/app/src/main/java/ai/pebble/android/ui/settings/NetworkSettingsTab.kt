@@ -1194,6 +1194,7 @@ private fun HostMaintenanceSubTabSection(
         peerId = hostId,
         initialIdleTimeoutSec = hostSettings?.effectiveAsrIdleTimeoutSec ?: 300,
         initialMirrorUrl = hostSettings?.effectiveAsrMirrorUrl.orEmpty(),
+        initialLocalAsr = hostSettings?.localAsr,
         readOnly = readOnly,
         onError = onError,
         onSaved = onSaved,

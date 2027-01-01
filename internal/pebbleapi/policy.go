@@ -67,6 +67,9 @@ func (p Policy) Check(cap Capability, actionLabel string) error {
 			return fmt.Errorf("%s is restricted to the main bot coordinator and cannot be called from inside a %s", label, cmp.Or(role, "sub-task"))
 		}
 	}
+	if cap == CapSettingsMutate && p.ScopedToken {
+		return fmt.Errorf("%s cannot silently modify global or host settings from a bot token; propose changes via send_card(kind=\"settings\", ...) or `pebble settings propose` so the user can review and confirm", label)
+	}
 	if cap == CapTaskApprove && !p.CanApproveTasks() {
 		return fmt.Errorf("%s requires coordinator approval permission (PEBBLE_COORDINATOR_CAN_APPROVE=1)", label)
 	}

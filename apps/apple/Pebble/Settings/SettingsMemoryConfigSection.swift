@@ -781,6 +781,14 @@ struct SettingsHostLocalASRSection: View {
     @State private var localStatus: LocalASRStatus? = nil
     @State private var idleSecText = "300"
     @State private var mirrorUrlText = ""
+    @State private var customEnabled = false
+    @State private var customBaseUrlText = ""
+    @State private var customModelText = ""
+    @State private var customApiKeyText = ""
+    @State private var clearCustomApiKey = false
+    @State private var testingCustom = false
+    @State private var customTestOk: Bool? = nil
+    @State private var customTestMessage = ""
     @State private var prefsDirty = false
     @State private var savingPrefs = false
     @State private var busy = ""
@@ -883,7 +891,90 @@ struct SettingsHostLocalASRSection: View {
                 .urlKeyboard()
                 .disabled(disabled)
             }
-            HStack {
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hub.t("hostLocalAsrCustomTitle"))
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.text)
+                Text(hub.t("hostLocalAsrCustomDesc"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle(hub.t("hostLocalAsrEnableToggle"), isOn: Binding(
+                get: { customEnabled },
+                set: { customEnabled = $0; prefsDirty = true; customTestOk = nil; customTestMessage = "" }
+            ))
+            .toggleStyle(.switch)
+            .tint(p.sageInk)
+            .controlSize(platformSwitchControlSize)
+            .disabled(disabled)
+            HubFormField(label: hub.t("voiceAsrBaseUrl")) {
+                TextField(
+                    hub.t("voiceAsrBaseUrl"),
+                    text: Binding(
+                        get: { customBaseUrlText },
+                        set: { customBaseUrlText = $0; prefsDirty = true; customTestOk = nil; customTestMessage = "" }
+                    ),
+                    prompt: Text(hub.t("hostLocalAsrBaseUrlPh"))
+                )
+                .monoInput()
+                .urlKeyboard()
+                .disabled(disabled)
+            }
+            HubFormField(label: hub.t("voiceAsrModel")) {
+                TextField(
+                    hub.t("voiceAsrModel"),
+                    text: Binding(
+                        get: { customModelText },
+                        set: { customModelText = $0; prefsDirty = true; customTestOk = nil; customTestMessage = "" }
+                    ),
+                    prompt: Text(hub.t("hostLocalAsrModelPh"))
+                )
+                .monoInput()
+                .disabled(disabled)
+            }
+            HubFormField(label: hub.t("voiceAsrApiKey")) {
+                HStack(spacing: 8) {
+                    SecureField(
+                        hub.t("voiceAsrApiKey"),
+                        text: Binding(
+                            get: { customApiKeyText },
+                            set: { customApiKeyText = $0; clearCustomApiKey = false; prefsDirty = true; customTestOk = nil; customTestMessage = "" }
+                        ),
+                        prompt: Text((hostSettings?.localAsr?.hasApiKey == true && !clearCustomApiKey) ? hub.t("voiceAsrApiKeySetPh") : hub.t("hostLocalAsrApiKeyPh"))
+                    )
+                    .monoInput()
+                    .disabled(disabled)
+                    if hostSettings?.localAsr?.hasApiKey == true && !clearCustomApiKey {
+                        Button(hub.t("bgModelApiKeyClear")) {
+                            customApiKeyText = ""
+                            clearCustomApiKey = true
+                            prefsDirty = true
+                            customTestOk = nil
+                            customTestMessage = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(disabled)
+                    }
+                }
+            }
+            if !customTestMessage.isEmpty {
+                Text(customTestMessage)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(customTestOk == true ? p.sageInk : p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    Task { await testHostCustomAsr() }
+                } label: {
+                    HubLoadingLabel(loading: testingCustom) { Text(hub.t("hostLocalAsrTestBtn")) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(disabled || testingCustom || (customBaseUrlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (hostSettings?.localAsr?.baseUrl ?? "").isEmpty))
                 Spacer()
                 Button {
                     Task { await saveHostAsrPrefs() }
@@ -1004,6 +1095,13 @@ struct SettingsHostLocalASRSection: View {
         let idle = hostSettings?.effectiveAsrIdleTimeoutSec ?? localStatus?.idleTimeoutSec ?? hub.settings?.voiceAsr?.idleTimeoutSec ?? 300
         idleSecText = "\(idle > 0 ? idle : 300)"
         mirrorUrlText = hostSettings?.effectiveAsrMirrorUrl ?? hub.settings?.voiceAsr?.mirrorUrl ?? ""
+        customEnabled = hostSettings?.localAsr?.enabled == true
+        customBaseUrlText = hostSettings?.localAsr?.baseUrl ?? ""
+        customModelText = hostSettings?.localAsr?.model ?? ""
+        customApiKeyText = ""
+        clearCustomApiKey = false
+        customTestOk = nil
+        customTestMessage = ""
         prefsDirty = false
     }
 
@@ -1021,14 +1119,60 @@ struct SettingsHostLocalASRSection: View {
         defer { savingPrefs = false }
         let idleVal = Int(idleSecText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 300
         let mirror = mirrorUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localAsrPatch = HostLocalASRSettings(
+            enabled: customEnabled,
+            baseUrl: customBaseUrlText.trimmingCharacters(in: .whitespacesAndNewlines),
+            model: customModelText.trimmingCharacters(in: .whitespacesAndNewlines),
+            apiKey: (!clearCustomApiKey && !customApiKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? customApiKeyText.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            clearApiKey: clearCustomApiKey ? true : nil,
+            idleTimeoutSec: max(0, idleVal),
+            mirrorUrl: mirror
+        )
         do {
-            let patch = HostSettingsPatch(localAsrPrefs: HostLocalASRSettings(idleTimeoutSec: max(0, idleVal), mirrorUrl: mirror))
+            let patch = HostSettingsPatch(
+                localAsr: localAsrPatch,
+                localAsrPrefs: HostLocalASRSettings(idleTimeoutSec: max(0, idleVal), mirrorUrl: mirror)
+            )
             let updated = try await hub.patchHostSettings(peerId: peerId, patch)
             onHostSettingsUpdated?(updated)
+            customApiKeyText = ""
+            clearCustomApiKey = false
             prefsDirty = false
             saved = hub.t("nodeSettingsSaved")
         } catch {
             self.error = errText(error, hub.t("saveFailed"))
+        }
+    }
+
+    private func testHostCustomAsr() async {
+        hubDismissKeyboard()
+        testingCustom = true
+        customTestOk = nil
+        customTestMessage = ""
+        error = ""
+        defer { testingCustom = false }
+        var body: [String: Any] = [
+            "hostLocal": true,
+            "baseUrl": customBaseUrlText.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": customModelText.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if clearCustomApiKey {
+            body["clearApiKey"] = true
+        } else if !customApiKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["apiKey"] = customApiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        do {
+            let res = try await hub.testVoiceASR(body, peerId: peerId)
+            customTestOk = res.ok
+            if res.ok {
+                let ms = res.latencyMs.map { " (\($0) ms)" } ?? ""
+                customTestMessage = "\(hub.t("voiceAsrTestOk"))\(ms)"
+            } else {
+                customTestMessage = (res.error?.isEmpty == false ? res.error! : hub.t("voiceAsrTestFailed"))
+            }
+        } catch {
+            customTestOk = false
+            customTestMessage = errText(error, hub.t("voiceAsrTestFailed"))
         }
     }
 

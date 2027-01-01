@@ -292,7 +292,7 @@ struct ActionCardView: View {
             )
         }
         guard card.status == "confirmed" else { return nil }
-        if !settingsItems.isEmpty { let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub); if !formatted.isEmpty { return formatted } }
+        if !settingsItems.isEmpty { let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub, scopeLabel: resolveCardScopeLabel(card, hub: hub)); if !formatted.isEmpty { return formatted } }
         let raw = (card.resultSummary ?? card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? nil : raw
     }
@@ -485,10 +485,16 @@ struct ActionCardView: View {
                             }
                         }
                     }
-                    Text(cardTitle)
-                        .font(AppFont.font(.cardTitle, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(cardTitle)
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if isSettingsCard, let scopeLabel = resolveCardScopeLabel(card, hub: hub) {
+                            Spacer(minLength: 4)
+                            Tag(text: scopeLabel, bg: p.s2, fg: p.text2)
+                        }
+                    }
                     if isVaultSaveOverwrite {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)

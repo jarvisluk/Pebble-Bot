@@ -2,13 +2,16 @@
 
 > Reference module for `pebble-setup`.
 
-## Safe Settings & Model Changes
+## Safe Settings & Model Changes (4-Layer Ownership + Mandatory Confirmation Card)
 
-1. **Read IDs First**: Run `pebble bot get` and `pebble settings models [--harness <h>]` and copy model IDs verbatim.
-2. **Minimum Scope**: For "your model", update only `bot.model`. Touch hub defaults (`defaults.*`) only when requested.
-3. **Preview & Rollback (Admin CLI)**: Run `--dry-run` before changing global defaults or a bot's `harness`. Use `--force` only for explicit custom/unlisted model IDs. Note old/new value and rollback command.
-4. **Propose via Card**: For admin settings (including global permission mode and per-peer authorized folder restrictions, cluster `defaultTimezone`, notification categories, quota burn-rate/daily cap alerts, composer predictions, and Voice Input settings such as distributed ASR, remote model control, voice polish agent, custom vocabulary, and custom OpenAI-compatible ASR API), choices, or confirmations, propose via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
-5. **Config Snapshots & Rollback**: Inspect sanitized Git config history via `pebble settings snapshots [--limit N]`, record a manual snapshot via `pebble settings snapshot [--note "..."]`, inspect changes via `pebble settings diff <rev>`, and restore via `pebble settings rollback <rev> [--dry-run] [--bot <id>]` (also available in Settings UI).
+1. **Read Current Values First**: Run `pebble bot get`, `pebble settings get [--host <id|name>]`, and `pebble settings models [--harness <h>]`, copying model and host IDs verbatim.
+2. **Minimum Scope & 4-Layer Ownership**:
+   - **Device (Client-Local)**: UI theme/language/local device preferences live on each client device.
+   - **Global (`scope="global"`)**: Cluster-wide synced settings (`defaults.*`, `desktop.harness`/`model`, `subagent.*`, `backgroundModel.*`, `voicePolishModel.*`, `voice.*`, `voice.asr.provider`/`localModel`/`preferredHost`/public cloud `baseUrl`, `memory.*`, `sessionContext.*`, `push.categories.*`, `quotaAlerts.*`, `general.sharedUserMd`). Never put `127.0.0.1`/`localhost` host endpoints into global `voice.asr.baseUrl` or `memory.embedding.baseUrl`.
+   - **Host / Node (`scope="host"`, `targetHost="<id|name>"`)**: Single-machine settings stored per host (`host.localAsr.enabled`/`baseUrl`/`model`/`idleTimeoutSec`/`mirrorUrl`, `host.localEmbed.*`, `node.name`/`priorityTier`/`priorityWeight`/`maxPermissionMode`/`permissions`, `desktop.allowPeerView`/`allowPeerControl`, `intranet.allowPeerAccess`, `update.*`).
+   - **Bot (`scope="bot"`)**: Single-bot overrides (`bot.*`, `bot.sessionContext.*`). For "your model", update only `bot.model`.
+3. **Always Propose via Settings Confirmation Card (No Silent Writes)**: Any bot (including Chief Bot) MUST propose global or host settings changes through `send_card(kind="settings", scope=..., targetHost=..., settings=[...])` (or CLI `pebble settings propose --scope host --host <host> --setting key=value`). Direct bot writes to `/api/settings`, `/api/host/settings`, `/api/update/config`, `/api/push/categories`, `/api/harnesses/quota/alerts/config`, `/api/nodes/*`, `/api/cluster/hosts/*`, and non-dry-run snapshot rollbacks are rejected (`403 settings_card_required`). The Hub automatically populates before → after values and routes confirmed host-scoped cards to the target host over Mesh.
+4. **Config Snapshots & Rollback**: Inspect sanitized Git config history via `pebble settings snapshots [--limit N]`, record a manual snapshot via `pebble settings snapshot [--note "..."]`, inspect changes via `pebble settings diff <rev>`, and preview rollback diffs via `pebble settings rollback <rev> --dry-run [--bot <id>]`.
 
 ## Model & Harness Timing
 

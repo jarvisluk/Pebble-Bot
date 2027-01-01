@@ -695,6 +695,7 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
               </div>
             ) : (
               <>
+                <div className="set-card-desc">{t('voiceAsrGlobalCustomHint')}</div>
                 <div className="two">
                   <div className="fld">
                     <label htmlFor="sVoiceAsrBaseUrl">{t('voiceAsrBaseUrl')}</label>

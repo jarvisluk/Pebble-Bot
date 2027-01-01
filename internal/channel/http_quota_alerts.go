@@ -51,6 +51,10 @@ func (s *HTTPServer) handleGetQuotaAlertsConfig(w http.ResponseWriter, r *http.R
 }
 
 func (s *HTTPServer) handlePutQuotaAlertsConfig(w http.ResponseWriter, r *http.Request) {
+	if isBotPrincipal(authPrincipalFromRequest(r)) {
+		writeForbidden(w, "settings_card_required", "bot tokens cannot directly modify quota alert settings; propose changes via send_card(kind=\"settings\", ...) so the user can review and confirm")
+		return
+	}
 	if !requireQuotaAlertsAdmin(w, r) {
 		return
 	}
@@ -86,6 +90,10 @@ func (s *HTTPServer) handleGetPushCategories(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *HTTPServer) handlePutPushCategories(w http.ResponseWriter, r *http.Request) {
+	if isBotPrincipal(authPrincipalFromRequest(r)) {
+		writeForbidden(w, "settings_card_required", "bot tokens cannot directly modify notification category settings; propose changes via send_card(kind=\"settings\", ...) so the user can review and confirm")
+		return
+	}
 	if !requireQuotaAlertsAdmin(w, r) {
 		return
 	}

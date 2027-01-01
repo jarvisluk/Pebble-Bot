@@ -1796,7 +1796,11 @@ func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelCon
 	if ref := strings.TrimSpace(b.APIKeyVaultRef); IsValidConfigVaultRef(ref) {
 		vaultRef = ref
 	}
-	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), APIKeyVaultRef: vaultRef, UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
+	baseURL := strings.TrimSpace(b.BaseURL)
+	if IsLoopbackURL(baseURL) {
+		baseURL = ""
+	}
+	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: baseURL, APIKeyVaultRef: vaultRef, UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
 }
 func exportPortableVoiceASR(v *VoiceASRConfig, sourceHost string) *VoiceASRConfig {
 	if v == nil {
@@ -1951,7 +1955,14 @@ func applyPortableBackgroundModel(dst, src *BackgroundModelConfig, remoteHost, l
 	if vaultRef != "" && !ContainsEnvRef(existingKey) {
 		nextKey = ""
 	}
-	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: nextKey, APIKeyVaultRef: vaultRef, UpdatedAt: cmp.Or(remAt, curAt)}
+	nextBase := strings.TrimSpace(src.BaseURL)
+	if IsLoopbackURL(nextBase) && remoteHost != "" && !strings.EqualFold(strings.TrimSpace(remoteHost), strings.TrimSpace(localHost)) {
+		nextBase = ""
+	}
+	if nextBase == "" && IsLoopbackURL(existingBase) {
+		nextBase = existingBase
+	}
+	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: nextBase, APIKey: nextKey, APIKeyVaultRef: vaultRef, UpdatedAt: cmp.Or(remAt, curAt)}
 	if ContainsEnvRef(existingBase) {
 		next.BaseURL = existingBase
 	}

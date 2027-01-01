@@ -1067,6 +1067,7 @@ internal fun HostLocalASRSection(
     peerId: String?,
     initialIdleTimeoutSec: Int = 300,
     initialMirrorUrl: String = "",
+    initialLocalAsr: ai.pebble.android.data.HostLocalASRSettings? = null,
     readOnly: Boolean = false,
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
@@ -1076,6 +1077,13 @@ internal fun HostLocalASRSection(
     var localStatus by remember(peerId) { mutableStateOf<LocalASRStatus?>(null) }
     var idleTimeoutSec by remember(peerId, initialIdleTimeoutSec) { mutableStateOf(initialIdleTimeoutSec.toString()) }
     var mirrorUrl by remember(peerId, initialMirrorUrl) { mutableStateOf(initialMirrorUrl) }
+    var customEnabled by remember(peerId, initialLocalAsr) { mutableStateOf(initialLocalAsr?.enabled == true) }
+    var customBaseUrl by remember(peerId, initialLocalAsr) { mutableStateOf(initialLocalAsr?.baseUrl.orEmpty()) }
+    var customModel by remember(peerId, initialLocalAsr) { mutableStateOf(initialLocalAsr?.model.orEmpty()) }
+    var customApiKey by remember(peerId, initialLocalAsr) { mutableStateOf("") }
+    var clearCustomApiKey by remember(peerId, initialLocalAsr) { mutableStateOf(false) }
+    var customTestOk by remember(peerId, initialLocalAsr) { mutableStateOf<Boolean?>(null) }
+    var customTestMessage by remember(peerId, initialLocalAsr) { mutableStateOf("") }
     var busy by remember(peerId) { mutableStateOf("") }
     var pendingUninstallModel by remember(peerId) { mutableStateOf<LocalASRModelInfo?>(null) }
 
@@ -1378,7 +1386,151 @@ internal fun HostLocalASRSection(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            CardDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(store.t("hostLocalAsrCustomTitle"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                Text(store.t("hostLocalAsrCustomDesc"), color = p.mute, fontSize = PebbleFont.caption)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = store.t("hostLocalAsrEnableToggle"),
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    modifier = Modifier.weight(1f),
+                )
+                ai.pebble.android.ui.theme.PebbleSwitch(
+                    checked = customEnabled,
+                    enabled = !readOnly,
+                    onCheckedChange = {
+                        customEnabled = it
+                        customTestOk = null
+                        customTestMessage = ""
+                    },
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(store.t("voiceAsrBaseUrl"), color = p.text2, fontSize = PebbleFont.caption)
+                OutlinedTextField(
+                    value = customBaseUrl,
+                    onValueChange = {
+                        customBaseUrl = it
+                        customTestOk = null
+                        customTestMessage = ""
+                    },
+                    enabled = !readOnly,
+                    placeholder = { Text(store.t("hostLocalAsrBaseUrlPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+                    shape = PebbleDimens.rowShape,
+                    colors = pebbleFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(store.t("voiceAsrModel"), color = p.text2, fontSize = PebbleFont.caption)
+                OutlinedTextField(
+                    value = customModel,
+                    onValueChange = {
+                        customModel = it
+                        customTestOk = null
+                        customTestMessage = ""
+                    },
+                    enabled = !readOnly,
+                    placeholder = { Text(store.t("hostLocalAsrModelPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+                    shape = PebbleDimens.rowShape,
+                    colors = pebbleFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val hasSavedCustomKey = initialLocalAsr?.hasApiKey == true && !clearCustomApiKey
+                Text(store.t("voiceAsrApiKey"), color = p.text2, fontSize = PebbleFont.caption)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = customApiKey,
+                        onValueChange = {
+                            customApiKey = it
+                            clearCustomApiKey = false
+                            customTestOk = null
+                            customTestMessage = ""
+                        },
+                        enabled = !readOnly,
+                        placeholder = { Text(store.t(if (hasSavedCustomKey) "voiceAsrApiKeySetPh" else "hostLocalAsrApiKeyPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+                        shape = PebbleDimens.rowShape,
+                        colors = pebbleFieldColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasSavedCustomKey) {
+                        OutlinedButton(
+                            enabled = !readOnly,
+                            onClick = {
+                                customApiKey = ""
+                                clearCustomApiKey = true
+                                customTestOk = null
+                                customTestMessage = ""
+                            },
+                        ) {
+                            Text(store.t("bgModelApiKeyClear"), color = p.text, fontSize = PebbleFont.secondary)
+                        }
+                    }
+                }
+            }
+            if (customTestMessage.isNotEmpty()) {
+                Text(
+                    text = customTestMessage,
+                    color = if (customTestOk == true) p.sageInk else p.danger,
+                    fontSize = PebbleFont.caption,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    enabled = !readOnly && busy.isEmpty() && (customBaseUrl.isNotBlank() || !initialLocalAsr?.baseUrl.isNullOrBlank()),
+                    onClick = {
+                        runOp("asr:local:test", "voiceAsrTestFailed") {
+                            val body = buildMap<String, Any?> {
+                                put("hostLocal", true)
+                                put("baseUrl", customBaseUrl.trim())
+                                put("model", customModel.trim())
+                                if (clearCustomApiKey) {
+                                    put("clearApiKey", true)
+                                } else if (customApiKey.isNotBlank()) {
+                                    put("apiKey", customApiKey.trim())
+                                }
+                            }
+                            val res = store.testVoiceASR(body, peerId = peerId)
+                            customTestOk = res.ok
+                            customTestMessage = if (res.ok) {
+                                val ms = res.latencyMs?.let { " ($it ms)" }.orEmpty()
+                                "${store.t("voiceAsrTestOk")}$ms"
+                            } else {
+                                res.error?.takeIf { it.isNotBlank() } ?: store.t("voiceAsrTestFailed")
+                            }
+                            null
+                        }
+                    },
+                ) {
+                    LoadingContent(loading = busy == "asr:local:test", color = p.accent) {
+                        Text(store.t("hostLocalAsrTestBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                    }
+                }
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
                 Button(
                     enabled = !readOnly && busy.isEmpty(),
                     onClick = {
@@ -1390,8 +1542,18 @@ internal fun HostLocalASRSection(
                         runOp("asr:local:hostcfg", "saveFailed") {
                             store.patchHostSettings(
                                 peerId = peerId,
-                                patch = HostSettingsPatch(asrIdleTimeoutSec = idleVal, asrMirrorUrl = mirrorUrl.trim()),
+                                patch = HostSettingsPatch(
+                                    asrEnabled = customEnabled,
+                                    asrBaseUrl = customBaseUrl.trim(),
+                                    asrModel = customModel.trim(),
+                                    asrApiKey = if (!clearCustomApiKey && customApiKey.isNotBlank()) customApiKey.trim() else null,
+                                    asrClearApiKey = if (clearCustomApiKey) true else null,
+                                    asrIdleTimeoutSec = idleVal,
+                                    asrMirrorUrl = mirrorUrl.trim(),
+                                ),
                             )
+                            customApiKey = ""
+                            clearCustomApiKey = false
                             store.t("nodeSettingsSaved")
                         }
                     },
