@@ -151,11 +151,17 @@ func (s *HTTPServer) resolvePeerDisplayName(peerID string) string {
 	return cleanID
 }
 func (s *HTTPServer) callPeerJSON(ctx context.Context, hostID, method, endpointPath string, body, out any) error {
+	return s.callPeerJSONWithTimeout(ctx, hostID, method, endpointPath, 10*time.Second, body, out)
+}
+func (s *HTTPServer) callPeerJSONWithTimeout(ctx context.Context, hostID, method, endpointPath string, timeout time.Duration, body, out any) error {
 	peer, ok := s.findPeerHost(hostID)
 	if !ok {
 		return &peerHTTPError{Status: http.StatusBadRequest, Code: "peer_install_unsupported", Msg: fmt.Sprintf("remote harness management is not supported on device %q", hostID)}
 	}
-	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 10*time.Second)
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, timeout)
 	if err != nil {
 		return err
 	}

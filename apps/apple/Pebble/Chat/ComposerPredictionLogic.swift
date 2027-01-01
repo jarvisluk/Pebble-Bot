@@ -281,7 +281,7 @@ enum ComposerPredictionLogic {
     static func isRetryableSkipReason(_ reason: String?) -> Bool {
         let normalized = (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
-        case "busy", "generating", "turn_in_progress", "compacting":
+        case "busy", "generating", "turn_in_progress", "compacting", "peer_unreachable":
             return true
         default:
             return false

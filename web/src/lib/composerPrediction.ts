@@ -520,7 +520,7 @@ function addBoundedSetKey(set: Set<string>, key: string, maxSize: number): void 
 function isTransientSkippedTriggerReason(status?: string, reason?: string): boolean {
   if ((status || '').trim().toLowerCase() !== 'skipped') return false;
   const r = (reason || '').trim().toLowerCase();
-  return r === 'busy' || r === 'generating' || r === 'running' || r === 'in_progress' || r === 'lane_busy';
+  return r === 'busy' || r === 'generating' || r === 'running' || r === 'in_progress' || r === 'lane_busy' || r === 'peer_unreachable';
 }
 
 export interface ComposerPredictionTriggerControllerOpts {
