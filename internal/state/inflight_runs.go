@@ -284,6 +284,75 @@ func (s *Store) GetInFlightRun(runID string) (InFlightRun, bool, error) {
 	}
 	return r, true, nil
 }
+func parseInFlightTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if ts, ok := parseFixedUTC(s); ok {
+		return ts, true
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts.UTC(), true
+	}
+	if ts, err := time.Parse(time.RFC3339, s); err == nil {
+		return ts.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// ListStaleDetachedInFlightRuns returns running inflight runs with runner_detached=1.
+// Age is evaluated from created_at (falling back to updated_at only when created_at is
+// empty or unparseable) so repeated UpsertInFlightRun calls refreshing updated_at cannot
+// keep a zombie run alive indefinitely. When maxAge <= 0, all detached running rows are returned.
+func (s *Store) ListStaleDetachedInFlightRuns(now time.Time, maxAge time.Duration) ([]InFlightRun, error) {
+	if s == nil || s.reader() == nil {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT run_id, owner_kind, owner_id, bot_id, session_id, runtime_session_id,
+		       harness, model, turn_num, dispatch_seq, user_msg_id, prompt, display_text,
+		       source, from_bot_id, hop, attachments_json, stage_json, meta_json,
+		       runner_detached, last_seq, partial_text, tools_json, recovery_count,
+		       status, error, created_at, updated_at
+		FROM inflight_runs
+		WHERE status = ? AND runner_detached = 1
+		ORDER BY created_at ASC
+	`,
+		InFlightStatusRunning,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	var out []InFlightRun
+	for rows.Next() {
+		r, err := scanInFlightRun(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		if maxAge > 0 {
+			ts, ok := parseInFlightTimestamp(r.CreatedAt)
+			if !ok {
+				ts, ok = parseInFlightTimestamp(r.UpdatedAt)
+			}
+			if !ok || now.Sub(ts) <= maxAge {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 func (s *Store) ListRunningInFlightRuns() ([]InFlightRun, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil

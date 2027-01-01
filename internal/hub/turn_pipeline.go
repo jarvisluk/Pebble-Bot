@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math"
@@ -1454,6 +1455,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 	tools := inv.tools
 
 	if errors.Is(err, runnerd.ErrRunDetached) {
+		if pt.attachMode && !h.isDetaching() {
+			log.Printf("[pebble] attachMode received unexpected detach while hub is active; clearing inflight run bot=%s run=%s", bot.ID, pt.runID)
+			h.clearInFlightRun(pt.runID, inv.usedRunnerd)
+			retryState.rec.attachRunID, retryState.rec.inFlightRunID = "", ""
+			h.releaseBotLaneForInFlight(bot.ID, pt.runID)
+			return false, err
+		}
 		pt.progressTracker.flush(pt.effectiveRuntimeSessionID)
 		return false, runnerd.ErrRunDetached
 	}
@@ -1476,6 +1484,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		}
 	}
 	if errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(false, pt.isSlashCmd, retryState.rec.recoveryCount) {
+		if pt.attachMode && !h.isDetaching() && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)) {
+			log.Printf("[pebble] attachMode stream failed (%v) outside detach; clearing inflight run bot=%s run=%s", err, bot.ID, pt.runID)
+			h.clearInFlightRun(pt.runID, inv.usedRunnerd)
+			retryState.rec.attachRunID, retryState.rec.inFlightRunID = "", ""
+			h.releaseBotLaneForInFlight(bot.ID, pt.runID)
+			return false, err
+		}
 		rtID := pt.effectiveRuntimeSessionID
 		if res != nil && strings.TrimSpace(res.SessionID) != "" {
 			rtID = strings.TrimSpace(res.SessionID)
@@ -1484,8 +1499,12 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		return false, err
 	}
 	clearCurrentInFlight := func() {
-		if pt.trackInFlight || inv.usedRunnerd {
+		if pt.trackInFlight || pt.attachMode || inv.usedRunnerd {
 			h.clearInFlightRun(pt.runID, inv.usedRunnerd)
+		}
+		if pt.attachMode {
+			retryState.rec.attachRunID, retryState.rec.inFlightRunID = "", ""
+			h.releaseBotLaneForInFlight(bot.ID, pt.runID)
 		}
 	}
 	restorePendingColdReason := func() {
@@ -1498,7 +1517,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 	if resetMidFlight := pt.gen != lane.sessionGen.Load(); resetMidFlight {
 		if h.store != nil {
 			commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: pt.sess.ID}
-			if pt.trackInFlight {
+			if pt.trackInFlight || pt.attachMode {
 				commitIn.DeleteInFlightRunID = pt.runID
 			}
 			if res != nil && res.SessionID != "" {
@@ -1530,6 +1549,10 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 					h.InvalidateBotStatusCache(bot.ID)
 				}
 				h.publishCommittedMessages(commitRes)
+				if pt.attachMode {
+					retryState.rec.attachRunID, retryState.rec.inFlightRunID = "", ""
+					h.releaseBotLaneForInFlight(bot.ID, pt.runID)
+				}
 			} else {
 				clearCurrentInFlight()
 			}
@@ -1554,7 +1577,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 	if errors.Is(ctx.Err(), context.Canceled) {
 		if h.store != nil {
 			commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: pt.sess.ID}
-			if pt.trackInFlight {
+			if pt.trackInFlight || pt.attachMode {
 				commitIn.DeleteInFlightRunID = pt.runID
 			}
 			if res != nil && res.SessionID != "" && res.SessionID != pt.effectiveRuntimeSessionID {
@@ -1712,6 +1735,9 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		h.emitStatus(lane)
 		if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
 			if errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(false, pt.isSlashCmd, retryState.rec.recoveryCount) {
+				if pt.attachMode && !h.isDetaching() {
+					clearCurrentInFlight()
+				}
 				return false, sleepErr
 			}
 			if errors.Is(context.Cause(ctx), errTurnUserStopped) {
@@ -1751,7 +1777,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 	}
 	if h.store != nil {
 		commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: pt.sess.ID}
-		if pt.trackInFlight {
+		if pt.trackInFlight || pt.attachMode {
 			commitIn.DeleteInFlightRunID = pt.runID
 		}
 		if !pt.modelSwitch.ModelChanged && res != nil && res.SessionID != "" && res.SessionID != pt.effectiveRuntimeSessionID {
@@ -1782,6 +1808,10 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				h.InvalidateBotStatusCache(bot.ID)
 			}
 			h.publishCommittedMessages(commitRes)
+			if pt.attachMode {
+				retryState.rec.attachRunID, retryState.rec.inFlightRunID = "", ""
+				h.releaseBotLaneForInFlight(bot.ID, pt.runID)
+			}
 		} else {
 			if commitIn.Binding == nil {
 				restorePendingColdReason()

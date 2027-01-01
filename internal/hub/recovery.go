@@ -22,6 +22,11 @@ import (
 
 const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 24 * time.Hour, 2 * time.Second
 
+const (
+	inFlightDetachedReaperInterval = 1 * time.Minute
+	inFlightDetachedNoProgressTTL  = 30 * time.Minute
+)
+
 var errTaskShutdownRecoverable = errors.New("task interrupted by hub shutdown; scheduled for recovery")
 
 type HubOptions struct {
@@ -376,6 +381,197 @@ func (h *Hub) pauseTaskOnClusterRestart(task state.BotTask, tools []string, part
 	return task, true
 }
 
+func inFlightRunAge(row state.InFlightRun, now time.Time) (time.Duration, bool) {
+	refTS := strings.TrimSpace(row.CreatedAt)
+	ts, ok := parseTimestamp(refTS)
+	if !ok {
+		ts, ok = parseTimestamp(strings.TrimSpace(row.UpdatedAt))
+	}
+	if !ok {
+		return 0, false
+	}
+	return now.Sub(ts), true
+}
+
+func shouldClearLiveRunnerInFlight(row state.InFlightRun, summary runnerd.RunSummary, now time.Time) (bool, string) {
+	if age, ok := inFlightRunAge(row, now); ok && age > maxInFlightRecoveryAge {
+		return true, "inflight_max_age_exceeded"
+	}
+	st := strings.ToLower(strings.TrimSpace(summary.Status))
+	if st != "" && st != runnerd.RunStatusRunning && st != runnerd.RunStatusDone && st != runnerd.RunStatusError {
+		return true, "runner_terminal_status:" + st
+	}
+	if (st == runnerd.RunStatusDone || st == runnerd.RunStatusError) && strings.TrimSpace(summary.FinishedAt) != "" {
+		if finishedAt, ok := parseTimestamp(summary.FinishedAt); ok && now.Sub(finishedAt) > maxInFlightRecoveryAge {
+			return true, "runner_finished_expired"
+		}
+	}
+	return false, ""
+}
+
+func (h *Hub) isInFlightRunActiveLocally(row state.InFlightRun) bool {
+	if h == nil {
+		return false
+	}
+	if row.OwnerKind == state.InFlightOwnerTask {
+		h.tasksMu.Lock()
+		active := h.activeTaskRunLocked(row.OwnerID) != nil
+		h.tasksMu.Unlock()
+		return active
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[row.BotID]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return false
+	}
+	lane.cancelMu.Lock()
+	active := lane.activeRunnerRunID != "" && lane.activeRunnerRunID == row.RunID
+	lane.cancelMu.Unlock()
+	return active
+}
+
+func (h *Hub) releaseBotLaneForInFlight(botID, runID string) {
+	if h == nil {
+		return
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return
+	}
+	lane.cancelMu.Lock()
+	if runID == "" || lane.activeRunnerRunID == runID {
+		lane.activeRunnerRunID = ""
+	}
+	lane.cancelMu.Unlock()
+	lane.clearActiveInFlightMeta()
+	h.emitStatus(lane)
+	h.notifyDrainState()
+}
+
+func (h *Hub) cancelRunnerRun(runID, reason string) {
+	if runID = strings.TrimSpace(runID); runID == "" {
+		return
+	}
+	if rc := h.RunnerClient(); rc != nil {
+		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := rc.CancelRun(cctx, runID, reason); err != nil {
+			log.Printf("[pebble] detached inflight reaper: cancel run=%s failed (%v)", runID, err)
+		}
+		ccancel()
+	}
+}
+
+func (h *Hub) reapStaleDetachedInFlightRuns(now time.Time, staleAfter time.Duration) int {
+	if h == nil || h.store == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = h.now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	candidates, err := h.store.ListStaleDetachedInFlightRuns(now, staleAfter)
+	if err != nil {
+		log.Printf("[pebble] detached inflight reaper: ListStaleDetachedInFlightRuns failed: %v", err)
+		return 0
+	}
+	if len(candidates) == 0 {
+		return 0
+	}
+	rc := h.RunnerClient()
+	runnerRuns := make(map[string]runnerd.RunSummary)
+	var listErr error
+	if rc != nil {
+		lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		listed, lErr := rc.ListRuns(lctx)
+		lcancel()
+		if lErr != nil {
+			listErr = lErr
+			log.Printf("[pebble] detached inflight reaper: runnerd ListRuns failed (%v); only reaping runs older than %s", lErr, maxInFlightRecoveryAge)
+		} else {
+			for _, item := range listed {
+				runnerRuns[item.RunID] = item
+			}
+		}
+	}
+	reaped := 0
+	for _, row := range candidates {
+		if h.isInFlightRunActiveLocally(row) {
+			continue
+		}
+		age, ageOK := inFlightRunAge(row, now)
+		shouldReap := false
+		shouldCancelAck := false
+		reason := ""
+		switch {
+		case rc == nil:
+			shouldReap = true
+			reason = "runner_client_unavailable"
+		case listErr != nil:
+			if ageOK && age > maxInFlightRecoveryAge {
+				shouldReap = true
+				shouldCancelAck = true
+				reason = "list_runs_error_max_age_exceeded"
+			}
+		default:
+			summary, live := runnerRuns[row.RunID]
+			if !live {
+				shouldReap = true
+				reason = "missing_from_runner"
+			} else if clear, clearReason := shouldClearLiveRunnerInFlight(row, summary, now); clear {
+				shouldReap = true
+				shouldCancelAck = true
+				reason = clearReason
+			} else if summary.LastSeq <= row.LastSeq && ageOK && age > staleAfter {
+				shouldReap = true
+				shouldCancelAck = true
+				reason = "no_seq_progress"
+			}
+		}
+		if !shouldReap {
+			continue
+		}
+		log.Printf("[pebble] detached inflight reaper: reaping run=%s bot=%s owner=%s:%s reason=%s lastSeq=%d", row.RunID, row.BotID, row.OwnerKind, row.OwnerID, reason, row.LastSeq)
+		if shouldCancelAck {
+			h.cancelRunnerRun(row.RunID, "stale_detached_reaper:"+reason)
+		}
+		h.clearInFlightRun(row.RunID, shouldCancelAck)
+		if row.OwnerKind == state.InFlightOwnerBot {
+			h.releaseBotLaneForInFlight(row.BotID, row.RunID)
+		}
+		reaped++
+	}
+	return reaped
+}
+
+func (h *Hub) startInFlightDetachedReaper() {
+	if h == nil || h.store == nil {
+		return
+	}
+	h.GoBackground(func() {
+		ctx := h.bgCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ticker := time.NewTicker(inFlightDetachedReaperInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if h.isClosed() {
+					return
+				}
+				h.reapStaleDetachedInFlightRuns(h.now().UTC(), inFlightDetachedNoProgressTTL)
+			}
+		}
+	})
+}
+
 func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	if h == nil || h.store == nil {
 		return startupRecoveryPlan{}
@@ -389,24 +585,60 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	var actions []inFlightRecoveryAction
 	var settledBots []state.InFlightRun
 	var pausedOnRejoinTasks []state.BotTask
+	settleBotRow := func(row state.InFlightRun, ackInRunner bool) {
+		h.clearInFlightRun(row.RunID, ackInRunner)
+		if row.OwnerKind != state.InFlightOwnerBot {
+			return
+		}
+		if partial := strings.TrimSpace(row.PartialText); partial != "" && !IsNoReplyMarker(partial) {
+			h.appendMessage(state.ChatMessage{
+				BotID:             row.BotID,
+				SessionID:         row.SessionID,
+				Turn:              row.TurnNum,
+				Tools:             row.Tools,
+				Role:              "assistant",
+				From:              "bot:" + row.BotID,
+				Text:              partial,
+				ClientMsgID:       "freeze:restart:" + row.RunID,
+				Interrupted:       true,
+				InterruptedReason: "hub_restart",
+			})
+		} else {
+			h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown", Notice: state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)})
+		}
+		settledBots = append(settledBots, row)
+	}
 	rows, err := h.store.ListRunningInFlightRuns()
 	if err == nil && len(rows) > 0 {
 		runnerRuns := make(map[string]runnerd.RunSummary)
 		if rc := h.RunnerClient(); rc != nil {
 			lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if listed, lErr := rc.ListRuns(lctx); lErr == nil {
+			listed, lErr := rc.ListRuns(lctx)
+			lcancel()
+			if lErr != nil {
+				log.Printf("[pebble] startup recovery: runnerd ListRuns failed (%v); cannot verify live runner runs (inflight=%d)", lErr, len(rows))
+			} else if listed == nil {
+				log.Printf("[pebble] startup recovery: runnerd ListRuns unavailable or returned nil (inflight=%d)", len(rows))
+			} else {
+				if len(listed) == 0 {
+					log.Printf("[pebble] startup recovery: runnerd ListRuns returned empty list (inflight=%d)", len(rows))
+				}
 				for _, item := range listed {
 					runnerRuns[item.RunID] = item
 				}
 			}
-			lcancel()
 		}
 		for _, row := range rows {
 			if !botConfigured[row.BotID] {
 				_ = h.store.DeleteInFlightRun(row.RunID)
 				continue
 			}
-			if _, liveInRunner := runnerRuns[row.RunID]; liveInRunner {
+			if summary, liveInRunner := runnerRuns[row.RunID]; liveInRunner {
+				if clear, reason := shouldClearLiveRunnerInFlight(row, summary, now); clear {
+					log.Printf("[pebble] startup recovery: clearing stale live runner inflight run=%s bot=%s owner=%s:%s reason=%s", row.RunID, row.BotID, row.OwnerKind, row.OwnerID, reason)
+					settleBotRow(row, true)
+					continue
+				}
 				if row.OwnerKind == state.InFlightOwnerTask {
 					if tk, ok, _ := h.store.GetBotTask(row.OwnerID); ok && tk.Status != state.TaskStatusCancelled && tk.Status != state.TaskStatusCompleted && tk.Status != state.TaskStatusFailed {
 						protectedTaskIDs[row.OwnerID] = true
@@ -421,33 +653,11 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 				continue
 			}
 			tooOld := false
-			refTS := strings.TrimSpace(row.UpdatedAt)
-			if refTS == "" {
-				refTS = strings.TrimSpace(row.CreatedAt)
-			}
-			if ts, ok := parseTimestamp(refTS); ok && now.Sub(ts) > maxInFlightRecoveryAge {
+			if age, ok := inFlightRunAge(row, now); ok && age > maxInFlightRecoveryAge {
 				tooOld = true
 			}
 			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries || (clusterMode && row.OwnerKind == state.InFlightOwnerBot) {
-				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
-					if partial := strings.TrimSpace(row.PartialText); partial != "" && !IsNoReplyMarker(partial) {
-						h.appendMessage(state.ChatMessage{
-							BotID:             row.BotID,
-							SessionID:         row.SessionID,
-							Turn:              row.TurnNum,
-							Tools:             row.Tools,
-							Role:              "assistant",
-							From:              "bot:" + row.BotID,
-							Text:              partial,
-							ClientMsgID:       "freeze:restart:" + row.RunID,
-							Interrupted:       true,
-							InterruptedReason: "hub_restart",
-						})
-					} else {
-						h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown", Notice: state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)})
-					}
-					settledBots = append(settledBots, row)
-				}
+				settleBotRow(row, false)
 				continue
 			}
 			if row.OwnerKind == state.InFlightOwnerTask {
@@ -553,6 +763,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks, settledBots: settledBots, pausedOnRejoinTasks: pausedOnRejoinTasks}
 }
 func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
+	h.startInFlightDetachedReaper()
 	for _, act := range plan.actions {
 		switch act.row.OwnerKind {
 		case state.InFlightOwnerBot:
