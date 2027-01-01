@@ -411,6 +411,7 @@ type Hub struct {
 	taskBaseCtx                                                  context.Context
 	taskBaseCancel                                               context.CancelFunc
 	taskWg                                                       sync.WaitGroup
+	taskWakeCoalescer                                            atomic.Pointer[taskWakeCoalescer]
 	tasksMu                                                      sync.RWMutex
 	tasks                                                        map[string]*taskRuntimeState
 	taskStallThreshold                                           time.Duration
