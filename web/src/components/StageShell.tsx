@@ -1,7 +1,7 @@
 import '../styles/features/stage-shell.css';
 import '../styles/features/tasks.css';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, BotTaskEvent, ChatMessage, ConfirmOptions, DeferredWakeup, DesktopTarget, HarnessInfo, MessageMedia, MessageReplyTo, NodeInfo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, PinnedArtifact, BotPermissionModeValue, ResolvedLang, ResolvedUIMode, Ripple, ScreenState, SecretRespondPayload, SettingsData, StageRef, StageTab, TakeoverRequest, TerminalSession, TerminalTarget } from '../types'; import type { BotPaginationState } from '../lib/chatPagination'; import type { UnreadDividerSnapshot } from '../lib/chatReadSync'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats'; import type { DesktopFullscreenMode } from '../lib/desktopFullscreen'; import type { HashRouteScrollRequest } from '../lib/hashRoute'; import type { LiveTurnState } from '../lib/liveTurn'; import { ensureI18nNamespaces, translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { type BotStageState, createBrowserTab, createDesktopGridTab, createDesktopTab, createFileTab, createFilesTab, createMediaFileTab, createNewTab, createRippleTab, createTaskTab, ensureNonEmptyStageState, isMediaFileTab, parseBrowserTabPortAndPath } from '../lib/stageTabs';
-import { botColor, botThemeVars } from '../lib/theme'; import { api, listTerminalTargets } from '../lib/api'; import { ChatView } from './ChatView'; import type { BotRuntimePatch } from './chat/ChatSettingsPopover'; import type { GridLayoutMode } from './desktop/DesktopGridPane'; import { StageExtensionPane } from './stage/StageExtensionPane'; import { StageNewTabPane } from './stage/StageNewTabPane'; import { StageTabBar } from './stage/StageTabBar'; const WorkspaceFilesPane = lazy(() => import('./WorkspaceFilesPane').then((m) => ({ default: m.WorkspaceFilesPane }))); const StageFilePreviewPane = lazy(() => Promise.all([import('./stage/StageFilePreviewPane'), ensureI18nNamespaces(['desktop'])]).then(([m]) => ({ default: m.StageFilePreviewPane }))); const StageRipplePane = lazy(() => Promise.all([import('./stage/StageRipplePane'), ensureI18nNamespaces(['stage', 'tasks'])]).then(([m]) => ({ default: m.StageRipplePane }))); const StageTaskPane = lazy(() => Promise.all([import('./stage/StageTaskPane'), ensureI18nNamespaces(['tasks', 'stage', 'settings', 'vault'])]).then(([m]) => ({ default: m.StageTaskPane }))); const DesktopStage = lazy(() => Promise.all([import('./DesktopStage'), ensureI18nNamespaces(['desktop', 'stage'])]).then(([m]) => ({ default: m.DesktopStage }))); const DesktopGridPane = lazy(() => Promise.all([import('./desktop/DesktopGridPane'), ensureI18nNamespaces(['desktop', 'stage'])]).then(([m]) => ({ default: m.DesktopGridPane }))); const StageTerminalPane = lazy(() => Promise.all([import('./stage/StageTerminalPane'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.StageTerminalPane }))); const StageBrowserPane = lazy(() => Promise.all([import('./stage/StageBrowserPane'), ensureI18nNamespaces(['cluster', 'stage'])]).then(([m]) => ({ default: m.StageBrowserPane })));
+import { botColor, botThemeVars } from '../lib/theme'; import { useTaskChunk, useTaskEventSeq, useTaskLiveEvents, useTaskTool } from '../lib/taskStreamStore'; import { api, listTerminalTargets } from '../lib/api'; import { ChatView } from './ChatView'; import type { BotRuntimePatch } from './chat/ChatSettingsPopover'; import type { GridLayoutMode } from './desktop/DesktopGridPane'; import { StageExtensionPane } from './stage/StageExtensionPane'; import { StageNewTabPane } from './stage/StageNewTabPane'; import { StageTabBar } from './stage/StageTabBar'; const WorkspaceFilesPane = lazy(() => import('./WorkspaceFilesPane').then((m) => ({ default: m.WorkspaceFilesPane }))); const StageFilePreviewPane = lazy(() => Promise.all([import('./stage/StageFilePreviewPane'), ensureI18nNamespaces(['desktop'])]).then(([m]) => ({ default: m.StageFilePreviewPane }))); const StageRipplePane = lazy(() => Promise.all([import('./stage/StageRipplePane'), ensureI18nNamespaces(['stage', 'tasks'])]).then(([m]) => ({ default: m.StageRipplePane }))); const StageTaskPane = lazy(() => Promise.all([import('./stage/StageTaskPane'), ensureI18nNamespaces(['tasks', 'stage', 'settings', 'vault'])]).then(([m]) => ({ default: m.StageTaskPane }))); const DesktopStage = lazy(() => Promise.all([import('./DesktopStage'), ensureI18nNamespaces(['desktop', 'stage'])]).then(([m]) => ({ default: m.DesktopStage }))); const DesktopGridPane = lazy(() => Promise.all([import('./desktop/DesktopGridPane'), ensureI18nNamespaces(['desktop', 'stage'])]).then(([m]) => ({ default: m.DesktopGridPane }))); const StageTerminalPane = lazy(() => Promise.all([import('./stage/StageTerminalPane'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.StageTerminalPane }))); const StageBrowserPane = lazy(() => Promise.all([import('./stage/StageBrowserPane'), ensureI18nNamespaces(['cluster', 'stage'])]).then(([m]) => ({ default: m.StageBrowserPane })));
 interface StageShellProps {
   authenticated?: boolean;
   deskOpen: boolean;
@@ -34,9 +34,9 @@ interface StageShellProps {
   wakeupsMap?: Record<string, DeferredWakeup[]>;
   onWakeupsChange?: (targetKind: 'bot' | 'task', targetId: string, wakeups: DeferredWakeup[]) => void;
   ripplesMap: Record<string, Ripple[]>;
-  taskToolMap: Record<string, string>;
-  taskChunksMap: Record<string, string>;
-  taskEventSeqMap: Record<string, number>;
+  taskToolMap?: Record<string, string>;
+  taskChunksMap?: Record<string, string>;
+  taskEventSeqMap?: Record<string, number>;
   taskLiveEventsMap?: Record<string, BotTaskEvent[]>;
   rippleEventSeqMap: Record<string, number>;
   nodes: NodeInfo[];
@@ -173,7 +173,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
   taskToolMap,
   taskChunksMap,
   taskEventSeqMap,
-  taskLiveEventsMap = EMPTY_TASK_LIVE_EVENTS_MAP,
+  taskLiveEventsMap,
   rippleEventSeqMap,
   nodes,
   seenIds,
@@ -352,11 +352,20 @@ const StageShellInner: React.FC<StageShellProps> = ({
 
             {activeTab.kind === 'task' && activeTaskId && (
               <div className="stage-pane-slot">
-                <Suspense fallback={null}><StageTaskPane
-                  taskId={activeTaskId} task={activeTask} bots={bots} tasksMap={tasksMap} wakeups={wakeupsMap?.[`task:${activeTaskId}`] ?? activeTask?.pendingWakeups} onWakeupsChange={onWakeupsChange} onSelectBot={handleSideSelectBot} onInspectTask={onInspectTask} nodes={nodes} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} resolvedUiMode={resolvedUiMode} contextWindowTokens={contextWindowTokens} liveTool={taskToolMap[activeTaskId]} liveChunk={taskChunksMap[activeTaskId] || ''} liveToolEvents={taskLiveEventsMap[activeTaskId]} taskRefreshSeq={taskEventSeqMap[activeTaskId] || 0} approvals={approvals} questions={questions} secrets={secrets} takeovers={takeovers} desktopTargets={desktopTargets} selfDeviceName={selfDeviceName} canUseTerminal={canUseTerminal} serverSupportsClientMsgIDEcho={serverSupportsClientMsgIDEcho} lang={lang} onToast={showToast} onConfirm={onConfirm} onTaskUpdated={onTaskUpdated} onRippleUpdated={onRippleUpdated} onOpenRipple={handleTaskOpenRipple} onLoadModels={onLoadModels} onReplyApproval={handleReplyApproval} onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onResolveTakeover={handleResolveTakeover}
-                  onOpenDesktopTarget={handleTaskOpenDesktopTarget}
-                  onOpenDeviceSettings={onOpenDeviceSettings}
-                  onOpenMediaFile={handleOpenMediaFileTab}
+                <Suspense fallback={null}><StageTaskPaneStreamBridge
+                  taskId={activeTaskId}
+                  taskToolMap={taskToolMap}
+                  taskChunksMap={taskChunksMap}
+                  taskEventSeqMap={taskEventSeqMap}
+                  taskLiveEventsMap={taskLiveEventsMap}
+                  render={(liveTool, liveChunk, liveToolEvents, taskRefreshSeq) => (
+                    <StageTaskPane
+                      taskId={activeTaskId} task={activeTask} bots={bots} tasksMap={tasksMap} wakeups={wakeupsMap?.[`task:${activeTaskId}`] ?? activeTask?.pendingWakeups} onWakeupsChange={onWakeupsChange} onSelectBot={handleSideSelectBot} onInspectTask={onInspectTask} nodes={nodes} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} resolvedUiMode={resolvedUiMode} contextWindowTokens={contextWindowTokens} liveTool={liveTool} liveChunk={liveChunk} liveToolEvents={liveToolEvents} taskRefreshSeq={taskRefreshSeq} approvals={approvals} questions={questions} secrets={secrets} takeovers={takeovers} desktopTargets={desktopTargets} selfDeviceName={selfDeviceName} canUseTerminal={canUseTerminal} serverSupportsClientMsgIDEcho={serverSupportsClientMsgIDEcho} lang={lang} onToast={showToast} onConfirm={onConfirm} onTaskUpdated={onTaskUpdated} onRippleUpdated={onRippleUpdated} onOpenRipple={handleTaskOpenRipple} onLoadModels={onLoadModels} onReplyApproval={handleReplyApproval} onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onResolveTakeover={handleResolveTakeover}
+                      onOpenDesktopTarget={handleTaskOpenDesktopTarget}
+                      onOpenDeviceSettings={onOpenDeviceSettings}
+                      onOpenMediaFile={handleOpenMediaFileTab}
+                    />
+                  )}
                 /></Suspense>
               </div>
             )}
@@ -374,4 +383,36 @@ const StageShellInner: React.FC<StageShellProps> = ({
     </div>
   );
 };
+interface StageTaskPaneStreamBridgeProps {
+  taskId: string;
+  taskToolMap?: Record<string, string>;
+  taskChunksMap?: Record<string, string>;
+  taskEventSeqMap?: Record<string, number>;
+  taskLiveEventsMap?: Record<string, BotTaskEvent[]>;
+  render: (
+    liveTool: string | undefined,
+    liveChunk: string,
+    liveToolEvents: BotTaskEvent[] | undefined,
+    taskRefreshSeq: number,
+  ) => React.ReactNode;
+}
+const StageTaskPaneStreamBridge: React.FC<StageTaskPaneStreamBridgeProps> = ({
+  taskId,
+  taskToolMap,
+  taskChunksMap,
+  taskEventSeqMap,
+  taskLiveEventsMap,
+  render,
+}) => {
+  const storeTool = useTaskTool(taskId);
+  const storeChunk = useTaskChunk(taskId);
+  const storeEvents = useTaskLiveEvents(taskId);
+  const storeSeq = useTaskEventSeq(taskId);
+  const liveTool = taskToolMap ? taskToolMap[taskId] : storeTool || undefined;
+  const liveChunk = taskChunksMap ? taskChunksMap[taskId] || '' : storeChunk;
+  const liveToolEvents = taskLiveEventsMap ? taskLiveEventsMap[taskId] : storeEvents;
+  const taskRefreshSeq = taskEventSeqMap ? taskEventSeqMap[taskId] || 0 : storeSeq;
+  return <>{render(liveTool, liveChunk, liveToolEvents, taskRefreshSeq)}</>;
+};
+
 export const StageShell = React.memo(StageShellInner, (prev, next) => { if (!prev.deskOpen && !next.deskOpen && prev.authenticated === next.authenticated) return true; if (prev.deskOpen !== next.deskOpen) return false; return shallowPropsEqual(prev, next); });

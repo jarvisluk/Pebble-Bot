@@ -42,6 +42,7 @@ func newTestFailoverHub(t *testing.T, role string, timeoutSec int, mutators ...f
 		}
 	}
 	h := hub.New(cfg, store, msgStore, reg)
+	h.SignalClusterReconciled()
 	t.Cleanup(func() { h.Close() })
 	return h
 }
@@ -283,11 +284,13 @@ func TestMeshPeerScheduleLeaderAndTargetDevicePinning(t *testing.T) {
 	tbFailNowIf(t, mnB == nil, "expected hubB mesh node")
 	cfgA := &config.HubConfig{ProjectRoot: tmpA, SharedDir: filepath.Join(tmpA, "workspaces", "_shared"), StateFile: filepath.Join(tmpA, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0", DeviceOrder: []string{"predator-a0c1", "macbook-local"}}, Node: &config.NodeConfig{ID: "macbook-local", Name: "MacBook", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 999}, Sync: &config.SyncConfig{Priority: 20, FailoverTimeoutSec: 5, Peers: []config.SyncPeerConfig{{ID: "predator-a0c1", Label: "predator", URL: "mesh://" + mnB.PeerID().String() + "@" + mnB.LocalAddr().String(), Priority: 10}}}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmpA, "workspaces", "ops"), Harness: "fake"}}}
 	hubA := hub.New(cfgA, storeA, nil, regA)
+	hubA.SignalClusterReconciled()
 	defer hubA.Close()
 	hubA.SetLocalBatteryHook(func() bool { return false })
 	hubA.RegisterDeviceMeshPeer("predator-a0c1", mnB.PeerID(), mnB.LocalAddr().String())
 	hubA.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: true, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
 	s := New(hubA)
+	s.standbyWaitFn = func(context.Context, time.Duration) bool { return true }
 	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	s.nowFn = func() time.Time { return now }
 	globalSched := config.ScheduleConfig{ID: "global-check", Name: "Global Check", EveryMinutes: 10, Prompt: "check", FailoverPolicy: config.RoutineFailoverAuto}

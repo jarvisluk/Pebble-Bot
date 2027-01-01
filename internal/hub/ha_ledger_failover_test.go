@@ -587,8 +587,11 @@ func TestWakeupScheduleCrossNodeSyncAndOfflineHostFailover(t *testing.T) {
 	nodeA, logA := newHATestHub(t, "node-a", recA, nil)
 	nodeB, logB := newHATestHub(t, "node-b", recB, nil)
 	nodeC, logC := newHATestHub(t, "node-c", recC, nil)
-	nodeB.SetWakeupRemoteGrace(10 * time.Millisecond)
-	nodeC.SetWakeupRemoteGrace(10 * time.Millisecond)
+	// Keep the remote grace window longer than the simulated clock jump (+1m past FireAt)
+	// so background wakeup sweepers on surviving peers do not preempt the explicit
+	// offline-host sweep / EventLog claim sync under parallel test load.
+	nodeB.SetWakeupRemoteGrace(5 * time.Minute)
+	nodeC.SetWakeupRemoteGrace(5 * time.Minute)
 
 	// Use a controllable clock so sync completes before the wakeup becomes due.
 	baseNow := time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)

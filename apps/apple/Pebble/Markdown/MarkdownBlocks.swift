@@ -22,20 +22,62 @@ struct DetailsBlockView<Content: View>: View {
     }
 }
 struct TableBlockView<Cell: View>: View {
-    @Environment(\.palette) private var p; var headers: [String]; var aligns: [MarkdownText.TableAlign]; var rows: [[String]]; var inlineBuilder: (String, Bool, Bool) -> Cell
-    private var accessibleTableSummary: String {
-        var lines: [String] = []
-        lines.reserveCapacity(rows.count + 1)
-        if !headers.isEmpty { lines.append(headers.joined(separator: ", ")) }
-        for row in rows { lines.append(row.joined(separator: ", ")) }
-        return lines.joined(separator: "\n")
+    @Environment(\.palette) private var p
+    var headers: [String]
+    var aligns: [MarkdownText.TableAlign]
+    var rows: [[String]]
+    var inlineBuilder: (String, Bool, Bool) -> Cell
+    private let accessibleTableSummary: String
+    private let hasInteractiveLinks: Bool
+    private let colCount: Int
+
+    init(
+        headers: [String],
+        aligns: [MarkdownText.TableAlign],
+        rows: [[String]],
+        inlineBuilder: @escaping (String, Bool, Bool) -> Cell
+    ) {
+        self.headers = headers
+        self.aligns = aligns
+        self.rows = rows
+        self.inlineBuilder = inlineBuilder
+        self.colCount = max(headers.count, aligns.count)
+        self.accessibleTableSummary = Self.buildAccessibleTableSummary(headers: headers, rows: rows)
+        self.hasInteractiveLinks = headers.contains(where: markdownContainsInteractiveLink)
+            || rows.contains { $0.contains(where: markdownContainsInteractiveLink) }
     }
-    private var hasInteractiveLinks: Bool {
-        if headers.contains(where: markdownContainsInteractiveLink) { return true }
-        return rows.contains { $0.contains(where: markdownContainsInteractiveLink) }
+
+    private static func buildAccessibleTableSummary(headers: [String], rows: [[String]]) -> String {
+        var totalBytes = 0
+        if !headers.isEmpty {
+            for cell in headers { totalBytes += cell.utf8.count + 2 }
+        }
+        for row in rows {
+            for cell in row { totalBytes += cell.utf8.count + 2 }
+            totalBytes += 1
+        }
+        var out = ""
+        out.reserveCapacity(totalBytes)
+        var needNewline = false
+        if !headers.isEmpty {
+            for (i, cell) in headers.enumerated() {
+                if i > 0 { out.append(", ") }
+                out.append(cell)
+            }
+            needNewline = true
+        }
+        for row in rows {
+            if needNewline { out.append("\n") }
+            for (i, cell) in row.enumerated() {
+                if i > 0 { out.append(", ") }
+                out.append(cell)
+            }
+            needNewline = true
+        }
+        return out
     }
+
     var body: some View {
-        let colCount = max(headers.count, aligns.count)
         let useScrollBridge = !hasInteractiveLinks
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {

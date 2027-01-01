@@ -94,21 +94,50 @@ enum PastedTextAttachmentPolicy {
 
     static func detectPastedTextFormat(_ text: String) -> PastedTextFormat {
         guard !text.isEmpty else { return .plainText }
-        var sample = String(text.prefix(detectMaxSampleChars))
-        if sample.hasPrefix("\u{FEFF}") {
-            sample.removeFirst()
+        var sampleStart = text.startIndex
+        if text[sampleStart] == "\u{FEFF}" {
+            sampleStart = text.index(after: sampleStart)
         }
-        let normalized = sample
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let allLines = normalized.split(separator: "\n", omittingEmptySubsequences: false).prefix(detectMaxSampleLines).map(String.init)
-        guard !allLines.isEmpty else { return .plainText }
+        let sample = text[sampleStart...].prefix(detectMaxSampleChars)
+        guard !sample.isEmpty else { return .plainText }
 
-        let trimmedStart = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lowerPrefix = String(trimmedStart.prefix(16)).lowercased()
+        // Single-pass UTF-8 line slicing handling \r\n, \r, and \n without Character grapheme-cluster issues.
+        var allLines: [Substring] = []
+        allLines.reserveCapacity(min(detectMaxSampleLines, 64))
+        let utf8 = sample.utf8
+        var lineStart = utf8.startIndex
+        var scanIdx = utf8.startIndex
+        let utf8End = utf8.endIndex
+        while scanIdx < utf8End && allLines.count < detectMaxSampleLines {
+            let b = utf8[scanIdx]
+            if b == 0x0A /* \n */ || b == 0x0D /* \r */ {
+                allLines.append(sample[lineStart..<scanIdx])
+                let nextIdx = utf8.index(after: scanIdx)
+                if b == 0x0D && nextIdx < utf8End && utf8[nextIdx] == 0x0A {
+                    scanIdx = utf8.index(after: nextIdx)
+                } else {
+                    scanIdx = nextIdx
+                }
+                lineStart = scanIdx
+                continue
+            }
+            scanIdx = utf8.index(after: scanIdx)
+        }
+        if allLines.count < detectMaxSampleLines && lineStart <= utf8End {
+            allLines.append(sample[lineStart..<utf8End])
+        }
+        guard !allLines.isEmpty else { return .plainText }
+        let sampleEnd = sample.endIndex
+
+        // Inspect only the first 16 non-whitespace characters for negative guards.
+        var negStart = sample.startIndex
+        while negStart < sampleEnd && sample[negStart].isWhitespace {
+            negStart = sample.index(after: negStart)
+        }
+        let lowerPrefix = String(sample[negStart...].prefix(16)).lowercased()
         var hasNegativeGuard =
-            trimmedStart.hasPrefix("{") ||
-            trimmedStart.hasPrefix("[") ||
+            lowerPrefix.hasPrefix("{") ||
+            lowerPrefix.hasPrefix("[") ||
             lowerPrefix.hasPrefix("<?xml") ||
             lowerPrefix.hasPrefix("<html") ||
             lowerPrefix.hasPrefix("<!doctype")
@@ -116,9 +145,10 @@ enum PastedTextAttachmentPolicy {
         var nonEmptyLines = 0
         var logLikeLines = 0
         for line in allLines {
-            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            guard let lead = firstNonWhitespaceByteInfo(in: line) else { continue }
             nonEmptyLines += 1
-            if matches(logTimestampRegex, in: line) || matches(logLevelRegex, in: line) {
+            if (couldMatchLogTimestamp(lead.byte) && matches(logTimestampRegex, in: line))
+                || (couldMatchLogLevel(lead.byte) && matches(logLevelRegex, in: line)) {
                 logLikeLines += 1
             }
         }
@@ -132,7 +162,8 @@ enum PastedTextAttachmentPolicy {
             var foundKeyValue = false
             let maxFrontmatterIdx = min(allLines.count, 40)
             for idx in 1..<maxFrontmatterIdx {
-                let trimmed = allLines[idx].trimmingCharacters(in: .whitespaces)
+                let line = allLines[idx]
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed == "---" || trimmed == "..." {
                     if foundKeyValue {
                         hasFrontmatter = true
@@ -140,7 +171,7 @@ enum PastedTextAttachmentPolicy {
                     }
                     break
                 }
-                if matches(yamlKeyRegex, in: allLines[idx]) {
+                if !foundKeyValue && couldMatchYAMLKey(line) && matches(yamlKeyRegex, in: line) {
                     foundKeyValue = true
                 }
             }
@@ -182,32 +213,52 @@ enum PastedTextAttachmentPolicy {
                 continue
             }
 
-            if matches(atxHeadingRegex, in: line) {
-                headingCount += 1
-            }
-            if prevLineHadPipe && !hasTable &&
-                (matches(tableMultiColDelimRegex, in: line) || matches(tableSingleColDelimRegex, in: line)) {
-                hasTable = true
-            }
-            prevLineHadPipe = line.contains("|") && !line.trimmingCharacters(in: .whitespaces).isEmpty
+            let lead = firstNonWhitespaceByteInfo(in: line)
+            if let lead = lead {
+                let b = lead.byte
+                if lead.leadingSpaces <= 3 && b == 0x23 /* # */ && matches(atxHeadingRegex, in: line) {
+                    headingCount += 1
+                }
+                if prevLineHadPipe && !hasTable && containsASCIIByte(line, 0x2D /* - */) &&
+                    (matches(tableMultiColDelimRegex, in: line) || matches(tableSingleColDelimRegex, in: line)) {
+                    hasTable = true
+                }
+                prevLineHadPipe = containsASCIIByte(line, 0x7C /* | */)
 
-            if matches(taskListRegex, in: line) {
-                taskListCount += 1
-            }
-            if matches(listItemRegex, in: line) {
-                listLineCount += 1
-            }
-            if matches(blockquoteRegex, in: line) {
-                blockquoteCount += 1
-            }
-            if line.contains("](") {
-                linkCount += matchCount(markdownLinkRegex, in: line)
-            }
-            if line.contains("**") {
-                inlineStyleCount += matchCount(inlineBoldRegex, in: line)
-            }
-            if line.contains("`") {
-                inlineStyleCount += matchCount(inlineCodeRegex, in: line)
+                if (b == 0x2D /* - */ || b == 0x2A /* * */ || b == 0x2B /* + */) {
+                    if containsASCIIByte(line, 0x5B /* [ */) && matches(taskListRegex, in: line) {
+                        taskListCount += 1
+                    }
+                    if matches(listItemRegex, in: line) {
+                        listLineCount += 1
+                    }
+                } else if b >= 0x30 && b <= 0x39 /* 0-9 */ {
+                    if matches(listItemRegex, in: line) {
+                        listLineCount += 1
+                    }
+                } else if b == 0x3E /* > */ && lead.leadingSpaces <= 3 {
+                    if matches(blockquoteRegex, in: line) {
+                        blockquoteCount += 1
+                    }
+                } else if b >= 0x80 {
+                    // Unicode whitespace edge case: keep exact regex fallback if line starts non-ASCII.
+                    if matches(atxHeadingRegex, in: line) { headingCount += 1 }
+                    if matches(taskListRegex, in: line) { taskListCount += 1 }
+                    if matches(listItemRegex, in: line) { listLineCount += 1 }
+                    if matches(blockquoteRegex, in: line) { blockquoteCount += 1 }
+                }
+
+                if containsASCIIByte(line, 0x28 /* ( */) && line.contains("](") {
+                    linkCount += matchCount(markdownLinkRegex, in: line)
+                }
+                if containsASCIIByte(line, 0x2A /* * */) && line.contains("**") {
+                    inlineStyleCount += matchCount(inlineBoldRegex, in: line)
+                }
+                if containsASCIIByte(line, 0x60 /* ` */) {
+                    inlineStyleCount += matchCount(inlineCodeRegex, in: line)
+                }
+            } else {
+                prevLineHadPipe = false
             }
         }
 
@@ -506,7 +557,7 @@ enum PastedTextAttachmentPolicy {
         return "\(prefix)-\(hh)\(mm)\(ss)"
     }
 
-    private static func parseOpeningFence(_ line: String) -> (char: Character, length: Int, info: String)? {
+    private static func parseOpeningFence(_ line: Substring) -> (char: Character, length: Int, info: Substring)? {
         var idx = line.startIndex
         var spaces = 0
         while idx < line.endIndex && line[idx] == " " && spaces < 3 {
@@ -522,12 +573,25 @@ enum PastedTextAttachmentPolicy {
             count += 1
         }
         guard count >= 3 else { return nil }
-        let info = String(line[idx...]).trimmingCharacters(in: .whitespaces)
-        if ch == "`" && info.contains("`") { return nil }
+        var infoStart = idx
+        while infoStart < line.endIndex && (line[infoStart] == " " || line[infoStart] == "\t") {
+            infoStart = line.index(after: infoStart)
+        }
+        var infoEnd = line.endIndex
+        while infoEnd > infoStart {
+            let prev = line.index(before: infoEnd)
+            if line[prev] == " " || line[prev] == "\t" {
+                infoEnd = prev
+            } else {
+                break
+            }
+        }
+        let info = line[infoStart..<infoEnd]
+        if ch == "`" && containsASCIIByte(info, 0x60) { return nil }
         return (ch, count, info)
     }
 
-    private static func isClosingFence(_ line: String, char: Character, minLen: Int) -> Bool {
+    private static func isClosingFence(_ line: Substring, char: Character, minLen: Int) -> Bool {
         var idx = line.startIndex
         var spaces = 0
         while idx < line.endIndex && line[idx] == " " && spaces < 3 {
@@ -547,13 +611,87 @@ enum PastedTextAttachmentPolicy {
         return true
     }
 
-    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
-        let range = NSRange(location: 0, length: (text as NSString).length)
-        return regex.firstMatch(in: text, range: range) != nil
+    @inline(__always)
+    private static func firstNonWhitespaceByteInfo(in line: Substring) -> (byte: UInt8, leadingSpaces: Int)? {
+        let utf8 = line.utf8
+        var spaces = 0
+        for b in utf8 {
+            if b == 0x20 || b == 0x09 || b == 0x0B || b == 0x0C || b == 0x0D || b == 0x0A {
+                spaces += 1
+                continue
+            }
+            if b >= 0x80 {
+                // Verify whether the line is truly non-empty when Unicode whitespace is possible.
+                if let firstChar = line.first(where: { !$0.isWhitespace }) {
+                    let fb = firstChar.utf8.first ?? b
+                    return (fb, spaces)
+                }
+                return nil
+            }
+            return (b, spaces)
+        }
+        return nil
     }
 
-    private static func matchCount(_ regex: NSRegularExpression, in text: String) -> Int {
-        let range = NSRange(location: 0, length: (text as NSString).length)
-        return regex.numberOfMatches(in: text, range: range)
+    @inline(__always)
+    private static func containsASCIIByte(_ s: Substring, _ needle: UInt8) -> Bool {
+        if let hit = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+            for b in buf where b == needle { return true }
+            return false
+        }) {
+            return hit
+        }
+        for b in s.utf8 where b == needle { return true }
+        return false
+    }
+
+    @inline(__always)
+    private static func couldMatchLogTimestamp(_ leadByte: UInt8) -> Bool {
+        if leadByte >= 0x80 { return true }
+        if leadByte == 0x5B /* [ */ || (leadByte >= 0x30 && leadByte <= 0x39) { return true }
+        switch leadByte {
+        case 0x4A /* J */, 0x46 /* F */, 0x4D /* M */, 0x41 /* A */,
+             0x53 /* S */, 0x4F /* O */, 0x4E /* N */, 0x44 /* D */:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @inline(__always)
+    private static func couldMatchLogLevel(_ leadByte: UInt8) -> Bool {
+        if leadByte >= 0x80 { return true }
+        switch leadByte {
+        case 0x5B /* [ */, 0x54 /* T */, 0x44 /* D */, 0x49 /* I */,
+             0x4E /* N */, 0x57 /* W */, 0x45 /* E */, 0x46 /* F */,
+             0x43 /* C */, 0x50 /* P */:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @inline(__always)
+    private static func couldMatchYAMLKey(_ line: Substring) -> Bool {
+        guard let first = line.utf8.first else { return false }
+        let validStart = (first >= 0x41 && first <= 0x5A)
+            || (first >= 0x61 && first <= 0x7A)
+            || (first >= 0x30 && first <= 0x39)
+            || first == 0x5F || first == 0x2E || first == 0x2D
+        return validStart && containsASCIIByte(line, 0x3A /* : */)
+    }
+
+    @inline(__always)
+    private static func matches(_ regex: NSRegularExpression, in text: Substring) -> Bool {
+        let s = String(text)
+        let range = NSRange(location: 0, length: s.utf16.count)
+        return regex.firstMatch(in: s, range: range) != nil
+    }
+
+    @inline(__always)
+    private static func matchCount(_ regex: NSRegularExpression, in text: Substring) -> Int {
+        let s = String(text)
+        let range = NSRange(location: 0, length: s.utf16.count)
+        return regex.numberOfMatches(in: s, range: range)
     }
 }

@@ -159,6 +159,7 @@ func (s *SQLiteStepStore) applyAppendedStepCacheLocked(record StepRecord, logSeq
 var _ StepLog = (*SQLiteStepStore)(nil)
 var _ LeaseFencer = (*SQLiteStepStore)(nil)
 var _ completedStepLoader = (*SQLiteStepStore)(nil)
+var _ readOnlyStepsLoader = (*SQLiteStepStore)(nil)
 
 func OpenSQLiteStepStore(dbPath string, opts ...SQLiteOption) (*SQLiteStepStore, error) {
 	if strings.TrimSpace(dbPath) == "" {
@@ -579,15 +580,7 @@ func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, 
 	bySeq[stepSeq] = cachedCompletedStep{res: cloneStepResult(res), ok: true}
 	return res, true, nil
 }
-func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
-	if taskID = strings.TrimSpace(taskID); taskID == "" {
-		return nil, fmt.Errorf("task id is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cached, hit := s.stepsCache[taskID]; hit {
-		return cloneStepRecordSlice(cached), nil
-	}
+func (s *SQLiteStepStore) loadStepsFromDBLocked(ctx context.Context, taskID string) ([]StepRecord, error) {
 	rows, err := s.stmtLoadSteps.QueryContext(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -615,11 +608,53 @@ func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepR
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
+		return nil, fmt.Errorf("task id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cached, hit := s.stepsCache[taskID]; hit {
+		return cloneStepRecordSlice(cached), nil
+	}
+	out, err := s.loadStepsFromDBLocked(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
 	if s.stepsCache == nil {
 		s.stepsCache = make(map[string][]StepRecord)
 	}
 	s.stepsCache[taskID] = cloneStepRecordSlice(out)
 	return out, nil
+}
+
+// LoadStepsReadOnly returns an immutable snapshot view of the cached step slice
+// without deep copying. Callers MUST NOT mutate the returned slice or any
+// StepRecord.Payload bytes; use LoadSteps when mutation safety is required.
+func (s *SQLiteStepStore) LoadStepsReadOnly(ctx context.Context, taskID string) ([]StepRecord, error) {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
+		return nil, fmt.Errorf("task id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cached, hit := s.stepsCache[taskID]; hit {
+		return cached[:len(cached):len(cached)], nil
+	}
+	out, err := s.loadStepsFromDBLocked(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if s.stepsCache == nil {
+		s.stepsCache = make(map[string][]StepRecord)
+	}
+	s.stepsCache[taskID] = out
+	return out[:len(out):len(out)], nil
+}
+
+func (s *SQLiteStepStore) loadStepsReadOnly(ctx context.Context, taskID string) ([]StepRecord, error) {
+	return s.LoadStepsReadOnly(ctx, taskID)
 }
 func (s *SQLiteStepStore) ListTaskIDs(ctx context.Context) ([]string, error) {
 	s.mu.Lock()

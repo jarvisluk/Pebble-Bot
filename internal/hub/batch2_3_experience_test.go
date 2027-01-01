@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
@@ -323,7 +324,19 @@ func TestVaultProposalHeterogeneousOldNewMultiRoundConvergence(t *testing.T) {
 func TestPureMeshQuotaAlertsCollect(t *testing.T) {
 	t.Parallel()
 	var peerQuotaHits atomic.Int32
-	h, _, _ := newVaultProposalTestHub(t)
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	// Use an empty harness registry so collectAllClusterQuotas does not invoke
+	// real local CLI/network quota probes (e.g. "agy") during this mesh test.
+	h := New(&config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+	}, store, nil, harness.NewRegistry())
+	t.Cleanup(func() { h.Close() })
 	h.SetPeerQuotaFetcher(func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error) {
 		if peerID != "mesh-peer-1" {
 			return nil, nil

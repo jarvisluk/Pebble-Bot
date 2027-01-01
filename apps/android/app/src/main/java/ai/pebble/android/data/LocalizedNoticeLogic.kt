@@ -41,6 +41,8 @@ fun apiErrorCodeToI18nKey(code: String?): String? {
     return API_ERROR_CODE_I18N[norm]
 }
 
+private fun asciiLower(ch: Char): Char = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
+
 private val RE_SESSION_RESET = Regex("""^Session reset \(previous:\s*([^)]+)\)\.\s*Workspace (?:and|&) memory/ (?:are )?preserved\.?$""", RegexOption.IGNORE_CASE)
 private val RE_SESSION_CLEARED = Regex("""^Session cleared \(previous:\s*([^)]+)\)\.\s*No handoff carried forward\.?$""", RegexOption.IGNORE_CASE)
 private val RE_SESSION_ERR_ARCHIVED = Regex("""^Session error detected;\s*archived previous session \(([^)]+)\) and retrying in a new session\.?$""", RegexOption.IGNORE_CASE)
@@ -136,28 +138,57 @@ fun formatLocalizedNotice(
         "No active session to clear." -> return t("noticeSessionClearedNone", emptyMap())
         "Execution failed: interrupted by hub shutdown", "interrupted by hub shutdown" -> return t("noticeExecutionInterruptedShutdown", emptyMap())
     }
-    RE_SESSION_RESET.matchEntire(raw)?.let { return t("noticeSessionReset", mapOf("sessionId" to it.groupValues[1].trim())) }
-    RE_SESSION_CLEARED.matchEntire(raw)?.let { return t("noticeSessionCleared", mapOf("sessionId" to it.groupValues[1].trim())) }
-    RE_SESSION_ERR_ARCHIVED.matchEntire(raw)?.let { return t("noticeSessionErrorArchived", mapOf("sessionId" to it.groupValues[1].trim())) }
-    RE_HARNESS_SWITCHED_FROM.matchEntire(raw)?.let { return t("noticeHarnessSwitched", mapOf("from" to it.groupValues[1], "to" to it.groupValues[2], "sessionId" to it.groupValues[3].trim())) }
-    RE_HARNESS_SWITCHED_TO.matchEntire(raw)?.let { return t("noticeHarnessSwitchedTo", mapOf("to" to it.groupValues[1], "sessionId" to it.groupValues[2].trim())) }
-    RE_MODE_SWITCHED.matchEntire(raw)?.let { return t("noticeModeSwitched", mapOf("name" to it.groupValues[1].trim(), "mode" to it.groupValues[2].trim())) }
-    RE_APPROVAL_SESSION.matchEntire(raw)?.let { return t("noticeApprovalAllowedSession", mapOf("tool" to it.groupValues[1].trim())) }
-    RE_APPROVAL_ALLOWED.matchEntire(raw)?.let { m ->
-        val sum = m.groupValues[2].trim()
-        return if (sum.isEmpty()) t("noticeApprovalAllowedOnce", mapOf("tool" to m.groupValues[1].trim()))
-        else t("noticeApprovalAllowedOnceSummary", mapOf("tool" to m.groupValues[1].trim(), "summary" to sum))
+    when (asciiLower(raw[0])) {
+        's' -> {
+            if (raw.startsWith("Session ", ignoreCase = true)) {
+                if (raw.startsWith("Session reset", ignoreCase = true)) {
+                    RE_SESSION_RESET.matchEntire(raw)?.let { return t("noticeSessionReset", mapOf("sessionId" to it.groupValues[1].trim())) }
+                } else if (raw.startsWith("Session cleared", ignoreCase = true)) {
+                    RE_SESSION_CLEARED.matchEntire(raw)?.let { return t("noticeSessionCleared", mapOf("sessionId" to it.groupValues[1].trim())) }
+                } else if (raw.startsWith("Session error detected;", ignoreCase = true)) {
+                    RE_SESSION_ERR_ARCHIVED.matchEntire(raw)?.let { return t("noticeSessionErrorArchived", mapOf("sessionId" to it.groupValues[1].trim())) }
+                }
+            } else if (raw.startsWith("Switched ", ignoreCase = true)) {
+                if (raw.startsWith("Switched harness from ", ignoreCase = true)) {
+                    RE_HARNESS_SWITCHED_FROM.matchEntire(raw)?.let { return t("noticeHarnessSwitched", mapOf("from" to it.groupValues[1], "to" to it.groupValues[2], "sessionId" to it.groupValues[3].trim())) }
+                } else if (raw.startsWith("Switched harness to ", ignoreCase = true)) {
+                    RE_HARNESS_SWITCHED_TO.matchEntire(raw)?.let { return t("noticeHarnessSwitchedTo", mapOf("to" to it.groupValues[1], "sessionId" to it.groupValues[2].trim())) }
+                }
+                RE_MODE_SWITCHED.matchEntire(raw)?.let { return t("noticeModeSwitched", mapOf("name" to it.groupValues[1].trim(), "mode" to it.groupValues[2].trim())) }
+            }
+        }
+        'a' -> {
+            if (raw.startsWith("Always allowed for this session:", ignoreCase = true)) {
+                RE_APPROVAL_SESSION.matchEntire(raw)?.let { return t("noticeApprovalAllowedSession", mapOf("tool" to it.groupValues[1].trim())) }
+            } else if (raw.startsWith("Approved", ignoreCase = true)) {
+                RE_APPROVAL_ALLOWED.matchEntire(raw)?.let { m ->
+                    val sum = m.groupValues[2].trim()
+                    return if (sum.isEmpty()) t("noticeApprovalAllowedOnce", mapOf("tool" to m.groupValues[1].trim()))
+                    else t("noticeApprovalAllowedOnceSummary", mapOf("tool" to m.groupValues[1].trim(), "summary" to sum))
+                }
+            }
+        }
+        'r' -> {
+            if (raw.startsWith("Rejected", ignoreCase = true)) {
+                RE_APPROVAL_REJECTED.matchEntire(raw)?.let { m ->
+                    val tool = m.groupValues[1].trim()
+                    val sum = m.groupValues[2].trim()
+                    val reason = m.groupValues[3].trim()
+                    if (reason.isNotEmpty()) return t("noticeApprovalRejectedReason", mapOf("tool" to tool, "reason" to reason))
+                    if (sum.isNotEmpty()) return t("noticeApprovalRejectedSummary", mapOf("tool" to tool, "summary" to sum))
+                    return t("noticeApprovalRejected", mapOf("tool" to tool))
+                }
+            }
+        }
+        'b' -> {
+            if (raw.startsWith("Background task \"", ignoreCase = true)) {
+                RE_BG_TASK_ONE.matchEntire(raw)?.let { return t("noticeBackgroundTaskCompletedOne", mapOf("labels" to it.groupValues[1].trim())) }
+            }
+        }
+        in '0'..'9' -> {
+            RE_BG_TASK_MANY.matchEntire(raw)?.let { return t("noticeBackgroundTasksCompletedMany", mapOf("count" to it.groupValues[1], "labels" to it.groupValues[2].trim())) }
+        }
     }
-    RE_APPROVAL_REJECTED.matchEntire(raw)?.let { m ->
-        val tool = m.groupValues[1].trim()
-        val sum = m.groupValues[2].trim()
-        val reason = m.groupValues[3].trim()
-        if (reason.isNotEmpty()) return t("noticeApprovalRejectedReason", mapOf("tool" to tool, "reason" to reason))
-        if (sum.isNotEmpty()) return t("noticeApprovalRejectedSummary", mapOf("tool" to tool, "summary" to sum))
-        return t("noticeApprovalRejected", mapOf("tool" to tool))
-    }
-    RE_BG_TASK_ONE.matchEntire(raw)?.let { return t("noticeBackgroundTaskCompletedOne", mapOf("labels" to it.groupValues[1].trim())) }
-    RE_BG_TASK_MANY.matchEntire(raw)?.let { return t("noticeBackgroundTasksCompletedMany", mapOf("count" to it.groupValues[1], "labels" to it.groupValues[2].trim())) }
     return fallbackText
 }
 
@@ -218,36 +249,60 @@ fun localizeTaskReasonText(
         "task runner fenced out without an active replacement runner" -> return t("taskReasonFencedOrphan", emptyMap())
         "interrupted by hub shutdown" -> return t("taskReasonInterruptedShutdown", emptyMap())
     }
-    RE_AUTO_STOPPED_SILENT.matchEntire(raw)?.let { m ->
-        val act = m.groupValues[2].trim()
-        return if (act.isEmpty()) t("taskReasonAutoStoppedSilent", mapOf("duration" to m.groupValues[1]))
-        else t("taskReasonAutoStoppedSilentAction", mapOf("duration" to m.groupValues[1], "action" to act))
-    }
-    if (raw.lowercase().startsWith("node restarted in cluster; paused for cluster sync reconciliation")) {
-        val prefix = t("taskReasonClusterRestartReconcile", emptyMap())
-        val sep = raw.indexOf(" · ")
-        return if (sep >= 0) "$prefix${raw.substring(sep)}" else prefix
-    }
-    RE_HOST_OFFLINE_ERR.find(raw)?.let { return t("taskReasonHostOffline", mapOf("host" to it.groupValues[1])) }
-    RE_HOST_OFFLINE_SUMMARY.find(raw)?.let { m ->
-        val br = m.groupValues[2].trim()
-        val prefix = if (br.isEmpty()) t("taskReasonHostOffline", mapOf("host" to m.groupValues[1]))
-        else t("taskReasonHostOfflineBranch", mapOf("host" to m.groupValues[1], "branch" to br))
-        val sep = raw.indexOf(" · ")
-        return if (sep >= 0) "$prefix${raw.substring(sep)}" else prefix
-    }
-    RE_DEP_OFFLINE.find(raw)?.let { m ->
-        val inner = m.groupValues[2]
-        val onIdx = inner.indexOf(" on ")
-        return if (onIdx >= 0) {
-            t("taskReasonWaitingDepOfflineHost", mapOf("upstream" to m.groupValues[1], "host" to inner.substring(onIdx + 4).trim()))
-        } else {
-            t("taskReasonWaitingDepOffline", mapOf("upstream" to m.groupValues[1]))
+    when (asciiLower(raw[0])) {
+        'a' -> {
+            if (raw.startsWith("Auto-stopped after ", ignoreCase = true)) {
+                RE_AUTO_STOPPED_SILENT.matchEntire(raw)?.let { m ->
+                    val act = m.groupValues[2].trim()
+                    return if (act.isEmpty()) t("taskReasonAutoStoppedSilent", mapOf("duration" to m.groupValues[1]))
+                    else t("taskReasonAutoStoppedSilentAction", mapOf("duration" to m.groupValues[1], "action" to act))
+                }
+            }
+        }
+        'n' -> {
+            if (raw.startsWith("node restarted in cluster; paused for cluster sync reconciliation", ignoreCase = true)) {
+                val prefix = t("taskReasonClusterRestartReconcile", emptyMap())
+                val sep = raw.indexOf(" · ")
+                return if (sep >= 0) "$prefix${raw.substring(sep)}" else prefix
+            }
+        }
+        'o' -> {
+            if (raw.startsWith("Origin/execution host \"", ignoreCase = true)) {
+                RE_HOST_OFFLINE_ERR.find(raw)?.let { return t("taskReasonHostOffline", mapOf("host" to it.groupValues[1])) }
+            }
+        }
+        'i' -> {
+            if (raw.startsWith("Interrupted when host ", ignoreCase = true)) {
+                RE_HOST_OFFLINE_SUMMARY.find(raw)?.let { m ->
+                    val br = m.groupValues[2].trim()
+                    val prefix = if (br.isEmpty()) t("taskReasonHostOffline", mapOf("host" to m.groupValues[1]))
+                    else t("taskReasonHostOfflineBranch", mapOf("host" to m.groupValues[1], "branch" to br))
+                    val sep = raw.indexOf(" · ")
+                    return if (sep >= 0) "$prefix${raw.substring(sep)}" else prefix
+                }
+            }
+        }
+        'p' -> {
+            if (raw.startsWith("Paused waiting on offline-interrupted upstream ", ignoreCase = true)) {
+                RE_DEP_OFFLINE.find(raw)?.let { m ->
+                    val inner = m.groupValues[2]
+                    val onIdx = inner.indexOf(" on ")
+                    return if (onIdx >= 0) {
+                        t("taskReasonWaitingDepOfflineHost", mapOf("upstream" to m.groupValues[1], "host" to inner.substring(onIdx + 4).trim()))
+                    } else {
+                        t("taskReasonWaitingDepOffline", mapOf("upstream" to m.groupValues[1]))
+                    }
+                }
+            }
+        }
+        'd' -> {
+            if (raw.startsWith("dependency ", ignoreCase = true)) {
+                RE_DEP_FAILED.find(raw)?.let { return t("taskReasonDepFailed", mapOf("dep" to it.groupValues[1].ifEmpty { it.groupValues[2] })) }
+                RE_DEP_CANCELLED.find(raw)?.let { return t("taskReasonDepCancelled", mapOf("dep" to it.groupValues[1].ifEmpty { it.groupValues[2] })) }
+                RE_DEP_NOT_FOUND.find(raw)?.let { return t("taskReasonDepNotFound", mapOf("taskId" to it.groupValues[1])) }
+            }
         }
     }
-    RE_DEP_FAILED.find(raw)?.let { return t("taskReasonDepFailed", mapOf("dep" to it.groupValues[1].ifEmpty { it.groupValues[2] })) }
-    RE_DEP_CANCELLED.find(raw)?.let { return t("taskReasonDepCancelled", mapOf("dep" to it.groupValues[1].ifEmpty { it.groupValues[2] })) }
-    RE_DEP_NOT_FOUND.find(raw)?.let { return t("taskReasonDepNotFound", mapOf("taskId" to it.groupValues[1])) }
     return raw
 }
 

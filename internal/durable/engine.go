@@ -112,11 +112,17 @@ func NewEngine(store StepLog, opts EngineOptions) *Engine {
 	return &Engine{store: store, ownerPeer: owner, leaseTTL: ttl, heartbeatInterval: hb, clock: clk, approvalHandler: opts.ApprovalHandler, activeTurns: make(map[string]*activeTurn), approvalWaiters: make(map[approvalWaitKey]*approvalWaiter)}
 }
 func (e *Engine) now() time.Time { return e.clock().UTC() }
+func (e *Engine) loadStepsReadOnly(ctx context.Context, taskID string) ([]StepRecord, error) {
+	if loader, ok := e.store.(readOnlyStepsLoader); ok {
+		return loader.loadStepsReadOnly(ctx, taskID)
+	}
+	return e.store.LoadSteps(ctx, taskID)
+}
 func (e *Engine) CreateTask(ctx context.Context, taskID string, input any) (*TaskSnapshot, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
-	existing, err := e.store.LoadSteps(ctx, taskID)
+	existing, err := e.loadStepsReadOnly(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +157,7 @@ func (e *Engine) PlaceTask(ctx context.Context, taskID string, meta PlacementMet
 	return e.Inspect(ctx, taskID)
 }
 func (e *Engine) Inspect(ctx context.Context, taskID string) (*TaskSnapshot, error) {
-	steps, err := e.store.LoadSteps(ctx, taskID)
+	steps, err := e.loadStepsReadOnly(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +170,7 @@ func (e *Engine) RunTask(ctx context.Context, taskID string, fn TaskFunc, opts .
 	if fn == nil {
 		return nil, fmt.Errorf("task workflow function is required")
 	}
-	steps, err := e.store.LoadSteps(ctx, taskID)
+	steps, err := e.loadStepsReadOnly(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +419,7 @@ func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kin
 			return cached, nil
 		}
 	} else {
-		steps, err := e.store.LoadSteps(ctx, taskID)
+		steps, err := e.loadStepsReadOnly(ctx, taskID)
 		if err != nil {
 			return StepResult{}, err
 		}
@@ -477,7 +483,7 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 	if err := e.verifyLeaseFresh(ctx, lease); err != nil {
 		return ApprovalDecision{}, err
 	}
-	steps, err := e.store.LoadSteps(ctx, taskID)
+	steps, err := e.loadStepsReadOnly(ctx, taskID)
 	if err != nil {
 		return ApprovalDecision{}, err
 	}
