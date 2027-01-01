@@ -176,6 +176,8 @@ func ComputeHostScore(p ComputeProfile, onBattery bool, goos, goarch string) int
 	return score
 }
 
+var computeProbeMu sync.Mutex
+
 // DetectComputeProfile probes local CPU, RAM, and discrete GPU hardware with a
 // 5-minute cache so status heartbeats remain zero-overhead.
 func DetectComputeProfile(onBattery bool) ComputeProfile {
@@ -194,11 +196,28 @@ func DetectComputeProfile(onBattery bool) ComputeProfile {
 	}
 	computeCache.mu.Unlock()
 
+	computeProbeMu.Lock()
+	computeCache.mu.Lock()
+	if !computeCache.checked.IsZero() && time.Since(computeCache.checked) < computeCacheTTL {
+		p := computeCache.val
+		computeCache.mu.Unlock()
+		computeProbeMu.Unlock()
+		p.OS = runtime.GOOS
+		p.Arch = runtime.GOARCH
+		p.SlotCap = ComputeSlotCap(p.CPUCores, p.MemoryGB)
+		p.Load1m = DetectLoad1m()
+		p.AvailableMemoryMB = DetectAvailableMemoryMB()
+		p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
+		return p
+	}
+	computeCache.mu.Unlock()
+
 	p := detectComputeProfileUncached()
 	computeCache.mu.Lock()
 	computeCache.val = p
 	computeCache.checked = time.Now()
 	computeCache.mu.Unlock()
+	computeProbeMu.Unlock()
 
 	p.OS = runtime.GOOS
 	p.Arch = runtime.GOARCH

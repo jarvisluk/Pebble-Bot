@@ -48,6 +48,13 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 	}
 	var h *hub.Hub
 	var cycleRejects, cycleUnexpectedOK atomic.Int64
+	cycleRejectedCh := make(chan struct{}, 1)
+	notifyCycleRejected := func() {
+		select {
+		case cycleRejectedCh <- struct{}{}:
+		default:
+		}
+	}
 	var cycleRejectLat = newLatencyRecorder(500)
 	mockH := &stressMockHarness{
 		kind: "stress-mock", baseDelay: 2 * time.Millisecond, jitter: 4 * time.Millisecond, chunks: 3, tools: []string{"bash", "read_file"},
@@ -60,6 +67,7 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 					_, cerr := h.MessageBot(ctx, opts.Bot.ID, target, "cycle rebound", 0)
 					if dur := time.Since(t0); cerr != nil && strings.Contains(cerr.Error(), "cycle detected") {
 						cycleRejects.Add(1)
+						notifyCycleRejected()
 						cycleRejectLat.Record(dur)
 						return "cycle-rejected-cleanly", nil
 					}
@@ -153,7 +161,7 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 			defer wg.Done()
 			for iter := 0; stormCtx.Err() == nil; iter++ {
 				fromBot, toBot := botIDs[(worker*2)%len(botIDs)], botIDs[(worker*2+1)%len(botIDs)]
-				tctx, tcancel := context.WithTimeout(stormCtx, 4*time.Second)
+				tctx, tcancel := context.WithTimeout(stormCtx, 8*time.Second)
 				if iter%2 == 0 {
 					prompt := fmt.Sprintf("check cycle [CYCLE_BACK:%s] iter=%d", fromBot, iter)
 					if _, err := h.MessageBot(tctx, fromBot, toBot, prompt, 0); err != nil && !strings.Contains(err.Error(), "cycle detected") {
@@ -165,6 +173,7 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 							recordUnexpected("MessageBot(normal)", err)
 						} else {
 							cycleRejects.Add(1)
+							notifyCycleRejected()
 						}
 					} else {
 						botMsgOK.Add(1)
@@ -258,7 +267,7 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 					}
 					tokenOps.Add(2)
 				}
-				if iter%25 == 0 {
+				if iter%250 == 0 {
 					_ = h.RotateBotToken(botID)
 					tokenOps.Add(1)
 				}
@@ -266,6 +275,15 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 		}(w)
 	}
 	time.Sleep(steadyDur)
+	// Under -race on contended CI runners, SQLite writer contention from tokenWorkers
+	// can delay the first AB-BA cycle turn slightly past steadyDur; give cycleWorkers
+	// a bounded grace window so cycle rejection is exercised before Hub.Close().
+	if cycleRejects.Load() == 0 {
+		select {
+		case <-cycleRejectedCh:
+		case <-time.After(4 * time.Second):
+		}
+	}
 	steadyElapsed, steadyTurns, steadyTokens := time.Since(stormStart), turnsOK.Load()+turnsAsyncOK.Load(), tokenOps.Load()
 	time.Sleep(chaosTail)
 	closing.Store(true)

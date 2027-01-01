@@ -1,10 +1,13 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/execplane"
+	"bot-hub/internal/node"
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 )
@@ -108,15 +111,117 @@ func FormatClusterNodesContext(peers []execplane.PeerCapability, reservedFn func
 	return strings.Join(lines, "\n")
 }
 
-// BuildBotClusterContext returns the live dynamic cluster snapshot for the current turn.
+// clusterContextPeers collects only the lightweight hardware, online, and active-task
+// fields needed by FormatClusterNodesContext, avoiding per-turn harness/bin/ASR/embed
+// capability probes on the hot turn-prompt path. Returns nil when no online
+// non-client-only remote compute peer is present (single-node hub).
+func (h *Hub) clusterContextPeers() []execplane.PeerCapability {
+	var remotes []execplane.PeerCapability
+	seen := map[string]bool{"local": true}
+	hasEligibleRemote := false
+	if h.nodes != nil {
+		for _, info := range h.nodes.List() {
+			cap := info.ToPeerCapability()
+			remotes = append(remotes, cap)
+			if cap.Online && !cap.IsClientOnly() {
+				hasEligibleRemote = true
+			}
+			if id := strings.TrimSpace(cap.PeerID); id != "" {
+				seen[strings.ToLower(id)] = true
+			}
+		}
+	}
+	meshRemotes := h.snapshotMeshOnlyPeerCapabilities(seen, "")
+	for _, cap := range meshRemotes {
+		remotes = append(remotes, cap)
+		if cap.Online && !cap.IsClientOnly() {
+			hasEligibleRemote = true
+		}
+	}
+	if !hasEligibleRemote {
+		return nil
+	}
+
+	h.lanesMu.RLock()
+	var nodeCfg *config.NodeConfig
+	if h.cfg != nil {
+		nodeCfg = h.cfg.Node
+	}
+	h.lanesMu.RUnlock()
+
+	tier := nodeCfg.EffectivePriorityTier()
+	name := ""
+	if nodeCfg != nil {
+		if n := strings.TrimSpace(nodeCfg.Name); n != "" {
+			name = n
+		} else if id := strings.TrimSpace(nodeCfg.ID); id != "" {
+			name = id
+		}
+	}
+	if name == "" {
+		if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+			name = strings.TrimSpace(hn)
+		} else if host := strings.TrimSpace(h.HostID()); host != "" {
+			name = host
+		}
+	}
+
+	st := h.execPlaneState()
+	st.mu.Lock()
+	battHook := st.localBatteryHook
+	st.mu.Unlock()
+	onBattery := false
+	if battHook != nil {
+		onBattery = battHook()
+	} else {
+		onBattery = node.DetectOnBattery()
+	}
+
+	activeLocal := 0
+	h.tasksMu.Lock()
+	for _, ts := range h.tasks {
+		if ts != nil && ts.run != nil && !ts.run.isQueued() && !isRemoteAgentTask(ts.run.kind, ts.run.deviceID) {
+			activeLocal++
+		}
+	}
+	h.tasksMu.Unlock()
+
+	compute := node.DetectComputeProfile(onBattery)
+	localPeer := execplane.PeerCapability{
+		PeerID:         "local",
+		Name:           name,
+		IsLocal:        true,
+		Online:         true,
+		PriorityTier:   tier,
+		OnBattery:      onBattery,
+		ActiveTasks:    activeLocal,
+		CPUCores:       compute.CPUCores,
+		MemoryGB:       compute.MemoryGB,
+		HasDiscreteGPU: compute.HasDiscreteGPU,
+		GPUName:        compute.GPUName,
+		GPUMemoryGB:    compute.GPUMemoryGB,
+		OS:             compute.OS,
+		Arch:           compute.Arch,
+		SlotCap:        compute.SlotCap,
+		Load1m:         compute.Load1m,
+	}
+
+	peers := make([]execplane.PeerCapability, 0, 1+len(remotes))
+	peers = append(peers, localPeer)
+	peers = append(peers, remotes...)
+	return peers
+}
+
+// BuildBotClusterContext returns the live dynamic cluster snapshot for the current turn
+// when running in a multi-node cluster (at least one online non-client-only remote peer).
 func (h *Hub) BuildBotClusterContext(ctx context.Context) string {
 	if h == nil {
 		return ""
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	peers := h.clusterContextPeers()
+	if len(peers) < 2 {
+		return ""
 	}
-	peers := h.PeerCapabilities(ctx)
 	var reservedFn func(execplane.PeerCapability) int
 	if ep := h.ExecPlane(); ep != nil {
 		if router := ep.Router(); router != nil {

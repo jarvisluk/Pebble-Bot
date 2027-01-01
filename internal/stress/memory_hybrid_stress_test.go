@@ -167,8 +167,8 @@ func TestMemoryHybridSearchAndSlowEmbeddingStress(t *testing.T) {
 	decoyResp, err := memStore.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, Query: "CONFLICT_DECOY_SENTINEL", Limit: 20})
 	tbFailIf(t, err != nil, "decoy search: %v", err)
 	for _, it := range decoyResp.Items {
-		if strings.Contains(it.Path, ".conflict-") || strings.Contains(it.Text, "CONFLICT_DECOY_SENTINEL") || strings.Contains(it.Title, "CONFLICT_DECOY_SENTINEL") {
-			t.Fatalf("conflict decoys leaked into search index: got hit (%s)", it.Path)
+		if strings.Contains(it.Path, ".conflict-") || strings.HasPrefix(it.ID, "mem_decoy_") || strings.Contains(it.Text, "CONFLICT_DECOY_SENTINEL") || strings.Contains(it.Title, "CONFLICT_DECOY_SENTINEL") {
+			t.Fatalf("conflict decoy leaked into search index: id=%s path=%s", it.ID, it.Path)
 		}
 	}
 	queries := []string{"sqlite wal concurrency", "websocket reconnect grace", "hybrid memory retrieval cosine", "scoped session token", "\u5206\u5e03\u5f0f\u8bb0\u5fc6\u68c0\u7d22", "\u5e76\u53d1\u5199\u5165\u573a\u666f", "\u591a\u673a\u5668\u4eba\u534f\u4f5c", "\u672c\u5730\u5d4c\u5165\u6a21\u578b", "prompt cache window", "sse fanout backpressure"}
