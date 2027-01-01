@@ -3397,4 +3397,43 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn1)))
         XCTAssertNil(hub.liveTurns["alpha"], "stale bot_status for finished turn must clear matching active liveTurn")
     }
+
+    func testMacComposerEnablesVerticalScrollerWhenCrossingExactMaxHeightBoundary() {
+        let container = HubComposerTextContainer()
+        container.frame = NSRect(x: 0, y: 0, width: 420, height: 132)
+        container.textView.font = AppFont.platformFont(.body)
+
+        var reportedHeights: [CGFloat] = []
+        container.onHeightChange = { reportedHeights.append($0) }
+
+        // First find an exact line count whose total height lands right at maxHeight (no overflow yet),
+        // then append more lines to verify the early-return path never leaves hasVerticalScroller stuck false.
+        let lineH = ceil(container.textView.font?.boundingRectForFont.height ?? 17)
+        let exactBoundaryLines = max(1, Int(floor((container.maxHeight - container.textView.textContainerInset.height * 2) / max(1, lineH))))
+        let boundaryText = (1...exactBoundaryLines).map { "Line \($0)" }.joined(separator: "\n")
+        container.textView.string = boundaryText
+        container.recomputeHeight(async: false)
+
+        // Force maxHeight right onto the measured total so total == maxHeight (previously fell into [maxHeight-0.5, maxHeight+1] dead band).
+        if let lm = container.textView.layoutManager, let tc = container.textView.textContainer {
+            lm.ensureLayout(for: tc)
+            let exactTotal = ceil(lm.usedRect(for: tc).height) + container.textView.textContainerInset.height * 2
+            container.maxHeight = exactTotal
+            container.recomputeHeight(async: false)
+            XCTAssertFalse(container.scrollView.hasVerticalScroller, "exact maxHeight fit should not show vertical scroller yet")
+        }
+
+        // Now keep typing additional lines beyond maxHeight.
+        container.textView.string = boundaryText + "\nExtra line 1\nExtra line 2\nExtra line 3"
+        container.recomputeHeight(async: false)
+
+        XCTAssertTrue(container.scrollView.hasVerticalScroller, "overflowing macOS composer MUST enable vertical scroller even after touching exact maxHeight")
+        XCTAssertEqual(reportedHeights.last ?? 0, container.maxHeight, accuracy: 0.5, "reported composer height must stay capped at maxHeight")
+
+        // Clearing resets vertical scroller and restores minHeight.
+        container.textView.string = ""
+        container.recomputeHeight(async: false)
+        XCTAssertFalse(container.scrollView.hasVerticalScroller, "clearing draft must disable vertical scroller")
+        XCTAssertEqual(reportedHeights.last ?? 0, container.minHeight, accuracy: 0.5)
+    }
 }

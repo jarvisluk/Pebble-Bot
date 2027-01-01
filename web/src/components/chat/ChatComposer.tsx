@@ -171,6 +171,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
       if (ta) {
         ta.focus();
         ta.setSelectionRange(ghostPrediction.length, ghostPrediction.length);
+        if (ta.scrollHeight > ta.clientHeight) ta.scrollTop = ta.scrollHeight;
       }
     });
   }, [ghostPrediction, inputRef, onSetAcDismissed, onSetCursorPos, onSetDraft]);
@@ -192,6 +193,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
       if (ta) {
         ta.focus();
         ta.setSelectionRange(next.length, next.length);
+        if (ta.scrollHeight > ta.clientHeight) ta.scrollTop = ta.scrollHeight;
       }
     });
   };
