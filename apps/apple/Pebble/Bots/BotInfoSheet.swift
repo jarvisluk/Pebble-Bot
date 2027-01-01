@@ -513,8 +513,7 @@ struct BotInfoSheet: View {
             BotTasksSection(botId: botId, isActive: true, onSelectTask: { task in
                 router.openTask(botId: botId, task: task)
             })
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .hubChromelessFormRow()
         }
     }
 
@@ -524,8 +523,7 @@ struct BotInfoSheet: View {
             RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in
                 router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet)
             })
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .hubChromelessFormRow()
         }
     }
 

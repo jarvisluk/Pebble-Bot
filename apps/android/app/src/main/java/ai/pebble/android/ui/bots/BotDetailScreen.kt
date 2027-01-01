@@ -6,7 +6,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer; import and
 import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Switch; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.key; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.input.nestedscroll.nestedScroll; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotUpdate; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MemoryItem; import ai.pebble.android.data.MemoryList; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PinnedArtifact; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.ui.settings.localizedMemoryKind; import ai.pebble.android.ui.settings.settingsHarnessList; import ai.pebble.android.ui.chat.BotTasksBlock; import ai.pebble.android.ui.chat.ContextUsageDetailBlock; import ai.pebble.android.ui.chat.rememberContextThermal; import ai.pebble.android.ui.desktop.DesktopStreamHub
-import ai.pebble.android.ui.theme.BotAppearancePicker; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.util.Locale; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.BotAppearancePicker; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.WorkspacePanelMetrics; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.util.Locale; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import ai.pebble.android.ui.theme.PebbleIcons
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStreamHub = remember { DesktopStreamHub() }, showClose: Boolean = true, inSheet: Boolean = false, onClose: () -> Unit, onOpenBotInfo: () -> Unit = {}, onOpenDesktop: (String) -> Unit, onOpenAllScreens: (() -> Unit)? = null, onOpenTask: (BotTask) -> Unit, onOpenFile: (String, String) -> Unit = { _, _ -> }) {
     val p = LocalPalette.current; var err by remember(botId) { mutableStateOf("") }; var previewBitmap by remember(botId) { mutableStateOf<ImageBitmap?>(null) }; var previewState by remember(botId) { mutableStateOf("idle") }; var previewFrameError by remember(botId) { mutableStateOf("") }; var previewRefreshSeq by remember(botId) { mutableIntStateOf(0) }; var previewFetching by remember(botId) { mutableStateOf(false) }; var selectedPreviewTarget by remember(botId) { mutableStateOf<String?>(null) }; var targetMenuOpen by remember(botId) { mutableStateOf(false) }; val viewerClientId = remember { "android-side-${java.util.UUID.randomUUID().toString().take(8)}" }; var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }; var creatingRoutine by remember(botId) { mutableStateOf(false) }
@@ -113,8 +113,8 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                 title = { Text(store.t("rightPanelTitle"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
             )
         },
-    ) { innerPadding -> Column(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding() .verticalScroll(rememberScrollState()) .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-            if (err.isNotEmpty()) { SectionCard { Box(modifier = Modifier.padding(14.dp)) { StatusTextBanner(text = err, error = true) } } }
+    ) { innerPadding -> Column(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding() .verticalScroll(rememberScrollState()) .padding(horizontal = WorkspacePanelMetrics.outerHorizontalPadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
+            if (err.isNotEmpty()) { SectionCard { Box(modifier = Modifier.padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) { StatusTextBanner(text = err, error = true) } } }
             val detailBotIndex = store.bots.indexOfFirst { it.id == botId }
             val detailBot = if (detailBotIndex >= 0) store.bots[detailBotIndex] else null
             if (detailBot != null) {
@@ -123,7 +123,7 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onOpenBotInfo() }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -142,7 +142,7 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                     }
                 }
             }
-            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (store.showContextStatsInChatFor(botId, detailBot?.sessionContext)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) } }
+            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (store.showContextStatsInChatFor(botId, detailBot?.sessionContext)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) } }
             if (store.isConnected) {
                 val previewThumb = previewBitmap
                 val displayPreviewErr = when (previewState) {
@@ -219,10 +219,24 @@ private fun PinnedArtifactsBlock(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val items = store.pinnedArtifacts[botId].orEmpty()
-    SectionHeader(title = store.t("pinnedArtifacts"))
+    SectionHeader(
+        title = store.t("pinnedArtifacts"),
+        trailing = if (items.isNotEmpty()) {
+            {
+                Text(
+                    text = "${items.size}",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    fontFamily = MonoFont,
+                )
+            }
+        } else {
+            null
+        },
+    )
     SectionCard {
         if (items.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = WorkspacePanelMetrics.cardHorizontalPadding, vertical = WorkspacePanelMetrics.cardVerticalPadding)) {
                 Text(store.t("pinnedArtifactsEmpty"), color = p.mute, fontSize = PebbleFont.secondary)
             }
         } else {
@@ -234,7 +248,12 @@ private fun PinnedArtifactsBlock(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = !art.missing) { onOpenFile(art.path, art.displayTitle) }
-                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            .padding(
+                                start = WorkspacePanelMetrics.cardHorizontalPadding,
+                                end = WorkspacePanelMetrics.trailingIconButtonEndPadding(16.dp),
+                                top = 6.dp,
+                                bottom = 6.dp,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

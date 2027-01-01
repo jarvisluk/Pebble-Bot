@@ -172,10 +172,22 @@ fun AdaptiveBannerRow(
         }
     }
 }
-@Composable fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) { val p = LocalPalette.current; Row(modifier = modifier .fillMaxWidth() .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = title, color = p.mute, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); trailing?.invoke() } }
-@Composable fun SectionFooter(text: String, color: Color? = null, modifier: Modifier = Modifier) { val p = LocalPalette.current; Text(text = text, color = color ?: p.mute, fontSize = PebbleFont.caption, modifier = modifier .fillMaxWidth() .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)) }
+object WorkspacePanelMetrics {
+    val outerHorizontalPadding = 12.dp
+    val cardHorizontalPadding = 16.dp
+    val cardVerticalPadding = 12.dp
+    val dividerHorizontalPadding = 16.dp
+    val iconButtonTouchSize = 48.dp
+
+    fun trailingIconButtonEndPadding(iconSize: Dp): Dp {
+        val builtInInset = (iconButtonTouchSize - iconSize) / 2
+        return (cardHorizontalPadding - builtInInset).coerceAtLeast(0.dp)
+    }
+}
+@Composable fun SectionHeader(title: String, modifier: Modifier = Modifier, endPadding: Dp = WorkspacePanelMetrics.cardHorizontalPadding, trailing: (@Composable () -> Unit)? = null) { val p = LocalPalette.current; Row(modifier = modifier .fillMaxWidth() .padding(start = WorkspacePanelMetrics.cardHorizontalPadding, end = endPadding, top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = title, color = p.mute, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); trailing?.invoke() } }
+@Composable fun SectionFooter(text: String, color: Color? = null, modifier: Modifier = Modifier) { val p = LocalPalette.current; Text(text = text, color = color ?: p.mute, fontSize = PebbleFont.caption, modifier = modifier .fillMaxWidth() .padding(start = WorkspacePanelMetrics.cardHorizontalPadding, end = WorkspacePanelMetrics.cardHorizontalPadding, top = 2.dp, bottom = 4.dp)) }
 @Composable fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) { val p = LocalPalette.current; Surface(modifier = modifier.fillMaxWidth(), color = p.card, shape = PebbleDimens.cardShape) { Column(modifier = Modifier.fillMaxWidth(), content = content) } }
-@Composable fun CardDivider() { val p = LocalPalette.current; HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2) }
+@Composable fun CardDivider() { val p = LocalPalette.current; HorizontalDivider(modifier = Modifier.padding(horizontal = WorkspacePanelMetrics.dividerHorizontalPadding), thickness = 0.5.dp, color = p.s2) }
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun pebbleTopAppBarColors(containerColor: Color? = null, scrolledContainerColor: Color? = null): TopAppBarColors { val p = LocalPalette.current; val base = containerColor ?: p.page; val scrolled = scrolledContainerColor ?: if (base == p.card) p.s1 else p.card; return TopAppBarDefaults.topAppBarColors(containerColor = base, scrolledContainerColor = scrolled, titleContentColor = p.text) }
 @Composable fun BotTagBadge(tag: String, modifier: Modifier = Modifier, onSelected: Boolean = false) { val clean = tag.trim(); if (clean.isEmpty()) return; val p = LocalPalette.current; Box(modifier = modifier .clip(CircleShape) .background(if (onSelected) p.card else p.s1) .padding(horizontal = 6.dp, vertical = 2.dp) .widthIn(max = 112.dp)) { Text(text = clean, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
