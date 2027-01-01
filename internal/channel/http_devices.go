@@ -18,13 +18,24 @@ type DeviceWorkspaceDTO struct {
 }
 
 type DeviceViewDTO struct {
-	ID           string               `json:"id"`
-	Name         string               `json:"name"`
-	IsSelf       bool                 `json:"isSelf"`
-	Online       bool                 `json:"online"`
-	OS           string               `json:"os,omitempty"`
-	Arch         string               `json:"arch,omitempty"`
-	ScheduleMode string               `json:"scheduleMode"`
+	ID                 string               `json:"id"`
+	Name               string               `json:"name"`
+	IsSelf             bool                 `json:"isSelf"`
+	Online             bool                 `json:"online"`
+	OS                 string               `json:"os,omitempty"`
+	Arch               string               `json:"arch,omitempty"`
+	ScheduleMode       string               `json:"scheduleMode"`
+	CPUCores           int                  `json:"cpuCores,omitempty"`
+	MemoryGB           int                  `json:"memoryGb,omitempty"`
+	HasDiscreteGPU     bool                 `json:"hasDiscreteGpu,omitempty"`
+	GPUName            string               `json:"gpuName,omitempty"`
+	GPUMemoryGB        int                  `json:"gpuMemoryGb,omitempty"`
+	ComputeScore       int                  `json:"computeScore,omitempty"`
+	SlotCap            int                  `json:"slotCap,omitempty"`
+	ActiveTaskCount    int                  `json:"activeTaskCount"`
+	Load1m             float64              `json:"load1m,omitempty"`
+	OnBattery          bool                 `json:"onBattery,omitempty"`
+	RTTMs              int                  `json:"rttMs,omitempty"`
 	Permissions        []string             `json:"permissions"`
 	Harnesses          []string             `json:"harnesses"`
 	RestrictWorkspaces bool                 `json:"restrictWorkspaces"`
@@ -78,13 +89,24 @@ func (s *HTTPServer) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			harnesses = []string{}
 		}
 		devices = append(devices, DeviceViewDTO{
-			ID:           strings.TrimSpace(p.ID),
-			Name:         cmp.Or(strings.TrimSpace(p.Name), strings.TrimSpace(p.ID)),
-			IsSelf:       p.IsSelf,
-			Online:       p.Online,
-			OS:           strings.TrimSpace(p.OS),
-			Arch:         strings.TrimSpace(p.Arch),
-			ScheduleMode: strings.TrimSpace(p.ScheduleMode),
+			ID:                 strings.TrimSpace(p.ID),
+			Name:               cmp.Or(strings.TrimSpace(p.Name), strings.TrimSpace(p.ID)),
+			IsSelf:             p.IsSelf,
+			Online:             p.Online,
+			OS:                 strings.TrimSpace(p.OS),
+			Arch:               strings.TrimSpace(p.Arch),
+			ScheduleMode:       strings.TrimSpace(p.ScheduleMode),
+			CPUCores:           p.CPUCores,
+			MemoryGB:           p.MemoryGB,
+			HasDiscreteGPU:     p.HasDiscreteGPU,
+			GPUName:            strings.TrimSpace(p.GPUName),
+			GPUMemoryGB:        p.GPUMemoryGB,
+			ComputeScore:       p.ComputeScore,
+			SlotCap:            p.SlotCap,
+			ActiveTaskCount:    p.ActiveTaskCount,
+			Load1m:             p.Load1m,
+			OnBattery:          p.OnBattery,
+			RTTMs:              p.RTTMs,
 			Permissions:        perms,
 			Harnesses:          harnesses,
 			RestrictWorkspaces: p.RestrictWorkspaces,

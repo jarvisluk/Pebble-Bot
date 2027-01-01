@@ -852,6 +852,9 @@ func (h *Hub) buildTurnPromptForSessionWithMetricsAndProjCtx(ctx context.Context
 	if len(pendingTasks) > 0 {
 		prefixParts = append(prefixParts, formatTaskReceiptsPrefixInLocation(pendingTasks, h.DefaultLocation()))
 	}
+	if clusterCtx := h.BuildBotClusterContext(ctx); clusterCtx != "" {
+		prefixParts = append(prefixParts, clusterCtx)
+	}
 	for _, vp := range volatileParts {
 		if trimmed := strings.TrimSpace(vp); trimmed != "" {
 			prefixParts = append(prefixParts, trimmed)
