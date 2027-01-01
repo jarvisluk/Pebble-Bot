@@ -1,10 +1,13 @@
 package hub
 
 import (
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/state"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestCrossHostMismatchedAbsWorkdirAndManagedWorktreeHint(t *testing.T) {
@@ -151,5 +154,124 @@ func TestRecordMCPToolTelemetryPersistsStructuredTaskEventAndLaneLabel(t *testin
 	lane.liveMu.Unlock()
 	if len(gotLabels) != 2 || gotLabels[0] != "call_tool:send_card" || gotLabels[1] != "call_tool:ripple_start [err]" {
 		t.Fatalf("unexpected lane mcpToolTelemetry labels: %+v", gotLabels)
+	}
+}
+
+func TestRecordMCPToolTelemetryUTF8TruncationOverflowAndOwnership(t *testing.T) {
+	t.Parallel()
+
+	st, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	defer st.Close()
+
+	tk, err := st.CreateBotTask(state.BotTask{
+		ID:     "tsk_tel_utf8",
+		BotID:  "forge",
+		Kind:   state.TaskKindWorker,
+		Title:  "utf8 telemetry test",
+		Prompt: "verify utf8 truncation and ownership",
+		Status: state.TaskStatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	diag := diaglog.NewStore(filepath.Join(t.TempDir(), "diag.db"), diaglog.DefaultCapacity)
+	defer func() { _ = diag.Close() }()
+	lane := &botLane{}
+	h := &Hub{
+		store:    st,
+		diagLogs: diag,
+		lanes:    map[string]*botLane{"forge": lane},
+	}
+
+	// 1. Multi-byte Chinese ErrorBrief > 200 bytes and > 200 runes stays valid UTF-8 and bounded.
+	longChinese := strings.Repeat("中文错误", 70) // 280 runes, 840 bytes
+	h.RecordMCPToolTelemetry(MCPToolTelemetry{
+		BotID:      "forge",
+		TaskID:     tk.ID,
+		Tool:       "call_tool",
+		TargetTool: "read_file",
+		IsError:    true,
+		ErrorCode:  "io_err",
+		ErrorBrief: longChinese,
+	})
+	evs, err := st.ListBotTaskEvents(tk.ID, 0, 10)
+	if err != nil {
+		t.Fatalf("list task events: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(evs))
+	}
+	rawPayload, _ := json.Marshal(evs[0].Payload)
+	var gotPayload taskEventToolPayload
+	if err := json.Unmarshal(rawPayload, &gotPayload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if !utf8.ValidString(gotPayload.ErrorBrief) {
+		t.Fatalf("ErrorBrief is not valid UTF-8: %q", gotPayload.ErrorBrief)
+	}
+	if n := utf8.RuneCountInString(gotPayload.ErrorBrief); n != 200 {
+		t.Fatalf("ErrorBrief rune count = %d, want 200", n)
+	}
+
+	// 2. Ownership mismatch drops event and emits diaglog warning.
+	h.RecordMCPToolTelemetry(MCPToolTelemetry{
+		BotID:      "other-bot",
+		TaskID:     tk.ID,
+		Tool:       "call_tool",
+		TargetTool: "write_file",
+	})
+	evsAfterMismatch, err := st.ListBotTaskEvents(tk.ID, 0, 10)
+	if err != nil {
+		t.Fatalf("list task events after mismatch: %v", err)
+	}
+	if len(evsAfterMismatch) != 1 {
+		t.Fatalf("expected mismatched bot telemetry to be dropped, got %d events", len(evsAfterMismatch))
+	}
+
+	// 3. Unknown task drops event and emits diaglog warning.
+	h.RecordMCPToolTelemetry(MCPToolTelemetry{
+		BotID:      "forge",
+		TaskID:     "tsk_nonexistent",
+		Tool:       "call_tool",
+		TargetTool: "read_file",
+	})
+
+	entries := diag.Query(diaglog.QueryFilter{Category: "telemetry", Level: "warn", Limit: 10}).Entries
+	if len(entries) < 2 {
+		t.Fatalf("expected at least 2 telemetry warn diag entries, got %d", len(entries))
+	}
+
+	// 4. Overflow past maxLaneMCPToolTelemetry increments exported dropped counter.
+	beforeDropped := MCPToolTelemetryDroppedCount()
+	for i := 0; i < maxLaneMCPToolTelemetry+5; i++ {
+		h.RecordMCPToolTelemetry(MCPToolTelemetry{
+			BotID:      "forge",
+			Tool:       "call_tool",
+			TargetTool: "send_card",
+		})
+	}
+	lane.liveMu.Lock()
+	laneLen := len(lane.mcpToolTelemetry)
+	lane.liveMu.Unlock()
+	if laneLen != maxLaneMCPToolTelemetry {
+		t.Fatalf("lane.mcpToolTelemetry len = %d, want %d", laneLen, maxLaneMCPToolTelemetry)
+	}
+	if got := MCPToolTelemetryDroppedCount() - beforeDropped; got < 5 {
+		t.Fatalf("expected dropped counter delta >= 5, got %d", got)
+	}
+
+	// 5. mergeMCPToolTelemetry enriches tools without inflating observedToolCalls.
+	toolCounts := map[string]int{"call_tool": 2}
+	toolOrder := []string{"call_tool"}
+	tools, observed := mergeMCPToolTelemetry(toolOrder, toolCounts, []string{"call_tool:send_card", "call_tool:ripple_start [err]"}, 2)
+	if observed != 2 {
+		t.Fatalf("observedToolCalls = %d, want 2 (no double-counting with mcpToolTelemetry)", observed)
+	}
+	if len(tools) != 3 || tools[0] != "call_tool×2" || tools[1] != "call_tool:send_card" || tools[2] != "call_tool:ripple_start [err]" {
+		t.Fatalf("unexpected merged tools: %+v", tools)
 	}
 }

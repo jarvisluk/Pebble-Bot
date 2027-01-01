@@ -22,8 +22,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
-	"weak"
 
 	"github.com/jarvisluk/pebble-kit/procutil"
 )
@@ -52,44 +50,15 @@ type staleMirrorSyncState struct {
 }
 
 type staleMirrorSyncTracker struct {
-	owner weak.Pointer[Hub]
 	mu    sync.Mutex
 	byKey map[staleMirrorSyncKey]staleMirrorSyncState
 }
-
-var hubStaleMirrorSyncs sync.Map // map[uintptr]*staleMirrorSyncTracker
 
 func (h *Hub) staleMirrorTracker() *staleMirrorSyncTracker {
 	if h == nil {
 		return nil
 	}
-	key := uintptr(unsafe.Pointer(h))
-	if v, ok := hubStaleMirrorSyncs.Load(key); ok {
-		if t := v.(*staleMirrorSyncTracker); t.owner.Value() == h {
-			return t
-		}
-	}
-	t := &staleMirrorSyncTracker{
-		owner: weak.Make(h),
-		byKey: make(map[staleMirrorSyncKey]staleMirrorSyncState),
-	}
-	for {
-		actual, loaded := hubStaleMirrorSyncs.LoadOrStore(key, t)
-		if !loaded {
-			runtime.AddCleanup(h, func(k uintptr) {
-				if v, ok := hubStaleMirrorSyncs.Load(k); ok {
-					if existing := v.(*staleMirrorSyncTracker); existing.owner.Value() == nil {
-						hubStaleMirrorSyncs.CompareAndDelete(k, existing)
-					}
-				}
-			}, key)
-			return t
-		}
-		if existing := actual.(*staleMirrorSyncTracker); existing.owner.Value() == h {
-			return existing
-		}
-		hubStaleMirrorSyncs.CompareAndDelete(key, actual)
-	}
+	return &h.staleMirrorSyncs
 }
 
 func (h *Hub) shouldSuppressStaleMirrorSync(peerBaseURL, projectID, localDigest, peerDigest string, now time.Time) bool {
@@ -129,6 +98,9 @@ func (h *Hub) recordStaleMirrorRejection(peerBaseURL, projectID, localDigest, pe
 	st, ok := t.byKey[k]
 	if ok && st.localDigest == localDigest && st.peerDigest == peerDigest && now.Before(st.suppressUntil) {
 		return false
+	}
+	if t.byKey == nil {
+		t.byKey = make(map[staleMirrorSyncKey]staleMirrorSyncState)
 	}
 	t.byKey[k] = staleMirrorSyncState{
 		localDigest:   localDigest,
@@ -182,44 +154,15 @@ func push413PeerKey(peerBaseURL, projectID string) string {
 }
 
 type push413BackoffTracker struct {
-	owner weak.Pointer[Hub]
 	mu    sync.Mutex
 	byKey map[string]*push413BackoffState
 }
-
-var hubPush413Backoffs sync.Map // map[uintptr]*push413BackoffTracker
 
 func (h *Hub) push413Tracker() *push413BackoffTracker {
 	if h == nil {
 		return nil
 	}
-	key := uintptr(unsafe.Pointer(h))
-	if v, ok := hubPush413Backoffs.Load(key); ok {
-		if t := v.(*push413BackoffTracker); t.owner.Value() == h {
-			return t
-		}
-	}
-	t := &push413BackoffTracker{
-		owner: weak.Make(h),
-		byKey: make(map[string]*push413BackoffState),
-	}
-	for {
-		actual, loaded := hubPush413Backoffs.LoadOrStore(key, t)
-		if !loaded {
-			runtime.AddCleanup(h, func(k uintptr) {
-				if v, ok := hubPush413Backoffs.Load(k); ok {
-					if existing := v.(*push413BackoffTracker); existing.owner.Value() == nil {
-						hubPush413Backoffs.CompareAndDelete(k, existing)
-					}
-				}
-			}, key)
-			return t
-		}
-		if existing := actual.(*push413BackoffTracker); existing.owner.Value() == h {
-			return existing
-		}
-		hubPush413Backoffs.CompareAndDelete(key, actual)
-	}
+	return &h.push413Backoffs
 }
 
 func isPayloadTooLargeError(err error) bool {
@@ -267,6 +210,9 @@ func (h *Hub) recordPush413Failure(key, projectID, digest string, now time.Time,
 	t.mu.Lock()
 	st, ok := t.byKey[key]
 	if !ok {
+		if t.byKey == nil {
+			t.byKey = make(map[string]*push413BackoffState)
+		}
 		st = &push413BackoffState{digest: digest}
 		t.byKey[key] = st
 	}
@@ -904,7 +850,7 @@ type mirrorDigestFlight struct {
 }
 
 type mirrorDigestCache struct {
-	owner weak.Pointer[Hub]
+	once sync.Once
 
 	mu                  sync.RWMutex
 	ttl                 time.Duration
@@ -920,41 +866,17 @@ type mirrorDigestCache struct {
 	sfFlight *mirrorDigestFlight
 }
 
-var hubMirrorDigestCaches sync.Map // map[uintptr]*mirrorDigestCache
-
 func (h *Hub) mirrorDigestCache() *mirrorDigestCache {
 	if h == nil {
 		return nil
 	}
-	key := uintptr(unsafe.Pointer(h))
-	if v, ok := hubMirrorDigestCaches.Load(key); ok {
-		if c := v.(*mirrorDigestCache); c.owner.Value() == h {
-			return c
-		}
-	}
-	c := &mirrorDigestCache{
-		owner:      weak.Make(h),
-		ttl:        defaultMirrorDigestCacheTTL,
-		perProject: make(map[string]cachedMirrorDigest),
-		projectGen: make(map[string]uint64),
-	}
-	for {
-		actual, loaded := hubMirrorDigestCaches.LoadOrStore(key, c)
-		if !loaded {
-			runtime.AddCleanup(h, func(k uintptr) {
-				if v, ok := hubMirrorDigestCaches.Load(k); ok {
-					if existing := v.(*mirrorDigestCache); existing.owner.Value() == nil {
-						hubMirrorDigestCaches.CompareAndDelete(k, existing)
-					}
-				}
-			}, key)
-			return c
-		}
-		if existing := actual.(*mirrorDigestCache); existing.owner.Value() == h {
-			return existing
-		}
-		hubMirrorDigestCaches.CompareAndDelete(key, actual)
-	}
+	c := &h.mirrorDigestCaches
+	c.once.Do(func() {
+		c.ttl = defaultMirrorDigestCacheTTL
+		c.perProject = make(map[string]cachedMirrorDigest)
+		c.projectGen = make(map[string]uint64)
+	})
+	return c
 }
 
 // InvalidateMirrorDigest invalidates cached mirror digest entries for projectID

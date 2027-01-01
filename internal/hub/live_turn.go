@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -2523,6 +2524,16 @@ func FormatCallToolTelemetryLabel(targetTool string, isError bool) string {
 	return "call_tool:" + t
 }
 
+const maxLaneMCPToolTelemetry = 64
+
+var mcpToolTelemetryDropped atomic.Uint64
+
+// MCPToolTelemetryDroppedCount returns the total number of lane-level MCP tool
+// telemetry labels dropped after hitting maxLaneMCPToolTelemetry.
+func MCPToolTelemetryDroppedCount() uint64 {
+	return mcpToolTelemetryDropped.Load()
+}
+
 func (h *Hub) RecordMCPToolTelemetry(ev MCPToolTelemetry) {
 	if h == nil {
 		return
@@ -2536,10 +2547,41 @@ func (h *Hub) RecordMCPToolTelemetry(ev MCPToolTelemetry) {
 		outerTool = "call_tool"
 	}
 	brief := strings.Join(strings.Fields(strings.TrimSpace(ev.ErrorBrief)), " ")
-	if len(brief) > 200 {
-		brief = brief[:200]
-	}
+	brief = truncateRunes(brief, 200)
+	botID := strings.TrimSpace(ev.BotID)
 	if taskID := strings.TrimSpace(ev.TaskID); taskID != "" && h.store != nil {
+		task, found, err := h.store.GetBotTask(taskID)
+		if err != nil {
+			h.LogDiag("warn", "telemetry", "failed to verify task ownership for MCP tool telemetry", map[string]string{
+				"taskId": taskID,
+				"botId":  botID,
+				"tool":   target,
+				"error":  err.Error(),
+			})
+			return
+		}
+		if !found {
+			h.LogDiag("warn", "telemetry", "dropping MCP tool telemetry for unknown task", map[string]string{
+				"taskId": taskID,
+				"botId":  botID,
+				"tool":   target,
+			})
+			return
+		}
+		taskBotID := strings.TrimSpace(task.BotID)
+		if botID != "" && taskBotID != "" && taskBotID != botID {
+			h.LogDiag("warn", "telemetry", "dropping MCP tool telemetry with mismatched task bot owner", map[string]string{
+				"taskId":    taskID,
+				"botId":     botID,
+				"taskBotId": taskBotID,
+				"tool":      target,
+			})
+			return
+		}
+		eventBotID := botID
+		if eventBotID == "" {
+			eventBotID = taskBotID
+		}
 		payload := taskEventToolPayload{
 			Tool:       outerTool,
 			TargetTool: target,
@@ -2549,10 +2591,16 @@ func (h *Hub) RecordMCPToolTelemetry(ev MCPToolTelemetry) {
 			ErrorCode:  strings.TrimSpace(ev.ErrorCode),
 			ErrorBrief: brief,
 		}
-		_, _ = h.store.AppendBotTaskEvent(taskID, strings.TrimSpace(ev.BotID), state.TaskEventToolUse, payload)
+		if _, err := h.store.AppendBotTaskEvent(taskID, eventBotID, state.TaskEventToolUse, payload); err != nil {
+			h.LogDiag("warn", "telemetry", "failed to append MCP tool telemetry task event", map[string]string{
+				"taskId": taskID,
+				"botId":  eventBotID,
+				"tool":   target,
+				"error":  err.Error(),
+			})
+		}
 		return
 	}
-	botID := strings.TrimSpace(ev.BotID)
 	if botID == "" {
 		return
 	}
@@ -2567,10 +2615,27 @@ func (h *Hub) RecordMCPToolTelemetry(ev MCPToolTelemetry) {
 		return
 	}
 	lane.liveMu.Lock()
-	if len(lane.mcpToolTelemetry) < 64 {
+	if len(lane.mcpToolTelemetry) < maxLaneMCPToolTelemetry {
 		lane.mcpToolTelemetry = append(lane.mcpToolTelemetry, label)
+	} else {
+		mcpToolTelemetryDropped.Add(1)
 	}
 	lane.liveMu.Unlock()
+}
+
+// mergeMCPToolTelemetry folds lane-level MCP sub-tool labels into the
+// formatted tools list (messages.tools_json) without inflating observedToolCalls.
+// Each proxied MCP call already fires an outer harness OnToolUse("call_tool")
+// event counted in totalToolCalls; mcpToolTelemetry labels are supplementary
+// metadata for that call, so counting them again would double-count tool calls.
+func mergeMCPToolTelemetry(toolOrder []string, toolCounts map[string]int, mcpTel []string, totalToolCalls int) ([]string, int) {
+	for _, label := range mcpTel {
+		if toolCounts[label] == 0 {
+			toolOrder = append(toolOrder, label)
+		}
+		toolCounts[label]++
+	}
+	return formatToolCounts(toolOrder, toolCounts), totalToolCalls
 }
 
 type taskEventChunkPayload struct {
