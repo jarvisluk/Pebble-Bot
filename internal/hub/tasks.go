@@ -41,6 +41,7 @@ type TaskSpawnRequest struct {
 	PlacementTaskKind                       string                `json:"placementTaskKind,omitempty"`
 	RequireTargetEnv                        bool                  `json:"requireTargetEnv,omitempty"`
 	AllowHarnessFallback                    bool                  `json:"allowHarnessFallback,omitempty"`
+	Requires                                []string              `json:"requires,omitempty"`
 	FromRef                                 string                `json:"fromRef,omitempty"`
 	Branch                                  string                `json:"branch,omitempty"`
 	TargetBranch                            string                `json:"targetBranch,omitempty"`
@@ -1014,6 +1015,47 @@ func shouldEnforceWakeDelivery(kind, rippleID, replyToBotID, isolation, resolved
 	return false, ""
 }
 
+func resolveWorkerScatterPlacement(kind, isolation, replyToBotID, rawProjectID, rawDeviceID string, resolveEligible func(string) ([]string, error)) (scatterMode bool, allowedPeers []string, err error) {
+	isAutoDevice := rawDeviceID == "" || strings.EqualFold(rawDeviceID, "auto")
+	isIsolatedWorker := kind == state.TaskKindWorker && (isolation == state.TaskIsolationWorktree || isolation == state.TaskIsolationTempDir || (isolation == "" && replyToBotID == ""))
+	if !isIsolatedWorker || rawProjectID == "" || !isAutoDevice {
+		return false, nil, nil
+	}
+	eligiblePeers, eligErr := resolveEligible(rawProjectID)
+	if eligErr != nil {
+		return false, nil, eligErr
+	}
+	if len(eligiblePeers) == 0 {
+		return false, nil, nil
+	}
+	return true, eligiblePeers, nil
+}
+
+func (h *Hub) buildTaskPlacementRequest(kind, isolation, replyToBotID, rawProjectID, rawDeviceID, rawWorkspaceID, targetHarness, targetModel, placementTaskKind string, projectGitSynced bool, req TaskSpawnRequest) (execplane.PlacementRequest, bool, error) {
+	scatterMode, allowedPeers, err := resolveWorkerScatterPlacement(kind, isolation, replyToBotID, rawProjectID, rawDeviceID, h.resolveProjectEligiblePeers)
+	if err != nil {
+		return execplane.PlacementRequest{}, false, err
+	}
+	placementTarget := ""
+	if !scatterMode {
+		placementTarget = h.resolvePlacementTargetDevice(kind, rawDeviceID)
+	}
+	return execplane.PlacementRequest{
+		RequestedHarness:     targetHarness,
+		RequestedModel:       targetModel,
+		ExplicitDeviceID:     placementTarget,
+		TargetWorkspaceID:    rawWorkspaceID,
+		ProjectID:            rawProjectID,
+		ProjectGitSynced:     projectGitSynced,
+		TaskKind:             placementTaskKind,
+		RequireTargetEnv:     req.RequireTargetEnv,
+		AllowHarnessFallback: req.AllowHarnessFallback,
+		ScatterMode:          scatterMode,
+		AllowedPeers:         allowedPeers,
+		RequiredCapabilities: req.Requires,
+	}, scatterMode, nil
+}
+
 func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTask, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1099,7 +1141,11 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			}
 		}
 	}
-	if kind == state.TaskKindWorker && rawProjectID != "" && rawDeviceID == "" {
+	scatterMode, allowedPeers, scatterErr := resolveWorkerScatterPlacement(kind, isolation, replyToBotID, rawProjectID, rawDeviceID, h.resolveProjectEligiblePeers)
+	if scatterErr != nil {
+		return nil, scatterErr
+	}
+	if !scatterMode && kind == state.TaskKindWorker && rawProjectID != "" && rawDeviceID == "" {
 		autoDev, autoErr := h.resolveProjectAutoDevice(rawProjectID, "")
 		if autoErr != nil {
 			return nil, autoErr
@@ -1117,10 +1163,14 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	})
 	h.lanesMu.RUnlock()
 	targetHarness, targetModel := resolvedTarget.Harness, resolvedTarget.Model
-	placementTarget, placementTaskKind := h.resolvePlacementTargetDevice(kind, rawDeviceID), h.inferPlacementTaskKind(req, kind)
+	placementTarget := ""
+	if !scatterMode {
+		placementTarget = h.resolvePlacementTargetDevice(kind, rawDeviceID)
+	}
+	placementTaskKind := h.inferPlacementTaskKind(req, kind)
 	projectGitSynced := h.isProjectGitSyncedForTask(rawProjectID, placementTarget, rawWorkspaceID)
 	preferredPeerID := ""
-	if placementTarget == "" {
+	if placementTarget == "" && !scatterMode {
 		if snap, ok := h.BotExecutionHostSnapshot(bot.ID); ok && strings.TrimSpace(snap.HostID) != "" {
 			hostID := strings.TrimSpace(snap.HostID)
 			if selfHost := strings.TrimSpace(h.HostID()); selfHost != "" && strings.EqualFold(hostID, selfHost) {
@@ -1130,7 +1180,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			}
 		}
 	}
-	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{RequestedHarness: targetHarness, RequestedModel: targetModel, ExplicitDeviceID: placementTarget, PreferredPeerID: preferredPeerID, TargetWorkspaceID: rawWorkspaceID, ProjectID: rawProjectID, ProjectGitSynced: projectGitSynced, TaskKind: placementTaskKind, RequireTargetEnv: req.RequireTargetEnv, AllowHarnessFallback: req.AllowHarnessFallback})
+	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{RequestedHarness: targetHarness, RequestedModel: targetModel, ExplicitDeviceID: placementTarget, PreferredPeerID: preferredPeerID, TargetWorkspaceID: rawWorkspaceID, ProjectID: rawProjectID, ProjectGitSynced: projectGitSynced, TaskKind: placementTaskKind, RequireTargetEnv: req.RequireTargetEnv, AllowHarnessFallback: req.AllowHarnessFallback, ScatterMode: scatterMode, AllowedPeers: allowedPeers, RequiredCapabilities: req.Requires})
 	if placeErr != nil {
 		var pe *execplane.PlacementError
 		if kind == state.TaskKindDesktop && errors.As(placeErr, &pe) && pe.Code == execplane.ErrCodeTargetPeerNotFound {
@@ -1144,6 +1194,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	if placeErr != nil {
 		return nil, placeErr
+	}
+	if scatterMode && decision.BrainPeerID != "" && h.ExecPlane() != nil && h.ExecPlane().Router() != nil {
+		h.ExecPlane().Router().ReservePeer(decision.BrainPeerID, execplane.DefaultReservationTTL)
 	}
 	if decision.HarnessFallback && decision.SelectedHarness != "" {
 		if !strings.EqualFold(decision.SelectedHarness, targetHarness) {

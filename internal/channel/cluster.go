@@ -85,6 +85,8 @@ type clusterHostView struct {
 	GPUName             string                  `json:"gpuName,omitempty"`
 	GPUMemoryGB         int                     `json:"gpuMemoryGb,omitempty"`
 	ComputeScore        int                     `json:"computeScore,omitempty"`
+	SlotCap             int                     `json:"slotCap,omitempty"`
+	Load1m              float64                 `json:"load1m,omitempty"`
 	WebURL              string                  `json:"webUrl,omitempty"`
 	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
@@ -590,6 +592,8 @@ type peerProbeResult struct {
 	gpuName            string
 	gpuMemoryGB        int
 	computeScore       int
+	slotCap            int
+	load1m             float64
 	permsKnown         bool
 	maxPermissionMode  string
 	capabilities       []string
@@ -667,6 +671,8 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			GPUName             string                  `json:"gpuName"`
 			GPUMemoryGB         int                     `json:"gpuMemoryGb"`
 			ComputeScore        int                     `json:"computeScore"`
+			SlotCap             int                     `json:"slotCap"`
+			Load1m              float64                 `json:"load1m"`
 		} `json:"hosts"`
 		Peers []struct {
 			ID                string   `json:"id"`
@@ -790,6 +796,8 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			res.gpuName = strings.TrimSpace(h.GPUName)
 			res.gpuMemoryGB = h.GPUMemoryGB
 			res.computeScore = h.ComputeScore
+			res.slotCap = h.SlotCap
+			res.load1m = h.Load1m
 		}
 	}
 	for _, peer := range payload.Peers {
@@ -899,7 +907,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, VirtualScreens: append([]cluster.PeerVirtualScreen(nil), pr.virtualScreens...), PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, VirtualScreens: append([]cluster.PeerVirtualScreen(nil), pr.virtualScreens...), PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore, SlotCap: pr.slotCap, Load1m: pr.load1m}
 		if obs.PriorityTier == "" && strings.TrimSpace(p.PriorityTier) != "" {
 			obs.PriorityTier = strings.TrimSpace(p.PriorityTier)
 		}
@@ -1023,6 +1031,10 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				GPUName:           obs.GPUName,
 				GPUMemoryGB:       obs.GPUMemoryGB,
 				ComputeScore:      obs.ComputeScore,
+				OS:                obs.OS,
+				Arch:              obs.Arch,
+				SlotCap:           obs.SlotCap,
+				Load1m:            obs.Load1m,
 				Permissions:       obs.Permissions,
 				PermsKnown:       obs.PermsKnown,
 				MaxPermissionMode: obs.MaxPermissionMode,
@@ -1735,6 +1747,8 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		GPUName:             slow.localCap.GPUName,
 		GPUMemoryGB:         slow.localCap.GPUMemoryGB,
 		ComputeScore:        slow.localCap.ComputeScore,
+		SlotCap:             slow.localCap.SlotCap,
+		Load1m:              slow.localCap.Load1m,
 		ActiveBots:          slow.botsByDevice[f.selfHostID],
 	})
 	peerIDs := make(map[string]bool, len(f.configuredPeers))
@@ -1815,6 +1829,8 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			GPUName:             obs.GPUName,
 			GPUMemoryGB:         obs.GPUMemoryGB,
 			ComputeScore:        obs.ComputeScore,
+			SlotCap:             obs.SlotCap,
+			Load1m:              obs.Load1m,
 			WebURL:              s.resolvePeerWebURL(p.ID, p.URL),
 			ActiveBots:          slow.botsByDevice["host:"+p.ID],
 		})

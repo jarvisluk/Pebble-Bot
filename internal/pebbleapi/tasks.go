@@ -26,6 +26,7 @@ type TaskSpawnRequest struct {
 	SetupCmd, Harness, Model, PermissionMode, Workdir, Delivery string
 	AllowNonWake                                                bool
 	DependsOn                                                   []string
+	Requires                                                    []string `json:"requires,omitempty"`
 	ParentTaskID                                                string
 	TimeoutSec                                                  int
 	Hop                                                         *int
@@ -105,6 +106,7 @@ func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, e
 	zzIf(strings.TrimSpace(req.Delivery) != "", func() { payload["delivery"] = strings.TrimSpace(req.Delivery) })
 	zzIf(req.AllowNonWake, func() { payload["allowNonWake"] = true })
 	zzIf(len(req.DependsOn) > 0, func() { payload["dependsOn"] = req.DependsOn })
+	zzIf(len(req.Requires) > 0, func() { payload["requires"] = req.Requires })
 	zzIf(parentTaskID != "", func() { payload["parentTaskId"] = parentTaskID })
 	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/tasks", payload)
