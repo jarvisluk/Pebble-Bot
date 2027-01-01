@@ -3,6 +3,7 @@ package memory
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -378,9 +379,14 @@ type searchCacheFlight struct {
 	err  error
 }
 
+var searchCacheLoadFn func(ctx context.Context, s *Store) (*searchCacheSnapshot, bool, error)
+
 func (s *Store) getOrLoadSearchCache(ctx context.Context) (*searchCacheSnapshot, error) {
 	if s == nil || s.readerDB() == nil {
 		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	stats := s.searchCacheStats()
 	s.vecCacheMu.RLock()
@@ -423,36 +429,96 @@ func (s *Store) getOrLoadSearchCache(ctx context.Context) (*searchCacheSnapshot,
 	s.searchCacheFlight = f
 	s.vecCacheMu.Unlock()
 	stats.misses.Add(1)
-	t0 := time.Now()
-	snap, overflow, err := s.loadSearchCacheFromDB(ctx)
-	if err == nil {
-		stats.rebuilds.Add(1)
-		stats.lastRebuildMs.Store(time.Since(t0).Milliseconds())
-	}
-	s.vecCacheMu.Lock()
-	if s.searchCacheFlight == f {
-		s.searchCacheFlight = nil
-	}
-	if err == nil && s.searchCacheGen == gen {
-		if overflow {
-			s.searchCacheOverflow = true
-		} else {
-			s.searchCache = snap
+
+	// Acquire bgMu only after releasing vecCacheMu so lock ordering never nests with Close().
+	s.bgMu.Lock()
+	if s.closed {
+		s.bgMu.Unlock()
+		s.vecCacheMu.Lock()
+		if s.searchCacheFlight == f {
+			s.searchCacheFlight = nil
 		}
-	}
-	s.vecCacheMu.Unlock()
-	if err == nil && !overflow {
-		f.snap = snap
-	}
-	f.err = err
-	close(f.done)
-	if err != nil {
-		return nil, err
-	}
-	if overflow {
+		s.vecCacheMu.Unlock()
+		close(f.done)
 		return nil, nil
 	}
-	return snap, nil
+	zzIf(s.bgCtx == nil, func() { s.bgCtx, s.bgCancel = context.WithCancel(context.Background()) })
+	baseCtx := s.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+
+	loadCtx, loadCancel := context.WithTimeout(baseCtx, 15*time.Second)
+	loader := searchCacheLoadFn
+	go func() {
+		defer s.bgWG.Done()
+		defer loadCancel()
+		finished := false
+		defer func() {
+			if r := recover(); r != nil {
+				s.vecCacheMu.Lock()
+				if s.searchCacheFlight == f {
+					s.searchCacheFlight = nil
+				}
+				s.vecCacheMu.Unlock()
+				f.err = fmt.Errorf("search cache rebuild panic: %v", r)
+				close(f.done)
+				return
+			}
+			if !finished {
+				s.vecCacheMu.Lock()
+				if s.searchCacheFlight == f {
+					s.searchCacheFlight = nil
+				}
+				s.vecCacheMu.Unlock()
+				close(f.done)
+			}
+		}()
+
+		t0 := time.Now()
+		var (
+			snap     *searchCacheSnapshot
+			overflow bool
+			err      error
+		)
+		if loader != nil {
+			snap, overflow, err = loader(loadCtx, s)
+		} else {
+			snap, overflow, err = s.loadSearchCacheFromDB(loadCtx)
+		}
+		if err == nil {
+			stats.rebuilds.Add(1)
+			stats.lastRebuildMs.Store(time.Since(t0).Milliseconds())
+		}
+		s.vecCacheMu.Lock()
+		if s.searchCacheFlight == f {
+			s.searchCacheFlight = nil
+		}
+		sameGen := s.searchCacheGen == gen
+		if err == nil && sameGen {
+			if overflow {
+				s.searchCacheOverflow = true
+			} else {
+				s.searchCache = snap
+			}
+		}
+		if err == nil && !overflow && sameGen {
+			f.snap = snap
+		}
+		f.err = err
+		s.vecCacheMu.Unlock()
+		finished = true
+		close(f.done)
+	}()
+
+	select {
+	case <-f.done:
+		return f.snap, f.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot, bool, error) {
 	rdb := s.readerDB()
