@@ -3,12 +3,14 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -143,4 +145,125 @@ func TestHTTPMCPAndModelsETagAndEmptyServersArray(t *testing.T) {
 	if r3b.Code != http.StatusNotModified {
 		t.Fatalf("expected 304 on /api/models, got %d", r3b.Code)
 	}
+}
+
+func TestHandleMCPToolEventValidationAndAuth(t *testing.T) {
+	t.Parallel()
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"mcp-tok"},"bots":[{"id":"a","name":"A"}]}`)
+
+	t.Run("rejects_device_principal", func(t *testing.T) {
+		body := `{"targetTool":"fs.read"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp/tool-event", strings.NewReader(body))
+		req = req.WithContext(withAuthPrincipal(req.Context(), authPrincipal{Kind: principalDevice, DeviceID: "dev-1"}))
+		rr := httptest.NewRecorder()
+		srv.handleMCPToolEvent(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403; body=%s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("rejects_missing_target_tool", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp/tool-event", strings.NewReader(`{"tool":"call_tool"}`))
+		rr := httptest.NewRecorder()
+		srv.handleMCPToolEvent(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("rejects_oversized_fields", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			payload map[string]any
+			wantSub string
+		}{
+			{"tool", map[string]any{"tool": strings.Repeat("t", maxMCPTelemetryToolLen+1), "targetTool": "ok"}, "tool"},
+			{"targetTool", map[string]any{"targetTool": strings.Repeat("x", maxMCPTelemetryTargetToolLen+1)}, "targetTool"},
+			{"nodeId", map[string]any{"targetTool": "ok", "nodeId": strings.Repeat("n", maxMCPTelemetryNodeIDLen+1)}, "nodeId"},
+			{"serverId", map[string]any{"targetTool": "ok", "serverId": strings.Repeat("s", maxMCPTelemetryServerIDLen+1)}, "serverId"},
+			{"errorCode", map[string]any{"targetTool": "ok", "errorCode": strings.Repeat("e", maxMCPTelemetryErrorCodeLen+1)}, "errorCode"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				b, _ := json.Marshal(tc.payload)
+				req := httptest.NewRequest(http.MethodPost, "/api/mcp/tool-event", bytes.NewReader(b))
+				rr := httptest.NewRecorder()
+				srv.handleMCPToolEvent(rr, req)
+				if rr.Code != http.StatusBadRequest {
+					t.Fatalf("%s: status = %d, want 400; body=%s", tc.name, rr.Code, rr.Body.String())
+				}
+				if !strings.Contains(rr.Body.String(), tc.wantSub) {
+					t.Fatalf("%s: body %q missing %q", tc.name, rr.Body.String(), tc.wantSub)
+				}
+			})
+		}
+	})
+
+	t.Run("accepts_valid_and_truncates_error_brief", func(t *testing.T) {
+		task, err := srv.hub.Store().CreateBotTask(state.BotTask{
+			BotID:    "a",
+			Kind:     state.TaskKindWorker,
+			Prompt:   "mcp telemetry test",
+			Status:   state.TaskStatusRunning,
+			DeviceID: "local",
+			Delivery: state.TaskDeliverySilent,
+		})
+		if err != nil {
+			t.Fatalf("CreateBotTask: %v", err)
+		}
+		longBrief := strings.Repeat("b", maxMCPTelemetryErrorBriefLen+100)
+		payload := map[string]any{
+			"tool":       "call_tool",
+			"targetTool": "fs.read",
+			"nodeId":     "node-1",
+			"serverId":   "srv-1",
+			"isError":    true,
+			"errorCode":  "E_TIMEOUT",
+			"errorBrief": longBrief,
+		}
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp/tool-event", bytes.NewReader(b))
+		req = req.WithContext(withAuthPrincipal(req.Context(), authPrincipal{Kind: principalScoped, BotID: "a", TaskID: task.ID}))
+		rr := httptest.NewRecorder()
+		srv.handleMCPToolEvent(rr, req)
+		if rr.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204; body=%s", rr.Code, rr.Body.String())
+		}
+
+		events, err := srv.hub.Store().ListBotTaskEvents(task.ID, 0, 20)
+		if err != nil {
+			t.Fatalf("ListBotTaskEvents: %v", err)
+		}
+		var found bool
+		for _, ev := range events {
+			if ev.EventType == state.TaskEventToolUse {
+				found = true
+				raw, err := json.Marshal(ev.Payload)
+				if err != nil {
+					t.Fatalf("marshal payload: %v", err)
+				}
+				var p struct {
+					Tool       string `json:"tool"`
+					TargetTool string `json:"targetTool"`
+					NodeID     string `json:"nodeId"`
+					ServerID   string `json:"serverId"`
+					IsError    bool   `json:"isError"`
+					ErrorCode  string `json:"errorCode"`
+					ErrorBrief string `json:"errorBrief"`
+				}
+				if err := json.Unmarshal(raw, &p); err != nil {
+					t.Fatalf("unmarshal payload: %v", err)
+				}
+				if p.Tool != "call_tool" || p.TargetTool != "fs.read" || p.NodeID != "node-1" || p.ServerID != "srv-1" || !p.IsError || p.ErrorCode != "E_TIMEOUT" {
+					t.Fatalf("unexpected telemetry payload: %+v", p)
+				}
+				if len(p.ErrorBrief) == 0 || len(p.ErrorBrief) > 200 {
+					t.Fatalf("errorBrief length = %d, want (0, 200]", len(p.ErrorBrief))
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected persisted TaskEventToolUse event, got %d events", len(events))
+		}
+	})
 }

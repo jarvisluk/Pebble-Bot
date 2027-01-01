@@ -60,6 +60,15 @@ func (s *HTTPServer) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"output": out, "isError": isErr})
 }
 
+const (
+	maxMCPTelemetryToolLen       = 128
+	maxMCPTelemetryTargetToolLen = 128
+	maxMCPTelemetryNodeIDLen     = 128
+	maxMCPTelemetryServerIDLen   = 128
+	maxMCPTelemetryErrorCodeLen  = 64
+	maxMCPTelemetryErrorBriefLen = 512
+)
+
 func (s *HTTPServer) handleMCPToolEvent(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -83,9 +92,38 @@ func (s *HTTPServer) handleMCPToolEvent(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	if strings.TrimSpace(ev.TargetTool) == "" {
+	ev.Tool = strings.TrimSpace(ev.Tool)
+	ev.TargetTool = strings.TrimSpace(ev.TargetTool)
+	ev.NodeID = strings.TrimSpace(ev.NodeID)
+	ev.ServerID = strings.TrimSpace(ev.ServerID)
+	ev.ErrorCode = strings.TrimSpace(ev.ErrorCode)
+	ev.ErrorBrief = strings.TrimSpace(ev.ErrorBrief)
+	if ev.TargetTool == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetTool is required"})
 		return
+	}
+	if len(ev.Tool) > maxMCPTelemetryToolLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "tool exceeds max length"})
+		return
+	}
+	if len(ev.TargetTool) > maxMCPTelemetryTargetToolLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetTool exceeds max length"})
+		return
+	}
+	if len(ev.NodeID) > maxMCPTelemetryNodeIDLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "nodeId exceeds max length"})
+		return
+	}
+	if len(ev.ServerID) > maxMCPTelemetryServerIDLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "serverId exceeds max length"})
+		return
+	}
+	if len(ev.ErrorCode) > maxMCPTelemetryErrorCodeLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "errorCode exceeds max length"})
+		return
+	}
+	if len(ev.ErrorBrief) > maxMCPTelemetryErrorBriefLen {
+		ev.ErrorBrief = ev.ErrorBrief[:maxMCPTelemetryErrorBriefLen]
 	}
 	s.hub.RecordMCPToolTelemetry(hub.MCPToolTelemetry{
 		BotID:      p.BotID,
