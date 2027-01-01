@@ -472,9 +472,15 @@ func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 	if isWin {
 		syncWinState := func(max, fs bool) {
 			win.ExecJS(winStateSyncJS(max, fs))
+			if d.imeGuard != nil {
+				d.imeGuard.requestPositionSync()
+			}
 		}
 		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 			win.ExecJS(desktopShellInitJS + winShellInitJS + winStateSyncJS(win.IsMaximised(), win.IsFullscreen()))
+			if d.imeGuard != nil {
+				d.imeGuard.requestPositionSync()
+			}
 			go d.syncWebviewAuth(false)
 		})
 		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinState(true, win.IsFullscreen()) })
@@ -482,6 +488,11 @@ func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinState(win.IsMaximised(), win.IsFullscreen()) })
 		win.RegisterHook(events.Windows.WindowFullscreen, func(*application.WindowEvent) { syncWinState(win.IsMaximised(), true) })
 		win.RegisterHook(events.Windows.WindowUnFullscreen, func(*application.WindowEvent) { syncWinState(win.IsMaximised(), false) })
+		win.RegisterHook(events.Windows.WindowDPIChanged, func(*application.WindowEvent) {
+			if d.imeGuard != nil {
+				d.imeGuard.requestPositionSync()
+			}
+		})
 	}
 	for _, ev := range []events.WindowEventType{
 		events.Common.WindowDidMove,
@@ -557,7 +568,7 @@ func (d *desktop) createWindow(targetURL string) {
 	if restoreMaximised {
 		win.Maximise()
 	}
-	win.Focus()
+	d.focusWindow(win)
 }
 
 func (d *desktop) showWindow() {
@@ -569,7 +580,7 @@ func (d *desktop) showWindow() {
 		win.UnMinimise()
 	}
 	win.Show()
-	win.Focus()
+	d.focusWindow(win)
 }
 
 func (d *desktop) destroyWindow() {
