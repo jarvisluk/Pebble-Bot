@@ -649,6 +649,22 @@ func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, er
 	return m, err
 }
 
+// syncRecordHashSafe reports whether rec.SHA256 was recorded strictly after
+// the file's 1-second MTimeUnix window closed (racy-git rule). A record
+// written in the same second as rec.MTimeUnix (or within 1s) could have been
+// followed by a same-second, same-size overwrite on disk and must not be
+// trusted to skip re-hashing even after wall-clock time advances.
+func syncRecordHashSafe(rec state.SyncFileRecord) bool {
+	if rec.Deleted || rec.SHA256 == "" || rec.UpdatedAt == "" {
+		return false
+	}
+	updatedAt, err := time.Parse(time.RFC3339, rec.UpdatedAt)
+	if err != nil {
+		return false
+	}
+	return rec.MTimeUnix < updatedAt.Unix()-1
+}
+
 func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool, tracked []state.SyncFileRecord, trackedIdx map[string]int, hashLookup func(rel string, size, mtimeUnix int64) (string, bool), dirCache *manifestDirCache, sortFiles bool) (*Manifest, *manifestWalkMeta, error) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return nil, nil, errors.New("projectRoot is required")
@@ -710,7 +726,7 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 			if trackedIdx != nil {
 				if tidx, ok := trackedIdx[rel]; ok {
 					rec := &tracked[tidx]
-					if !rec.Deleted && rec.SHA256 != "" && size == rec.Size && mtimeUnix == rec.MTimeUnix {
+					if !rec.Deleted && rec.SHA256 != "" && size == rec.Size && mtimeUnix == rec.MTimeUnix && syncRecordHashSafe(*rec) {
 						sum = rec.SHA256
 					}
 				}
@@ -1403,7 +1419,7 @@ func applyRemoteFileEntryWithBatch(
 			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
 		}
 		var diskSHA string
-		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix && fi.ModTime().Unix() < nowUnix()-1 {
+		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix && fi.ModTime().Unix() < nowUnix()-1 && syncRecordHashSafe(rec) {
 			diskSHA = rec.SHA256
 		} else {
 			var hErr error
@@ -1744,7 +1760,7 @@ func openSyncedFileWithLookup(
 			}
 		}
 		if cachedSHA == "" && store != nil {
-			if rec, ok, gErr := store.GetSyncFile(cleanRel); gErr == nil && ok && !rec.Deleted && rec.SHA256 != "" && rec.Size == fi.Size() && rec.MTimeUnix == mtimeUnix {
+			if rec, ok, gErr := store.GetSyncFile(cleanRel); gErr == nil && ok && !rec.Deleted && rec.SHA256 != "" && rec.Size == fi.Size() && rec.MTimeUnix == mtimeUnix && syncRecordHashSafe(rec) {
 				cachedSHA = rec.SHA256
 				if memStore != nil {
 					memStore(cleanRel, fi.Size(), mtimeUnix, cachedSHA)

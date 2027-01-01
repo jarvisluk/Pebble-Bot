@@ -43,6 +43,61 @@ func TestBuildManifestWithStoreReusesCachedSHA256(t *testing.T) {
 	}
 }
 
+func TestBuildManifestWithStoreDoesNotTrustRacySecondRecord(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := tbVal(state.NewStore(filepath.Join(root, "state", "hub.db")))(t)
+	defer st.Close()
+	rel := "workspaces/alpha/live.mp3"
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	tbMust(t, os.MkdirAll(filepath.Dir(abs), 0o755))
+
+	// Simulate a file overwritten in the same second with the exact same size
+	// after sync_files recorded the earlier hash during that same second, and
+	// then scanned again >2s later when mtime < now-1s.
+	payload := []byte("second-version!")
+	tbMust(t, os.WriteFile(abs, payload, 0o644))
+	oldTime := time.Now().Add(-5 * time.Second).Truncate(time.Second)
+	tbMust(t, os.Chtimes(abs, oldTime, oldTime))
+	wantSum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(wantSum[:])
+
+	staleSHA := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	tbMust(t, st.UpsertSyncFile(state.SyncFileRecord{
+		Path:      rel,
+		SHA256:    staleSHA,
+		Size:      int64(len(payload)),
+		MTimeUnix: oldTime.Unix(),
+		Deleted:   false,
+		VCJSON:    `{"host-a":1}`,
+		UpdatedBy: "host-a",
+		UpdatedAt: oldTime.UTC().Format(time.RFC3339),
+	}))
+
+	m := tbVal(BuildManifestWithStore(root, "host-a", st, false))(t)
+	if len(m.Files) != 1 || m.Files[0].SHA256 != wantSHA {
+		t.Fatalf("expected racy-second record to be re-hashed: got %+v want %s", m.Files, wantSHA)
+	}
+
+	// OpenSyncedFileWithStore must also refuse the racy-second record.
+	tbMust(t, st.UpsertSyncFile(state.SyncFileRecord{
+		Path:      rel,
+		SHA256:    staleSHA,
+		Size:      int64(len(payload)),
+		MTimeUnix: oldTime.Unix(),
+		Deleted:   false,
+		VCJSON:    `{"host-a":2}`,
+		UpdatedBy: "host-a",
+		UpdatedAt: oldTime.UTC().Format(time.RFC3339),
+	}))
+	rc, entry, err := OpenSyncedFileWithStore(root, rel, st)
+	tbMust(t, err)
+	_ = rc.Close()
+	if entry.SHA256 != wantSHA {
+		t.Fatalf("OpenSyncedFileWithStore trusted racy-second record: got %s want %s", entry.SHA256, wantSHA)
+	}
+}
+
 func TestBuildManifestSkipsPythonCacheAndVenvDirs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

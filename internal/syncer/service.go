@@ -514,6 +514,7 @@ func (s *Syncer) seedFileHashCache(m *Manifest) {
 	if m == nil || len(m.Files) == 0 {
 		return
 	}
+	safeMTimeUnix := time.Now().Unix() - 1
 	s.fileHashMu.Lock()
 	if s.fileHashCache == nil || len(s.fileHashCache)+len(m.Files) > fileHashCacheMaxEntries {
 		capHint := len(m.Files)
@@ -524,7 +525,8 @@ func (s *Syncer) seedFileHashCache(m *Manifest) {
 	}
 	for i := range m.Files {
 		f := &m.Files[i]
-		if f.Deleted || f.SHA256 == "" {
+		if f.Deleted || f.SHA256 == "" || f.ModTimeUnix >= safeMTimeUnix {
+			delete(s.fileHashCache, f.Path)
 			continue
 		}
 		if len(s.fileHashCache) >= fileHashCacheMaxEntries {
@@ -551,6 +553,12 @@ func (s *Syncer) lookupFileHash(rel string, size, mtimeUnix int64) (string, bool
 
 func (s *Syncer) storeFileHash(rel string, size, mtimeUnix int64, sha string) {
 	if rel == "" || sha == "" {
+		return
+	}
+	if mtimeUnix >= time.Now().Unix()-1 {
+		s.fileHashMu.Lock()
+		delete(s.fileHashCache, rel)
+		s.fileHashMu.Unlock()
 		return
 	}
 	s.fileHashMu.Lock()
