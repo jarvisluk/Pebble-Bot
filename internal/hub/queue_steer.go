@@ -1356,8 +1356,36 @@ func (b *pendingTaskWakeBatch) cancel() {
 type taskWakeCoalescer struct {
 	mu               sync.Mutex
 	pending          map[string]*pendingTaskWakeBatch
+	flushing         map[string]int
 	window           time.Duration
 	stuckNoticeDelay time.Duration
+}
+
+func (r *taskWakeCoalescer) beginFlushLocked(botID string) {
+	if r.flushing == nil {
+		r.flushing = make(map[string]int)
+	}
+	r.flushing[botID]++
+}
+
+func (r *taskWakeCoalescer) endFlushLocked(botID string) {
+	if r.flushing == nil {
+		return
+	}
+	if n := r.flushing[botID] - 1; n > 0 {
+		r.flushing[botID] = n
+		return
+	}
+	delete(r.flushing, botID)
+}
+
+func (r *taskWakeCoalescer) endFlush(botID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.endFlushLocked(botID)
+	r.mu.Unlock()
 }
 
 func (h *Hub) taskWakeReg(create bool) *taskWakeCoalescer {
@@ -1370,7 +1398,10 @@ func (h *Hub) taskWakeReg(create bool) *taskWakeCoalescer {
 	if !create {
 		return nil
 	}
-	reg := &taskWakeCoalescer{pending: make(map[string]*pendingTaskWakeBatch)}
+	reg := &taskWakeCoalescer{
+		pending:  make(map[string]*pendingTaskWakeBatch),
+		flushing: make(map[string]int),
+	}
 	if h.taskWakeCoalescer.CompareAndSwap(nil, reg) {
 		return reg
 	}
@@ -1424,6 +1455,7 @@ func (h *Hub) cleanupTaskWakeCoalescer() {
 		batch.cancel()
 		delete(reg.pending, botID)
 	}
+	clear(reg.flushing)
 	reg.mu.Unlock()
 }
 func (h *Hub) recoverPendingTaskWakes() {
@@ -1462,17 +1494,21 @@ func (h *Hub) recoverPendingTaskWakeRows(rows []state.PendingTaskWakeRow) {
 			hop:     r.Hop,
 		})
 	}
-	reg := h.taskWakeReg(false)
+	reg := h.taskWakeReg(true)
 	for botID, entries := range byBot {
-		if reg != nil {
-			reg.mu.Lock()
-			_, active := reg.pending[botID]
-			reg.mu.Unlock()
-			if active {
-				continue
-			}
+		reg.mu.Lock()
+		_, active := reg.pending[botID]
+		flushing := reg.flushing[botID] > 0
+		if !active && !flushing {
+			reg.beginFlushLocked(botID)
 		}
-		h.flushTaskWakeEntries(botID, entries)
+		reg.mu.Unlock()
+		if active || flushing {
+			continue
+		}
+		h.flushTaskWakeEntriesWithDone(botID, entries, 0, func() {
+			reg.endFlush(botID)
+		})
 	}
 }
 
@@ -1586,14 +1622,25 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 		}
 		batch.flushed = true
 		entries := append([]pendingTaskWakeEntry(nil), batch.entries...)
+		hasEntries := len(entries) > 0
+		if hasEntries {
+			reg.beginFlushLocked(task.BotID)
+		}
 		if reg.pending[task.BotID] == batch {
 			delete(reg.pending, task.BotID)
 		}
 		reg.mu.Unlock()
 		batch.persistWG.Wait()
-		if len(entries) > 0 && !h.isClosed() && !h.IsDraining() {
-			h.flushTaskWakeEntries(task.BotID, entries)
+		if !hasEntries {
+			return
 		}
+		if h.isClosed() || h.IsDraining() {
+			reg.endFlush(task.BotID)
+			return
+		}
+		h.flushTaskWakeEntriesWithDone(task.BotID, entries, 0, func() {
+			reg.endFlush(task.BotID)
+		})
 	}) {
 		reg.mu.Lock()
 		if reg.pending[task.BotID] == batch {
@@ -1694,14 +1741,26 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 }
 
 func (h *Hub) flushTaskWakeEntriesWithAttempt(botID string, entries []pendingTaskWakeEntry, attempt int) {
+	h.flushTaskWakeEntriesWithDone(botID, entries, attempt, nil)
+}
+
+func (h *Hub) flushTaskWakeEntriesWithDone(botID string, entries []pendingTaskWakeEntry, attempt int, onDone func()) {
+	finish := func() {
+		if onDone != nil {
+			onDone()
+		}
+	}
 	if h == nil || len(entries) == 0 || h.isClosed() || h.IsDraining() {
+		finish()
 		return
 	}
 	if !h.tryAddTask() {
+		finish()
 		return
 	}
 	go func() {
 		defer h.taskWg.Done()
+		defer finish()
 		ctx := h.taskBaseCtx
 		if ctx == nil {
 			ctx = context.Background()

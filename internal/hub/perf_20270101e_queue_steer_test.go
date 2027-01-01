@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/state"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,6 +73,72 @@ func TestPerf20270101eTaskWakeCoalesceShortWindowNoStaleRow(t *testing.T) {
 	})
 	if len(lastRows) != 0 {
 		t.Fatalf("stale pending_task_wakes remained after flush: %+v", lastRows)
+	}
+}
+
+func TestPerf20270101eFlushVsRecoverNoDoubleDelivery(t *testing.T) {
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	th := &steerTestHarness{kind: "wakerecoverrace", supportsSteer: false, startedCh: started, releaseCh: release}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+	h.setTaskWakeCoalesceWindow(40 * time.Millisecond)
+	h.setTaskWakeStuckNoticeDelay(0)
+
+	t1 := state.BotTask{ID: "tsk_rec_1", BotID: "alpha", Title: "Rec 1", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
+	t2 := state.BotTask{ID: "tsk_rec_2", BotID: "alpha", Title: "Rec 2", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
+	t3 := state.BotTask{ID: "tsk_rec_3", BotID: "alpha", Title: "Rec 3", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
+	h.enqueueTaskWakeCoalesced(t1, "done-1", 1)
+	h.enqueueTaskWakeCoalesced(t2, "done-2", 1)
+	h.enqueueTaskWakeCoalesced(t3, "done-3", 1)
+
+	select {
+	case <-started:
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for coalesced wake turn to start")
+	}
+
+	reg := h.taskWakeReg(false)
+	if reg == nil {
+		t.Fatal("expected taskWakeCoalescer to be initialized")
+	}
+	reg.mu.Lock()
+	_, inPending := reg.pending["alpha"]
+	flushingCount := reg.flushing["alpha"]
+	reg.mu.Unlock()
+	if inPending {
+		t.Fatal("expected batch to have left reg.pending once flush turn started")
+	}
+	if flushingCount <= 0 {
+		t.Fatalf("expected reg.flushing[alpha] > 0 during in-flight flush, got %d", flushingCount)
+	}
+
+	// Repeatedly trigger recovery while the flush turn is in flight and rows are still in SQLite.
+	h.recoverPendingTaskWakes()
+	h.recoverPendingTaskWakes()
+
+	close(release)
+
+	waitCondition(t, 6*time.Second, "pending_task_wakes drained and flushing cleared", func() bool {
+		rows, err := store.ListAllPendingTaskWakes()
+		if err != nil || len(rows) != 0 {
+			return false
+		}
+		reg.mu.Lock()
+		n := reg.flushing["alpha"]
+		reg.mu.Unlock()
+		return n == 0
+	})
+
+	th.mu.Lock()
+	prompts := append([]string(nil), th.prompts...)
+	th.mu.Unlock()
+	if len(prompts) != 1 {
+		t.Fatalf("expected exactly 1 coalesced wake turn with no double delivery, got %d: %v", len(prompts), prompts)
+	}
+	for _, want := range []string{"done-1", "done-2", "done-3"} {
+		if !strings.Contains(prompts[0], want) {
+			t.Fatalf("coalesced wake prompt missing %q: %s", want, prompts[0])
+		}
 	}
 }
 
