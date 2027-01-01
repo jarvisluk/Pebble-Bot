@@ -52,3 +52,6 @@
 "la.tool.subbots" = "Sub-Bots";
 "la.tool.extension" = "Tool";
 "la.tool.desktop" = "Aktiv";
+"la.takeover.otherBotsOne" = "%@ ebenfalls aktiv";
+"la.takeover.otherBotsMany" = "Auch %@ (%d Bots aktiv)";
+"la.takeover.moreCount" = "+%d weitere";

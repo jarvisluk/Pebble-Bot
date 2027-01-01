@@ -33,6 +33,8 @@ enum LiveActivityV2Tests {
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
         testTakeoverPlannerBotAndSubBotIdentityAndTargetDisplay()
+        testUnifiedSingleCardTakeoverWithOtherBotsAndDowngrade()
+        testTakeoverReasonNoiseCompactionAndUnifiedJSONRoundTrip()
         testLiveActivityTokenRelayBufferingAndReconnectReplay()
         testPebbleHexEncoding()
         print("LiveActivityV2Tests: \(passed) passed, \(failed) failed")
@@ -512,5 +514,189 @@ enum LiveActivityV2Tests {
         let bytes = Data((0..<32).map { UInt8(($0 * 37 + 13) & 0xFF) })
         let expected = bytes.map { String(format: "%02x", $0) }.joined()
         expectEqual(PebbleHex.encode(bytes), expected, "32-byte token matches String(format:)")
+    }
+
+    private static func testUnifiedSingleCardTakeoverWithOtherBotsAndDowngrade() {
+        let forgeBot = LiveActivityBotSnapshot(
+            botId: "forge",
+            botName: "Forge",
+            botAvatar: "pebble-1",
+            botColor: "#d9774b",
+            phase: "running",
+            statusText: "Running go test",
+            startedAt: 100,
+            stepCount: 3,
+            activeTaskCount: 1,
+            queuedCount: 0,
+            summary: nil,
+            recentTools: ["go test"],
+            subBots: [],
+            blockedSubBotCount: 0
+        )
+        let prismBot = LiveActivityBotSnapshot(
+            botId: "prism",
+            botName: "Prism",
+            botAvatar: "pebble-3",
+            botColor: "#5b8bb5",
+            phase: "running",
+            statusText: "Thinking…",
+            startedAt: 120,
+            stepCount: 1,
+            activeTaskCount: 0,
+            queuedCount: 0,
+            summary: nil,
+            recentTools: [],
+            subBots: [],
+            blockedSubBotCount: 0
+        )
+        let beaconBot = LiveActivityBotSnapshot(
+            botId: "beacon",
+            botName: "Beacon",
+            botAvatar: "pebble-2",
+            botColor: "#c4605e",
+            phase: "approval",
+            statusText: "Waiting for takeover",
+            startedAt: 110,
+            stepCount: 2,
+            activeTaskCount: 1,
+            queuedCount: 0,
+            summary: nil,
+            recentTools: [],
+            subBots: [],
+            blockedSubBotCount: 1
+        )
+        var subTask = BotTask(id: "tsk_ph_uni", botId: "beacon", kind: "desktop", prompt: "Login", status: "waiting_takeover")
+        subTask.alias = "posthog"
+        let req = TakeoverRequest(
+            id: "to_uni",
+            target: "host:predator-a0c1",
+            targetName: "Predator",
+            botId: "beacon",
+            botName: "Beacon",
+            taskId: "tsk_ph_uni",
+            deviceId: "host:predator-a0c1",
+            reason: "Solve CAPTCHA at https://us.posthog.com/login?next=/project/12345 (/Users/zippy/Library/Application Support/bot-hub/profile)",
+            app: "Chrome",
+            createdAt: nil
+        )
+        let takeoverSnap = LiveActivityTakeoverPlanner.buildSnapshot(
+            item: req,
+            botName: "Beacon",
+            botAvatar: "pebble-2",
+            botColor: "#c4605e",
+            task: subTask,
+            startedAt: 130
+        )
+
+        // 1. Both takeover + running bots merge into a SINGLE unified session snapshot with takeover pinned on top.
+        let unified = LiveActivityStatePlanner.aggregateUnified(
+            takeovers: [takeoverSnap],
+            bots: [forgeBot, prismBot, beaconBot],
+            now: 140
+        )
+        expectEqual(unified?.phase, "takeover", "unified phase is takeover")
+        expectEqual(unified?.botId, "beacon", "primary takeover bot is beacon")
+        expectEqual(unified?.takeoverTarget, "host:predator-a0c1", "unified carries takeoverTarget")
+        expectEqual(unified?.targetName, "Predator", "unified carries targetName")
+        expectEqual(unified?.takeoverCount, 1, "unified carries takeoverCount=1")
+        expectEqual(unified?.totalActiveBots, 2, "unified excludes takeover bot from other active bots count")
+        expectEqual(unified?.bots.map(\.botId), ["forge", "prism"], "unified summarizes other active bots")
+        expectEqual(unified?.subBots?.first?.label, "@posthog", "unified preserves takeover sub-bot")
+        let reason = unified?.takeoverReason ?? ""
+        expectTrue(!reason.contains("https://") && !reason.contains("/Users/zippy"), "unified strips URL/path noise from reason: \(reason)")
+        expectTrue(reason.contains("us.posthog.com"), "unified retains clean domain in reason: \(reason)")
+
+        // 2. Takeover-only (no other running bots) produces clean single-card takeover with 0 other bots.
+        let takeoverOnly = LiveActivityStatePlanner.aggregateUnified(
+            takeovers: [takeoverSnap],
+            bots: [],
+            now: 140
+        )
+        expectEqual(takeoverOnly?.phase, "takeover", "takeover-only phase=takeover")
+        expectEqual(takeoverOnly?.totalActiveBots, 0, "takeover-only has 0 other bots")
+        expectTrue(takeoverOnly?.bots.isEmpty == true, "takeover-only bots array is empty")
+
+        // 3. Clearing takeover while other bots remain immediately downgrades back to running multi-bot card.
+        let downgraded = LiveActivityStatePlanner.aggregateUnified(
+            takeovers: [],
+            bots: [forgeBot, prismBot],
+            now: 150
+        )
+        expectEqual(downgraded?.phase, "running", "clearing takeover with active bots downgrades to running")
+        expectEqual(downgraded?.totalActiveBots, 2, "downgraded preserves 2 running bots")
+        expectEqual(downgraded?.takeoverTarget, nil, "downgraded clears takeoverTarget")
+
+        // 4. Clearing takeover with NO other active bots returns nil (triggering immediate end).
+        let idle = LiveActivityStatePlanner.aggregateUnified(takeovers: [], bots: [], now: 160)
+        expectEqual(idle, nil, "clearing takeover with no active bots yields nil for immediate dismissal")
+    }
+
+    private static func testTakeoverReasonNoiseCompactionAndUnifiedJSONRoundTrip() {
+        let noisy = "Please complete 2FA at https://www.github.com/sessions/two-factor/app?return_to=%2Fsettings (/Users/zippy/Library/Application Support/bot-hub/browser/default)"
+        let cleanPlanner = LiveActivityTakeoverPlanner.compactReason(noisy)
+        let cleanWidget = PebbleLiveActivityText.compactTakeoverReason(noisy)
+        expectEqual(cleanPlanner, cleanWidget, "planner and widget takeover reason compaction stay identical")
+        expectTrue(!cleanWidget.contains("https://") && !cleanWidget.contains("return_to") && !cleanWidget.contains("/Users/zippy"), "stripped noisy URL query and path: \(cleanWidget)")
+        expectTrue(cleanWidget.contains("github.com"), "kept readable host: \(cleanWidget)")
+        expectEqual(PebbleLiveActivityText.compactTakeoverReason("Scan QR code"), "Scan QR code", "short clean reason stays untouched")
+
+        let unifiedGoJSON = """
+        {
+          "phase": "takeover",
+          "statusText": "Waiting for takeover",
+          "stepCount": 4,
+          "startedAt": 1767183960.0,
+          "takeoverReason": "Solve CAPTCHA at us.posthog.com",
+          "takeoverTarget": "host:predator-a0c1",
+          "takeoverCount": 2,
+          "activeTaskCount": 1,
+          "botId": "beacon",
+          "botName": "Beacon",
+          "botAvatar": "pebble-2",
+          "botColor": "#c4605e",
+          "targetName": "Predator",
+          "bots": [
+            {
+              "botId": "forge",
+              "botName": "Forge",
+              "botAvatar": "pebble-1",
+              "botColor": "#d9774b",
+              "phase": "running",
+              "statusText": "Running go test",
+              "startedAt": 1767183900.0
+            }
+          ],
+          "totalActiveBots": 2,
+          "subBots": [
+            {
+              "taskId": "tsk_ph_1",
+              "label": "@posthog",
+              "color": "#5b8bb5",
+              "phase": "takeover",
+              "statusText": "Solve CAPTCHA at us.posthog.com"
+            }
+          ],
+          "blockedSubBotCount": 1
+        }
+        """
+        do {
+            let decoded = try JSONDecoder().decode(PebbleActivityAttributes.ContentState.self, from: Data(unifiedGoJSON.utf8))
+            expectEqual(decoded.phase, "takeover", "decoded unified takeover phase")
+            expectEqual(decoded.takeoverTarget, "host:predator-a0c1", "decoded unified takeoverTarget")
+            expectEqual(decoded.takeoverCount, 2, "decoded unified takeoverCount")
+            expectEqual(decoded.totalActiveBots, 2, "decoded unified other bots count")
+            expectEqual(decoded.bots?.first?.botName, "Forge", "decoded unified other bot item")
+            expectEqual(decoded.subBots?.first?.label, "@posthog", "decoded unified subBot")
+        } catch {
+            expectTrue(false, "unified takeover ContentState decode failed: \(error)")
+        }
+
+        let enText = (try? String(contentsOfFile: "apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings", encoding: .utf8)) ?? ""
+        let zhText = (try? String(contentsOfFile: "apps/apple/PebbleLiveActivity/zh-Hans.lproj/Localizable.strings", encoding: .utf8)) ?? ""
+        for key in ["la.takeover.otherBotsOne", "la.takeover.otherBotsMany", "la.takeover.moreCount"] {
+            let needle = "\"\(key)\" ="
+            expectTrue(enText.contains(needle), "en Localizable contains \(key)")
+            expectTrue(zhText.contains(needle), "zh-Hans Localizable contains \(key)")
+        }
     }
 }

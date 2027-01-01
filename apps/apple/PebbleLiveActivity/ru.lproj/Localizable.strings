@@ -52,3 +52,6 @@
 "la.tool.subbots" = "Суб-боты";
 "la.tool.extension" = "Инструмент";
 "la.tool.desktop" = "Активен";
+"la.takeover.otherBotsOne" = "Также работает %@";
+"la.takeover.otherBotsMany" = "Также %@ (всего ботов: %d)";
+"la.takeover.moreCount" = "Ещё +%d";

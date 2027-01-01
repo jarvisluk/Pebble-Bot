@@ -52,3 +52,6 @@
 "la.tool.subbots" = "서브 봇";
 "la.tool.extension" = "도구 호출";
 "la.tool.desktop" = "제어 중";
+"la.takeover.otherBotsOne" = "외 %@ 작업 중";
+"la.takeover.otherBotsMany" = "외 %@ 등 봇 %d개 작업 중";
+"la.takeover.moreCount" = "+%d건 더";

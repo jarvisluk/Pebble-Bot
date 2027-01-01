@@ -259,8 +259,15 @@ func (m *Manager) dispatchTakeoverStart(entry *activeTakeoverEntry, isRemote boo
 		entry.TaskID,
 		entry.TaskLabel,
 	)
-	attrs, stateVal := buildTakeoverLiveActivityPayload(entry)
-	m.pushDesktopTakeoverStart(entry, attrs, stateVal, isRemote)
+	laStartDedupKey := ""
+	if strings.TrimSpace(entry.ID) != "" {
+		laStartDedupKey = "la_takeover_start:" + strings.TrimSpace(entry.ID)
+	}
+	m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{
+		allowStart:     true,
+		immediateStart: true,
+		startDedupKey:  laStartDedupKey,
+	})
 }
 
 func (m *Manager) handleTakeover(payload any) {
@@ -291,12 +298,16 @@ func (m *Manager) handleTakeover(payload any) {
 		isRemote bool
 	}
 	var toStart []startAction
+	var takeoverMutated bool
 	for _, item := range p.Items {
 		target := cmp.Or(strings.TrimSpace(item.Target), "local")
 		originHostID := strings.TrimSpace(item.OriginHostID)
 		botID := strings.TrimSpace(item.BotID)
 		taskID := strings.TrimSpace(item.TaskID)
-		reason := compactPreview(item.Reason, 160)
+		reason := compactTakeoverReason(item.Reason, 160)
+		if reason == "" {
+			reason = compactPreview(item.Reason, 160)
+		}
 		reason = cmp.Or(reason, "Manual action required")
 		var botName, botAvatar, botColor string
 		if botID != "" {
@@ -344,9 +355,15 @@ func (m *Manager) handleTakeover(payload any) {
 		if prev != nil && prev.ID == entry.ID {
 			entry.StartedAt = prev.StartedAt
 		}
+		if prev == nil || prev.ID != entry.ID || prev.Reason != entry.Reason || prev.TargetName != entry.TargetName || prev.BotID != entry.BotID || prev.TaskID != entry.TaskID {
+			takeoverMutated = true
+		}
 		m.activeTakeover[target] = entry
 		for _, k := range aliasKeys {
 			delete(m.recentlyEndedTakeovers, k)
+		}
+		if taskID != "" {
+			delete(m.recentlyClearedTakeoverTasks, taskID)
 		}
 		m.mu.Unlock()
 		if prev == nil || prev.ID != entry.ID {
@@ -355,6 +372,7 @@ func (m *Manager) handleTakeover(payload any) {
 		}
 	}
 	m.mu.Lock()
+	wasTakeoverPhase := m.lastUnifiedPhase == "takeover"
 	var cleared []*activeTakeoverEntry
 	for target, prev := range m.activeTakeover {
 		if _, ok := current[target]; !ok {
@@ -362,11 +380,23 @@ func (m *Manager) handleTakeover(payload any) {
 			delete(m.activeTakeover, target)
 			if prev != nil {
 				cleared = append(cleared, prev)
+				takeoverMutated = true
 				if m.recentlyEndedTakeovers == nil {
 					m.recentlyEndedTakeovers = make(map[string]time.Time)
 				}
 				for _, k := range prev.AliasKeys {
 					m.recentlyEndedTakeovers[k] = now
+				}
+				if prev.TaskID != "" {
+					if m.recentlyClearedTakeoverTasks == nil {
+						m.recentlyClearedTakeoverTasks = make(map[string]time.Time)
+					}
+					m.recentlyClearedTakeoverTasks[prev.TaskID] = now
+					if clones := m.activeClones[prev.BotID]; clones != nil {
+						if info := clones[prev.TaskID]; info != nil && info.Status == state.TaskStatusWaitingTakeover {
+							info.Status = state.TaskStatusRunning
+						}
+					}
 				}
 			}
 		}
@@ -376,7 +406,16 @@ func (m *Manager) handleTakeover(payload any) {
 			delete(m.recentlyEndedTakeovers, k)
 		}
 	}
+	for tid, ts := range m.recentlyClearedTakeoverTasks {
+		if now.Sub(ts) > 30*time.Second {
+			delete(m.recentlyClearedTakeoverTasks, tid)
+		}
+	}
+	if takeoverMutated {
+		m.botStateSeq++
+	}
 	m.mu.Unlock()
+	var dispatchedImmediateStart bool
 	for _, st := range toStart {
 		if st.isRemote {
 			if delay := m.effectiveSyncedPushGraceDelay(); delay > 0 {
@@ -385,9 +424,32 @@ func (m *Manager) handleTakeover(payload any) {
 			}
 		}
 		m.dispatchTakeoverStart(st.entry, st.isRemote)
+		dispatchedImmediateStart = true
 	}
 	for _, prev := range cleared {
 		m.pushDesktopTakeoverEnd(prev)
+	}
+	if len(current) == 0 {
+		m.endAllLegacyDesktopTokens()
+	}
+	if len(cleared) > 0 || (len(current) == 0 && wasTakeoverPhase) {
+		var finishedBotID, finishedName string
+		var finishedStartedAt time.Time
+		if len(cleared) > 0 {
+			finishedBotID = cleared[0].BotID
+			finishedName = cleared[0].BotName
+			finishedStartedAt = cleared[0].StartedAt
+		}
+		m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{
+			allowStart:         false,
+			immediateEndIfIdle: true,
+			finishedBotID:      finishedBotID,
+			finishedName:       finishedName,
+			finishedStartedAt:  finishedStartedAt,
+			finishedSummary:    "Takeover resolved",
+		})
+	} else if takeoverMutated && !dispatchedImmediateStart && len(toStart) == 0 && len(current) > 0 {
+		m.syncUnifiedBotActivityWithOptions(unifiedSyncOptions{allowStart: false})
 	}
 }
 func (m *Manager) handleQuestions(payload any) {
@@ -1183,6 +1245,43 @@ func (m *Manager) pushDesktopTakeoverEnd(entry *activeTakeoverEntry) {
 			if tok == "" {
 				continue
 			}
+			if err := m.sendSingleLiveActivity(parentCtx, d, "end", tok, "activity", key, attrs, stateVal, apnsTS, nowUnix); err == nil && parentCtx.Err() == nil {
+				m.clearInvalidToken(d.DeviceID, "activity", key, tok)
+			}
+		}
+	}
+}
+
+func (m *Manager) endAllLegacyDesktopTokens() {
+	parentCtx := m.parentContext()
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil {
+		return
+	}
+	devices, err := m.store.ListPushDevices()
+	if err != nil {
+		return
+	}
+	now := m.now()
+	nowUnix := now.Unix()
+	for _, d := range devices {
+		if parentCtx.Err() != nil {
+			return
+		}
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
+			continue
+		}
+		for key, rawTok := range d.ActivityTokens {
+			if !strings.HasPrefix(key, "desktop:") {
+				continue
+			}
+			tok := strings.TrimSpace(rawTok)
+			if tok == "" {
+				continue
+			}
+			target := strings.TrimPrefix(key, "desktop:")
+			attrs, stateVal := buildTakeoverEndLiveActivityPayload(&activeTakeoverEntry{Target: target}, now)
+			apnsTS := m.nextAPNsTimestamp(nowUnix)
 			if err := m.sendSingleLiveActivity(parentCtx, d, "end", tok, "activity", key, attrs, stateVal, apnsTS, nowUnix); err == nil && parentCtx.Err() == nil {
 				m.clearInvalidToken(d.DeviceID, "activity", key, tok)
 			}

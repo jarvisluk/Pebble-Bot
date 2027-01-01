@@ -1075,6 +1075,8 @@ func (h *Hub) CancelLocalTakeover(key string) bool {
 			h.desktop.CancelTakeoversByTask(tid)
 		} else if bid := strings.TrimSpace(it.BotID); bid != "" {
 			h.desktop.CancelMainSessionTakeoversByBot(bid)
+		} else if it.ID != "" {
+			_, _ = h.desktop.RevokeTakeover(it.ID, "cancelled")
 		}
 	}
 	for _, id := range ids {
@@ -1143,6 +1145,8 @@ func (h *Hub) cancelTakeoverFromCard(ctx context.Context, takeoverID, originHost
 					h.desktop.CancelTakeoversByTask(tid)
 				} else if bid := strings.TrimSpace(it.BotID); bid != "" {
 					h.desktop.CancelMainSessionTakeoversByBot(bid)
+				} else if it.ID != "" {
+					_, _ = h.desktop.RevokeTakeover(it.ID, "cancelled")
 				}
 			}
 			return nil

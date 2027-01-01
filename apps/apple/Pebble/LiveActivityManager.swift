@@ -40,8 +40,9 @@ final class LiveActivityManager {
     @ObservationIgnored private var approvalSummaries: [String: String] = [:]
     @ObservationIgnored private var taskApprovalSummaries: [String: [String: String]] = [:]
     @ObservationIgnored private var hasSyncedApprovals = false
-    @ObservationIgnored private var desktopActivities: [String: Activity<PebbleActivityAttributes>] = [:]
-    @ObservationIgnored private var latestActiveTakeoverTargets: Set<String> = []
+    @ObservationIgnored private var hasReceivedStateSnapshot = false
+    @ObservationIgnored private var activeTakeoverSnapshots: [LiveActivityTakeoverSnapshot] = []
+    @ObservationIgnored private var takeoverStartedAtByTarget: [String: Double] = [:]
     @ObservationIgnored private var tokenTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var startTokenTask: Task<Void, Never>?
     @ObservationIgnored private var activityUpdatesTask: Task<Void, Never>?
@@ -59,11 +60,21 @@ final class LiveActivityManager {
             let info = ActivityAuthorizationInfo()
             let initial = info.areActivitiesEnabled
             await MainActor.run { [weak self] in
-                self?.activitiesEnabled = initial
+                guard let self else { return }
+                let wasEnabled = self.activitiesEnabled
+                self.activitiesEnabled = initial
+                if initial && !wasEnabled && self.hasReceivedStateSnapshot {
+                    self.reconcileIdleEndIfNeeded()
+                }
             }
             for await enabled in info.activityEnablementUpdates {
                 await MainActor.run { [weak self] in
-                    self?.activitiesEnabled = enabled
+                    guard let self else { return }
+                    let wasEnabled = self.activitiesEnabled
+                    self.activitiesEnabled = enabled
+                    if enabled && !wasEnabled && self.hasReceivedStateSnapshot {
+                        self.reconcileIdleEndIfNeeded()
+                    }
                 }
             }
         }
@@ -77,6 +88,9 @@ final class LiveActivityManager {
                 self.didInitialReconcile = true
                 for act in acts {
                     self.adoptActivity(act)
+                }
+                if self.hasReceivedStateSnapshot {
+                    self.reconcileIdleEndIfNeeded()
                 }
             }
         }
@@ -187,14 +201,25 @@ final class LiveActivityManager {
         return nil
     }
 
-    private func dismissLingeringEndedBotActivities(keeping keepId: String?) {
+    private func dismissLingeringActivities(keeping keepId: String?) {
         enqueueActivityOp {
-            for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "bot" {
-                if let keepId, act.id == keepId { continue }
-                if act.activityState == .ended || !(act.activityState == .active || act.activityState == .stale) {
-                    await act.end(nil, dismissalPolicy: .immediate)
-                }
+            for act in Activity<PebbleActivityAttributes>.activities {
+                if let keepId, act.id == keepId, act.attributes.kind == "bot" { continue }
+                await act.end(nil, dismissalPolicy: .immediate)
             }
+        }
+    }
+
+    private func dismissLegacyDesktopActivities() {
+        var clearedTargets = Set<String>()
+        for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "desktop" {
+            let target = LiveActivityTakeoverPlanner.normalizedTarget(act.attributes.target)
+            clearedTargets.insert(target)
+            tokenTasks.removeValue(forKey: "desktop:\(target)")?.cancel()
+            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+        }
+        for target in clearedTargets {
+            Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: "") }
         }
     }
 
@@ -247,25 +272,32 @@ final class LiveActivityManager {
             return
         }
         if act.attributes.kind == "desktop" {
-            if !isReusable(act) {
-                if act.activityState == .ended {
-                    enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
-                }
-                return
-            }
             let target = LiveActivityTakeoverPlanner.normalizedTarget(act.attributes.target)
-            if let existing = desktopActivities[target], existing.id != act.id {
-                if isReusable(existing) {
-                    enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
-                    return
-                }
-            }
-            desktopActivities[target] = act
-            observeActivityToken(act, key: "desktop:\(target)")
+            tokenTasks.removeValue(forKey: "desktop:\(target)")?.cancel()
+            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+            Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: "") }
         }
     }
 
+    func reconcileIdleEndIfNeeded() {
+        dismissLegacyDesktopActivities()
+        let hasActiveWork = !activeTakeoverSnapshots.isEmpty || !collectActiveBotSnapshots().isEmpty
+        if hasActiveWork {
+            if activitiesEnabled {
+                scheduleBotSync(immediate: true)
+            }
+            return
+        }
+        if idleEndTask != nil && lastAppliedBotState?.phase == "completed" { return }
+        if let act = currentLiveBotActivity() {
+            clearBotActivityReference(notifyServer: true)
+            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+        }
+        dismissLingeringActivities(keeping: nil)
+    }
+
     func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {
+        hasReceivedStateSnapshot = true
         if !didInitialReconcile { reconcileExistingActivitiesAsync() }
         let validIds = Set(bots.map(\.id))
         var busyBotIds = Set<String>()
@@ -325,9 +357,10 @@ final class LiveActivityManager {
         let inactiveIds = Set(botStartedAt.keys).filter { botId in !validIds.contains(botId) || !isBotActive(botId) }
         for botId in inactiveIds { clearPerBotRunState(botId) }
 
+        dismissLegacyDesktopActivities()
         guard activitiesEnabled else { return }
         syncCurrentActivityTokens()
-        if !collectActiveBotSnapshots().isEmpty {
+        if !activeTakeoverSnapshots.isEmpty || !collectActiveBotSnapshots().isEmpty {
             scheduleBotSync(immediate: true)
             return
         }
@@ -337,6 +370,7 @@ final class LiveActivityManager {
             clearBotActivityReference(notifyServer: true)
             enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
         }
+        dismissLingeringActivities(keeping: nil)
     }
 
     func endAll() {
@@ -350,7 +384,6 @@ final class LiveActivityManager {
         tokenTasks.removeAll()
         var toEnd: [String: Activity<PebbleActivityAttributes>] = [:]
         if let act = botActivity { toEnd[act.id] = act }
-        for act in desktopActivities.values { toEnd[act.id] = act }
         for act in Activity<PebbleActivityAttributes>.activities { toEnd[act.id] = act }
         botActivity = nil
         lastAppliedBotState = nil
@@ -375,8 +408,9 @@ final class LiveActivityManager {
         approvalSummaries.removeAll()
         taskApprovalSummaries.removeAll()
         hasSyncedApprovals = false
-        desktopActivities.removeAll()
-        latestActiveTakeoverTargets.removeAll()
+        hasReceivedStateSnapshot = false
+        activeTakeoverSnapshots.removeAll()
+        takeoverStartedAtByTarget.removeAll()
         for act in toEnd.values {
             enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
         }
@@ -504,14 +538,17 @@ final class LiveActivityManager {
             stepCount: snapshot.stepCount,
             startedAt: snapshot.startedAt,
             summary: snapshot.summary,
-            takeoverReason: nil,
+            takeoverReason: snapshot.takeoverReason,
+            takeoverTarget: snapshot.takeoverTarget,
+            takeoverCount: snapshot.takeoverCount,
             activeTaskCount: snapshot.activeTaskCount,
             queuedCount: snapshot.queuedCount,
             recentTools: snapshot.recentTools,
-            botId: snapshot.botId,
-            botName: snapshot.botName,
+            botId: snapshot.botId.isEmpty ? nil : snapshot.botId,
+            botName: snapshot.botName.isEmpty ? nil : snapshot.botName,
             botAvatar: snapshot.botAvatar,
             botColor: snapshot.botColor,
+            targetName: snapshot.targetName,
             bots: botItems,
             totalActiveBots: snapshot.totalActiveBots > 0 ? snapshot.totalActiveBots : nil,
             subBots: subItems,
@@ -520,19 +557,19 @@ final class LiveActivityManager {
         )
     }
 
-    private func scheduleBotSync(immediate: Bool, finishedSummary: String? = nil) {
+    private func scheduleBotSync(immediate: Bool, finishedSummary: String? = nil, immediateEndIfIdle: Bool = false) {
         guard activitiesEnabled else { return }
         pendingBotSyncTask?.cancel()
         pendingBotSyncTask = nil
         if immediate {
-            applyBotActivitySync(finishedSummary: finishedSummary)
+            applyBotActivitySync(finishedSummary: finishedSummary, immediateEndIfIdle: immediateEndIfIdle)
             return
         }
         pendingBotSyncTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: LiveActivityStatePlanner.updateCoalesceNanoseconds)
             guard !Task.isCancelled, let self else { return }
             self.pendingBotSyncTask = nil
-            self.applyBotActivitySync(finishedSummary: finishedSummary)
+            self.applyBotActivitySync(finishedSummary: finishedSummary, immediateEndIfIdle: immediateEndIfIdle)
         }
     }
 
@@ -542,29 +579,40 @@ final class LiveActivityManager {
         return try? Activity.request(attributes: attributes, content: content, pushType: nil)
     }
 
-    private func applyBotActivitySync(finishedSummary: String? = nil) {
+    private func applyBotActivitySync(finishedSummary: String? = nil, immediateEndIfIdle: Bool = false) {
         guard activitiesEnabled else { return }
         let now = Date().timeIntervalSince1970
         let activeSnapshots = collectActiveBotSnapshots()
-        if let aggregated = LiveActivityStatePlanner.aggregateActive(activeSnapshots, now: now) {
+        if let aggregated = LiveActivityStatePlanner.aggregateUnified(takeovers: activeTakeoverSnapshots, bots: activeSnapshots, now: now) {
             idleEndTask?.cancel()
             idleEndTask = nil
             let existing = currentLiveBotActivity()
             let decision = LiveActivityStatePlanner.planActiveUpdate(hasReusableActivity: existing != nil, next: aggregated, lastApplied: lastAppliedBotState)
             switch decision {
             case .noop:
+                if let act = existing {
+                    dismissLingeringActivities(keeping: act.id)
+                }
                 return
             case .reuseExisting:
                 guard let act = existing else { return }
-                dismissLingeringEndedBotActivities(keeping: act.id)
+                dismissLingeringActivities(keeping: act.id)
                 lastAppliedBotState = aggregated
                 let state = makeContentState(from: aggregated)
                 enqueueActivityOp { await act.update(.init(state: state, staleDate: nil)) }
             case .startNew:
                 guard !isStartingBotActivity else { return }
                 isStartingBotActivity = true
-                dismissLingeringEndedBotActivities(keeping: nil)
-                let attrs = PebbleActivityAttributes(kind: "bot", botId: aggregated.botId, botName: aggregated.botName, botAvatar: aggregated.botAvatar, botColor: aggregated.botColor, target: nil)
+                dismissLingeringActivities(keeping: nil)
+                let attrs = PebbleActivityAttributes(
+                    kind: "bot",
+                    botId: aggregated.botId.isEmpty ? nil : aggregated.botId,
+                    botName: aggregated.botName.isEmpty ? nil : aggregated.botName,
+                    botAvatar: aggregated.botAvatar,
+                    botColor: aggregated.botColor,
+                    target: aggregated.takeoverTarget,
+                    targetName: aggregated.targetName
+                )
                 let state = makeContentState(from: aggregated)
                 Task.detached(priority: .utility) { [weak self] in
                     let act = Self.requestActivityOffMain(attributes: attrs, state: state)
@@ -572,12 +620,22 @@ final class LiveActivityManager {
                         guard let self else { return }
                         self.isStartingBotActivity = false
                         guard let act else { return }
+                        let stillNeeded = LiveActivityStatePlanner.aggregateUnified(
+                            takeovers: self.activeTakeoverSnapshots,
+                            bots: self.collectActiveBotSnapshots(),
+                            now: Date().timeIntervalSince1970
+                        ) != nil
+                        if !stillNeeded {
+                            self.enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+                            return
+                        }
                         if let existing = self.botActivity, self.isReusable(existing), existing.id != act.id {
                             self.enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
                             return
                         }
                         self.botActivity = act
                         self.lastAppliedBotState = aggregated
+                        self.dismissLingeringActivities(keeping: act.id)
                         self.observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey)
                         self.observeBotActivityState(act)
                         // Re-sync in case newer state arrived while Activity.request ran off-main.
@@ -587,7 +645,16 @@ final class LiveActivityManager {
             }
             return
         }
-        guard let act = currentLiveBotActivity() else { return }
+        guard let act = currentLiveBotActivity() else {
+            dismissLingeringActivities(keeping: nil)
+            return
+        }
+        if immediateEndIfIdle {
+            clearBotActivityReference(notifyServer: true)
+            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+            dismissLingeringActivities(keeping: nil)
+            return
+        }
         if lastAppliedBotState?.phase == "completed" && idleEndTask != nil { return }
         let finishedBot = lastFinishedBotSnapshot ?? LiveActivityBotSnapshot(
             botId: act.content.state.botId ?? act.attributes.botId ?? "bot",
@@ -618,7 +685,7 @@ final class LiveActivityManager {
             try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled, let self else { return }
             self.idleEndTask = nil
-            guard self.collectActiveBotSnapshots().isEmpty else { return }
+            guard self.activeTakeoverSnapshots.isEmpty && self.collectActiveBotSnapshots().isEmpty else { return }
             guard self.botActivity?.id == trackedId else { return }
             self.clearBotActivityReference(notifyServer: true)
             self.enqueueActivityOp { await act.end(.init(state: finalState, staleDate: nil), dismissalPolicy: .immediate) }
@@ -710,10 +777,19 @@ final class LiveActivityManager {
     }
 
     func handleTasks(botId: String, tasks: [BotTask], botName: String? = nil, finishedSummary: String? = nil) {
+        hasReceivedStateSnapshot = true
         if let botName, !botName.isEmpty { botNames[botId] = botName }
+        let prevTasks = botActiveTasks[botId] ?? []
         let prevCount = botTaskCounts[botId] ?? 0
         let activeList = tasks.filter(LiveActivityCloneTracker.isActiveClone)
         let count = activeList.count
+        let activeTaskIds = Set(activeList.map(\.id))
+        let taskStatusById = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.status) })
+        let hadCancelledOrTakeoverDisappear = prevTasks.contains { prev in
+            guard !activeTaskIds.contains(prev.id) else { return false }
+            let nextStatus = taskStatusById[prev.id] ?? ""
+            return prev.status == "waiting_takeover" || nextStatus == "cancelled"
+        }
         botTaskCounts[botId] = count
         if activeList.isEmpty {
             botActiveTasks.removeValue(forKey: botId)
@@ -721,7 +797,6 @@ final class LiveActivityManager {
             botTaskTools.removeValue(forKey: botId)
         } else {
             botActiveTasks[botId] = activeList
-            let activeTaskIds = Set(activeList.map(\.id))
             if var byTask = botTaskTools[botId] {
                 byTask = byTask.filter { activeTaskIds.contains($0.key) }
                 botTaskTools[botId] = byTask.isEmpty ? nil : byTask
@@ -737,52 +812,34 @@ final class LiveActivityManager {
                 lastFinishedBotSnapshot = buildBotSnapshot(for: botId)
             }
             clearPerBotRunState(botId)
-            if prevCount > 0 { scheduleBotSync(immediate: true, finishedSummary: finishedSummary) }
+            if prevCount > 0 {
+                scheduleBotSync(immediate: true, finishedSummary: finishedSummary, immediateEndIfIdle: hadCancelledOrTakeoverDisappear)
+            }
         } else if prevCount > 0 {
             scheduleBotSync(immediate: false)
         }
     }
 
     func handleTakeovers(_ items: [TakeoverRequest], bots: [BotStatus] = [], tasksByBot: [String: [BotTask]] = [:]) {
+        hasReceivedStateSnapshot = true
         for (idx, b) in bots.enumerated() { recordBotMetadata(b, index: idx) }
-        var activeTargets = Set<String>()
-        activeTargets.reserveCapacity(items.count)
-        for item in items {
-            activeTargets.insert(LiveActivityTakeoverPlanner.normalizedTarget(item.target))
-        }
-        latestActiveTakeoverTargets = activeTargets
 
-        // Always immediately dismiss tracked or orphaned desktop Live Activities that are no longer active,
-        // even before activitiesEnabled finishes initializing or when activities were started via push-to-start.
-        var endedActivityIds = Set<String>()
-        for (target, act) in desktopActivities where !activeTargets.contains(target) {
-            desktopActivities.removeValue(forKey: target)
-            tokenTasks.removeValue(forKey: "desktop:\(target)")?.cancel()
-            endedActivityIds.insert(act.id)
-            enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
-            Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: "") }
-        }
-        for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "desktop" {
-            guard !endedActivityIds.contains(act.id) else { continue }
-            let actTarget = LiveActivityTakeoverPlanner.normalizedTarget(act.attributes.target)
-            if activeTargets.isEmpty || !activeTargets.contains(actTarget) {
-                if desktopActivities[actTarget]?.id == act.id {
-                    desktopActivities.removeValue(forKey: actTarget)
-                }
-                tokenTasks.removeValue(forKey: "desktop:\(actTarget)")?.cancel()
-                endedActivityIds.insert(act.id)
-                enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
-                Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(actTarget)", token: "") }
-            } else if desktopActivities[actTarget] == nil && isReusable(act) {
-                desktopActivities[actTarget] = act
-                observeActivityToken(act, key: "desktop:\(actTarget)")
-            }
-        }
-
-        guard activitiesEnabled else { return }
+        // Always immediately dismiss any legacy standalone desktop Live Activities so Pebble never stacks 2 cards.
+        dismissLegacyDesktopActivities()
 
         let now = Date().timeIntervalSince1970
+        let prevTakeovers = activeTakeoverSnapshots
+        var nextTargets = Set<String>()
+        nextTargets.reserveCapacity(items.count)
+        var nextTakeovers: [LiveActivityTakeoverSnapshot] = []
+        nextTakeovers.reserveCapacity(items.count)
+
         for item in items {
+            let target = LiveActivityTakeoverPlanner.normalizedTarget(item.target)
+            nextTargets.insert(target)
+            let startedAt = takeoverStartedAtByTarget[target] ?? now
+            takeoverStartedAtByTarget[target] = startedAt
+
             let cleanBotId = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var resolvedName: String? = item.botName
             var resolvedAvatar: String? = nil
@@ -813,84 +870,45 @@ final class LiveActivityManager {
                 botAvatar: resolvedAvatar,
                 botColor: resolvedColor,
                 task: matchedTask,
-                startedAt: now
+                startedAt: startedAt
             )
-            let target = snapshot.target
-            let built = Self.makeTakeoverContent(from: snapshot)
-            if let existing = desktopActivities[target], isReusable(existing) {
-                enqueueActivityOp { await existing.update(.init(state: built.state, staleDate: nil)) }
-            } else {
-                desktopActivities.removeValue(forKey: target)
-                let attrs = built.attributes
-                let state = built.state
-                Task.detached(priority: .utility) { [weak self] in
-                    let act = Self.requestActivityOffMain(attributes: attrs, state: state)
-                    await MainActor.run { [weak self] in
-                        guard let self, let act else { return }
-                        guard self.latestActiveTakeoverTargets.contains(target) else {
-                            self.enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
-                            return
-                        }
-                        if let existing = self.desktopActivities[target], self.isReusable(existing), existing.id != act.id {
-                            self.enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
-                            return
-                        }
-                        self.desktopActivities[target] = act
-                        self.observeActivityToken(act, key: "desktop:\(target)")
+            nextTakeovers.append(snapshot)
+        }
+        takeoverStartedAtByTarget = takeoverStartedAtByTarget.filter { nextTargets.contains($0.key) }
+        activeTakeoverSnapshots = nextTakeovers
+
+        let hadTakeover = !prevTakeovers.isEmpty
+            || lastAppliedBotState?.phase == "takeover"
+            || botActivity?.content.state.phase == "takeover"
+
+        if nextTakeovers.isEmpty {
+            // Even before activitiesEnabled settles, immediately clean up orphaned takeover-only Live Activities.
+            if !activitiesEnabled {
+                if collectActiveBotSnapshots().isEmpty {
+                    if let act = currentLiveBotActivity(), act.content.state.phase == "takeover" {
+                        clearBotActivityReference(notifyServer: true)
+                        enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+                    }
+                    for act in Activity<PebbleActivityAttributes>.activities where act.content.state.phase == "takeover" {
+                        enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
                     }
                 }
+                return
             }
+            if hadTakeover || currentLiveBotActivity()?.content.state.phase == "takeover" {
+                scheduleBotSync(immediate: true, immediateEndIfIdle: true)
+            }
+            return
         }
-    }
 
-    private static func makeTakeoverContent(
-        from snapshot: LiveActivityTakeoverSnapshot
-    ) -> (attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) {
-        let subBots: [PebbleActivityAttributes.SubBotItem]? = snapshot.subBots?.map { s in
-            PebbleActivityAttributes.SubBotItem(
-                taskId: s.taskId,
-                label: s.label,
-                avatar: s.avatar,
-                color: s.color,
-                phase: s.phase,
-                statusText: s.statusText
-            )
+        guard activitiesEnabled else { return }
+        if nextTakeovers != prevTakeovers || lastAppliedBotState?.phase != "takeover" {
+            scheduleBotSync(immediate: true)
         }
-        let attributes = PebbleActivityAttributes(
-            kind: "desktop",
-            botId: snapshot.botId,
-            botName: snapshot.botName,
-            botAvatar: snapshot.botAvatar,
-            botColor: snapshot.botColor,
-            target: snapshot.target,
-            targetName: snapshot.targetName
-        )
-        let state = PebbleActivityAttributes.ContentState(
-            phase: snapshot.phase,
-            statusText: snapshot.statusText,
-            stepCount: 0,
-            startedAt: snapshot.startedAt,
-            summary: nil,
-            takeoverReason: snapshot.takeoverReason,
-            activeTaskCount: snapshot.activeTaskCount,
-            queuedCount: nil,
-            recentTools: nil,
-            botId: snapshot.botId,
-            botName: snapshot.botName,
-            botAvatar: snapshot.botAvatar,
-            botColor: snapshot.botColor,
-            targetName: snapshot.targetName,
-            bots: nil,
-            totalActiveBots: nil,
-            subBots: subBots,
-            overflowSubBotCount: nil,
-            blockedSubBotCount: snapshot.blockedSubBotCount
-        )
-        return (attributes, state)
     }
 
     func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {
-        guard activitiesEnabled else { return }
+        hasReceivedStateSnapshot = true
         for (idx, b) in bots.enumerated() { recordBotMetadata(b, index: idx) }
 
         var nextBots = Set<String>()
@@ -933,7 +951,8 @@ final class LiveActivityManager {
         taskApprovalSummaries = nextTaskSummaries
         hasSyncedApprovals = true
 
-        if changed && !collectActiveBotSnapshots().isEmpty {
+        guard activitiesEnabled else { return }
+        if changed {
             scheduleBotSync(immediate: true)
         }
     }
@@ -944,14 +963,6 @@ final class LiveActivityManager {
             let hex = PebbleHex.encode(data)
             if !hex.isEmpty {
                 Task { await PushManager.shared.reportActivityToken(activityKey: LiveActivityStatePlanner.unifiedActivityKey, token: hex) }
-            }
-        }
-        for (target, act) in desktopActivities where isReusable(act) {
-            if let data = act.pushToken {
-                let hex = PebbleHex.encode(data)
-                if !hex.isEmpty {
-                    Task { await PushManager.shared.reportActivityToken(activityKey: "desktop:\(target)", token: hex) }
-                }
             }
         }
     }
@@ -980,6 +991,7 @@ final class LiveActivityManager {
     private init() {}
     func startObservingTokens() {}
     func reconcileExistingActivities() {}
+    func reconcileIdleEndIfNeeded() {}
     func syncCurrentActivityTokens() {}
     func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {}
     func endAll() {}
