@@ -419,3 +419,18 @@ func FormatGitLockSummary(locks []GitLockInfo) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// isGitLockError reports whether err looks like a Git lock contention failure
+// caused by a residual or concurrent *.lock file.
+func isGitLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, ".lock': file exists") ||
+		strings.Contains(lower, ".lock\": file exists") ||
+		strings.Contains(lower, ".lock: file exists") ||
+		strings.Contains(lower, "another git process seems to be running") ||
+		(strings.Contains(lower, "cannot lock ref") && strings.Contains(lower, ".lock")) ||
+		(strings.Contains(lower, "unable to create '") && strings.Contains(lower, ".lock"))
+}

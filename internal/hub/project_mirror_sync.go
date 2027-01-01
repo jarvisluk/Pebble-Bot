@@ -27,6 +27,182 @@ import (
 	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
+const (
+	push413FirstBackoff  = 5 * time.Minute
+	push413SecondBackoff = 30 * time.Minute
+)
+
+type push413BackoffState struct {
+	digest      string
+	attempts    int
+	nextRetryAt time.Time
+	suppressed  bool
+	lastErr     string
+	lastLogAt   time.Time
+}
+
+type push413BackoffTracker struct {
+	owner weak.Pointer[Hub]
+	mu    sync.Mutex
+	byKey map[string]*push413BackoffState
+}
+
+var hubPush413Backoffs sync.Map // map[uintptr]*push413BackoffTracker
+
+func (h *Hub) push413Tracker() *push413BackoffTracker {
+	if h == nil {
+		return nil
+	}
+	key := uintptr(unsafe.Pointer(h))
+	if v, ok := hubPush413Backoffs.Load(key); ok {
+		if t := v.(*push413BackoffTracker); t.owner.Value() == h {
+			return t
+		}
+	}
+	t := &push413BackoffTracker{
+		owner: weak.Make(h),
+		byKey: make(map[string]*push413BackoffState),
+	}
+	for {
+		actual, loaded := hubPush413Backoffs.LoadOrStore(key, t)
+		if !loaded {
+			runtime.AddCleanup(h, func(k uintptr) {
+				if v, ok := hubPush413Backoffs.Load(k); ok {
+					if existing := v.(*push413BackoffTracker); existing.owner.Value() == nil {
+						hubPush413Backoffs.CompareAndDelete(k, existing)
+					}
+				}
+			}, key)
+			return t
+		}
+		if existing := actual.(*push413BackoffTracker); existing.owner.Value() == h {
+			return existing
+		}
+		hubPush413Backoffs.CompareAndDelete(key, actual)
+	}
+}
+
+func containsStandaloneHTTP413(lower string) bool {
+	if strings.Contains(lower, "request entity too large") ||
+		strings.Contains(lower, "payload too large") ||
+		strings.Contains(lower, "returned error: 413") ||
+		strings.Contains(lower, "http 413") ||
+		strings.Contains(lower, "status 413") ||
+		strings.Contains(lower, "status code 413") ||
+		strings.Contains(lower, "error: 413") ||
+		strings.Contains(lower, "exceeds maximum allowed size") {
+		return true
+	}
+	for i := 0; i <= len(lower)-3; i++ {
+		if lower[i:i+3] != "413" {
+			continue
+		}
+		beforeOK := i == 0 || !isHexOrDigit(lower[i-1])
+		afterOK := i+3 == len(lower) || !isHexOrDigit(lower[i+3])
+		if beforeOK && afterOK {
+			return true
+		}
+	}
+	return false
+}
+
+func isHexOrDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func isPayloadTooLargeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, project.ErrPayloadTooLarge) || project.ErrorCode(err) == project.ErrCodePayloadTooLarge {
+		return true
+	}
+	return containsStandaloneHTTP413(strings.ToLower(err.Error()))
+}
+
+func shortDigestForLog(digest string) string {
+	d := strings.TrimSpace(digest)
+	if len(d) > 12 {
+		return d[:12]
+	}
+	if d == "" {
+		return "unknown"
+	}
+	return d
+}
+
+func (h *Hub) shouldSuppressPush413(key, digest string, now time.Time) bool {
+	t := h.push413Tracker()
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, ok := t.byKey[key]
+	if !ok {
+		return false
+	}
+	if st.digest != digest {
+		delete(t.byKey, key)
+		return false
+	}
+	if st.suppressed {
+		return true
+	}
+	return !st.nextRetryAt.IsZero() && now.Before(st.nextRetryAt)
+}
+
+func (h *Hub) recordPush413Failure(key, projectID, digest string, now time.Time, err error) {
+	t := h.push413Tracker()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	st, ok := t.byKey[key]
+	if !ok || st.digest != digest {
+		st = &push413BackoffState{digest: digest}
+		t.byKey[key] = st
+	}
+	st.attempts++
+	st.lastErr = err.Error()
+	var msg string
+	switch st.attempts {
+	case 1:
+		st.nextRetryAt = now.Add(push413FirstBackoff)
+		st.suppressed = false
+		msg = fmt.Sprintf("[projects] git push hit HTTP 413 for %q (digest=%s, attempt=%d); backing off %s to avoid WAN storm: %s", projectID, shortDigestForLog(digest), st.attempts, push413FirstBackoff, st.lastErr)
+	case 2:
+		st.nextRetryAt = now.Add(push413SecondBackoff)
+		st.suppressed = false
+		msg = fmt.Sprintf("[projects] git push hit HTTP 413 again for %q (digest=%s, attempt=%d); backing off %s to avoid WAN storm: %s", projectID, shortDigestForLog(digest), st.attempts, push413SecondBackoff, st.lastErr)
+	default:
+		st.suppressed = true
+		st.nextRetryAt = time.Time{}
+		msg = fmt.Sprintf("[projects] git push hit HTTP 413 repeatedly for %q (digest=%s, attempt=%d); suppressing retries until refs digest changes: %s", projectID, shortDigestForLog(digest), st.attempts, st.lastErr)
+	}
+	st.lastLogAt = now
+	attempts := st.attempts
+	suppressed := st.suppressed
+	t.mu.Unlock()
+	log.Print(msg)
+	h.LogDiag("warn", "projects", msg, map[string]string{
+		"projectId":  projectID,
+		"digest":     shortDigestForLog(digest),
+		"attempts":   strconv.Itoa(attempts),
+		"suppressed": strconv.FormatBool(suppressed),
+	})
+}
+
+func (h *Hub) clearPush413Backoff(key string) {
+	t := h.push413Tracker()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	delete(t.byKey, key)
+	t.mu.Unlock()
+}
+
 const defaultHubProjectPollInterval, defaultHubProjectDebounce, defaultHubProjectStandbyInterval = 2 * time.Second, 3 * time.Second, 60 * time.Second
 
 type peerMirrorPushReq struct {
@@ -435,6 +611,9 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if !shouldPush {
 			continue
 		}
+		if h.shouldSuppressPush413(proj.ID, digest, now) {
+			continue
+		}
 		if busy, busyOp := project.IsRepoBusy(ws.Path); busy {
 			if strings.HasSuffix(busyOp, "_lock") {
 				h.checkAndAlertGitCrashLocks(ctx, ws.Path, proj.ID, "project_push")
@@ -449,11 +628,15 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		pcancel()
 		if perr != nil {
 			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, perr)
+			if isPayloadTooLargeError(perr) {
+				h.recordPush413Failure(proj.ID, proj.ID, digest, now, perr)
+			}
 			continue
 		}
 		if pres == nil || pres.Deferred {
 			continue
 		}
+		h.clearPush413Backoff(proj.ID)
 		h.projectsMu.Lock()
 		if pres.RefsDigest != "" {
 			st.lastDigest = pres.RefsDigest
@@ -1403,6 +1586,12 @@ func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToke
 	if err != nil {
 		return err
 	}
+	peerKey := "peer:" + projectID
+	mirrorDigest, _ := h.mirrorRefsDigestCached(projectID, ns)
+	now := time.Now()
+	if h.shouldSuppressPush413(peerKey, mirrorDigest, now) {
+		return fmt.Errorf("push mirror %q to peer suppressed after HTTP 413 (digest=%s)", projectID, shortDigestForLog(mirrorDigest))
+	}
 	baseEnv := filterMirrorGitEnv(os.Environ())
 	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
 	if tok != "" {
@@ -1424,8 +1613,13 @@ func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToke
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("push mirror %q to peer: %s", projectID, msg)
+		pushErr := fmt.Errorf("push mirror %q to peer: %s", projectID, msg)
+		if isPayloadTooLargeError(pushErr) {
+			h.recordPush413Failure(peerKey, projectID, mirrorDigest, now, pushErr)
+		}
+		return pushErr
 	}
+	h.clearPush413Backoff(peerKey)
 	return nil
 }
 

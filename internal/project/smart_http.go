@@ -360,6 +360,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	bodyReader, rawLim, decompLim, closeBody, err := h.openRequestBody(r, h.maxBodyBytes)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) {
+			_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -370,6 +371,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	commands, rawHeader, err := parseReceivePackCommands(bodyReader, maxReceivePackHeaderBytes)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+			_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 			http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -383,12 +385,14 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		// Flush-only payloads ("0000") make git-receive-pack exit immediately,
 		// which can EPIPE before stdin copying detects an oversized trailing/gzip body.
 		if _, derr := io.Copy(io.Discard, bodyReader); errors.Is(derr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+			_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 			http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
 			return
 		}
 	} else if rawLim.remaining == 0 || (decompLim != nil && decompLim.remaining == 0) {
 		var probe [1]byte
 		if _, perr := bodyReader.Read(probe[:]); errors.Is(perr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+			_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 			http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -431,7 +435,9 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	stdoutWriter := &boundedGitWriter{limit: maxReceivePackStatusBytes}
 	var stderrBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = stdoutWriter, &stderrBuf
+	preTmpPacks := snapshotTmpPackNames(mirrorPath)
 	if err := cmd.Start(); err != nil {
+		_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -448,12 +454,19 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		copyErrCh <- cErr
 	}()
 	copyErr, waitErr := <-copyErrCh, cmd.Wait()
-	if waitErr == nil {
+	payloadExceeded := errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded)
+	if waitErr == nil && !payloadExceeded {
 		h.mirrors.InvalidateInspectCache(projectID)
 		h.infoRefsCache.Invalidate(mirrorPath)
 	}
+	if payloadExceeded || copyErr != nil || waitErr != nil {
+		// Still holding the per-project mirror lock after git-receive-pack exited,
+		// so any newly created tmp_pack_* files are guaranteed orphans from this run.
+		_, _ = cleanStaleTmpPacksAt(mirrorPath, 0, time.Now(), preTmpPacks)
+		_, _ = CleanStaleTmpPacks(mirrorPath, DefaultStaleTmpPackThreshold)
+	}
 	releaseLock()
-	if errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+	if payloadExceeded {
 		http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
 		return
 	}
