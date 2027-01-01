@@ -47,7 +47,14 @@ private var hubPickerCoordinatorAssocKey: UInt8 = 0
     private var isPresentationInFlight = false
     private var pendingToken: UUID?
     func clearIfActive(_ picker: UIViewController) { if activePicker === picker { activePicker = nil; isPresentationInFlight = false } }
-    func present(from sourceView: UIView?, makePicker: @escaping @MainActor () -> UIViewController, onError: @escaping @MainActor (String) -> Void) { if isPresentationInFlight { return }; if let current = activePicker, current.presentingViewController != nil || current.isBeingPresented { return }; let token = UUID(); pendingToken = token; DispatchQueue.main.async { [weak self] in guard let self, self.pendingToken == token else { return }; let picker = makePicker(); self.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: 0, onError: onError) } }
+    func present(from sourceView: UIView?, makePicker: @escaping @MainActor () -> UIViewController, onError: @escaping @MainActor (String) -> Void) {
+        if isPresentationInFlight { return }
+        if let current = activePicker, current.presentingViewController != nil || current.isBeingPresented { return }
+        let token = UUID()
+        pendingToken = token
+        let picker = makePicker()
+        self.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: 0, onError: onError)
+    }
     private func resolveNormalWindow(from sourceView: UIView?) -> UIWindow? { if let win = sourceView?.window, win.windowLevel == .normal, !win.isHidden, win.rootViewController != nil { return win }; let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }; let activeScenes = scenes.filter { $0.activationState == .foregroundActive }; let orderedScenes = activeScenes.isEmpty ? scenes : activeScenes; let normalWindows = orderedScenes.flatMap(\.windows).filter { $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil }; return normalWindows.first(where: \.isKeyWindow) ?? normalWindows.first ?? orderedScenes.flatMap(\.windows).first(where: { !$0.isHidden && $0.rootViewController != nil }) }
     private func topPresenter(from sourceView: UIView?) -> UIViewController? { guard var top = resolveNormalWindow(from: sourceView)?.rootViewController else { return nil }; while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }; return top }
     private func attemptPresent(token: UUID, sourceView: UIView?, picker: UIViewController, waitAttempt: Int, onError: @escaping @MainActor (String) -> Void) {
@@ -139,65 +146,238 @@ private final class HubOnceFlag: @unchecked Sendable {
     }
 }
 
-private struct HubRecentPhotoItem: Identifiable {
+private struct HubRecentPhotoItem: Identifiable, Equatable {
     let id: String
     let asset: PHAsset
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
+private final class HubPhotoLibraryObserverProxy: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let onLibraryChange: @Sendable () -> Void
+    init(onLibraryChange: @escaping @Sendable () -> Void) {
+        self.onLibraryChange = onLibraryChange
+    }
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        onLibraryChange()
+    }
+}
+
+private struct HubSendablePhotoItemsBox: @unchecked Sendable {
+    let items: [HubRecentPhotoItem]
 }
 
 @MainActor @Observable
-private final class HubRecentPhotosModel {
+private final class HubRecentPhotosStore {
+    static let shared = HubRecentPhotosStore()
+
     var accessState: HubPhotoLibraryAccessState = .notDetermined
     var items: [HubRecentPhotoItem] = []
-    var thumbnails: [String: UIImage] = [:]
+    var hasLoadedOnce: Bool = false
 
+    @ObservationIgnored private static let fetchQueue = DispatchQueue(label: "ai.pebble.recent-photos.fetch", qos: .userInitiated)
     @ObservationIgnored private let imageManager = PHCachingImageManager()
-    @ObservationIgnored private var requestedThumbIds: Set<String> = []
+    @ObservationIgnored private let thumbCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        return cache
+    }()
+    @ObservationIgnored private var cachedAssets: [PHAsset] = []
+    @ObservationIgnored private var cachedTargetSize: CGSize = .zero
+    @ObservationIgnored private var isFetching = false
+    @ObservationIgnored private var isDirty = true
+    @ObservationIgnored private var pendingRefetch = false
+    @ObservationIgnored private var observerProxy: HubPhotoLibraryObserverProxy?
+    @ObservationIgnored private var foregroundToken: NSObjectProtocol?
 
-    static func hasRecentPhotosWithoutPrompt() -> Bool {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        let mapped = mapStatus(status)
-        guard HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: mapped) else { return false }
-        let opts = PHFetchOptions()
-        opts.fetchLimit = 1
-        return PHAsset.fetchAssets(with: .image, options: opts).count > 0
+    private static var defaultPrefetchPixelSize: CGFloat {
+        // 84pt tile at 2.5x (~210px) stays crisp on 3x screens while decoding significantly faster than 3x.
+        HubAttachmentSheetPolicy.recentPhotoTileSize * 2.5
     }
 
-    func refreshWithoutPrompt() {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        let mapped = Self.mapStatus(status)
+    private init() {
+        accessState = Self.mapStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+    }
+
+    /// Zero-I/O prediction used on the '+' tap frame so sheet presentation never blocks on PhotoKit XPC.
+    func predictedHasRecentPhotos() -> Bool {
+        let mapped = Self.mapStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        if accessState != mapped {
+            accessState = mapped
+            isDirty = true
+        }
+        guard HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: mapped) else { return false }
+        return hasLoadedOnce ? !items.isEmpty : true
+    }
+
+    /// Warms recent assets and first-screen thumbnails off the main thread ONLY if permission is already granted.
+    func warmIfAuthorized() {
+        let mapped = Self.mapStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        accessState = mapped
+        guard HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: mapped) else { return }
+        ensureObserversRegistered()
+        refreshIfNeededInBackground(force: false)
+    }
+
+    func refreshIfNeededInBackground(force: Bool = false) {
+        let mapped = Self.mapStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        let statusChanged = accessState != mapped
         accessState = mapped
         guard HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: mapped) else {
-            items = []
+            if !items.isEmpty { items = [] }
+            stopCachingAll()
+            hasLoadedOnce = true
+            isDirty = false
             return
         }
-        let opts = PHFetchOptions()
-        opts.sortDescriptors = [
-            NSSortDescriptor(key: "creationDate", ascending: false),
-            NSSortDescriptor(key: "modificationDate", ascending: false)
-        ]
-        opts.fetchLimit = 24
-        let result = PHAsset.fetchAssets(with: .image, options: opts)
-        var fetched: [HubRecentPhotoItem] = []
-        fetched.reserveCapacity(result.count)
-        result.enumerateObjects { asset, _, _ in
-            fetched.append(HubRecentPhotoItem(id: asset.localIdentifier, asset: asset))
+        ensureObserversRegistered()
+        if statusChanged { isDirty = true }
+        guard force || !hasLoadedOnce || isDirty else { return }
+        if isFetching {
+            pendingRefetch = true
+            return
         }
-        items = fetched
+        isFetching = true
+        isDirty = false
+        let fetchLimit = HubAttachmentSheetPolicy.recentPhotoFetchLimit
+        let prefetchCount = HubAttachmentSheetPolicy.recentPhotoPrefetchCount
+        let targetPx = Self.defaultPrefetchPixelSize
+        let manager = self.imageManager
+        let cache = self.thumbCache
+
+        Self.fetchQueue.async {
+            let opts = PHFetchOptions()
+            opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            opts.fetchLimit = fetchLimit
+            let result = PHAsset.fetchAssets(with: .image, options: opts)
+            var fetched: [HubRecentPhotoItem] = []
+            fetched.reserveCapacity(result.count)
+            result.enumerateObjects { asset, _, _ in
+                fetched.append(HubRecentPhotoItem(id: asset.localIdentifier, asset: asset))
+            }
+
+            let targetSize = CGSize(width: targetPx, height: targetPx)
+            let prefetchOpts = PHImageRequestOptions()
+            prefetchOpts.deliveryMode = .opportunistic
+            prefetchOpts.resizeMode = .fast
+            prefetchOpts.isNetworkAccessAllowed = true
+            let headItems = Array(fetched.prefix(prefetchCount))
+            for item in headItems where cache.object(forKey: item.id as NSString) == nil {
+                let itemId = item.id
+                manager.requestImage(for: item.asset, targetSize: targetSize, contentMode: .aspectFill, options: prefetchOpts) { img, _ in
+                    if let img {
+                        cache.setObject(img, forKey: itemId as NSString)
+                    }
+                }
+            }
+
+            let boxed = HubSendablePhotoItemsBox(items: fetched)
+            Task { @MainActor [weak self] in
+                self?.finishBackgroundFetch(boxed.items, targetSize: targetSize)
+            }
+        }
     }
 
-    func loadThumbnailIfNeeded(for item: HubRecentPhotoItem, pixelSize: CGFloat) {
-        guard thumbnails[item.id] == nil, requestedThumbIds.insert(item.id).inserted else { return }
+    private func finishBackgroundFetch(_ fetched: [HubRecentPhotoItem], targetSize: CGSize) {
+        isFetching = false
+        hasLoadedOnce = true
+        let changed = items != fetched
+        if changed {
+            items = fetched
+            updateCachingWindow(for: fetched, targetSize: targetSize)
+        } else if cachedAssets.isEmpty && !fetched.isEmpty {
+            updateCachingWindow(for: fetched, targetSize: targetSize)
+        }
+        if pendingRefetch {
+            pendingRefetch = false
+            if isDirty {
+                refreshIfNeededInBackground(force: false)
+            }
+        }
+    }
+
+    private func updateCachingWindow(for newItems: [HubRecentPhotoItem], targetSize: CGSize) {
+        let nextAssets = Array(newItems.prefix(HubAttachmentSheetPolicy.recentPhotoPrefetchCount).map(\.asset))
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .opportunistic
+        opts.resizeMode = .fast
+        opts.isNetworkAccessAllowed = true
+        if !cachedAssets.isEmpty {
+            imageManager.stopCachingImages(for: cachedAssets, targetSize: cachedTargetSize, contentMode: .aspectFill, options: opts)
+        }
+        cachedAssets = nextAssets
+        cachedTargetSize = targetSize
+        if !nextAssets.isEmpty {
+            imageManager.startCachingImages(for: nextAssets, targetSize: targetSize, contentMode: .aspectFill, options: opts)
+        }
+    }
+
+    private func stopCachingAll() {
+        guard !cachedAssets.isEmpty else { return }
+        imageManager.stopCachingImagesForAllAssets()
+        cachedAssets = []
+    }
+
+    private func ensureObserversRegistered() {
+        if observerProxy == nil {
+            let proxy = HubPhotoLibraryObserverProxy { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isDirty = true
+                    self.refreshIfNeededInBackground(force: false)
+                }
+            }
+            observerProxy = proxy
+            PHPhotoLibrary.shared().register(proxy)
+        }
+        if foregroundToken == nil {
+            foregroundToken = NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isDirty = true
+                    self.warmIfAuthorized()
+                }
+            }
+        }
+    }
+
+    func cachedThumbnail(for id: String) -> UIImage? {
+        thumbCache.object(forKey: id as NSString)
+    }
+
+    @discardableResult
+    func requestThumbnail(
+        for item: HubRecentPhotoItem,
+        pixelSize: CGFloat,
+        onImage: @escaping @MainActor (UIImage) -> Void
+    ) -> PHImageRequestID {
+        let key = item.id as NSString
+        if let existing = thumbCache.object(forKey: key) {
+            onImage(existing)
+            return PHInvalidImageRequestID
+        }
         let reqOpts = PHImageRequestOptions()
         reqOpts.deliveryMode = .opportunistic
         reqOpts.resizeMode = .fast
         reqOpts.isNetworkAccessAllowed = true
         let target = CGSize(width: pixelSize, height: pixelSize)
-        imageManager.requestImage(for: item.asset, targetSize: target, contentMode: .aspectFill, options: reqOpts) { [weak self] img, _ in
+        let cache = self.thumbCache
+        let itemId = item.id
+        return imageManager.requestImage(for: item.asset, targetSize: target, contentMode: .aspectFill, options: reqOpts) { img, _ in
             guard let img else { return }
-            Task { @MainActor [weak self] in
-                self?.thumbnails[item.id] = img
+            cache.setObject(img, forKey: itemId as NSString)
+            Task { @MainActor in
+                onImage(img)
             }
         }
+    }
+
+    func cancelThumbnailRequest(_ requestId: PHImageRequestID) {
+        guard requestId != PHInvalidImageRequestID else { return }
+        imageManager.cancelImageRequest(requestId)
     }
 
     func exportAssets(
@@ -210,12 +390,12 @@ private final class HubRecentPhotosModel {
         let orderedAssets = selectedIds.compactMap { byId[$0] }
         guard !orderedAssets.isEmpty else { return }
         let ts = Int(Date().timeIntervalSince1970)
+        // Build placeholders immediately without blocking main thread on PHAssetResource XPC lookups.
         var workItems: [(placeholder: HubPickedPhotoPlaceholder, assetBox: HubSendableAssetBox)] = []
         workItems.reserveCapacity(orderedAssets.count)
         for (idx, asset) in orderedAssets.enumerated() {
-            let resName = PHAssetResource.assetResources(for: asset).first?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let name = resName.isEmpty ? "photo_\(ts)_\(idx).jpg" : resName
-            let placeholder = HubPickedPhotoPlaceholder(localId: UUID().uuidString, filename: name)
+            let fallbackName = "photo_\(ts)_\(idx).jpg"
+            let placeholder = HubPickedPhotoPlaceholder(localId: UUID().uuidString, filename: fallbackName)
             workItems.append((placeholder, HubSendableAssetBox(asset: asset)))
         }
         onStarted(workItems.map(\.placeholder))
@@ -251,6 +431,10 @@ private final class HubRecentPhotosModel {
         onItemReady: @escaping @MainActor (String, HubPickedPhoto, PlatformImage?) -> Void,
         onItemFailed: @escaping @MainActor (String, String) -> Void
     ) async {
+        let resolvedName: String = {
+            let resName = PHAssetResource.assetResources(for: assetBox.asset).first?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return resName.isEmpty ? placeholder.filename : resName
+        }()
         let result: (data: Data, uti: String?)? = await withCheckedContinuation { cont in
             let opts = PHImageRequestOptions()
             opts.version = .current
@@ -270,11 +454,11 @@ private final class HubRecentPhotosModel {
             await MainActor.run { onItemFailed(placeholder.localId, L.t("uploadFailed")) }
             return
         }
-        let ext = (placeholder.filename as NSString).pathExtension
+        let ext = (resolvedName as NSString).pathExtension
         let mime = UTType(filenameExtension: ext)?.preferredMIMEType
             ?? (result.uti.flatMap { UTType($0)?.preferredMIMEType })
             ?? "image/jpeg"
-        let norm = hubNormalizeWebImageData(result.data, filename: placeholder.filename, mimeType: mime)
+        let norm = hubNormalizeWebImageData(result.data, filename: resolvedName, mimeType: mime)
         let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160)
         let photo = HubPickedPhoto(data: norm.data, filename: norm.filename, mimeType: norm.mimeType)
         await MainActor.run { onItemReady(placeholder.localId, photo, preview) }
@@ -291,6 +475,99 @@ private final class HubRecentPhotosModel {
     }
 }
 
+private struct HubRecentPhotoTileView: View {
+    @Environment(\.palette) private var p
+    @Environment(\.displayScale) private var displayScale
+
+    let item: HubRecentPhotoItem
+    let tileSize: CGFloat
+    let cornerRadius: CGFloat
+    let isSelected: Bool
+    let onToggle: () -> Void
+
+    @State private var thumbnail: UIImage?
+    @State private var requestId: PHImageRequestID = PHInvalidImageRequestID
+
+    init(
+        item: HubRecentPhotoItem,
+        tileSize: CGFloat,
+        cornerRadius: CGFloat,
+        isSelected: Bool,
+        onToggle: @escaping () -> Void
+    ) {
+        self.item = item
+        self.tileSize = tileSize
+        self.cornerRadius = cornerRadius
+        self.isSelected = isSelected
+        self.onToggle = onToggle
+        self._thumbnail = State(initialValue: HubRecentPhotosStore.shared.cachedThumbnail(for: item.id))
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        Button(action: onToggle) {
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let thumb = thumbnail {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        p.s1
+                    }
+                }
+                .frame(width: tileSize, height: tileSize)
+                .clipShape(shape)
+                .overlay(
+                    shape.stroke(isSelected ? Color.blue : p.s2.opacity(0.6), lineWidth: isSelected ? 2 : 0.5)
+                )
+
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .fill(Color.blue)
+                            .frame(width: 22, height: 22)
+                        Image(systemName: "checkmark")
+                            .font(AppFont.font(.caption, weight: .bold))
+                            .foregroundStyle(Color.white)
+                    } else {
+                        Circle()
+                            .fill(Color.black.opacity(0.32))
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
+                    }
+                }
+                .padding(6)
+                .accessibilityHidden(true)
+            }
+            .frame(width: tileSize, height: tileSize)
+            .contentShape(shape)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(L.t("attachRecentPhotoItem"))
+        .help(L.t("attachRecentPhotoItem"))
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .onAppear {
+            if thumbnail == nil {
+                if let cached = HubRecentPhotosStore.shared.cachedThumbnail(for: item.id) {
+                    thumbnail = cached
+                } else {
+                    let px = tileSize * min(max(displayScale, 2.0), 2.5)
+                    requestId = HubRecentPhotosStore.shared.requestThumbnail(for: item, pixelSize: px) { img in
+                        thumbnail = img
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            if requestId != PHInvalidImageRequestID {
+                HubRecentPhotosStore.shared.cancelThumbnailRequest(requestId)
+                requestId = PHInvalidImageRequestID
+            }
+        }
+    }
+}
+
 private enum HubIOSAttachmentPendingAction {
     case pickPhotos
     case takePhoto
@@ -301,7 +578,7 @@ private enum HubIOSAttachmentPendingAction {
 
 private struct HubIOSAttachmentSheet: View {
     @Environment(\.palette) private var p
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.hubCompact) private var compact
     @Environment(\.dismiss) private var dismiss
 
     var accentColor: Color
@@ -314,22 +591,31 @@ private struct HubIOSAttachmentSheet: View {
     var pasteClipboardLabel: String
     var wakeupShortLabel: String?
     var wakeupAccessibilityLabel: String?
-    var onLayoutMetricsChange: (_ hasRecentPhotos: Bool, _ hasPhotoSelection: Bool, _ showLimitHint: Bool) -> Void
+    var onLayoutMetricsChange: (_ hasRecentPhotos: Bool, _ hasPhotoSelection: Bool, _ showLimitHint: Bool, _ measuredHeight: CGFloat?) -> Void
     var onSelectAction: (HubIOSAttachmentPendingAction) -> Void
-    var onAddRecentPhotos: ([String], HubRecentPhotosModel) -> Void
+    var onAddRecentPhotos: ([String], HubRecentPhotosStore) -> Void
 
-    @State private var photosModel = HubRecentPhotosModel()
+    private let photosStore = HubRecentPhotosStore.shared
     @State private var selection = HubRecentPhotoSelectionState()
     @State private var limitWarning = false
+    @State private var measuredContentHeight: CGFloat? = nil
 
-    private let tileSize: CGFloat = 96
-    private let photoCornerRadius: CGFloat = 12
-    private let actionCornerRadius: CGFloat = 14
+    private let tileSize: CGFloat = HubAttachmentSheetPolicy.recentPhotoTileSize
+    private let photoCornerRadius: CGFloat = 14
+    private let actionCornerRadius: CGFloat = 16
+
+    private var isAuthorizedForPhotos: Bool {
+        HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: photosStore.accessState)
+    }
+
+    private var isLoadingInitialPhotos: Bool {
+        isAuthorizedForPhotos && !photosStore.hasLoadedOnce && photosStore.items.isEmpty
+    }
 
     private var hasRecentPhotos: Bool {
-        HubAttachmentSheetPolicy.shouldShowRecentPhotoStrip(
-            access: photosModel.accessState,
-            photoCount: photosModel.items.count
+        isLoadingInitialPhotos || HubAttachmentSheetPolicy.shouldShowRecentPhotoStrip(
+            access: photosStore.accessState,
+            photoCount: photosStore.items.count
         )
     }
 
@@ -338,7 +624,7 @@ private struct HubIOSAttachmentSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 if hasRecentPhotos {
                     recentPhotosStrip
                 }
@@ -350,43 +636,82 @@ private struct HubIOSAttachmentSheet: View {
                 }
                 actionGridRow
             }
-            .padding(.top, 24)
-            .padding(.bottom, 16)
+            .padding(.top, 22)
+            .padding(.bottom, 6)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                guard height.isFinite, height > 0 else { return }
+                if let prev = measuredContentHeight, abs(prev - height) < 1 { return }
+                measuredContentHeight = height
+                reportLayoutMetrics()
+            }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .frame(idealWidth: compact ? nil : 420)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.attach.sheet")
         .onAppear {
-            photosModel.refreshWithoutPrompt()
+            photosStore.refreshIfNeededInBackground()
+            reportLayoutMetrics()
+        }
+        .onChange(of: photosStore.items) { _, _ in
+            reportLayoutMetrics()
+        }
+        .onChange(of: photosStore.hasLoadedOnce) { _, _ in
             reportLayoutMetrics()
         }
     }
 
     private func reportLayoutMetrics() {
-        onLayoutMetricsChange(hasRecentPhotos, !selection.isEmpty, limitWarning || selection.isAtLimit)
+        onLayoutMetricsChange(
+            hasRecentPhotos,
+            !selection.isEmpty,
+            limitWarning || selection.isAtLimit,
+            measuredContentHeight
+        )
     }
 
     @ViewBuilder
     private var recentPhotosStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 10) {
-                ForEach(photosModel.items) { item in
-                    recentPhotoTile(item: item)
+                if isLoadingInitialPhotos {
+                    ForEach(0..<4, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: photoCornerRadius, style: .continuous)
+                            .fill(p.s1)
+                            .frame(width: tileSize, height: tileSize)
+                            .accessibilityHidden(true)
+                    }
+                } else {
+                    ForEach(photosStore.items) { item in
+                        HubRecentPhotoTileView(
+                            item: item,
+                            tileSize: tileSize,
+                            cornerRadius: photoCornerRadius,
+                            isSelected: selection.isSelected(item.id)
+                        ) {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                let toggled = selection.toggle(item.id)
+                                limitWarning = !toggled && selection.isAtLimit
+                                reportLayoutMetrics()
+                            }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 16)
         }
+        .frame(height: tileSize)
         .accessibilityIdentifier("chat.attach.recentPhotos")
     }
 
     @ViewBuilder
     private var selectionConfirmBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Button {
                 let ids = selection.selectedIds
-                let model = photosModel
+                let store = photosStore
                 dismiss()
-                onAddRecentPhotos(ids, model)
+                onAddRecentPhotos(ids, store)
             } label: {
                 Text(L.t("attachAddSelected", ["n": "\(selection.count)"]))
                     .font(AppFont.font(.body, weight: .semibold))
@@ -505,7 +830,7 @@ private struct HubIOSAttachmentSheet: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 7) {
+            VStack(spacing: 6) {
                 Image(systemName: systemImage)
                     .font(AppFont.font(.title, weight: .regular))
                     .foregroundStyle(p.text)
@@ -516,9 +841,9 @@ private struct HubIOSAttachmentSheet: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, 10)
             .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, minHeight: 76)
+            .frame(maxWidth: .infinity, minHeight: HubAttachmentSheetPolicy.actionTileMinHeight)
             .background(tileFill, in: RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous)
@@ -529,64 +854,6 @@ private struct HubIOSAttachmentSheet: View {
         .buttonStyle(PressStyle())
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier(identifier)
-    }
-
-    @ViewBuilder
-    private func recentPhotoTile(item: HubRecentPhotoItem) -> some View {
-        let isSelected = selection.isSelected(item.id)
-        let shape = RoundedRectangle(cornerRadius: photoCornerRadius, style: .continuous)
-        Button {
-            withAnimation(.easeOut(duration: 0.14)) {
-                let toggled = selection.toggle(item.id)
-                limitWarning = !toggled && selection.isAtLimit
-                reportLayoutMetrics()
-            }
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Group {
-                    if let thumb = photosModel.thumbnails[item.id] {
-                        Image(uiImage: thumb)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        p.s1
-                    }
-                }
-                .frame(width: tileSize, height: tileSize)
-                .clipShape(shape)
-                .overlay(
-                    shape.stroke(isSelected ? Color.blue : p.s2.opacity(0.6), lineWidth: isSelected ? 2 : 0.5)
-                )
-
-                ZStack {
-                    if isSelected {
-                        Circle()
-                            .fill(Color.blue)
-                            .frame(width: 22, height: 22)
-                        Image(systemName: "checkmark")
-                            .font(AppFont.font(.caption, weight: .bold))
-                            .foregroundStyle(Color.white)
-                    } else {
-                        Circle()
-                            .fill(Color.black.opacity(0.32))
-                            .frame(width: 22, height: 22)
-                            .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
-                    }
-                }
-                .padding(6)
-                .accessibilityHidden(true)
-            }
-            .frame(width: tileSize, height: tileSize)
-            .contentShape(shape)
-        }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel(L.t("attachRecentPhotoItem"))
-        .help(L.t("attachRecentPhotoItem"))
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .onAppear {
-            let px = tileSize * max(displayScale, 2.0)
-            photosModel.loadThumbnailIfNeeded(for: item, pixelSize: px)
-        }
     }
 }
 #endif
@@ -626,6 +893,7 @@ struct HubAttachmentMenuButton: View {
     @State private var sheetHasRecentPhotos = false
     @State private var sheetHasPhotoSelection = false
     @State private var sheetShowLimitHint = false
+    @State private var sheetMeasuredHeight: CGFloat? = nil
     @State private var sheetDetent: PresentationDetent = .height(HubAttachmentSheetPolicy.compactSheetHeight(
         hasRecentPhotos: false,
         hasClipboardAttachment: false,
@@ -634,12 +902,19 @@ struct HubAttachmentMenuButton: View {
     ))
     @State private var pendingAction: HubIOSAttachmentPendingAction? = nil
 
-    private var targetCompactSheetHeight: CGFloat {
+    private var estimatedCompactSheetHeight: CGFloat {
         HubAttachmentSheetPolicy.compactSheetHeight(
             hasRecentPhotos: sheetHasRecentPhotos,
             hasClipboardAttachment: sheetClipboardHasAttachments,
             hasPhotoSelection: sheetHasPhotoSelection,
             showLimitHint: sheetShowLimitHint
+        )
+    }
+
+    private var targetCompactSheetHeight: CGFloat {
+        HubAttachmentSheetPolicy.resolvedDetentHeight(
+            estimated: estimatedCompactSheetHeight,
+            measured: sheetMeasuredHeight
         )
     }
     #elseif canImport(AppKit)
@@ -651,13 +926,14 @@ struct HubAttachmentMenuButton: View {
         #if canImport(UIKit)
         Button {
             hubDismissKeyboard()
-            let pb = UIPasteboard.general
-            let hasClipboard = HubPasteboardMetadata.iosHasImageAttachment(hasImages: pb.hasImages, hasStrings: pb.hasStrings)
-            let hasRecent = HubRecentPhotosModel.hasRecentPhotosWithoutPrompt()
+            // Pure in-memory reads so the sheet begins animating on the exact tap frame with zero XPC/PhotoKit stalls.
+            let hasClipboard = HubIOSPasteboardAttachmentCache.shared.hasImagesNonBlocking()
+            let hasRecent = HubRecentPhotosStore.shared.predictedHasRecentPhotos()
             sheetClipboardHasAttachments = hasClipboard
             sheetHasRecentPhotos = hasRecent
             sheetHasPhotoSelection = false
             sheetShowLimitHint = false
+            sheetMeasuredHeight = nil
             sheetDetent = .height(HubAttachmentSheetPolicy.compactSheetHeight(
                 hasRecentPhotos: hasRecent,
                 hasClipboardAttachment: hasClipboard,
@@ -666,6 +942,7 @@ struct HubAttachmentMenuButton: View {
             ))
             pendingAction = nil
             showAttachSheet = true
+            HubRecentPhotosStore.shared.refreshIfNeededInBackground()
         } label: {
             Image(systemName: "plus")
                 .font(AppFont.font(.cardTitle, weight: .semibold))
@@ -677,6 +954,11 @@ struct HubAttachmentMenuButton: View {
         .accessibilityLabel(attachLabel)
         .help(helpLabel)
         .accessibilityIdentifier("chat.composer.attach")
+        .onAppear {
+            // Warm clipboard metadata & recent photos off main thread when already authorized (never prompts).
+            _ = HubIOSPasteboardAttachmentCache.shared.hasImagesNonBlocking()
+            HubRecentPhotosStore.shared.warmIfAuthorized()
+        }
         .sheet(isPresented: $showAttachSheet, onDismiss: {
             guard let act = pendingAction else { return }
             pendingAction = nil
@@ -700,22 +982,29 @@ struct HubAttachmentMenuButton: View {
                 pasteClipboardLabel: pasteClipboardLabel,
                 wakeupShortLabel: onScheduleWakeup != nil ? (wakeupShortLabel ?? wakeupLabel) : nil,
                 wakeupAccessibilityLabel: onScheduleWakeup != nil ? wakeupLabel : nil,
-                onLayoutMetricsChange: { hasRecent, hasSelection, showLimit in
+                onLayoutMetricsChange: { hasRecent, hasSelection, showLimit, measured in
+                    let prevTarget = targetCompactSheetHeight
                     let changed = sheetHasRecentPhotos != hasRecent
                         || sheetHasPhotoSelection != hasSelection
                         || sheetShowLimitHint != showLimit
+                        || sheetMeasuredHeight != measured
                     guard changed else { return }
                     sheetHasRecentPhotos = hasRecent
                     sheetHasPhotoSelection = hasSelection
                     sheetShowLimitHint = showLimit
-                    let nextHeight = HubAttachmentSheetPolicy.compactSheetHeight(
+                    sheetMeasuredHeight = measured
+                    let nextEstimate = HubAttachmentSheetPolicy.compactSheetHeight(
                         hasRecentPhotos: hasRecent,
                         hasClipboardAttachment: sheetClipboardHasAttachments,
                         hasPhotoSelection: hasSelection,
                         showLimitHint: showLimit
                     )
-                    if sheetDetent != .large {
-                        withAnimation(.easeOut(duration: 0.2)) {
+                    let nextHeight = HubAttachmentSheetPolicy.resolvedDetentHeight(
+                        estimated: nextEstimate,
+                        measured: measured
+                    )
+                    if abs(nextHeight - prevTarget) >= 1, sheetDetent != .large {
+                        withAnimation(.easeOut(duration: 0.18)) {
                             sheetDetent = .height(nextHeight)
                         }
                     }
@@ -723,11 +1012,11 @@ struct HubAttachmentMenuButton: View {
                 onSelectAction: { action in
                     pendingAction = action
                 },
-                onAddRecentPhotos: { ids, model in
+                onAddRecentPhotos: { ids, store in
                     guard let onStarted = onRecentPhotosStarted,
                           let onReady = onRecentPhotoReady,
                           let onFailed = onRecentPhotoFailed else { return }
-                    model.exportAssets(
+                    store.exportAssets(
                         selectedIds: ids,
                         onStarted: onStarted,
                         onItemReady: onReady,
@@ -739,7 +1028,12 @@ struct HubAttachmentMenuButton: View {
             .environment(\.colorScheme, p.dark ? .dark : .light)
             .environment(\.hubCompact, compact)
             .hubSheetFrame(width: 460, height: 320)
-            .hubCompactFitDetents(compact, height: targetCompactSheetHeight, selection: $sheetDetent)
+            .hubCompactFitDetents(
+                compact,
+                height: targetCompactSheetHeight,
+                selection: $sheetDetent,
+                allowLarge: HubAttachmentSheetPolicy.shouldIncludeLargeDetent(forHeight: targetCompactSheetHeight)
+            )
             .presentationDragIndicator(.visible)
         }
         #else

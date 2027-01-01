@@ -1701,16 +1701,30 @@ extension View {
     @ViewBuilder func hubCompactMediumDetents(_ compact: Bool) -> some View {
         if compact { self.presentationDetents([.medium, .large]) } else { self }
     }
-    @ViewBuilder func hubCompactFitDetents(_ compact: Bool, height: CGFloat, selection: Binding<PresentationDetent>? = nil) -> some View {
+    @ViewBuilder func hubCompactFitDetents(
+        _ compact: Bool,
+        height: CGFloat,
+        selection: Binding<PresentationDetent>? = nil,
+        allowLarge: Bool = true
+    ) -> some View {
         if compact {
-            let clamped = max(132, height)
+            let clamped = max(96, height)
+            let detents: Set<PresentationDetent> = allowLarge ? [.height(clamped), .large] : [.height(clamped)]
             if let selection {
-                self.presentationDetents([.height(clamped), .large], selection: selection)
+                self.presentationDetents(detents, selection: selection)
             } else {
-                self.presentationDetents([.height(clamped), .large])
+                self.presentationDetents(detents)
             }
         } else {
+            #if os(iOS)
+            if #available(iOS 18.0, *) {
+                self.presentationSizing(.fitted)
+            } else {
+                self
+            }
+            #else
             self
+            #endif
         }
     }
     @ViewBuilder func hubListSectionSpacing(_ spacing: CGFloat) -> some View {

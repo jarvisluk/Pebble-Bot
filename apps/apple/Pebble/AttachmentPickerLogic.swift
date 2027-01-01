@@ -53,6 +53,13 @@ enum HubAttachmentGridActionKind: Equatable, Sendable {
 
 enum HubAttachmentSheetPolicy {
     static let defaultMaxPhotoSelection = 5
+    static let minCompactSheetHeight: CGFloat = 124
+    static let maxCompactSheetHeight: CGFloat = 460
+    static let largeDetentThresholdHeight: CGFloat = 360
+    static let recentPhotoTileSize: CGFloat = 84
+    static let recentPhotoFetchLimit: Int = 20
+    static let recentPhotoPrefetchCount: Int = 6
+    static let actionTileMinHeight: CGFloat = 68
 
     static func shouldAutoRequestPhotoPermissionOnOpen() -> Bool { false }
 
@@ -76,20 +83,41 @@ enum HubAttachmentSheetPolicy {
         hasPhotoSelection: Bool,
         showLimitHint: Bool
     ) -> CGFloat {
-        var height: CGFloat = 140
+        // 124pt base keeps full-width floating Liquid Glass sheet geometry without triggering
+        // iOS 26/27 narrow capsule pinch on the outer action tiles, while staying tighter than 140pt.
+        var height: CGFloat = 124
         if hasRecentPhotos {
-            height += 104
+            // 200pt total fits top 22 + photo strip 84 + gap 12 + action row 68 + bottom cushion cleanly.
+            height += 76
             if hasPhotoSelection {
-                height += 64
+                height += 56
                 if showLimitHint {
-                    height += 22
+                    height += 20
                 }
             }
         }
         if hasClipboardAttachment {
-            height += 58
+            height += 56
         }
         return height
+    }
+
+    static func resolvedDetentHeight(estimated: CGFloat, measured: CGFloat?) -> CGFloat {
+        let clampedEstimate = min(maxCompactSheetHeight, max(minCompactSheetHeight, estimated))
+        guard let measured, measured.isFinite, measured > 0 else {
+            return clampedEstimate
+        }
+        // Only expand above estimate when Dynamic Type / wrapped content truly overflows;
+        // never shrink below the ergonomic estimate (avoids iOS 26/27 capsule pinch & open jitter).
+        let needed = ceil(measured + 4)
+        if needed <= clampedEstimate + 4 {
+            return clampedEstimate
+        }
+        return min(maxCompactSheetHeight, needed)
+    }
+
+    static func shouldIncludeLargeDetent(forHeight height: CGFloat) -> Bool {
+        height > largeDetentThresholdHeight
     }
 }
 
