@@ -730,7 +730,13 @@ func computeCompactionGateThresholds(windowTokens, softPct, hardPct int, modelNa
 func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, sess state.SessionRecord, cfg *config.SessionContextConfig) CompactionGateResult {
 	modelName := ""
 	if lane != nil {
-		modelName = strings.TrimSpace(lane.bot.Model)
+		if h != nil {
+			h.lanesMu.RLock()
+			modelName = strings.TrimSpace(lane.bot.Model)
+			h.lanesMu.RUnlock()
+		} else {
+			modelName = strings.TrimSpace(lane.bot.Model)
+		}
 	}
 	if modelName == "" {
 		modelName = strings.TrimSpace(sess.Model)
@@ -846,8 +852,11 @@ func (h *Hub) cancelIdleCompactTimer(lane *botLane, reason string) bool {
 	}
 	sessID, cancelled := lane.cancelIdleCompactTimer()
 	if cancelled && h != nil {
+		h.lanesMu.RLock()
+		botID := lane.bot.ID
+		h.lanesMu.RUnlock()
 		h.logCacheDiag("info", "idle_compact_cancelled", map[string]string{
-			"bot":     lane.bot.ID,
+			"bot":     botID,
 			"session": sessID,
 			"reason":  reason,
 		})

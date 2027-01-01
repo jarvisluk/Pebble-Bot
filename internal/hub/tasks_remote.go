@@ -629,7 +629,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 			subagentContractIncluded = true
 		}
 	}
-	if hasPlacement && placementRec.Decision.IsSplit() {
+	if !isComputerUse && hasPlacement && placementRec.Decision.IsSplit() {
 		if splitInstr := strings.TrimSpace(buildSplitPlacementInstructions(placementRec)); splitInstr != "" {
 			sysPromptParts = append(sysPromptParts, splitInstr)
 		}
