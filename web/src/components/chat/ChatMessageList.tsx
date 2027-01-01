@@ -494,9 +494,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return map;
   }, [bots]);
 
-  const baseRenderEntries = useMemo<RenderEntry[]>(() => {
+  const { baseRenderEntries, collabEntries, lastCollabIdByPeer } = useMemo(() => {
     const len = timelineItems.length;
-    if (len === 0) return [];
+    if (len === 0) {
+      return {
+        baseRenderEntries: [] as RenderEntry[],
+        collabEntries: [] as Array<Extract<TimelineEntry, { kind: 'collab' }>>,
+        lastCollabIdByPeer: new Map<string, string>(),
+      };
+    }
     let hasAgentReply = false;
     for (let i = 0; i < len; i += 1) {
       const entry = timelineItems[i];
@@ -507,6 +513,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     const agentReplyFlags = hasAgentReply ? computeDisplayableAgentReplyFlags(timelineItems) : null;
     const out: RenderEntry[] = [];
+    const collabs: Array<Extract<TimelineEntry, { kind: 'collab' }>> = [];
+    const lastByPeer = new Map<string, string>();
     for (let i = 0; i < len; i += 1) {
       const entry = timelineItems[i];
       if (
@@ -515,6 +523,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           (entry.msg.role === 'agent_reply' && agentReplyFlags?.[i] !== 1))
       ) {
         continue;
+      }
+      if (entry.kind === 'collab') {
+        collabs.push(entry);
+        lastByPeer.set(entry.peerId, entry.id);
       }
       const key =
         entry.kind === 'collab'
@@ -536,33 +548,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               : 'sys';
       out.push({ entry, key, vrole, origIdx: i });
     }
-    return out;
+    return { baseRenderEntries: out, collabEntries: collabs, lastCollabIdByPeer: lastByPeer };
   }, [timelineItems]);
-
-  const lastCollabIdByPeer = useMemo(() => {
-    const map = new Map<string, string>();
-    for (let i = 0; i < baseRenderEntries.length; i += 1) {
-      const entry = baseRenderEntries[i].entry;
-      if (entry.kind === 'collab') {
-        map.set(entry.peerId, entry.id);
-      }
-    }
-    return map;
-  }, [baseRenderEntries]);
 
   const collabStatusById = useMemo(() => {
     const map = new Map<string, CollabGroupStatus>();
+    if (collabEntries.length === 0) return map;
     const botId = activeBot?.id || '';
     const lookup = botsById ?? botById;
-    for (let i = 0; i < baseRenderEntries.length; i += 1) {
-      const entry = baseRenderEntries[i].entry;
-      if (entry.kind === 'collab') {
-        const isLast = lastCollabIdByPeer.get(entry.peerId) === entry.id;
-        map.set(entry.id, resolveCollabGroupStatus(botId, entry, isLast, tasksMap, lookup));
-      }
+    for (let i = 0; i < collabEntries.length; i += 1) {
+      const entry = collabEntries[i];
+      const isLast = lastCollabIdByPeer.get(entry.peerId) === entry.id;
+      map.set(entry.id, resolveCollabGroupStatus(botId, entry, isLast, tasksMap, lookup));
     }
     return map;
-  }, [activeBot?.id, baseRenderEntries, lastCollabIdByPeer, tasksMap, botsById, botById]);
+  }, [activeBot?.id, collabEntries, lastCollabIdByPeer, tasksMap, botsById, botById]);
 
   const prevPrependTrackRef = useRef<{
     botId: string;
@@ -572,15 +572,23 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     scrollTop: number;
   }>({ botId: '', firstKey: '', count: 0, scrollHeight: 0, scrollTop: 0 });
 
-  const stageTaskIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of messages) {
+  const messagesIndex = useMemo(() => {
+    const stageTaskIds = new Set<string>();
+    const msgById = new Map<string, ChatMessage>();
+    let hasNonInternal = false;
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i];
+      msgById.set(m.id, m);
+      if (!hasNonInternal && m.role !== 'internal') {
+        hasNonInternal = true;
+      }
       if (m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId) {
-        set.add(m.stage.taskId);
+        stageTaskIds.add(m.stage.taskId);
       }
     }
-    return set;
+    return { stageTaskIds, msgById, hasNonInternal };
   }, [messages]);
+  const { stageTaskIds, msgById } = messagesIndex;
   const trailingLiveTasks = useMemo(
     () => tasks.filter((tk) => !tk.rippleId && !isCrossBotTask(tk) && isSubBotLive(tk.status, tk.stalledAt) && !stageTaskIds.has(tk.id)),
     [tasks, stageTaskIds]
@@ -784,27 +792,34 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     showSubagentsFlag,
   ]);
 
-  const bgGroupKeyByCollabId = useMemo(() => {
-    const map = new Map<string, string>();
-    for (let i = 0; i < renderEntries.length; i += 1) {
+  const renderEntriesMeta = useMemo(() => {
+    const len = renderEntries.length;
+    const bgGroupKeyByCollabId = new Map<string, string>();
+    const showStampFlags = new Array<boolean>(len);
+    let unreadDividerRenderIdx = -1;
+    let prevTs = 0;
+    for (let i = 0; i < len; i += 1) {
       const item = renderEntries[i];
-      if (item.kind !== 'bg_activity') continue;
-      for (let k = 0; k < item.items.length; k += 1) {
-        const child = item.items[k].item;
-        if (child.kind === 'entry' && child.entry.kind === 'collab') {
-          map.set(child.entry.id, item.key);
+      if (item.kind === 'bg_activity') {
+        for (let k = 0; k < item.items.length; k += 1) {
+          const child = item.items[k].item;
+          if (child.kind === 'entry' && child.entry.kind === 'collab') {
+            bgGroupKeyByCollabId.set(child.entry.id, item.key);
+          }
+        }
+        if (unreadDividerRenderIdx === -1 && unreadDividerMsgId && item.messageIds.includes(unreadDividerMsgId)) {
+          unreadDividerRenderIdx = i;
+        }
+      } else if (unreadDividerRenderIdx === -1 && unreadDividerMsgId && item.kind === 'entry') {
+        const entry = item.entry;
+        if (entry.kind === 'msg') {
+          if (entry.msg.id === unreadDividerMsgId) {
+            unreadDividerRenderIdx = i;
+          }
+        } else if (entry.items.some((it) => it.id === unreadDividerMsgId)) {
+          unreadDividerRenderIdx = i;
         }
       }
-    }
-    return map;
-  }, [renderEntries]);
-  bgGroupKeyByCollabIdRef.current = bgGroupKeyByCollabId;
-
-  const showStampFlags = useMemo(() => {
-    const flags = new Array<boolean>(renderEntries.length);
-    let prevTs = 0;
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      const item = renderEntries[i];
       const stampSource =
         item.kind === 'bg_activity'
           ? item.createdAt
@@ -814,29 +829,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               ? item.entry.createdAt
               : item.entry.msg.createdAt;
       const ts = parseIsoMs(stampSource) || 0;
-      flags[i] = !prevTs || ts - prevTs > 300000;
+      showStampFlags[i] = !prevTs || ts - prevTs > 300000;
       prevTs = ts;
     }
-    return flags;
-  }, [renderEntries]);
-
-  const unreadDividerRenderIdx = useMemo(() => {
-    if (!unreadDividerMsgId || renderEntries.length === 0) return -1;
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      const item = renderEntries[i];
-      if (item.kind === 'bg_activity') {
-        if (item.messageIds.includes(unreadDividerMsgId)) return i;
-      } else if (item.kind === 'entry') {
-        const entry = item.entry;
-        if (entry.kind === 'msg') {
-          if (entry.msg.id === unreadDividerMsgId) return i;
-        } else if (entry.items.some((it) => it.id === unreadDividerMsgId)) {
-          return i;
-        }
-      }
-    }
-    return -1;
+    return { bgGroupKeyByCollabId, showStampFlags, unreadDividerRenderIdx };
   }, [renderEntries, unreadDividerMsgId]);
+  const { bgGroupKeyByCollabId, showStampFlags, unreadDividerRenderIdx } = renderEntriesMeta;
+  bgGroupKeyByCollabIdRef.current = bgGroupKeyByCollabId;
 
   const mappedLiveInsertIdx = useMemo(() => {
     let lo = 0;
@@ -1446,10 +1445,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return undefined;
   }, [activeBot?.id, activeBot?.compacting, hasLiveTurn, liveKey, messages]);
 
-  const hasVisibleMessages = useMemo(
-    () => trailingLiveTasks.length > 0 || messages.some((m) => m.role !== 'internal'),
-    [messages, trailingLiveTasks.length]
-  );
+  const hasVisibleMessages = trailingLiveTasks.length > 0 || messagesIndex.hasNonInternal;
   const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveMeta);
   const latestActiveAssistantId = useMemo(() => {
     if (botBusy) return null;
@@ -1681,12 +1677,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       sc.scrollTop = sc.scrollHeight;
     }
   }, [virtualWindow.startIndex, virtualWindow.endIndex, pagination?.hasMoreAfter, scrollRef]);
-
-  const msgById = useMemo(() => {
-    const map = new Map<string, ChatMessage>();
-    for (const m of messages) map.set(m.id, m);
-    return map;
-  }, [messages]);
 
   const handleThreadContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {

@@ -177,7 +177,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   onOpenLocalPrefs,
   onClose,
 }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [targets, setTargets] = useState<DesktopTarget[]>([]);
   const [machines, setMachines] = useState<DesktopMachine[]>([]);
   const [liveVirtualScreensByBase, setLiveVirtualScreensByBase] = useState<
@@ -318,6 +318,9 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
+  const closeArmedTimerRef = useRef<number | null>(null);
+  const filesReqSeqRef = useRef(0);
+  const filesInFlightTargetRef = useRef<string | null>(null);
   const autoClipboardSyncRef = useRef(autoClipboardSync);
   autoClipboardSyncRef.current = autoClipboardSync;
   const fsStateRef = useRef<DesktopFullscreenState>({ mode: fullscreenMode, pendingAfterDisplayExit: null });
@@ -348,6 +351,12 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   windowsRef.current = windows;
   panModeRef.current = panMode;
 
+  const setFpsGuarded = useCallback<React.Dispatch<React.SetStateAction<number>>>((v) => {
+    setFps((prev) => {
+      const next = typeof v === 'function' ? v(prev) : v;
+      return prev === next ? prev : next;
+    });
+  }, []);
   const setRttGuarded = useCallback((v: number) => {
     setRtt((prev) => (prev === v ? prev : v));
   }, []);
@@ -415,6 +424,10 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
         window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
       }
+      if (closeArmedTimerRef.current !== null) {
+        window.clearTimeout(closeArmedTimerRef.current);
+        closeArmedTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -470,8 +483,10 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewOnlyDialogOpen]);
 
-  const isSelfControlTarget =
-    serverFlaggedSelfControl || isSelfControlDesktopTarget(target, { selfHostId, clientSameHost, targets });
+  const isSelfControlTarget = useMemo(
+    () => serverFlaggedSelfControl || isSelfControlDesktopTarget(target, { selfHostId, clientSameHost, targets }),
+    [serverFlaggedSelfControl, target, selfHostId, clientSameHost, targets]
+  );
 
   useEffect(() => {
     if (liveScreen && open && liveScreen.target === target) {
@@ -655,7 +670,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     setTargets,
     setMachines,
     setWindows,
-    setFps,
+    setFps: setFpsGuarded,
     setRtt: setRttGuarded,
     setResLabel: setResLabelGuarded,
     setActivePreset: setActivePresetGuarded,
@@ -726,7 +741,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     }
   }, [control.selfControl, session.errorCode]);
 
-  const clientPlatform = detectClientPlatform();
+  const clientPlatform = useMemo(() => detectClientPlatform(), []);
   const isCrossOS = shouldAutoEnableSwapCmdCtrl(clientPlatform, control.platform);
   const swapCmdCtrlActive = keyMapMode === 'swap_cmd_ctrl' || (keyMapMode === 'auto' && isCrossOS);
   const effectiveKeyMapMode: DesktopKeyMapMode =
@@ -925,17 +940,26 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   }, [autoMatchSize, open, control.connected, inputReadOnly, matchWindowSize]);
 
   const refreshTransferFiles = useCallback(async () => {
+    const reqTarget = targetRef.current;
+    if (filesInFlightTargetRef.current === reqTarget) return;
+    const seq = ++filesReqSeqRef.current;
+    filesInFlightTargetRef.current = reqTarget;
     setFilesLoading(true);
     setFilesError('');
     try {
-      const items = await listDesktopFiles(targetRef.current);
+      const items = await listDesktopFiles(reqTarget);
+      if (seq !== filesReqSeqRef.current) return;
       setTransferFiles(items);
     } catch (err) {
+      if (seq !== filesReqSeqRef.current) return;
       setFilesError(err instanceof Error ? err.message : t('deskConnectFailed'));
     } finally {
-      setFilesLoading(false);
+      if (seq === filesReqSeqRef.current) {
+        filesInFlightTargetRef.current = null;
+        setFilesLoading(false);
+      }
     }
-  }, [lang]);
+  }, [t]);
 
   useEffect(() => {
     if (filesPopOpen && open) {
@@ -1014,12 +1038,18 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     setViewport(INITIAL_VIEWPORT);
   }, []);
 
-  const otherTargets = targets.filter(
-    (tr) => tr.id !== target && !isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets })
+  const otherTargets = useMemo(
+    () =>
+      targets.filter(
+        (tr) => tr.id !== target && !isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets })
+      ),
+    [targets, target, selfHostId, clientSameHost]
   );
   const firstOtherTarget = otherTargets[0] || null;
-  const activeTakeover =
-    takeovers.find((to) => !resolvingTakeoverIds[to.id] && matchesTakeoverTarget(to, target, targets)) || null;
+  const activeTakeover = useMemo(
+    () => takeovers.find((to) => !resolvingTakeoverIds[to.id] && matchesTakeoverTarget(to, target, targets)) || null,
+    [takeovers, resolvingTakeoverIds, target, targets]
+  );
   const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null);
   const activeTakeoverBotLabel = (activeTakeover?.botName || '').trim();
   const activeTakeoverDevice = activeTakeover
@@ -1040,6 +1070,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
       return;
     }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const m = healthMetricsRef.current;
       setHealthSamples((prev) =>
         appendHealthSample(prev, {
@@ -3110,13 +3141,20 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 id="deskCloseBtn"
                 className="d-drawer-danger"
                 onClick={() => {
+                  if (closeArmedTimerRef.current !== null) {
+                    window.clearTimeout(closeArmedTimerRef.current);
+                    closeArmedTimerRef.current = null;
+                  }
                   if (closeArmed) {
                     setCloseArmed(false);
                     setDrawerOpen(false);
                     handleCloseDesktop();
                   } else {
                     setCloseArmed(true);
-                    window.setTimeout(() => setCloseArmed(false), 3000);
+                    closeArmedTimerRef.current = window.setTimeout(() => {
+                      closeArmedTimerRef.current = null;
+                      setCloseArmed(false);
+                    }, 3000);
                   }
                 }}
               >

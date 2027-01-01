@@ -1,6 +1,6 @@
 import '../styles/features/panel-settings.css';
 import '../styles/features/stage-shell.css';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BotDetail,
   BotPermissionModeValue,
@@ -205,7 +205,10 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     [onSelectSection]
   );
 
-  const liveBot = detail ? bots.find((b) => b.id === detail.id) : undefined;
+  const liveBot = useMemo(
+    () => (detail ? bots.find((b) => b.id === detail.id) : undefined),
+    [detail?.id, bots]
+  );
   const botSC = detail?.sessionContext ?? liveBot?.sessionContext;
   const effectiveUiMode = resolvedUiMode ?? (settings ? resolveClientUIMode(settings) : undefined);
   const showContextCache = !effectiveUiMode || Boolean(effectiveUiMode.chatFlags?.contextCache ?? effectiveUiMode.categories.usageCost);
@@ -218,7 +221,10 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       ? botSC.contextWindowTokens
       : settings?.sessionContext?.contextWindowTokens || DEFAULT_CONTEXT_WINDOW_TOKENS;
   const liveSession = pickLatestSession(liveBot?.session, detail?.session);
-  const fill = open ? computeContextFillState(liveSession, effectiveContextWindow) : null;
+  const fill = useMemo(
+    () => (open ? computeContextFillState(liveSession, effectiveContextWindow) : null),
+    [open, liveSession, effectiveContextWindow]
+  );
   const hasDetailThermal = open && showContextCache && Boolean(fill);
 
   useEffect(() => {
@@ -235,22 +241,29 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     };
   }, [hasDetailThermal, detail?.id, liveSession?.lastCacheTouchAt, liveSession?.lastContextTokens]);
 
-  const thermal = hasDetailThermal ? computeCacheThermalState(liveSession, fallbackTtlSec, nowMs) : null;
+  const thermal = useMemo(
+    () => (hasDetailThermal ? computeCacheThermalState(liveSession, fallbackTtlSec, nowMs) : null),
+    [hasDetailThermal, liveSession, fallbackTtlSec, nowMs]
+  );
 
   useEffect(() => {
     if (!open || !detail) return;
+    let alive = true;
     setAppearanceOpen(false);
     void api<{ targets?: DesktopTarget[] }>('/api/desktop/targets')
-      .then((d) => setDesktopTargets(d.targets || []))
+      .then((d) => { if (alive) setDesktopTargets(d.targets || []); })
       .catch(() => {});
     void fetchProjects()
-      .then((list) => setProjects(list))
+      .then((list) => { if (alive) setProjects(list); })
       .catch(() => {});
     void fetchVaultItems('system_key')
-      .then((list) => setVaultItems(list))
+      .then((list) => { if (alive) setVaultItems(list); })
       .catch(() => {});
     if (detail.harness) void onLoadModels(detail.harness);
     if (detail.subagentHarness) void onLoadModels(detail.subagentHarness);
+    return () => {
+      alive = false;
+    };
   }, [open, detail?.id, detail?.harness, detail?.subagentHarness, onLoadModels]);
 
   useEffect(() => {
@@ -298,10 +311,26 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     return botRoutines.find((r) => r.enabled !== false) || botRoutines[0];
   }, [botRoutines]);
 
-  const origAllowedProjectsKey = normalizeAllowedProjects(detail?.allowedProjects).join('\u0000');
-  const origEnvRefsKey = normalizeEnvRefs(detail?.envRefs).join('\u0000');
-  const origRequiresBinsKey = normalizeBinList(detail?.requiresBins).join('\u0000');
-  const origModelOptionsKey = JSON.stringify(normalizeModelOptionsMap(detail?.modelOptions));
+  const origAllowedProjects = useMemo(
+    () => normalizeAllowedProjects(detail?.allowedProjects),
+    [detail?.allowedProjects]
+  );
+  const origEnvRefs = useMemo(
+    () => normalizeEnvRefs(detail?.envRefs),
+    [detail?.envRefs]
+  );
+  const origRequiresBins = useMemo(
+    () => normalizeBinList(detail?.requiresBins),
+    [detail?.requiresBins]
+  );
+  const origModelOptions = useMemo(
+    () => normalizeModelOptionsMap(detail?.modelOptions),
+    [detail?.modelOptions]
+  );
+  const origAllowedProjectsKey = useMemo(() => origAllowedProjects.join('\u0000'), [origAllowedProjects]);
+  const origEnvRefsKey = useMemo(() => origEnvRefs.join('\u0000'), [origEnvRefs]);
+  const origRequiresBinsKey = useMemo(() => origRequiresBins.join('\u0000'), [origRequiresBins]);
+  const origModelOptionsKey = useMemo(() => JSON.stringify(origModelOptions), [origModelOptions]);
 
   const syncFromDetail = useCallback(() => {
     if (!detail) return;
@@ -384,18 +413,24 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     syncFromDetail,
   ]);
 
-  const botAccentStyle: React.CSSProperties | undefined = detail
-    ? botThemeVars(botColor(detail.id, bots, editColor))
-    : undefined;
+  const botAccentStyle: React.CSSProperties | undefined = useMemo(
+    () => (detail ? botThemeVars(botColor(detail.id, bots, editColor)) : undefined),
+    [detail?.id, bots, editColor]
+  );
 
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
   const origHarness = resolveExplicitBotHarness(detail);
   const effectiveEditHarness =
     editHarness || (settings?.defaultHarness || '').trim() || resolveEffectiveBotHarness(detail, settings) || 'opencode';
   const origEffectiveHarness = resolveEffectiveBotHarness(detail, settings) || 'opencode';
-  const origModelOptions = normalizeModelOptionsMap(detail?.modelOptions);
-  const effectiveModelOptions = normalizeModelOptionsMap(editModelOptions);
-  const modelOptionsChanged = !modelOptionsEqual(origModelOptions, effectiveModelOptions);
+  const effectiveModelOptions = useMemo(
+    () => normalizeModelOptionsMap(editModelOptions),
+    [editModelOptions]
+  );
+  const modelOptionsChanged = useMemo(
+    () => !modelOptionsEqual(origModelOptions, effectiveModelOptions),
+    [origModelOptions, effectiveModelOptions]
+  );
   const origSubagentHarness = (detail?.subagentHarness || '').trim();
   const origSubagentModel = (detail?.subagentModel || '').trim();
   const origPermissionMode = resolveExplicitBotPermissionMode(detail);
@@ -414,16 +449,24 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     typeof detail?.sessionContext?.recentMessages === 'number'
       ? String(detail.sessionContext.recentMessages)
       : '';
-  const origAllowedProjects = normalizeAllowedProjects(detail?.allowedProjects);
-  const effectiveAllowedProjects =
-    editProjectsMode === 'selected' ? normalizeAllowedProjects(editAllowedProjects) : [];
-  const allowedProjectsChanged = !areAllowedProjectsEqual(origAllowedProjects, effectiveAllowedProjects);
-  const origEnvRefs = normalizeEnvRefs(detail?.envRefs);
-  const effectiveEnvRefs = normalizeEnvRefs(editEnvRefs);
-  const envRefsChanged = !areEnvRefsEqual(origEnvRefs, effectiveEnvRefs);
-  const origRequiresBins = normalizeBinList(detail?.requiresBins);
-  const effectiveRequiresBins = parseBinsCSV(editRequiresBins);
-  const requiresBinsChanged = !areBinsEqual(origRequiresBins, effectiveRequiresBins);
+  const effectiveAllowedProjects = useMemo(
+    () => (editProjectsMode === 'selected' ? normalizeAllowedProjects(editAllowedProjects) : []),
+    [editProjectsMode, editAllowedProjects]
+  );
+  const allowedProjectsChanged = useMemo(
+    () => !areAllowedProjectsEqual(origAllowedProjects, effectiveAllowedProjects),
+    [origAllowedProjects, effectiveAllowedProjects]
+  );
+  const effectiveEnvRefs = useMemo(() => normalizeEnvRefs(editEnvRefs), [editEnvRefs]);
+  const envRefsChanged = useMemo(
+    () => !areEnvRefsEqual(origEnvRefs, effectiveEnvRefs),
+    [origEnvRefs, effectiveEnvRefs]
+  );
+  const effectiveRequiresBins = useMemo(() => parseBinsCSV(editRequiresBins), [editRequiresBins]);
+  const requiresBinsChanged = useMemo(
+    () => !areBinsEqual(origRequiresBins, effectiveRequiresBins),
+    [origRequiresBins, effectiveRequiresBins]
+  );
   const setupCommandChanged = editSetupCommand.trim() !== (detail?.setupCommand || '').trim();
 
   const isDirty = Boolean(
@@ -617,65 +660,73 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     [editHarness, editPermissionMode, editWorkspaceSandbox, origEffectiveHarness, settings?.defaultHarness, settings?.harnesses, onLoadModels]
   );
 
+  const globalFollowSummary = useMemo(
+    () => formatFollowGlobalSummary(settings, models, modelNames, t),
+    [settings, models, modelNames, t]
+  );
+
+  const projOpts = useMemo(() => {
+    const seenProj = new Set<string>(['']);
+    const opts: Array<{ value: string; label: string }> = [{ value: '', label: t('botProjectTargetNone') }];
+    for (const proj of projects) {
+      const pid = proj.config.id;
+      const pname = proj.config.name || pid;
+      if (!seenProj.has(pid)) {
+        seenProj.add(pid);
+        opts.push({ value: pid, label: pname });
+      }
+      for (const m of proj.mounts || []) {
+        const val = `${pid}@${m.nodeId}`;
+        if (!seenProj.has(val)) {
+          seenProj.add(val);
+          opts.push({ value: val, label: `${pname} @ ${m.nodeName || m.nodeId}` });
+        }
+      }
+    }
+    if (editProjectTarget && !seenProj.has(editProjectTarget)) {
+      opts.push({ value: editProjectTarget, label: t('botProjectTargetMissing', { target: editProjectTarget }) });
+    }
+    return opts;
+  }, [projects, editProjectTarget, t]);
+
+  const screenOpts = useMemo(() => {
+    const seenDeskOpts = new Set<string>(['']);
+    const opts: Array<{ value: string; label: string }> = [
+      { value: '', label: t('deskBindDefault') },
+    ];
+    for (const tr of desktopTargets) {
+      const rawName = (tr.name || '').trim();
+      const label = rawName && rawName !== 'This Device' ? rawName : tr.hostId || tr.id.replace(/^host:/, '');
+      if (!seenDeskOpts.has(tr.id)) {
+        seenDeskOpts.add(tr.id);
+        opts.push({ value: tr.id, label });
+      }
+      if (detail && !tr.virtual && tr.virtualSupported) {
+        const rvId = tr.id === 'local' ? `virtual:${detail.id}` : `${tr.id}:virtual:${detail.id}`;
+        if (!seenDeskOpts.has(rvId)) {
+          seenDeskOpts.add(rvId);
+          opts.push({ value: rvId, label: t('deskBindRemoteVirtual', { name: label }) });
+        }
+      }
+    }
+    if (editDesktopTarget && !seenDeskOpts.has(editDesktopTarget)) {
+      opts.push({ value: editDesktopTarget, label: t('deskBindOfflineTag', { id: editDesktopTarget }) });
+    }
+    return opts;
+  }, [desktopTargets, detail?.id, editDesktopTarget, t]);
+
   if (!open) return null;
 
   const perHarnessDef = settings?.defaultModels?.[effectiveEditHarness]?.trim() || '';
   const resolvedDefModel =
     perHarnessDef ||
     resolveDefaultModel((settings?.defaultModel || '').trim(), effectiveEditHarness, settings?.defaultHarness || '');
-  const globalFollowSummary = formatFollowGlobalSummary(settings, models, modelNames, t);
 
   const supportedModes = resolveHarnessPermissionModes(effectiveEditHarness, settings?.harnesses);
   const selectedPermMode = clampBotPermissionModeSelection(editPermissionMode, supportedModes);
   const isPermModeInherited = selectedPermMode === '';
   const globalPermMode = resolveGlobalPermissionMode(settings, supportedModes, detail?.permissionMode);
   const activePermMode = selectedPermMode || globalPermMode;
-
-  // Project target options
-  const seenProj = new Set<string>(['']);
-  const projOpts: Array<{ value: string; label: string }> = [{ value: '', label: t('botProjectTargetNone') }];
-  for (const proj of projects) {
-    const pid = proj.config.id;
-    const pname = proj.config.name || pid;
-    if (!seenProj.has(pid)) {
-      seenProj.add(pid);
-      projOpts.push({ value: pid, label: pname });
-    }
-    for (const m of proj.mounts || []) {
-      const val = `${pid}@${m.nodeId}`;
-      if (!seenProj.has(val)) {
-        seenProj.add(val);
-        projOpts.push({ value: val, label: `${pname} @ ${m.nodeName || m.nodeId}` });
-      }
-    }
-  }
-  if (editProjectTarget && !seenProj.has(editProjectTarget)) {
-    projOpts.push({ value: editProjectTarget, label: t('botProjectTargetMissing', { target: editProjectTarget }) });
-  }
-
-  // Desktop target options
-  const seenDeskOpts = new Set<string>(['']);
-  const screenOpts: Array<{ value: string; label: string }> = [
-    { value: '', label: t('deskBindDefault') },
-  ];
-  for (const tr of desktopTargets) {
-    const rawName = (tr.name || '').trim();
-    const label = rawName && rawName !== 'This Device' ? rawName : tr.hostId || tr.id.replace(/^host:/, '');
-    if (!seenDeskOpts.has(tr.id)) {
-      seenDeskOpts.add(tr.id);
-      screenOpts.push({ value: tr.id, label });
-    }
-    if (detail && !tr.virtual && tr.virtualSupported) {
-      const rvId = tr.id === 'local' ? `virtual:${detail.id}` : `${tr.id}:virtual:${detail.id}`;
-      if (!seenDeskOpts.has(rvId)) {
-        seenDeskOpts.add(rvId);
-        screenOpts.push({ value: rvId, label: t('deskBindRemoteVirtual', { name: label }) });
-      }
-    }
-  }
-  if (editDesktopTarget && !seenDeskOpts.has(editDesktopTarget)) {
-    screenOpts.push({ value: editDesktopTarget, label: t('deskBindOfflineTag', { id: editDesktopTarget }) });
-  }
 
   const isModelInherited = editModel.trim() === '';
   const navItems: Array<{ id: BotInfoSection; label: string; icon: React.ReactNode }> = [
