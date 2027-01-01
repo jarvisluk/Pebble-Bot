@@ -1315,7 +1315,7 @@ enum LocalChatDetailStore {
 
     static func load(defaults: UserDefaults = .standard) -> LocalChatDetailPref? {
         guard let data = defaults.data(forKey: storageKey),
-              let pref = try? JSONDecoder().decode(LocalChatDetailPref.self, from: data),
+              let pref = decodeSharedJSON(LocalChatDetailPref.self, from: data),
               ResolvedUIMode.allChatDetailLevels.contains(pref.chatDetail) else {
             return nil
         }
@@ -1323,7 +1323,7 @@ enum LocalChatDetailStore {
     }
 
     static func save(_ pref: LocalChatDetailPref, defaults: UserDefaults = .standard) {
-        if let data = try? JSONEncoder().encode(pref) {
+        if let data = encodeSharedJSON(pref) {
             defaults.set(data, forKey: storageKey)
         }
     }
@@ -1379,10 +1379,6 @@ struct ResolvedUIMode: Codable, Equatable {
         if base.isEmpty { return true }
         if srv == base { return false }
         func parseTimestamp(_ raw: String) -> (TimeInterval, String)? {
-            let fFrac = ISO8601DateFormatter()
-            fFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let fPlain = ISO8601DateFormatter()
-            fPlain.formatOptions = [.withInternetDateTime]
             let fracPart: String = {
                 if let dot = raw.firstIndex(of: ".") {
                     let after = raw[raw.index(after: dot)...]
@@ -1391,7 +1387,10 @@ struct ResolvedUIMode: Codable, Equatable {
                 }
                 return "000000000"
             }()
-            if let d = fFrac.date(from: raw) ?? fPlain.date(from: raw) {
+            modelIsoLock.lock()
+            let d = modelIsoFracFormatter.date(from: raw) ?? modelIsoPlainFormatter.date(from: raw)
+            modelIsoLock.unlock()
+            if let d {
                 return (floor(d.timeIntervalSince1970), fracPart)
             }
             return nil
@@ -2232,7 +2231,7 @@ struct PendingApproval: Codable, Identifiable, Hashable {
     private static func parseRawInputJSONObject(_ text: String) -> [String: JSONValue]? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        return decodeSharedJSON([String: JSONValue].self, from: data)
     }
 
     init(from decoder: Decoder) throws {
@@ -3243,10 +3242,19 @@ struct DesktopPermissionItem: Decodable, Identifiable, Hashable { var id: String
 struct DesktopPermissionsResp: Decodable { var target: String?; var platform: String?; var items: [DesktopPermissionItem]?; var needsRestart: Bool?; var translocated: Bool?; var bundlePath: String? }
 struct DesktopPermissionRequestResp: Decodable { var ok: Bool?; var prompted: Bool?; var openedSettings: Bool?; var reset: Bool?; var needsRestart: Bool?; var item: DesktopPermissionItem?; var items: [DesktopPermissionItem]? }
 private let sharedAnyDecoderLock = NSLock(); private let sharedAnyDecoder = JSONDecoder()
+private let sharedAnyEncoderLock = NSLock(); private let sharedAnyEncoder = JSONEncoder()
+private func decodeSharedJSON<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
+    sharedAnyDecoderLock.lock(); defer { sharedAnyDecoderLock.unlock() }
+    return try? sharedAnyDecoder.decode(type, from: data)
+}
+private func encodeSharedJSON<T: Encodable>(_ value: T) -> Data? {
+    sharedAnyEncoderLock.lock(); defer { sharedAnyEncoderLock.unlock() }
+    return try? sharedAnyEncoder.encode(value)
+}
 func decodeAny<T: Decodable>(_ obj: Any, as: T.Type = T.self) -> T? {
     guard JSONSerialization.isValidJSONObject(obj),
           let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
-    sharedAnyDecoderLock.lock(); defer { sharedAnyDecoderLock.unlock() }; return try? sharedAnyDecoder.decode(T.self, from: data)
+    return decodeSharedJSON(T.self, from: data)
 }
 struct WorkspaceFileEntry: Decodable, Identifiable, Hashable {
     var name: String; var path: String; var isDir: Bool; var isSymlink: Bool?; var isShared: Bool?; var size: Int64; var modTime: String; var mimeType: String?

@@ -343,9 +343,18 @@ func decodeWarmHit(n int) *bool {
 }
 func scanContextRotationRow(scanner interface{ Scan(...any) error }) (ContextRotationRecord, error) {
 	var rec ContextRotationRecord
-	var warmHitInt, recalledInt int
-	err := scanner.Scan(&rec.ID, &rec.BotID, &rec.OldSessionID, &rec.NewSessionID, &rec.Harness, &rec.Provider, &rec.Model, &rec.Reason, &rec.TTLSource, &rec.IdleSec, &rec.EffectiveTTLSec, &rec.HitProb, &rec.PrevContextTokens, &rec.SeedMessages, &rec.SeedChars, &rec.MemorySnapshotChars, &rec.EstSeedTokens, &rec.ActualFirstTurnContextTokens, &rec.SavedTokens, &warmHitInt, &recalledInt, &rec.DividerMsgUID, &rec.CreatedAt, &rec.CompletedAt)
-	rec.WarmHit = decodeWarmHit(warmHitInt)
+	var idleSec, effTTL, prevCtx, seedMsgs, seedChars, memChars, estSeed, actualFirst, savedTok, warmHitInt, recalledInt int64
+	err := scanner.Scan(&rec.ID, &rec.BotID, &rec.OldSessionID, &rec.NewSessionID, &rec.Harness, &rec.Provider, &rec.Model, &rec.Reason, &rec.TTLSource, &idleSec, &effTTL, &rec.HitProb, &prevCtx, &seedMsgs, &seedChars, &memChars, &estSeed, &actualFirst, &savedTok, &warmHitInt, &recalledInt, &rec.DividerMsgUID, &rec.CreatedAt, &rec.CompletedAt)
+	rec.IdleSec = int(idleSec)
+	rec.EffectiveTTLSec = int(effTTL)
+	rec.PrevContextTokens = int(prevCtx)
+	rec.SeedMessages = int(seedMsgs)
+	rec.SeedChars = int(seedChars)
+	rec.MemorySnapshotChars = int(memChars)
+	rec.EstSeedTokens = int(estSeed)
+	rec.ActualFirstTurnContextTokens = int(actualFirst)
+	rec.SavedTokens = int(savedTok)
+	rec.WarmHit = decodeWarmHit(int(warmHitInt))
 	rec.RecalledAfter = recalledInt != 0
 	return rec, err
 }
@@ -1065,6 +1074,71 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	return samples[len(samples)/2]
 }
 
+const (
+	contextRotationsAggCols = `
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN completed_at != '' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN completed_at != '' THEN actual_first_turn_context_tokens ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN completed_at != '' THEN saved_tokens ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN completed_at != '' THEN prev_context_tokens ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN completed_at != '' AND saved_tokens <= 0 AND TRIM(reason) NOT IN ('manual', 'model_switched', 'harness_switched', 'cross_host_superseded', 'instructions_updated') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN warm_hit >= 0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN warm_hit = 0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN recalled_after != 0 THEN 1 ELSE 0 END), 0)
+	`
+	contextRotationsAggAllSQL = `SELECT ` + contextRotationsAggCols + ` FROM context_rotations WHERE created_at >= ?`
+	contextRotationsAggBotSQL = `SELECT ` + contextRotationsAggCols + ` FROM context_rotations WHERE bot_id = ? AND created_at >= ?`
+
+	contextRotationsRecentAllSQL = `SELECT ` + contextRotationSelectCols + ` FROM context_rotations WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?`
+	contextRotationsRecentBotSQL = `SELECT ` + contextRotationSelectCols + ` FROM context_rotations WHERE bot_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT ?`
+
+	contextRotationsNarrowCols = `
+		new_session_id,
+		CASE WHEN old_session_id = '' OR old_session_id != new_session_id THEN 1 ELSE 0 END,
+		harness, provider, model,
+		CASE WHEN reason IN ('cache_expired', 'cost_optimal_uncertain_zone') THEN 1 ELSE 0 END,
+		CASE WHEN TRIM(reason) IN ('manual', 'model_switched', 'harness_switched', 'cross_host_superseded', 'instructions_updated') THEN 1 ELSE 0 END,
+		CASE WHEN reason != 'auto_compact' AND NOT (reason IN ('checkpoint_session', 'pebble_compact') AND new_session_id = '') THEN 1 ELSE 0 END,
+		idle_sec, actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars,
+		CASE WHEN completed_at != '' THEN 1 ELSE 0 END
+	`
+	contextRotationsNarrowAllSQL = `SELECT ` + contextRotationsNarrowCols + ` FROM context_rotations WHERE created_at >= ? ORDER BY created_at DESC`
+	contextRotationsNarrowBotSQL = `SELECT ` + contextRotationsNarrowCols + ` FROM context_rotations WHERE bot_id = ? AND created_at >= ? ORDER BY created_at DESC`
+
+	turnTelemetryStatsCols = `
+		session_id, turn, bot_id, harness, provider, model,
+		input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+		context_tokens, first_step_context_tokens, cache_hit_rate,
+		passive_hit, idle_sec, effective_ttl_sec,
+		CASE WHEN passive_hit = 0 AND TRIM(rotate_decision) IN (
+			'skip:insufficient_token_savings',
+			'skip:below_min_rotate_tokens',
+			'skip:skipped_for_ttl_exploration',
+			'skip:auto_rotate_disabled',
+			'skip:telemetry_unsupported',
+			'skip:warm_rotation_retired',
+			'skip:active_session'
+		) THEN 1 ELSE 0 END,
+		cold_reason, has_tools, duration_ms, created_at
+	`
+	turnTelemetryStatsAllSQL = `SELECT ` + turnTelemetryStatsCols + ` FROM turn_telemetry WHERE created_at >= ? ORDER BY created_at ASC, session_id ASC, turn ASC`
+	turnTelemetryStatsBotSQL = `SELECT ` + turnTelemetryStatsCols + ` FROM turn_telemetry WHERE bot_id = ? AND created_at >= ? ORDER BY created_at ASC, session_id ASC, turn ASC`
+)
+
+func (s *Store) queryReadStmt(slot lazyStmtSlot, fallbackSQL string, args ...any) (*sql.Rows, error) {
+	if st := s.getLazyStmt(slot); st != nil {
+		return st.Query(args...)
+	}
+	return s.reader().Query(fallbackSQL, args...)
+}
+
+func (s *Store) queryRowReadStmt(slot lazyStmtSlot, fallbackSQL string, args ...any) *sql.Row {
+	if st := s.getLazyStmt(slot); st != nil {
+		return st.QueryRow(args...)
+	}
+	return s.reader().QueryRow(fallbackSQL, args...)
+}
+
 func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSummary, error) {
 	zzIf(days <= 0, func() { days = 30 })
 	zzIf(limit <= 0, func() { limit = 20 })
@@ -1075,33 +1149,14 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		BotID:              botID,
 		HarnessEvaluations: []HarnessCacheEval{},
 		Diagnostics:        []ContextRotationDiagnostic{},
-		RecentRotations:    []ContextRotationRecord{},
+		RecentRotations:    make([]ContextRotationRecord, 0, min(limit, 32)),
 	}
 
-	// 1. Load cached profile bounds & TTLs once (0 SQL queries on cache hit).
-	lowerByKey := map[string]int{}
-	profileTTLByKey := map[string]int{}
+	// 1. Load precomputed profile bounds & TTLs once (0 SQL queries & 0 map allocs on cache hit).
+	var lowerByKey, profileTTLByKey map[string]int
 	if profSnap, err := s.loadCacheWindowProfilesSnapshot(); err == nil {
-		for _, prof := range profSnap.list {
-			pk := strings.TrimSpace(prof.ProfileKey)
-			canonKey := cachewindow.NormalizeTarget(prof.Harness, prof.Provider, prof.Model, "").Key()
-			if prof.LowerBoundSec > 0 {
-				if pk != "" && prof.LowerBoundSec > lowerByKey[pk] {
-					lowerByKey[pk] = prof.LowerBoundSec
-				}
-				if prof.LowerBoundSec > lowerByKey[canonKey] {
-					lowerByKey[canonKey] = prof.LowerBoundSec
-				}
-			}
-			if prof.EstimatedTTLSec > 0 {
-				if pk != "" && prof.EstimatedTTLSec > profileTTLByKey[pk] {
-					profileTTLByKey[pk] = prof.EstimatedTTLSec
-				}
-				if prof.EstimatedTTLSec > profileTTLByKey[canonKey] {
-					profileTTLByKey[canonKey] = prof.EstimatedTTLSec
-				}
-			}
-		}
+		lowerByKey = profSnap.lowerByKey
+		profileTTLByKey = profSnap.profileTTLByKey
 	}
 
 	type hpmKey struct{ harness, provider, model string }
@@ -1123,99 +1178,150 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		return lb
 	}
 
-	// 2. Single scan of context_rotations feeds rotation aggregates, premature
-	// count, fallback cold-start samples, rotatedSessions lookup, and RecentRotations.
-	whereSQL, args := `created_at >= ?`, []any{cutoff}
-	if botID != "" {
-		whereSQL += ` AND bot_id = ?`
-		args = append(args, botID)
-	}
-	rotRows, err := s.reader().Query(
-		`
-		SELECT `+contextRotationSelectCols+`
-		FROM context_rotations
-		WHERE `+whereSQL+`
-		ORDER BY created_at DESC
-	`,
-		args...,
+	// 2a. Push scalar rotation aggregates to SQLite (returns 1 row, 9 int64 cols).
+	var (
+		rotCount, compCount, sumActualFirst, sumSaved, sumPrevComp int64
+		negSavings, warmAction, warmTooLate, recallCount           int64
 	)
-	if err != nil {
+	var aggRow *sql.Row
+	if botID != "" {
+		aggRow = s.queryRowReadStmt(lazyStmtContextRotationsAggBot, contextRotationsAggBotSQL, botID, cutoff)
+	} else {
+		aggRow = s.queryRowReadStmt(lazyStmtContextRotationsAggAll, contextRotationsAggAllSQL, cutoff)
+	}
+	if err := aggRow.Scan(
+		&rotCount, &compCount, &sumActualFirst, &sumSaved, &sumPrevComp,
+		&negSavings, &warmAction, &warmTooLate, &recallCount,
+	); err != nil {
 		return nil, err
 	}
+	summary.RotationCount = int(rotCount)
+	summary.CompletedRotationCount = int(compCount)
+	summary.TotalSavedTokens = int(sumSaved)
+	summary.NegativeSavingsCount = int(negSavings)
+	summary.WarmActionCount = int(warmAction)
+	summary.WarmTooLateCount = int(warmTooLate)
+	summary.PostRotationRecallCount = int(recallCount)
+	sumActualFirstTurn := int(sumActualFirst)
+	sumPrevCompleted := int(sumPrevComp)
+
 	rotFirstBySession := map[string]int{}
 	var rotSamples []harnessEvalRotSample
 	baseByHarness := map[string][]int{}
 	rotatedSessions := map[string]bool{}
-	var sumActualFirstTurn, sumPrevCompleted int
-	for rotRows.Next() {
-		rec, err := scanContextRotationRow(rotRows)
+
+	if rotCount > 0 {
+		// 2b. Fetch only the top `limit` rows for RecentRotations.
+		var recRows *sql.Rows
+		var err error
+		if botID != "" {
+			recRows, err = s.queryReadStmt(lazyStmtContextRotationsRecentBot, contextRotationsRecentBotSQL, botID, cutoff, limit)
+		} else {
+			recRows, err = s.queryReadStmt(lazyStmtContextRotationsRecentAll, contextRotationsRecentAllSQL, cutoff, limit)
+		}
 		if err != nil {
+			return nil, err
+		}
+		var (
+			rec                                                                                            ContextRotationRecord
+			rrIdle, rrEffTTL, rrPrevCtx, rrSeedMsgs, rrSeedChars, rrMemChars, rrEstSeed, rrActual, rrSaved int64
+			rrWarmHit, rrRecalled                                                                          int64
+		)
+		recScanArgs := []any{
+			&rec.ID, &rec.BotID, &rec.OldSessionID, &rec.NewSessionID,
+			&rec.Harness, &rec.Provider, &rec.Model, &rec.Reason, &rec.TTLSource,
+			&rrIdle, &rrEffTTL, &rec.HitProb, &rrPrevCtx, &rrSeedMsgs, &rrSeedChars, &rrMemChars, &rrEstSeed,
+			&rrActual, &rrSaved, &rrWarmHit, &rrRecalled, &rec.DividerMsgUID, &rec.CreatedAt, &rec.CompletedAt,
+		}
+		for recRows.Next() {
+			if scanErr := recRows.Scan(recScanArgs...); scanErr != nil {
+				_ = recRows.Close()
+				return nil, scanErr
+			}
+			rec.IdleSec = int(rrIdle)
+			rec.EffectiveTTLSec = int(rrEffTTL)
+			rec.PrevContextTokens = int(rrPrevCtx)
+			rec.SeedMessages = int(rrSeedMsgs)
+			rec.SeedChars = int(rrSeedChars)
+			rec.MemorySnapshotChars = int(rrMemChars)
+			rec.EstSeedTokens = int(rrEstSeed)
+			rec.ActualFirstTurnContextTokens = int(rrActual)
+			rec.SavedTokens = int(rrSaved)
+			rec.WarmHit = decodeWarmHit(int(rrWarmHit))
+			rec.RecalledAfter = rrRecalled != 0
+			summary.RecentRotations = append(summary.RecentRotations, rec)
+		}
+		if err := recRows.Err(); err != nil {
+			_ = recRows.Close()
+			return nil, err
+		}
+		_ = recRows.Close()
+
+		// 2c. Narrow scan of context_rotations (reason/completed_at/old_session_id pushed to SQL flags).
+		var rotRows *sql.Rows
+		if botID != "" {
+			rotRows, err = s.queryReadStmt(lazyStmtContextRotationsNarrowBot, contextRotationsNarrowBotSQL, botID, cutoff)
+		} else {
+			rotRows, err = s.queryReadStmt(lazyStmtContextRotationsNarrowAll, contextRotationsNarrowAllSQL, cutoff)
+		}
+		if err != nil {
+			return nil, err
+		}
+		var (
+			rNewSess, rHarness, rProvider, rModel                  string
+			rOldDiff, rPremReason, rIsForced, rEligibleSample      int64
+			rIdleSec, rActualFirst, rSeedChars, rMemChars, rIsComp int64
+		)
+		rotScanArgs := []any{
+			&rNewSess, &rOldDiff, &rHarness, &rProvider, &rModel,
+			&rPremReason, &rIsForced, &rEligibleSample,
+			&rIdleSec, &rActualFirst, &rSeedChars, &rMemChars, &rIsComp,
+		}
+		for rotRows.Next() {
+			if err := rotRows.Scan(rotScanArgs...); err != nil {
+				_ = rotRows.Close()
+				return nil, err
+			}
+			if len(lowerByKey) > 0 && rIdleSec > 0 && rPremReason != 0 {
+				if lb := lookupLowerBound(rHarness, rProvider, rModel); lb > int(rIdleSec) {
+					summary.PrematureRotationCount++
+				}
+			}
+			if rIsComp != 0 && rActualFirst > 0 && rEligibleSample != 0 && rHarness != "" {
+				if hk := strings.ToLower(strings.TrimSpace(rHarness)); hk != "" {
+					actual := int(rActualFirst)
+					if rNewSess != "" {
+						if _, exists := rotFirstBySession[rNewSess]; !exists {
+							rotFirstBySession[rNewSess] = actual
+						}
+					}
+					rotSamples = append(rotSamples, harnessEvalRotSample{
+						harnessName: hk,
+						newSessID:   rNewSess,
+						actual:      actual,
+					})
+					varEst := estimateColdStartVarTokens(int(rSeedChars), int(rMemChars))
+					base := actual - varEst
+					if base < 1000 {
+						base = actual / 2
+					}
+					if base > 0 {
+						baseByHarness[hk] = append(baseByHarness[hk], base)
+					}
+				}
+			}
+			if rNewSess != "" && rOldDiff != 0 && rIsForced == 0 {
+				if ns := strings.TrimSpace(rNewSess); ns != "" {
+					rotatedSessions[ns] = true
+				}
+			}
+		}
+		if err := rotRows.Err(); err != nil {
 			_ = rotRows.Close()
 			return nil, err
 		}
-		if len(summary.RecentRotations) < limit {
-			summary.RecentRotations = append(summary.RecentRotations, rec)
-		}
-		summary.RotationCount++
-		if rec.CompletedAt != "" {
-			summary.CompletedRotationCount++
-			sumActualFirstTurn += rec.ActualFirstTurnContextTokens
-			summary.TotalSavedTokens += rec.SavedTokens
-			sumPrevCompleted += rec.PrevContextTokens
-			if rec.SavedTokens <= 0 && !isForcedColdResetReason(rec.Reason) {
-				summary.NegativeSavingsCount++
-			}
-		}
-		if rec.WarmHit != nil {
-			summary.WarmActionCount++
-			if !*rec.WarmHit {
-				summary.WarmTooLateCount++
-			}
-		}
-		if rec.RecalledAfter {
-			summary.PostRotationRecallCount++
-		}
-		if len(lowerByKey) > 0 && rec.IdleSec > 0 && (rec.Reason == "cache_expired" || rec.Reason == "cost_optimal_uncertain_zone") {
-			if lb := lookupLowerBound(rec.Harness, rec.Provider, rec.Model); lb > rec.IdleSec {
-				summary.PrematureRotationCount++
-			}
-		}
-		isUnattachedLegacyCompact := (rec.Reason == "checkpoint_session" || rec.Reason == "pebble_compact") && rec.NewSessionID == ""
-		if rec.CompletedAt != "" && rec.ActualFirstTurnContextTokens > 0 && rec.Reason != "auto_compact" && !isUnattachedLegacyCompact && rec.Harness != "" {
-			if hk := strings.ToLower(strings.TrimSpace(rec.Harness)); hk != "" {
-				if rec.NewSessionID != "" {
-					if _, exists := rotFirstBySession[rec.NewSessionID]; !exists {
-						rotFirstBySession[rec.NewSessionID] = rec.ActualFirstTurnContextTokens
-					}
-				}
-				rotSamples = append(rotSamples, harnessEvalRotSample{
-					harnessName: hk,
-					newSessID:   rec.NewSessionID,
-					actual:      rec.ActualFirstTurnContextTokens,
-				})
-				varEst := estimateColdStartVarTokens(rec.SeedChars, rec.MemorySnapshotChars)
-				base := rec.ActualFirstTurnContextTokens - varEst
-				if base < 1000 {
-					base = rec.ActualFirstTurnContextTokens / 2
-				}
-				if base > 0 {
-					baseByHarness[hk] = append(baseByHarness[hk], base)
-				}
-			}
-		}
-		if rec.NewSessionID != "" &&
-			(rec.OldSessionID == "" || rec.OldSessionID != rec.NewSessionID) &&
-			!isForcedColdResetReason(rec.Reason) {
-			if ns := strings.TrimSpace(rec.NewSessionID); ns != "" {
-				rotatedSessions[ns] = true
-			}
-		}
-	}
-	if err := rotRows.Err(); err != nil {
 		_ = rotRows.Close()
-		return nil, err
 	}
-	_ = rotRows.Close()
 
 	if summary.CompletedRotationCount > 0 {
 		summary.AvgFirstTurnContextTokens = int(math.Round(float64(sumActualFirstTurn) / float64(summary.CompletedRotationCount)))
@@ -1230,23 +1336,16 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		summary.PostRotationRecallRate = math.Round(float64(summary.PostRotationRecallCount)/float64(summary.RotationCount)*10000) / 10000
 	}
 
-	// 3. Single sequential index-ordered scan of turn_telemetry produces global
-	// cache hit rate, missed cold turns, per-harness evaluations, itemized USD
-	// cost breakdown, and cache miss attribution in one pass.
-	telWhere, telArgs := `created_at >= ?`, []any{cutoff}
+	// 3. Single sequential index-ordered narrow scan of turn_telemetry produces
+	// global cache hit rate, missed cold turns, per-harness evaluations,
+	// itemized USD cost breakdown, and cache miss attribution in one pass.
+	var telRows *sql.Rows
+	var err error
 	if botID != "" {
-		telWhere = `bot_id = ? AND created_at >= ?`
-		telArgs = []any{botID, cutoff}
+		telRows, err = s.queryReadStmt(lazyStmtTurnTelemetryStatsBot, turnTelemetryStatsBotSQL, botID, cutoff)
+	} else {
+		telRows, err = s.queryReadStmt(lazyStmtTurnTelemetryStatsAll, turnTelemetryStatsAllSQL, cutoff)
 	}
-	telRows, err := s.reader().Query(
-		`
-		SELECT `+turnTelemetrySelectCols+`
-		FROM turn_telemetry
-		WHERE `+telWhere+`
-		ORDER BY created_at ASC, session_id ASC, turn ASC
-	`,
-		telArgs...,
-	)
 	if err != nil {
 		return nil, err
 	}
@@ -1260,9 +1359,9 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		hasTime   bool
 	}
 	type missedCandidate struct {
-		botID     string
-		harness   string
-		missTok   int
+		botID   string
+		harness string
+		missTok int
 	}
 
 	evalAgg := newHarnessEvalAggregator(rotFirstBySession, baseByHarness)
@@ -1275,18 +1374,54 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	var sumWrite5m, sumWrite1h, sumCacheRead, sumUncachedIn, sumOutput, sumLongSurcharge, sumTotal, sumSavings float64
 	var missAttr CacheMissAttribution
 
+	var (
+		tSess, tBot, tHarness, tProvider, tModel, tColdReason, tCreatedAt      string
+		tTurn, tInTok, tOutTok, tCacheRead, tCacheWrite, tCacheWrite1h         int64
+		tCtxTok, tFirstStepTok, tPassiveHit, tIdleSec, tEffTTL, tIntentional   int64
+		tHasTools, tDurationMs                                                 int64
+		tCacheHitRate                                                          float64
+	)
+	telScanArgs := []any{
+		&tSess, &tTurn, &tBot, &tHarness, &tProvider, &tModel,
+		&tInTok, &tOutTok, &tCacheRead, &tCacheWrite, &tCacheWrite1h,
+		&tCtxTok, &tFirstStepTok, &tCacheHitRate,
+		&tPassiveHit, &tIdleSec, &tEffTTL, &tIntentional,
+		&tColdReason, &tHasTools, &tDurationMs, &tCreatedAt,
+	}
+
 	for telRows.Next() {
-		r, scanErr := scanTurnTelemetryRow(telRows)
-		if scanErr != nil {
+		if scanErr := telRows.Scan(telScanArgs...); scanErr != nil {
 			_ = telRows.Close()
 			return nil, scanErr
+		}
+		r := TurnTelemetryRow{
+			SessionID:              tSess,
+			Turn:                   int(tTurn),
+			BotID:                  tBot,
+			Harness:                tHarness,
+			Provider:               tProvider,
+			Model:                  tModel,
+			InputTokens:            int(tInTok),
+			OutputTokens:           int(tOutTok),
+			CacheReadTokens:        tCacheRead,
+			CacheWriteTokens:       tCacheWrite,
+			CacheWrite1hTokens:     tCacheWrite1h,
+			ContextTokens:          int(tCtxTok),
+			FirstStepContextTokens: int(tFirstStepTok),
+			CacheHitRate:           tCacheHitRate,
+			PassiveHit:             int(tPassiveHit),
+			IdleSec:                int(tIdleSec),
+			EffectiveTTLSec:        int(tEffTTL),
+			ColdReason:             ColdReason(strings.TrimSpace(tColdReason)),
+			HasTools:               tHasTools != 0,
+			DurationMs:             tDurationMs,
 		}
 		warmEvaluated, warmRate := evalAgg.addTurn(r)
 		if r.PassiveHit >= 0 {
 			globalEvalCount++
 			if r.PassiveHit != 0 {
 				globalHitSum += 1.0
-			} else if !isIntentionalNonRotationDecision(r.RotateDecision) {
+			} else if tIntentional == 0 {
 				missTok := r.FirstStepContextTokens
 				if missTok <= 0 {
 					missTok = r.ContextTokens
@@ -1334,10 +1469,10 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		sumTotal += cb.TotalUSD
 		sumSavings += cb.EstimatedCacheSavingsUSD
 
-		createdAt, hasTime := parseFixedUTC(r.CreatedAt)
+		createdAt, hasTime := parseFixedUTC(tCreatedAt)
 		if !hasTime {
 			var parseErr error
-			createdAt, parseErr = time.Parse(time.RFC3339Nano, r.CreatedAt)
+			createdAt, parseErr = time.Parse(time.RFC3339Nano, tCreatedAt)
 			hasTime = parseErr == nil
 		}
 		prev, hasPrev := prevByBot[r.BotID]

@@ -125,8 +125,10 @@ type portableMetaSnapshot struct {
 }
 
 type cacheWindowProfilesSnapshot struct {
-	list  []CacheWindowProfile
-	byKey map[string]CacheWindowProfile
+	list            []CacheWindowProfile
+	byKey           map[string]CacheWindowProfile
+	lowerByKey      map[string]int
+	profileTTLByKey map[string]int
 }
 
 type vaultRecordsSnapshot struct {

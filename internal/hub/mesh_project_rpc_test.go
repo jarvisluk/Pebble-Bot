@@ -3,12 +3,12 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"context"
 	"errors"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"os"
 	"path/filepath"
 	"strings"
@@ -330,3 +330,22 @@ func TestHubMeshProjectAttachMultiRootAndMismatch(t *testing.T) {
 		t.Fatalf("expected ErrRootCommitMismatch over mesh for unrelated repo, got %v", err)
 	}
 }
+
+func BenchmarkWriteMeshProjectRPCFrame(b *testing.B) {
+	req := MeshProjectRPCRequest{
+		Action: "project_probe",
+		Args:   []byte(`{"path":"/tmp/demo-repo","includeInstructions":true}`),
+	}
+	var sink discardWriter
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := writeMeshProjectRPCFrame(&sink, req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+type discardWriter struct{}
+
+func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }

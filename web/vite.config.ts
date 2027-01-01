@@ -288,13 +288,42 @@ export default defineConfig({
           }
           if (
             id.includes('/src/components/ChatView.tsx') ||
-            id.includes('/src/components/chat/MessageRow.tsx') ||
-            id.includes('/src/components/chat/ChatMessageList.tsx') ||
-            id.includes('/src/components/chat/ChatComposer.tsx') ||
-            id.includes('/src/components/chat/ChatComposerController.tsx') ||
             id.includes('/src/components/chat/ChatHeader.tsx')
           ) {
             return 'chat-view';
+          }
+          if (
+            id.includes('/src/components/chat/ChatComposer.tsx') ||
+            id.includes('/src/components/chat/ChatComposerController.tsx') ||
+            id.includes('/src/components/chat/ComposerAttachmentMenu.tsx') ||
+            id.includes('/src/components/chat/ComposerAttachmentSheet.tsx') ||
+            id.includes('/src/components/chat/useChatAutocomplete.ts')
+          ) {
+            return 'chat-composer';
+          }
+          if (
+            id.includes('/src/components/chat/ChatMessageList.tsx') ||
+            id.includes('/src/components/chat/MessageRow.tsx') ||
+            id.includes('/src/components/chat/BackgroundActivityRow.tsx') ||
+            id.includes('/src/components/chat/MessageAttachments.tsx') ||
+            id.includes('/src/components/chat/useSearchHighlight.ts')
+          ) {
+            return 'chat-message-list';
+          }
+          if (
+            id.includes('/src/components/chat/MessageReplyUi.tsx') ||
+            id.includes('/src/lib/api.ts') ||
+            id.includes('/src/lib/liveTurn.ts') ||
+            id.includes('/src/lib/liveTurnStore.ts') ||
+            id.includes('/src/lib/chatOutbox.ts') ||
+            id.includes('/src/lib/hubSync.ts') ||
+            id.includes('/src/lib/tasks.ts') ||
+            id.includes('/src/lib/i18n.browser.ts') ||
+            id.includes('/src/lib/theme.ts') ||
+            id.includes('/src/lib/composerModel.ts') ||
+            id.includes('/src/lib/composerPrediction.ts')
+          ) {
+            return 'chat-core';
           }
           return undefined;
         },

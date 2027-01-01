@@ -63,12 +63,29 @@ internal fun BoxScope.ChatComposer(
     voiceControllerOverride: VoiceInputController? = null
 ) {
     val p = LocalPalette.current; val context = LocalContext.current; val hostView = LocalView.current; val viewConfig = LocalViewConfiguration.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }; var selectedImageAttachmentId by remember(botId) { mutableStateOf<String?>(null) }; var menuImageAttachmentId by remember(botId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(pendingAttachments.map { it.id }) {
-        val currentImageIds = pendingAttachments.filter { it.isImage }.map { it.id }
-        if (selectedImageAttachmentId != null && selectedImageAttachmentId !in currentImageIds) {
+    val pendingAttachmentIds = remember(pendingAttachments) { pendingAttachments.map { it.id } }
+    val imageAttachmentIds = remember(pendingAttachments) {
+        val ids = HashSet<String>(pendingAttachments.size)
+        for (att in pendingAttachments) {
+            if (att.isImage) ids.add(att.id)
+        }
+        ids
+    }
+    val imageIndexById = remember(pendingAttachments) {
+        val map = HashMap<String, Int>(pendingAttachments.size)
+        var nextIdx = 1
+        for (att in pendingAttachments) {
+            if (att.isImage) {
+                map[att.id] = nextIdx++
+            }
+        }
+        map
+    }
+    LaunchedEffect(pendingAttachmentIds) {
+        if (selectedImageAttachmentId != null && selectedImageAttachmentId !in imageAttachmentIds) {
             selectedImageAttachmentId = null
         }
-        if (menuImageAttachmentId != null && menuImageAttachmentId !in currentImageIds) {
+        if (menuImageAttachmentId != null && menuImageAttachmentId !in imageAttachmentIds) {
             menuImageAttachmentId = null
         }
     }
@@ -80,7 +97,7 @@ internal fun BoxScope.ChatComposer(
     val isImmediateSlashDraft by remember(textFieldState, pendingForward) {
         derivedStateOf { pendingForward == null && isImmediateSlashDraft(textFieldState.text) }
     }
-    val sendableAtts = ai.pebble.android.data.sendableAttachments(pendingAttachments); val hasContent = hasText || sendableAtts.isNotEmpty() || pendingForward != null; val hasUploading = ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments); val effectiveHarness = resolveEffectiveBotHarness(bot, store.settings); val activePermMode = store.resolveEffectiveBotPermissionMode(bot, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(effectiveHarness)?.title?.takeIf { it.isNotBlank() } ?: effectiveHarness.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
+    val sendableAtts = remember(pendingAttachments) { ai.pebble.android.data.sendableAttachments(pendingAttachments) }; val hasContent = hasText || sendableAtts.isNotEmpty() || pendingForward != null; val hasUploading = remember(pendingAttachments) { ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments) }; val effectiveHarness = resolveEffectiveBotHarness(bot, store.settings); val activePermMode = store.resolveEffectiveBotPermissionMode(bot, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(effectiveHarness)?.title?.takeIf { it.isNotBlank() } ?: effectiveHarness.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) { if (effectiveHarness.isNotEmpty() && store.isConnected && rawEffectiveModel.isNotEmpty() && store.models[effectiveHarness].isNullOrEmpty()) { runCatching { store.loadModels(effectiveHarness) } } }
     if (chatSettingsOpen) { ChatSettingsSheet(store = store, botId = bot?.id ?: botId, bot = bot, pal = pal, onDismiss = { chatSettingsOpen = false }, onCustomSave = onCustomUpdateRuntime) }
     if (wakeupSheetOpen) {
@@ -508,9 +525,8 @@ internal fun BoxScope.ChatComposer(
             Column(modifier = Modifier .padding(start = hPad, end = hPad, top = if (inDesktopSidebar) 10.dp else 24.dp, bottom = if (inDesktopSidebar) 10.dp else 8.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 topDock?.invoke(); val effectiveResume: (suspend () -> Unit) = onResumeQueue ?: { store.resumeBotQueue(botId) }
                 AnimatedVisibility(visible = pendingAttachments.isNotEmpty(), enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)) {
-                    val imageIds = pendingAttachments.filter { it.isImage }.map { it.id }
                     Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()) .padding(end = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        pendingAttachments.forEach { att -> val imgIdx = if (att.isImage) imageIds.indexOf(att.id) + 1 else 0
+                        pendingAttachments.forEach { att -> val imgIdx = if (att.isImage) (imageIndexById[att.id] ?: 0) else 0
                             Box(modifier = Modifier.padding(top = 10.dp, end = 10.dp)) {
                                 val borderColor = if (att.error != null) p.danger else p.s2
                                 if (att.isImage) {

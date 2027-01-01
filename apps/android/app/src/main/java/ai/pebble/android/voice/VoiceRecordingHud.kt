@@ -34,6 +34,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -437,15 +439,18 @@ private fun AudioLevelBarsHost(
     inactiveColor: androidx.compose.ui.graphics.Color,
 ) {
     if (audioLevelFlow != null) {
-        val level by audioLevelFlow.collectAsState()
+        val levelState = audioLevelFlow.collectAsState()
+        val levelProvider = remember(levelState) { { levelState.value } }
         AudioLevelBars(
-            levelProvider = { level },
+            levelProvider = levelProvider,
             activeColor = activeColor,
             inactiveColor = inactiveColor,
         )
     } else {
+        val levelState = rememberUpdatedState(fallbackLevel)
+        val levelProvider = remember(levelState) { { levelState.value } }
         AudioLevelBars(
-            levelProvider = { fallbackLevel },
+            levelProvider = levelProvider,
             activeColor = activeColor,
             inactiveColor = inactiveColor,
         )

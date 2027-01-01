@@ -431,15 +431,21 @@ final class ProfileRouteHintsStore: @unchecked Sendable {
         return a == b || a.hasPrefix(b) || b.hasPrefix(a)
     }
 
+    private static let codecLock = NSLock()
+    private static let sharedDecoder = JSONDecoder()
+    private static let sharedEncoder = JSONEncoder()
+
     private func ensureLoadedLocked() {
         guard !loaded else { return }
         loaded = true
-        guard let data = userDefaults.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([String: ProfileRouteHintRecord].self, from: data) else {
+        guard let data = userDefaults.data(forKey: defaultsKey) else {
             records = [:]
             return
         }
-        records = decoded
+        Self.codecLock.lock()
+        let decoded = try? Self.sharedDecoder.decode([String: ProfileRouteHintRecord].self, from: data)
+        Self.codecLock.unlock()
+        records = decoded ?? [:]
     }
 
     private func persistLocked() {
@@ -453,7 +459,10 @@ final class ProfileRouteHintsStore: @unchecked Sendable {
                 records.removeValue(forKey: staleKey)
             }
         }
-        if let data = try? JSONEncoder().encode(records) {
+        Self.codecLock.lock()
+        let data = try? Self.sharedEncoder.encode(records)
+        Self.codecLock.unlock()
+        if let data {
             userDefaults.set(data, forKey: defaultsKey)
         }
     }
@@ -467,7 +476,10 @@ final class ProfileRouteHintsStore: @unchecked Sendable {
 
         if !legacyHintKey.isEmpty,
            let wData = userDefaults.data(forKey: Self.legacyWinnersKeyV1),
-           let wMap = try? JSONDecoder().decode([String: LegacyCachedEndpointRoute].self, from: wData),
+           let wMap: [String: LegacyCachedEndpointRoute] = {
+               Self.codecLock.lock(); defer { Self.codecLock.unlock() }
+               return try? Self.sharedDecoder.decode([String: LegacyCachedEndpointRoute].self, from: wData)
+           }(),
            let w = wMap[legacyHintKey],
            (ttl <= 0 || (now - w.savedAt) <= ttl) {
             winner = ProfileRouteWinner(endpoint: w.endpoint, isStandby: w.isStandby, isTunnel: w.isTunnel, savedAt: w.savedAt)

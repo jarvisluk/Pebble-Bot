@@ -6,87 +6,160 @@ import (
 	"bot-hub/internal/node"
 	"cmp"
 	"context"
-	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
+
+const clusterContextSlowThreshold = 25 * time.Millisecond
+
+// ClusterContextMetrics captures lock-free observability counters for BuildBotClusterContext.
+type ClusterContextMetrics struct {
+	Calls     uint64
+	CacheHits uint64
+	SlowCalls uint64
+	TotalNs   uint64
+	LastNodes int64
+}
+
+var (
+	clusterCtxCalls     atomic.Uint64
+	clusterCtxCacheHits atomic.Uint64
+	clusterCtxSlowCalls atomic.Uint64
+	clusterCtxTotalNs   atomic.Uint64
+	clusterCtxLastNodes atomic.Int64
+)
+
+// ClusterContextStats returns a snapshot of BuildBotClusterContext telemetry counters.
+func ClusterContextStats() ClusterContextMetrics {
+	return ClusterContextMetrics{
+		Calls:     clusterCtxCalls.Load(),
+		CacheHits: clusterCtxCacheHits.Load(),
+		SlowCalls: clusterCtxSlowCalls.Load(),
+		TotalNs:   clusterCtxTotalNs.Load(),
+		LastNodes: clusterCtxLastNodes.Load(),
+	}
+}
 
 // FormatClusterNodesContext renders a compact per-node cluster capacity snapshot
 // for injection into the dynamic turn prompt (never static system prompt, to preserve
 // LLM prompt caching).
 func FormatClusterNodesContext(peers []execplane.PeerCapability, reservedFn func(execplane.PeerCapability) int) string {
-	eligible := make([]execplane.PeerCapability, 0, len(peers))
-	for _, p := range peers {
+	eligibleIdx := make([]int, 0, len(peers))
+	for i := range peers {
+		p := &peers[i]
 		if !p.Online || p.IsClientOnly() {
 			continue
 		}
-		eligible = append(eligible, p)
+		eligibleIdx = append(eligibleIdx, i)
 	}
-	if len(eligible) == 0 {
+	if len(eligibleIdx) == 0 {
 		return ""
 	}
-	sort.SliceStable(eligible, func(i, j int) bool {
-		a, b := eligible[i], eligible[j]
-		if a.IsLocal != b.IsLocal {
-			return a.IsLocal
-		}
-		ka := cmp.Or(strings.TrimSpace(a.Name), strings.TrimSpace(a.PeerID))
-		kb := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.PeerID))
-		if ka != kb {
-			return ka < kb
-		}
-		return strings.TrimSpace(a.PeerID) < strings.TrimSpace(b.PeerID)
-	})
+	if len(eligibleIdx) > 1 {
+		sort.SliceStable(eligibleIdx, func(i, j int) bool {
+			a, b := &peers[eligibleIdx[i]], &peers[eligibleIdx[j]]
+			if a.IsLocal != b.IsLocal {
+				return a.IsLocal
+			}
+			ka := cmp.Or(strings.TrimSpace(a.Name), strings.TrimSpace(a.PeerID))
+			kb := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.PeerID))
+			if ka != kb {
+				return ka < kb
+			}
+			return strings.TrimSpace(a.PeerID) < strings.TrimSpace(b.PeerID)
+		})
+	}
 
-	lines := make([]string, 0, len(eligible)+1)
-	lines = append(lines, "## Cluster Nodes")
-	for _, p := range eligible {
-		name := p.DisplayName()
-		var meta []string
+	var b strings.Builder
+	b.Grow(18 + len(eligibleIdx)*72)
+	b.WriteString("## Cluster Nodes")
+	var numBuf [64]byte
+
+	for _, idx := range eligibleIdx {
+		p := &peers[idx]
+		b.WriteString("\n- ")
+		b.WriteString(p.DisplayName())
+
+		hasMeta := false
+		writeMetaSep := func() {
+			if !hasMeta {
+				b.WriteString(" (")
+				hasMeta = true
+			} else {
+				b.WriteString(", ")
+			}
+		}
+
 		if p.IsLocal {
-			meta = append(meta, "local")
+			writeMetaSep()
+			b.WriteString("local")
 		} else if id := strings.TrimSpace(p.PeerID); id != "" {
-			meta = append(meta, id)
+			writeMetaSep()
+			b.WriteString(id)
 		}
 
 		osStr := strings.TrimSpace(p.OS)
 		archStr := strings.TrimSpace(p.Arch)
 		if osStr != "" && archStr != "" {
-			meta = append(meta, osStr+"/"+archStr)
+			writeMetaSep()
+			b.WriteString(osStr)
+			b.WriteByte('/')
+			b.WriteString(archStr)
 		} else if osStr != "" {
-			meta = append(meta, osStr)
+			writeMetaSep()
+			b.WriteString(osStr)
 		} else if archStr != "" {
-			meta = append(meta, archStr)
+			writeMetaSep()
+			b.WriteString(archStr)
 		}
 
 		switch {
 		case p.CPUCores > 0 && p.MemoryGB > 0:
-			meta = append(meta, fmt.Sprintf("%dc/%dGB", p.CPUCores, p.MemoryGB))
+			writeMetaSep()
+			b.Write(strconv.AppendInt(numBuf[:0], int64(p.CPUCores), 10))
+			b.WriteString("c/")
+			b.Write(strconv.AppendInt(numBuf[:0], int64(p.MemoryGB), 10))
+			b.WriteString("GB")
 		case p.CPUCores > 0:
-			meta = append(meta, fmt.Sprintf("%dc", p.CPUCores))
+			writeMetaSep()
+			b.Write(strconv.AppendInt(numBuf[:0], int64(p.CPUCores), 10))
+			b.WriteByte('c')
 		case p.MemoryGB > 0:
-			meta = append(meta, fmt.Sprintf("%dGB", p.MemoryGB))
+			writeMetaSep()
+			b.Write(strconv.AppendInt(numBuf[:0], int64(p.MemoryGB), 10))
+			b.WriteString("GB")
 		}
 
 		if p.HasDiscreteGPU {
+			writeMetaSep()
 			gpu := strings.TrimSpace(p.GPUName)
 			if gpu == "" {
 				gpu = "gpu"
 			}
+			b.WriteString(gpu)
 			if p.GPUMemoryGB > 0 {
-				gpu += fmt.Sprintf(" %dGB", p.GPUMemoryGB)
+				b.WriteByte(' ')
+				b.Write(strconv.AppendInt(numBuf[:0], int64(p.GPUMemoryGB), 10))
+				b.WriteString("GB")
 			}
-			meta = append(meta, gpu)
 		}
 
 		if p.OnBattery {
-			meta = append(meta, "battery")
+			writeMetaSep()
+			b.WriteString("battery")
+		}
+
+		if hasMeta {
+			b.WriteByte(')')
 		}
 
 		reserved := 0
 		if reservedFn != nil {
-			reserved = reservedFn(p)
+			reserved = reservedFn(*p)
 		}
 		active := p.ActiveTasks + reserved
 		if active < 0 {
@@ -94,21 +167,20 @@ func FormatClusterNodesContext(peers []execplane.PeerCapability, reservedFn func
 		}
 		capSlots := p.EffectiveSlotCap()
 
-		status := fmt.Sprintf("%d/%d tasks", active, capSlots)
+		b.WriteString(": ")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(active), 10))
+		b.WriteByte('/')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(capSlots), 10))
+		b.WriteString(" tasks")
 		if active >= capSlots {
-			status += " [FULL]"
+			b.WriteString(" [FULL]")
 		}
 		if p.Load1m > 0 {
-			status += fmt.Sprintf(", load %.1f", p.Load1m)
-		}
-
-		if len(meta) > 0 {
-			lines = append(lines, fmt.Sprintf("- %s (%s): %s", name, strings.Join(meta, ", "), status))
-		} else {
-			lines = append(lines, fmt.Sprintf("- %s: %s", name, status))
+			b.WriteString(", load ")
+			b.Write(strconv.AppendFloat(numBuf[:0], p.Load1m, 'f', 1, 64))
 		}
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 // clusterContextPeers collects only the lightweight hardware, online, and active-task
@@ -218,8 +290,14 @@ func (h *Hub) BuildBotClusterContext(ctx context.Context) string {
 	if h == nil {
 		return ""
 	}
+	start := time.Now()
+	cacheHit := false
 	peers := h.clusterContextPeers()
 	if len(peers) < 2 {
+		elapsed := time.Since(start)
+		clusterCtxCalls.Add(1)
+		clusterCtxTotalNs.Add(uint64(elapsed))
+		clusterCtxLastNodes.Store(int64(len(peers)))
 		return ""
 	}
 	var reservedFn func(execplane.PeerCapability) int
@@ -234,5 +312,21 @@ func (h *Hub) BuildBotClusterContext(ctx context.Context) string {
 			}
 		}
 	}
-	return FormatClusterNodesContext(peers, reservedFn)
+	out := FormatClusterNodesContext(peers, reservedFn)
+	elapsed := time.Since(start)
+	clusterCtxCalls.Add(1)
+	if cacheHit {
+		clusterCtxCacheHits.Add(1)
+	}
+	clusterCtxTotalNs.Add(uint64(elapsed))
+	clusterCtxLastNodes.Store(int64(len(peers)))
+	if elapsed >= clusterContextSlowThreshold {
+		clusterCtxSlowCalls.Add(1)
+		h.LogDiag("warn", "cluster", "cluster_context_slow", map[string]string{
+			"latencyMs": strconv.FormatInt(elapsed.Milliseconds(), 10),
+			"peerCount": strconv.Itoa(len(peers)),
+			"cacheHit":  strconv.FormatBool(cacheHit),
+		})
+	}
+	return out
 }

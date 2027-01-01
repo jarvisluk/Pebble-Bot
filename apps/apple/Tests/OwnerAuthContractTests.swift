@@ -28,6 +28,7 @@ enum OwnerAuthContractTests {
         testOnDeviceHeadersAndGoldenProof()
         testErrorCodeMappingAndRetryAfter()
         testRoutingPolicy()
+        testConcurrentRFC3339Formatting()
         print("OwnerAuthContractTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)
@@ -170,5 +171,29 @@ enum OwnerAuthContractTests {
             ),
             "local macOS targeting local host preserves local host OS auth"
         )
+    }
+
+    private static func testConcurrentRFC3339Formatting() {
+        let verifiedAt = Date(timeIntervalSince1970: 1_798_718_400)
+        let lock = NSLock()
+        var mismatchCount = 0
+        DispatchQueue.concurrentPerform(iterations: 200) { idx in
+            let d = verifiedAt.addingTimeInterval(TimeInterval(idx % 5))
+            let actual = OwnerAuthProofBuilder.formatVerifiedAtRFC3339(d)
+            let expected: String
+            switch idx % 5 {
+            case 0: expected = "2026-12-31T12:00:00Z"
+            case 1: expected = "2026-12-31T12:00:01Z"
+            case 2: expected = "2026-12-31T12:00:02Z"
+            case 3: expected = "2026-12-31T12:00:03Z"
+            default: expected = "2026-12-31T12:00:04Z"
+            }
+            if actual != expected {
+                lock.lock()
+                mismatchCount += 1
+                lock.unlock()
+            }
+        }
+        expectEqual(mismatchCount, 0, "concurrent formatVerifiedAtRFC3339 is deterministic and thread-safe")
     }
 }

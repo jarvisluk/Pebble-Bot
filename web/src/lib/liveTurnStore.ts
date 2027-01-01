@@ -33,28 +33,46 @@ function computeLiveTurnHasOutput(lt: LiveTurnState | undefined): boolean {
   return false;
 }
 
-function sameLiveTurnMeta(a: LiveTurnMeta | undefined, b: LiveTurnMeta | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.turnId === b.turnId &&
-    a.sessionId === b.sessionId &&
-    a.turn === b.turn &&
-    a.startedAt === b.startedAt &&
-    a.afterMessageId === b.afterMessageId &&
-    a.hasOutput === b.hasOutput
-  );
-}
-
-function toLiveTurnMeta(lt: LiveTurnState | undefined): LiveTurnMeta | undefined {
+function toLiveTurnMeta(
+  lt: LiveTurnState | undefined,
+  prevMeta?: LiveTurnMeta,
+  prevLt?: LiveTurnState,
+): LiveTurnMeta | undefined {
   if (!lt) return undefined;
+  const turnId = lt.turnId || '';
+  const startedAt = lt.startedAt ?? 0;
+  // Fast path: during monotonic streaming appends on the same turn, reuse
+  // hasOutput: true without re-scanning up to 64 KB of text for whitespace.
+  const hasOutput =
+    prevMeta &&
+    prevMeta.hasOutput &&
+    prevMeta.turnId === turnId &&
+    prevLt &&
+    ((lt.text && lt.text.length >= prevLt.text.length) ||
+      (lt.interimText && lt.interimText.length >= prevLt.interimText.length) ||
+      (lt.toolCount ?? 0) > 0 ||
+      (lt.steps && lt.steps.length > 0) ||
+      (lt.segments && lt.segments.length > 0))
+      ? true
+      : computeLiveTurnHasOutput(lt);
+  if (
+    prevMeta &&
+    prevMeta.turnId === turnId &&
+    prevMeta.sessionId === lt.sessionId &&
+    prevMeta.turn === lt.turn &&
+    prevMeta.startedAt === startedAt &&
+    prevMeta.afterMessageId === lt.afterMessageId &&
+    prevMeta.hasOutput === hasOutput
+  ) {
+    return prevMeta;
+  }
   return {
-    turnId: lt.turnId || '',
+    turnId,
     sessionId: lt.sessionId,
     turn: lt.turn,
-    startedAt: lt.startedAt ?? 0,
+    startedAt,
     afterMessageId: lt.afterMessageId,
-    hasOutput: computeLiveTurnHasOutput(lt),
+    hasOutput,
   };
 }
 
@@ -167,11 +185,11 @@ export class LiveTurnStore {
       if (!(botId in prev)) return;
       const next: LiveTurnMap = { ...prev };
       delete next[botId];
-      this.commit(prev, Object.keys(next).length === 0 ? EMPTY_LIVE_TURN_MAP : next);
+      this.commitSingleBot(botId, cur, undefined, Object.keys(next).length === 0 ? EMPTY_LIVE_TURN_MAP : next);
       return;
     }
     const next: LiveTurnMap = { ...prev, [botId]: state };
-    this.commit(prev, next);
+    this.commitSingleBot(botId, cur, state, next);
   };
 
   updateBot = (
@@ -193,6 +211,63 @@ export class LiveTurnStore {
     if (Object.keys(prev).length === 0) return;
     this.commit(prev, EMPTY_LIVE_TURN_MAP);
   };
+
+  private commitSingleBot(
+    botId: string,
+    prevState: LiveTurnState | undefined,
+    nextState: LiveTurnState | undefined,
+    next: LiveTurnMap,
+  ): void {
+    const prevSidebar = this.sidebarSnapshot;
+    const oldSummary = prevSidebar[botId];
+    let sidebarChanged = false;
+    if (!nextState) {
+      sidebarChanged = oldSummary !== undefined;
+    } else if (
+      !oldSummary ||
+      oldSummary.lastTool !== nextState.lastTool ||
+      oldSummary.interimKind !== nextState.interimKind
+    ) {
+      sidebarChanged = true;
+    }
+
+    if (sidebarChanged) {
+      if (next === EMPTY_LIVE_TURN_MAP) {
+        this.sidebarSnapshot = EMPTY_SIDEBAR_LIVE_TURNS;
+      } else if (!nextState) {
+        const nextSidebar: SidebarLiveTurnsMap = { ...prevSidebar };
+        delete nextSidebar[botId];
+        this.sidebarSnapshot = nextSidebar;
+      } else {
+        this.sidebarSnapshot = {
+          ...prevSidebar,
+          [botId]: { lastTool: nextState.lastTool, interimKind: nextState.interimKind },
+        };
+      }
+    }
+
+    this.map = next;
+
+    const prevMeta = this.metaCache.get(botId);
+    const nextMeta = toLiveTurnMeta(nextState, prevMeta, prevState);
+    const metaChanged = nextMeta !== prevMeta;
+    if (metaChanged) {
+      if (nextMeta) {
+        this.metaCache.set(botId, nextMeta);
+      } else {
+        this.metaCache.delete(botId);
+      }
+    }
+
+    notifySet(this.botListeners.get(botId));
+    if (metaChanged) {
+      notifySet(this.metaListeners.get(botId));
+    }
+    if (sidebarChanged) {
+      notifySet(this.sidebarListeners);
+    }
+    notifySet(this.globalListeners);
+  }
 
   private commit(prev: LiveTurnMap, next: LiveTurnMap): void {
     const changedBots: string[] = [];
@@ -254,8 +329,8 @@ export class LiveTurnStore {
     for (let i = 0; i < changedBots.length; i += 1) {
       const k = changedBots[i];
       const prevMeta = this.metaCache.get(k);
-      const nextMeta = toLiveTurnMeta(next[k]);
-      if (!sameLiveTurnMeta(prevMeta, nextMeta)) {
+      const nextMeta = toLiveTurnMeta(next[k], prevMeta, prev[k]);
+      if (nextMeta !== prevMeta) {
         if (nextMeta) {
           this.metaCache.set(k, nextMeta);
         } else {

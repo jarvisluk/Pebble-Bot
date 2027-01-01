@@ -87,10 +87,35 @@ func (s *Store) loadCacheWindowProfilesSnapshot() (cacheWindowProfilesSnapshot, 
 			return cacheWindowProfilesSnapshot{}, err
 		}
 		byKey := make(map[string]CacheWindowProfile, len(list))
+		lowerByKey := make(map[string]int, len(list)*2)
+		profileTTLByKey := make(map[string]int, len(list)*2)
 		for _, p := range list {
 			byKey[p.ProfileKey] = p
+			pk := strings.TrimSpace(p.ProfileKey)
+			canonKey := cachewindow.NormalizeTarget(p.Harness, p.Provider, p.Model, "").Key()
+			if p.LowerBoundSec > 0 {
+				if pk != "" && p.LowerBoundSec > lowerByKey[pk] {
+					lowerByKey[pk] = p.LowerBoundSec
+				}
+				if p.LowerBoundSec > lowerByKey[canonKey] {
+					lowerByKey[canonKey] = p.LowerBoundSec
+				}
+			}
+			if p.EstimatedTTLSec > 0 {
+				if pk != "" && p.EstimatedTTLSec > profileTTLByKey[pk] {
+					profileTTLByKey[pk] = p.EstimatedTTLSec
+				}
+				if p.EstimatedTTLSec > profileTTLByKey[canonKey] {
+					profileTTLByKey[canonKey] = p.EstimatedTTLSec
+				}
+			}
 		}
-		snap := cacheWindowProfilesSnapshot{list: list, byKey: byKey}
+		snap := cacheWindowProfilesSnapshot{
+			list:            list,
+			byKey:           byKey,
+			lowerByKey:      lowerByKey,
+			profileTTLByKey: profileTTLByKey,
+		}
 		s.cacheWindowProfilesCache.put(struct{}{}, ver, snap, 1)
 		return snap, nil
 	}

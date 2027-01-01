@@ -351,8 +351,11 @@ func frontmatterBodyStartLine(raw string) int {
 	return 1
 }
 func splitLongLine(line string, maxRunes int) []string {
+	if maxRunes <= 0 || len(line) <= maxRunes {
+		return []string{line}
+	}
 	runes := []rune(line)
-	if len(runes) <= maxRunes || maxRunes <= 0 {
+	if len(runes) <= maxRunes {
 		return []string{line}
 	}
 	var out []string

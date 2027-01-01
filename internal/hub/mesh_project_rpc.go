@@ -75,6 +75,13 @@ func (s *meshProjectRPCServer) Close() {
 	}
 }
 
+var meshProjectRPCWriteBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
 func writeMeshProjectRPCFrame(w io.Writer, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -83,17 +90,27 @@ func writeMeshProjectRPCFrame(w io.Writer, v any) error {
 	if len(raw) > maxMeshProjectRPCFrameBytes {
 		return fmt.Errorf("mesh project rpc frame exceeds %d bytes", maxMeshProjectRPCFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
-	if _, err := w.Write(hdr[:]); err != nil {
+	total := 4 + len(raw)
+	if total <= 64*1024 {
+		bp := meshProjectRPCWriteBufPool.Get().(*[]byte)
+		buf := (*bp)[:0]
+		if cap(buf) < total {
+			buf = make([]byte, total)
+		} else {
+			buf = buf[:total]
+		}
+		binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
+		copy(buf[4:], raw)
+		_, err = w.Write(buf)
+		*bp = buf[:0]
+		meshProjectRPCWriteBufPool.Put(bp)
 		return err
 	}
-	if len(raw) > 0 {
-		if _, err := w.Write(raw); err != nil {
-			return err
-		}
-	}
-	return nil
+	buf := make([]byte, total)
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
+	copy(buf[4:], raw)
+	_, err = w.Write(buf)
+	return err
 }
 
 func readMeshProjectRPCFrame(r io.Reader, dst any) error {

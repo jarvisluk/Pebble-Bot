@@ -374,9 +374,11 @@ func extractTrigramsMask(s string, dst map[uint64]uint8, mask uint8) {
 	}
 }
 type searchCacheFlight struct {
-	done chan struct{}
-	snap *searchCacheSnapshot
-	err  error
+	done     chan struct{}
+	gen      uint64
+	snap     *searchCacheSnapshot
+	overflow bool
+	err      error
 }
 
 var searchCacheLoadFn func(ctx context.Context, s *Store) (*searchCacheSnapshot, bool, error)
@@ -912,15 +914,19 @@ type uniChunkHit struct {
 }
 
 type searchUniScratch struct {
-	slab    []uniChunkHit
-	byChunk map[int32]int32
+	slab      []uniChunkHit
+	byChunk   map[int32]int32
+	orSlab    []uniChunkHit
+	orByChunk map[int32]int32
 }
 
 var searchUniScratchPool = sync.Pool{
 	New: func() any {
 		return &searchUniScratch{
-			slab:    make([]uniChunkHit, 0, 128),
-			byChunk: make(map[int32]int32, 128),
+			slab:      make([]uniChunkHit, 0, 128),
+			byChunk:   make(map[int32]int32, 128),
+			orSlab:    make([]uniChunkHit, 0, 64),
+			orByChunk: make(map[int32]int32, 64),
 		}
 	},
 }
@@ -974,6 +980,16 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			sc.byChunk = make(map[int32]int32, 128)
 		} else {
 			clear(sc.byChunk)
+		}
+		if cap(sc.orSlab) > 4096 {
+			sc.orSlab = make([]uniChunkHit, 0, 64)
+		} else {
+			sc.orSlab = sc.orSlab[:0]
+		}
+		if len(sc.orByChunk) > 1024 {
+			sc.orByChunk = make(map[int32]int32, 64)
+		} else {
+			clear(sc.orByChunk)
 		}
 		searchUniScratchPool.Put(sc)
 	}()
@@ -1074,8 +1090,8 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		}
 		return len(qualified)
 	}
-	byChunk := make(map[int32]int32, 64)
-	var slab []uniChunkHit
+	clear(sc.orByChunk)
+	byChunk, slab := sc.orByChunk, sc.orSlab[:0]
 	for _, g := range groups {
 		ghits, ok := evalGroup(g.subs)
 		if !ok {
@@ -1113,14 +1129,39 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 	if len(longTokens) == 0 || snap.totalChunks == 0 {
 		return 0
 	}
-	triSet := make(map[uint64]struct{}, 16)
+	scTri := searchTriScratchPool.Get().(*searchTriScratch)
+	defer func() {
+		if len(scTri.triSet) > 256 {
+			scTri.triSet = make(map[uint64]struct{}, 16)
+		} else {
+			clear(scTri.triSet)
+		}
+		if cap(scTri.postingLists) > 256 {
+			scTri.postingLists = make([][]memTriPosting, 0, 16)
+		} else {
+			clear(scTri.postingLists)
+			scTri.postingLists = scTri.postingLists[:0]
+		}
+		if len(scTri.candsByChunk) > 1024 {
+			scTri.candsByChunk = make(map[int32]int32, 64)
+		} else {
+			clear(scTri.candsByChunk)
+		}
+		if cap(scTri.candSlab) > 4096 {
+			scTri.candSlab = make([]triCandEntry, 0, 64)
+		} else {
+			scTri.candSlab = scTri.candSlab[:0]
+		}
+		searchTriScratchPool.Put(scTri)
+	}()
+	triSet := scTri.triSet
 	for _, t := range longTokens {
 		extractTrigrams(t, triSet)
 	}
 	if len(triSet) == 0 {
 		return 0
 	}
-	postingLists := make([][]memTriPosting, 0, len(triSet))
+	postingLists := scTri.postingLists[:0]
 	for tri := range triSet {
 		pl := snap.triPostings[tri]
 		if len(pl) == 0 {
@@ -1128,6 +1169,7 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 		}
 		postingLists = append(postingLists, pl)
 	}
+	scTri.postingLists = postingLists
 	type scoredHit struct {
 		chunkIdx, docIdx int32
 		score            float64
@@ -1172,14 +1214,16 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 			matched          int
 			fieldMask        uint8
 		}
-		candsByChunk, candSlab := make(map[int32]int32, len(postingLists[0])), make([]triCand, 0, len(postingLists[0]))
+		clear(scTri.candsByChunk)
+		candsByChunk, candSlab := scTri.candsByChunk, scTri.candSlab[:0]
 		for _, p := range postingLists[0] {
 			if !matcher.matches(&snap.docs[p.docIdx].meta) {
 				continue
 			}
 			candsByChunk[p.chunkIdx] = int32(len(candSlab))
-			candSlab = append(candSlab, triCand{chunkIdx: p.chunkIdx, docIdx: p.docIdx, matched: 1, fieldMask: p.fieldMask})
+			candSlab = append(candSlab, triCandEntry{chunkIdx: p.chunkIdx, docIdx: p.docIdx, matched: 1, fieldMask: p.fieldMask})
 		}
+		scTri.candSlab = candSlab
 		if len(candSlab) == 0 {
 			return 0
 		}
@@ -1214,6 +1258,30 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 		upsert(h.docIdx, &doc.meta, ch.chunkID, h.score)
 	}
 	return len(hits)
+}
+
+type triCandEntry struct {
+	chunkIdx, docIdx int32
+	matched          int
+	fieldMask        uint8
+}
+
+type searchTriScratch struct {
+	triSet       map[uint64]struct{}
+	postingLists [][]memTriPosting
+	candsByChunk map[int32]int32
+	candSlab     []triCandEntry
+}
+
+var searchTriScratchPool = sync.Pool{
+	New: func() any {
+		return &searchTriScratch{
+			triSet:       make(map[uint64]struct{}, 16),
+			postingLists: make([][]memTriPosting, 0, 16),
+			candsByChunk: make(map[int32]int32, 64),
+			candSlab:     make([]triCandEntry, 0, 64),
+		}
+	},
 }
 func (snap *searchCacheSnapshot) searchLike(query string, matcher *docFilterMatcher, limit int, upsert func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64)) {
 	rawTokens := extractSearchTokens(query)

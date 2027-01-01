@@ -114,3 +114,73 @@ func TestClusterContextEmptyAndOptionalOmission(t *testing.T) {
 		t.Fatalf("sparse node mismatch:\ngot:\n%s\n\nwant:\n%s", got, want)
 	}
 }
+
+func TestBuildBotClusterContextObservabilityMetrics(t *testing.T) {
+	before := ClusterContextStats()
+	if got := (*Hub)(nil).BuildBotClusterContext(nil); got != "" {
+		t.Fatalf("expected empty string for nil hub, got %q", got)
+	}
+	after := ClusterContextStats()
+	if after.Calls != before.Calls {
+		t.Fatalf("nil hub should not increment ClusterContextStats.Calls: before=%d after=%d", before.Calls, after.Calls)
+	}
+}
+
+func BenchmarkFormatClusterNodesContext(b *testing.B) {
+	peers := []execplane.PeerCapability{
+		{
+			PeerID:         "predator-1",
+			Name:           "Predator",
+			Online:         true,
+			OS:             "linux",
+			Arch:           "amd64",
+			CPUCores:       24,
+			MemoryGB:       64,
+			HasDiscreteGPU: true,
+			GPUName:        "RTX 4090",
+			GPUMemoryGB:    24,
+			SlotCap:        3,
+			ActiveTasks:    2,
+			Load1m:         1.44,
+		},
+		{
+			PeerID:      "mini-1",
+			Name:        "Mac Mini",
+			Online:      true,
+			OS:          "darwin",
+			Arch:        "arm64",
+			CPUCores:    10,
+			MemoryGB:    24,
+			OnBattery:   true,
+			SlotCap:     2,
+			ActiveTasks: 0,
+			Load1m:      0.32,
+		},
+		{
+			PeerID:      "local",
+			Name:        "MacBook Pro",
+			IsLocal:     true,
+			Online:      true,
+			OS:          "darwin",
+			Arch:        "arm64",
+			CPUCores:    14,
+			MemoryGB:    48,
+			SlotCap:     2,
+			ActiveTasks: 1,
+			Load1m:      2.05,
+		},
+	}
+	reserved := func(p execplane.PeerCapability) int {
+		if p.PeerID == "predator-1" {
+			return 1
+		}
+		return 0
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if out := FormatClusterNodesContext(peers, reserved); out == "" {
+			b.Fatal("unexpected empty cluster context")
+		}
+	}
+}

@@ -343,11 +343,22 @@ func EncodeFloat32s(vec []float32) []byte {
 	if len(vec) == 0 {
 		return nil
 	}
-	buf := make([]byte, len(vec)*4)
-	for i, v := range vec {
-		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(v))
+	return encodeFloat32sInto(vec, make([]byte, len(vec)*4))
+}
+func encodeFloat32sInto(vec []float32, dst []byte) []byte {
+	if len(vec) == 0 {
+		return nil
 	}
-	return buf
+	need := len(vec) * 4
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
+	for i, v := range vec {
+		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(v))
+	}
+	return dst
 }
 func DecodeFloat32s(b []byte) []float32 {
 	if len(b) == 0 || len(b)%4 != 0 {
@@ -545,6 +556,7 @@ func (s *Store) invalidateVecCache() {
 	}
 	s.vecCacheMu.Lock()
 	s.vecCacheGen++
+	s.embedCacheGen++
 	s.searchCacheGen++
 	s.vecCache, s.metaCache = nil, nil
 	s.sessionVecGen++
@@ -556,13 +568,12 @@ func (s *Store) invalidateVecCache() {
 		stats.invalidations.Add(1)
 	}
 }
-
-func (s *Store) invalidateEmbeddingsOnly() {
+func (s *Store) invalidateEmbeddingCache() {
 	if s == nil {
 		return
 	}
 	s.vecCacheMu.Lock()
-	s.vecCacheGen++
+	s.embedCacheGen++
 	s.vecCache, s.metaCache = nil, nil
 	s.vecCacheMu.Unlock()
 }
@@ -576,14 +587,14 @@ func (s *Store) getOrLoadMetaCache(ctx context.Context) (*metaCacheSnapshot, err
 		s.vecCacheMu.RUnlock()
 		return snap, nil
 	}
-	gen := s.vecCacheGen
+	gen := s.embedCacheGen
 	s.vecCacheMu.RUnlock()
 	snap, err := s.loadMetaCacheFromDB(ctx)
 	if err != nil {
 		return nil, err
 	}
 	s.vecCacheMu.Lock()
-	zzIf(s.vecCacheGen == gen, func() { s.metaCache = snap })
+	zzIf(s.embedCacheGen == gen, func() { s.metaCache = snap })
 	s.vecCacheMu.Unlock()
 	return snap, nil
 }
@@ -648,14 +659,14 @@ func (s *Store) getOrLoadVecCache(ctx context.Context, model string) (*vecCacheS
 		s.vecCacheMu.RUnlock()
 		return snap, nil
 	}
-	gen := s.vecCacheGen
+	gen := s.embedCacheGen
 	s.vecCacheMu.RUnlock()
 	snap, err := s.loadVecCacheFromDB(ctx, model)
 	if err != nil {
 		return nil, err
 	}
 	s.vecCacheMu.Lock()
-	zzIf(s.vecCacheGen == gen, func() { s.vecCache = snap })
+	zzIf(s.embedCacheGen == gen, func() { s.vecCache = snap })
 	s.vecCacheMu.Unlock()
 	return snap, nil
 }
@@ -855,7 +866,7 @@ func (s *Store) snapshotPendingEmbeddings(ctx context.Context, model string) ([]
 		if scanErr := rows.Scan(&cid, &sha, &title, &heading, &text); scanErr != nil {
 			return nil, scanErr
 		}
-		combined := strings.TrimSpace(strings.Join([]string{title, heading, text}, "\n"))
+		combined := strings.TrimSpace(title + "\n" + heading + "\n" + text)
 		pending = append(pending, pendingEmbedChunk{chunkID: cid, sha256: sha, text: combined})
 	}
 	return pending, rows.Err()
@@ -888,11 +899,13 @@ func (s *Store) commitEmbeddingBatch(ctx context.Context, expectedClient *Embedd
 	}
 	defer stmt.Close()
 	written := 0
+	var encBuf []byte
 	for i, vec := range vecs {
 		if i >= len(batch) || len(vec) == 0 {
 			continue
 		}
-		res, execErr := stmt.ExecContext(ctx, batch[i].chunkID, model, len(vec), EncodeFloat32s(vec), nowISO, batch[i].chunkID, batch[i].sha256)
+		encBuf = encodeFloat32sInto(vec, encBuf)
+		res, execErr := stmt.ExecContext(ctx, batch[i].chunkID, model, len(vec), encBuf, nowISO, batch[i].chunkID, batch[i].sha256)
 		if execErr != nil {
 			return 0, execErr
 		}
@@ -903,7 +916,7 @@ func (s *Store) commitEmbeddingBatch(ctx context.Context, expectedClient *Embedd
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	zzIf(written > 0, func() { s.invalidateEmbeddingsOnly() })
+	zzIf(written > 0, func() { s.invalidateEmbeddingCache() })
 	return written, nil
 }
 func (s *Store) hasPendingEmbeddings(ctx context.Context, model string) bool {
