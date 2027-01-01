@@ -5,7 +5,10 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
+	"bytes"
 	"context"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -625,4 +628,194 @@ func TestRoutineExecutionLifecycleBlocksDrainWithoutDoubleCounting(t *testing.T)
 	finish()
 	finish()
 	tbFailIf(t, h.DrainActivity().ActiveTasks != 0, "expected ActiveTasks=0 after finish, got %+v", h.DrainActivity())
+}
+
+func TestShouldClearLiveRunnerInFlight(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	fresh := now.Add(-10 * time.Minute).Format(state.FixedWidthUTCFormat)
+	expired := now.Add(-(maxInFlightRecoveryAge + time.Hour)).Format(state.FixedWidthUTCFormat)
+
+	clear, reason := shouldClearLiveRunnerInFlight(
+		state.InFlightRun{RunID: "r1", CreatedAt: expired, UpdatedAt: fresh},
+		runnerd.RunSummary{RunID: "r1", Status: runnerd.RunStatusRunning},
+		now,
+	)
+	tbFailIf(t, !clear || reason != "inflight_max_age_exceeded", "expected max age clear, got clear=%v reason=%s", clear, reason)
+
+	clear, reason = shouldClearLiveRunnerInFlight(
+		state.InFlightRun{RunID: "r2", CreatedAt: fresh, UpdatedAt: fresh},
+		runnerd.RunSummary{RunID: "r2", Status: "cancelled"},
+		now,
+	)
+	tbFailIf(t, !clear || !strings.HasPrefix(reason, "runner_terminal_status:"), "expected terminal status clear, got clear=%v reason=%s", clear, reason)
+
+	clear, reason = shouldClearLiveRunnerInFlight(
+		state.InFlightRun{RunID: "r3", CreatedAt: fresh, UpdatedAt: fresh},
+		runnerd.RunSummary{RunID: "r3", Status: runnerd.RunStatusDone, FinishedAt: expired},
+		now,
+	)
+	tbFailIf(t, !clear || reason != "runner_finished_expired", "expected expired finished clear, got clear=%v reason=%s", clear, reason)
+
+	clear, reason = shouldClearLiveRunnerInFlight(
+		state.InFlightRun{RunID: "r4", CreatedAt: fresh, UpdatedAt: fresh},
+		runnerd.RunSummary{RunID: "r4", Status: runnerd.RunStatusDone, FinishedAt: fresh},
+		now,
+	)
+	tbFailIf(t, clear, "expected fresh done run to remain replayable, got clear=%v reason=%s", clear, reason)
+}
+
+func TestPrepareInFlightStartupSettlementListRunsErrorClearsStale(t *testing.T) {
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	runnerDir := filepath.Join(tmp, "runner")
+	st, reg := tbVal(state.NewStore(stateFile))(t, "NewStore: %v"), harness.NewRegistry()
+	defer st.Close()
+	reg.Register(&recoveryTestHarness{kind: "listrunsfailfake"})
+
+	expired := time.Now().UTC().Add(-(maxInFlightRecoveryAge + 2*time.Hour)).Format(state.FixedWidthUTCFormat)
+	staleRow := state.InFlightRun{
+		RunID:          "turn:ops:stale-on-error",
+		OwnerKind:      state.InFlightOwnerBot,
+		OwnerID:        "ops",
+		BotID:          "ops",
+		Status:         state.InFlightStatusRunning,
+		RunnerDetached: true,
+		CreatedAt:      expired,
+	}
+	tbMustf(t, st.UpsertInFlightRun(staleRow), "UpsertInFlightRun: %v")
+	// Refresh updated_at to now; created_at must still trigger cleanup.
+	tbMustf(t, st.UpsertInFlightRun(staleRow), "UpsertInFlightRun refresh: %v")
+
+	deadMeta := runnerd.Meta{Network: "unix", Address: filepath.Join(runnerDir, "nonexistent.sock"), Token: "bad"}
+	rc := runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &deadMeta})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "listrunsfailfake"}}}
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc})
+	log.SetOutput(origOut)
+	defer h.Close()
+
+	tbFailIf(t, !strings.Contains(logBuf.String(), "runnerd ListRuns"), "expected ListRuns warning log, got: %s", logBuf.String())
+	rows, err := st.ListRunningInFlightRuns()
+	tbFailIf(t, err != nil || len(rows) != 0, "expected stale row cleared on startup, got len=%d err=%v", len(rows), err)
+}
+
+func TestReapStaleDetachedInFlightRunsMissingFromRunner(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	runnerDir := filepath.Join(tmp, "runner")
+	rh := &recoveryTestHarness{kind: "reaperfake"}
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	srv, err := runnerd.NewServer(runnerd.ServerOptions{StateDir: runnerDir, Version: "0.2.52", Commit: "abc333", Registry: runnerReg})
+	tbFailIf(t, err != nil, "NewServer: %v", err)
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		srv.Close()
+		<-srvDone
+	}()
+	meta := srv.Meta()
+
+	st, reg := tbVal(state.NewStore(stateFile))(t, "NewStore: %v"), harness.NewRegistry()
+	defer st.Close()
+	reg.Register(rh)
+	rc := runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &meta})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: rh.Kind()}}}
+	h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc, SkipStartupSettlement: true})
+	defer h.Close()
+
+	now := time.Now().UTC()
+	staleRunID := "turn:ops:zombie-detached"
+	tbMustf(t, st.UpsertInFlightRun(state.InFlightRun{
+		RunID:          staleRunID,
+		OwnerKind:      state.InFlightOwnerBot,
+		OwnerID:        "ops",
+		BotID:          "ops",
+		Status:         state.InFlightStatusRunning,
+		RunnerDetached: true,
+		LastSeq:        7,
+		CreatedAt:      now.Add(-2 * time.Hour).Format(state.FixedWidthUTCFormat),
+	}), "UpsertInFlightRun: %v")
+
+	reaped := h.reapStaleDetachedInFlightRuns(now, 30*time.Minute)
+	tbFailIf(t, reaped != 1, "expected 1 reaped zombie run, got %d", reaped)
+	_, ok, err := st.GetInFlightRun(staleRunID)
+	tbFailIf(t, err != nil || ok, "expected zombie inflight row deleted, ok=%v err=%v", ok, err)
+}
+
+func TestHandleTurnErrorAttachModeClearsInFlightAndReleasesLane(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	st, reg := tbVal(state.NewStore(stateFile))(t, "NewStore: %v"), harness.NewRegistry()
+	defer st.Close()
+	rh := &recoveryTestHarness{kind: "attachfailfake"}
+	reg.Register(rh)
+	bot := config.BotConfig{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: rh.Kind()}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{bot}}
+	h := NewWithOptions(cfg, st, nil, reg, HubOptions{SkipStartupSettlement: true})
+	defer h.Close()
+
+	h.lanesMu.RLock()
+	lane := h.lanes["ops"]
+	h.lanesMu.RUnlock()
+	tbFailIf(t, lane == nil, "expected lane for ops")
+
+	sess, err := st.EnsureActiveSession("ops", bot.Harness, "")
+	tbMust(t, err)
+
+	cases := []struct {
+		name  string
+		runID string
+		err   error
+	}{
+		{name: "unexpected_detach", runID: "turn:ops:attach-detach", err: runnerd.ErrRunDetached},
+		{name: "eof", runID: "turn:ops:attach-eof", err: io.EOF},
+		{name: "timeout", runID: "turn:ops:attach-timeout", err: context.DeadlineExceeded},
+	}
+
+	for _, tc := range cases {
+		tbMustf(t, st.UpsertInFlightRun(state.InFlightRun{
+			RunID:          tc.runID,
+			OwnerKind:      state.InFlightOwnerBot,
+			OwnerID:        "ops",
+			BotID:          "ops",
+			SessionID:      sess.ID,
+			Status:         state.InFlightStatusRunning,
+			RunnerDetached: true,
+		}), "UpsertInFlightRun %s: %v", tc.name)
+		lane.cancelMu.Lock()
+		lane.activeRunnerRunID = tc.runID
+		lane.cancelMu.Unlock()
+
+		pt := &preparedTurn{
+			runID:         tc.runID,
+			sess:          sess,
+			gen:           lane.sessionGen.Load(),
+			attachMode:    true,
+			trackInFlight: true,
+			turnStart:     time.Now().UTC(),
+			harnessStart:  time.Now().UTC(),
+		}
+		inv := &turnInvocation{usedRunnerd: true, err: tc.err}
+		retryState := &turnRetryState{rec: turnRecoveryMeta{attachRunID: tc.runID, inFlightRunID: tc.runID}}
+
+		retry, gotErr := h.handleTurnError(context.Background(), lane, bot, pt, inv, SendOptions{}, retryState)
+		tbFailIf(t, retry, "%s: expected retry=false, got true", tc.name)
+		tbFailIf(t, gotErr == nil, "%s: expected non-nil error", tc.name)
+		_, ok, gErr := st.GetInFlightRun(tc.runID)
+		tbFailIf(t, gErr != nil || ok, "%s: expected inflight row cleared, ok=%v err=%v", tc.name, ok, gErr)
+		tbFailIf(t, retryState.rec.attachRunID != "", "%s: expected attachRunID cleared, got %q", tc.name, retryState.rec.attachRunID)
+		lane.cancelMu.Lock()
+		activeID := lane.activeRunnerRunID
+		lane.cancelMu.Unlock()
+		tbFailIf(t, activeID != "", "%s: expected lane activeRunnerRunID released, got %q", tc.name, activeID)
+	}
 }

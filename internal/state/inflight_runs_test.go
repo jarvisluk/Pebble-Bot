@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInFlightRunsCRUDAndSettleExcept(t *testing.T) {
@@ -40,4 +41,71 @@ func TestInFlightRunsCRUDAndSettleExcept(t *testing.T) {
 	tbMustf(t, st.DeleteInFlightRun(run.RunID), "DeleteInFlightRun: %v")
 	list, err = st.ListRunningInFlightRuns()
 	tbFailIf(t, err != nil || len(list) != 0, "expected empty running list after delete, got %d err=%v", len(list), err)
+}
+
+func TestListStaleDetachedInFlightRunsUsesCreatedAt(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	tbFailIf(t, err != nil, "NewStore: %v", err)
+	defer st.Close()
+
+	now := time.Now().UTC()
+	staleCreated := formatFixedUTC(now.Add(-2 * time.Hour))
+	freshCreated := formatFixedUTC(now.Add(-5 * time.Minute))
+
+	staleDetached := InFlightRun{
+		RunID:          "turn:ops:stale-detached",
+		OwnerKind:      InFlightOwnerBot,
+		OwnerID:        "ops",
+		BotID:          "ops",
+		Status:         InFlightStatusRunning,
+		RunnerDetached: true,
+		CreatedAt:      staleCreated,
+	}
+	tbMustf(t, st.UpsertInFlightRun(staleDetached), "UpsertInFlightRun staleDetached: %v")
+
+	// Re-upsert refreshes updated_at to now; created_at must remain 2h old so it is still reported stale.
+	staleDetached.PartialText = "refreshed"
+	tbMustf(t, st.UpsertInFlightRun(staleDetached), "UpsertInFlightRun refresh: %v")
+
+	freshDetached := InFlightRun{
+		RunID:          "turn:ops:fresh-detached",
+		OwnerKind:      InFlightOwnerBot,
+		OwnerID:        "ops",
+		BotID:          "ops",
+		Status:         InFlightStatusRunning,
+		RunnerDetached: true,
+		CreatedAt:      freshCreated,
+	}
+	tbMustf(t, st.UpsertInFlightRun(freshDetached), "UpsertInFlightRun freshDetached: %v")
+
+	staleAttached := InFlightRun{
+		RunID:          "turn:ops:stale-attached",
+		OwnerKind:      InFlightOwnerBot,
+		OwnerID:        "ops",
+		BotID:          "ops",
+		Status:         InFlightStatusRunning,
+		RunnerDetached: false,
+		CreatedAt:      staleCreated,
+	}
+	tbMustf(t, st.UpsertInFlightRun(staleAttached), "UpsertInFlightRun staleAttached: %v")
+
+	staleCompleted := InFlightRun{
+		RunID:          "turn:ops:stale-completed",
+		OwnerKind:      InFlightOwnerBot,
+		OwnerID:        "ops",
+		BotID:          "ops",
+		Status:         InFlightStatusCompleted,
+		RunnerDetached: true,
+		CreatedAt:      staleCreated,
+	}
+	tbMustf(t, st.UpsertInFlightRun(staleCompleted), "UpsertInFlightRun staleCompleted: %v")
+
+	gotStale, err := st.ListStaleDetachedInFlightRuns(now, time.Hour)
+	tbFailIf(t, err != nil, "ListStaleDetachedInFlightRuns(1h): %v", err)
+	tbFailIf(t, len(gotStale) != 1 || gotStale[0].RunID != staleDetached.RunID, "expected only %s, got %+v", staleDetached.RunID, gotStale)
+
+	gotAllDetached, err := st.ListStaleDetachedInFlightRuns(now, 0)
+	tbFailIf(t, err != nil, "ListStaleDetachedInFlightRuns(0): %v", err)
+	tbFailIf(t, len(gotAllDetached) != 2, "expected 2 detached running rows, got %d (%+v)", len(gotAllDetached), gotAllDetached)
 }
