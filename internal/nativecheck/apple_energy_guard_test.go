@@ -83,15 +83,10 @@ func checkAppleRepeatForeverEnergyGated(rel, src string) []string {
 	return out
 }
 
-// Known pre-migration files on main awaiting merge of feat/energy-apple-ui.
-// Remove each entry once apple-energy-ui migrates it to SharedAnimationClock / gated animations.
-var appleEnergyPendingMigrationTimelineView = map[string]bool{
-	"apps/apple/Pebble/BotAvatar.swift": true,
-}
+// Zero-exemption guard after merging feat/energy-apple-ui.
+var appleEnergyPendingMigrationTimelineView = map[string]bool{}
 
-var appleEnergyPendingMigrationRepeatForever = map[string]bool{
-	"apps/apple/Pebble/PebblePermissionDragGuidePanel.swift": true,
-}
+var appleEnergyPendingMigrationRepeatForever = map[string]bool{}
 
 func TestAppleNoUnwrappedAnimationTimelineView(t *testing.T) {
 	t.Parallel()

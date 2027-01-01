@@ -11,7 +11,7 @@ import StoreKit
 import UIKit; typealias PlatformImage = UIImage
 typealias PlatformColor = UIColor
 #elseif canImport(AppKit)
-import AppKit; typealias PlatformImage = NSImage
+import AppKit; import IOKit.ps; typealias PlatformImage = NSImage
 typealias PlatformColor = NSColor
 #endif
 extension Image {
@@ -6246,7 +6246,62 @@ private struct MacComposerImageShortcutBridge: NSViewRepresentable {
 }
 #endif
 
+// MARK: - Power Source Bridge
 
+func platformIsOnBattery() -> Bool {
+    #if os(macOS)
+    guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+          let type = IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String?
+    else {
+        return false
+    }
+    return type == kIOPSBatteryPowerValue
+    #else
+    return false
+    #endif
+}
 
+final class PlatformPowerSourceObserver {
+    #if os(macOS)
+    private var runLoopSource: CFRunLoopSource?
+    #endif
+    private var onChange: (() -> Void)?
 
+    func start(onChange: @escaping () -> Void) {
+        stop()
+        self.onChange = onChange
+        #if os(macOS)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        if let source = IOPSNotificationCreateRunLoopSource({ ctx in
+            guard let ctx else { return }
+            let observer = Unmanaged<PlatformPowerSourceObserver>.fromOpaque(ctx).takeUnretainedValue()
+            let callback = observer.onChange
+            Task { @MainActor in
+                callback?()
+            }
+        }, context)?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            runLoopSource = source
+        }
+        #endif
+    }
+
+    func stop() {
+        #if os(macOS)
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            runLoopSource = nil
+        }
+        #endif
+        onChange = nil
+    }
+
+    deinit {
+        #if os(macOS)
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        #endif
+    }
+}
 

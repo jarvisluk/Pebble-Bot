@@ -1,9 +1,6 @@
 import Foundation
 import Observation
 import SwiftUI
-#if os(macOS)
-import IOKit.ps
-#endif
 
 enum EnergyTier: Int, Comparable, Sendable, CustomStringConvertible {
     case full = 0
@@ -79,9 +76,7 @@ final class PebbleEnergyBudget {
 
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var observingSystem = false
-    #if os(macOS)
-    @ObservationIgnored private var powerSourceRunLoopSource: CFRunLoopSource? = nil
-    #endif
+    @ObservationIgnored private let powerSourceObserver = PlatformPowerSourceObserver()
 
     var targetFPS: Int { tier.targetFPS }
     var animationInterval: TimeInterval? { tier.animationInterval }
@@ -178,20 +173,9 @@ final class PebbleEnergyBudget {
             }
         }
         notificationTokens.append(contentsOf: [thermalToken, powerToken])
-
-        #if os(macOS)
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        if let source = IOPSNotificationCreateRunLoopSource({ ctx in
-            guard let ctx else { return }
-            let budget = Unmanaged<PebbleEnergyBudget>.fromOpaque(ctx).takeUnretainedValue()
-            Task { @MainActor in
-                budget.refreshSystemSignals()
-            }
-        }, context)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-            powerSourceRunLoopSource = source
+        powerSourceObserver.start { [weak self] in
+            self?.refreshSystemSignals()
         }
-        #endif
     }
 
     func stopSystemObservers() {
@@ -201,36 +185,18 @@ final class PebbleEnergyBudget {
             NotificationCenter.default.removeObserver(token)
         }
         notificationTokens.removeAll()
-        #if os(macOS)
-        if let source = powerSourceRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            powerSourceRunLoopSource = nil
-        }
-        #endif
+        powerSourceObserver.stop()
     }
 
     nonisolated static func detectIsOnBattery() -> Bool {
-        #if os(macOS)
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let type = IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String?
-        else {
-            return false
-        }
-        return type == kIOPSBatteryPowerValue
-        #else
-        return false
-        #endif
+        platformIsOnBattery()
     }
 
     deinit {
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
-        #if os(macOS)
-        if let source = powerSourceRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        #endif
+        powerSourceObserver.stop()
     }
 }
 

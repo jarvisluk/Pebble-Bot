@@ -38,6 +38,7 @@
 		B0A000000000000000000632 /* ChatStreamHierarchyXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000631 /* ChatStreamHierarchyXCTests.swift */; };
 		B0A000000000000000000634 /* VaultAppleImportXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000633 /* VaultAppleImportXCTests.swift */; };
 		B0A000000000000000000636 /* BackgroundActivityFoldXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000635 /* BackgroundActivityFoldXCTests.swift */; };
+		B0A000000000000000000638 /* PebbleEnergyBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000637 /* PebbleEnergyBudgetTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -121,6 +122,7 @@
 		B0A000000000000000000631 /* ChatStreamHierarchyXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatStreamHierarchyXCTests.swift; path = Tests/ChatStreamHierarchyXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000633 /* VaultAppleImportXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VaultAppleImportXCTests.swift; path = Tests/VaultAppleImportXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000635 /* BackgroundActivityFoldXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BackgroundActivityFoldXCTests.swift; path = Tests/BackgroundActivityFoldXCTests.swift; sourceTree = "<group>"; };
+		B0A000000000000000000637 /* PebbleEnergyBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PebbleEnergyBudgetTests.swift; path = Tests/PebbleEnergyBudgetTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -299,6 +301,7 @@
 				B0A000000000000000000631 /* ChatStreamHierarchyXCTests.swift */,
 				B0A000000000000000000633 /* VaultAppleImportXCTests.swift */,
 				B0A000000000000000000635 /* BackgroundActivityFoldXCTests.swift */,
+				B0A000000000000000000637 /* PebbleEnergyBudgetTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -571,6 +574,7 @@
 				B0A000000000000000000632 /* ChatStreamHierarchyXCTests.swift in Sources */,
 				B0A000000000000000000634 /* VaultAppleImportXCTests.swift in Sources */,
 				B0A000000000000000000636 /* BackgroundActivityFoldXCTests.swift in Sources */,
+				B0A000000000000000000638 /* PebbleEnergyBudgetTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
