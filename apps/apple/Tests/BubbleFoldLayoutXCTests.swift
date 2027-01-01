@@ -2656,6 +2656,52 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             return host.fittingSize.height
         }
 
+        // Measure the actual laid-out height inside a realistic `.safeAreaInset(edge: .bottom)`
+        // (matching `hubFloatingComposerBar` in `ChatView`), where SwiftUI proposes the full
+        // container height and `.frame(minHeight:maxHeight:)` would greedily expand to 132pt.
+        func measureLaidOutHeightInSafeAreaInset(ghost: String, width: CGFloat = 640, containerHeight: CGFloat = 600) -> CGFloat {
+            var measuredHeight: CGFloat = -1
+            let view = Color.clear
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 4) {
+                        HubComposerTextView(
+                            text: .constant(""),
+                            placeholder: "Message Bot...",
+                            pendingCursorOffset: .constant(nil),
+                            ghostPrediction: ghost,
+                            ghostAcceptLabel: "Accept",
+                            ghostDismissLabel: "Dismiss",
+                            onAcceptGhostPrediction: ghost.isEmpty ? nil : {},
+                            onDismissGhostPrediction: ghost.isEmpty ? nil : {}
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear.onAppear { measuredHeight = geo.size.height }
+                                    .onChange(of: geo.size.height) { _, next in measuredHeight = next }
+                            }
+                        }
+                        Color.clear.frame(height: 36)
+                    }
+                }
+                .frame(width: width, height: containerHeight)
+                .environment(\.palette, Palette.dark)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: width, height: containerHeight),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: containerHeight)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.layoutSubtreeIfNeeded()
+            window.orderOut(nil)
+            return measuredHeight
+        }
+
         let emptyH = measureComposerHeight(ghost: "")
         let oneLineH = measureComposerHeight(ghost: "先部署 staging")
         let twoLineH = measureComposerHeight(ghost: "第一行预测文案测试\n第二行预测文案测试")
@@ -2668,6 +2714,22 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertGreaterThan(fourLineH, twoLineH + 20, "4-line ghost must expand smoothly beyond 2-line hard cap (\(twoLineH) -> \(fourLineH))")
         XCTAssertLessThanOrEqual(eightLineH, hubComposerMaxInputHeight + 0.5, "very long ghost must clamp cleanly within maxHeight (\(eightLineH))")
         XCTAssertLessThanOrEqual(abs(eightLineH - fourLineH), 2.0, "8-line ghost must clamp at 4 lines matching 4-line height (\(fourLineH) vs \(eightLineH))")
+
+        // Real `.safeAreaInset(edge: .bottom)` layout checks (fails immediately if `.frame(maxHeight:)` expands to 132pt).
+        let insetEmptyH = measureLaidOutHeightInSafeAreaInset(ghost: "")
+        let insetOneLineH = measureLaidOutHeightInSafeAreaInset(ghost: "先把免费目录和 Awesome Lists 提交准备好，再起草一版 V2EX 演示帖。")
+        let insetTwoLineH = measureLaidOutHeightInSafeAreaInset(ghost: "第一行预测文案测试\n第二行预测文案测试")
+        let insetFourLineH = measureLaidOutHeightInSafeAreaInset(ghost: "第一行预测文案测试\n第二行预测文案测试\n第三行预测文案测试\n第四行预测文案测试")
+        let insetEightLineH = measureLaidOutHeightInSafeAreaInset(ghost: (1...8).map { "第\($0)行很长的预测建议文案" }.joined(separator: "\n"))
+
+        XCTAssertGreaterThanOrEqual(insetEmptyH, composerControlHeight, "empty composer in safeAreaInset must meet minHeight (\(insetEmptyH))")
+        XCTAssertLessThanOrEqual(insetEmptyH, 44, "empty composer in safeAreaInset must stay compact (\(insetEmptyH))")
+        XCTAssertGreaterThanOrEqual(insetOneLineH, composerControlHeight, "1-line ghost in safeAreaInset must meet minHeight (\(insetOneLineH))")
+        XCTAssertLessThanOrEqual(insetOneLineH, 48, "1-line ghost in safeAreaInset must hug 1 line without reserving extra blank rows (\(insetOneLineH))")
+        XCTAssertGreaterThan(insetTwoLineH, insetOneLineH + 10, "2-line ghost in safeAreaInset must grow cleanly (\(insetOneLineH) -> \(insetTwoLineH))")
+        XCTAssertGreaterThan(insetFourLineH, insetTwoLineH + 20, "4-line ghost in safeAreaInset must expand to 4 lines (\(insetTwoLineH) -> \(insetFourLineH))")
+        XCTAssertLessThanOrEqual(insetEightLineH, hubComposerMaxInputHeight + 0.5, "8-line ghost in safeAreaInset must clamp within maxHeight (\(insetEightLineH))")
+        XCTAssertLessThanOrEqual(abs(insetEightLineH - insetFourLineH), 2.0, "8-line ghost in safeAreaInset must match 4-line clamp (\(insetFourLineH) vs \(insetEightLineH))")
     }
 
     func testMultiSelectUserAndAssistantRowFullWidthHitAndClientMsgIdMatching() {
