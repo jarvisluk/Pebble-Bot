@@ -743,8 +743,10 @@ jobs:
             ./cmd/libbothub/...
           )
           go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
+          # Run fast sync stress suite (-short -race) promoted from nightly stress.yml.
+          go test -short -race -timeout=5m -count=1 -tags="$GO_TAGS" ./internal/stress/syncstress/...
           # Test remaining non-race packages once without re-running already-tested packages
-          # Exclude ./internal/stress (runs on schedule/dispatch in .github/workflows/stress.yml)
+          # Exclude ./internal/stress (full chaos suite runs on schedule/dispatch in .github/workflows/stress.yml)
           ALL_PKGS=$(go list -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/libbothub)
           COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... ./internal/stress/... ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck "${RACE_PKGS[@]}")
           REMAINING_PKGS=$(comm -23 <(printf '%s\n' "$ALL_PKGS" | sort -u) <(printf '%s\n' "$COVERED_PKGS" | sort -u))

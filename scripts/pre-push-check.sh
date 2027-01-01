@@ -490,8 +490,11 @@ if has_match '^rust/'; then
 fi
 
 if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|txt)$|/\.gitignore$'; then
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v swiftc >/dev/null 2>&1 && [[ -f scripts/run-apple-tests.sh ]]; then
+    start_job "apple-contracts" run_heavy "pre-push-apple-contracts" bash scripts/run-apple-tests.sh --suite=contracts
+  fi
   if [[ "$FULL_PREPUSH" != "1" ]]; then
-    echo "[pre-push] -> skipping Xcode build (covered by CI verify-apple; set PEBBLE_FULL_PREPUSH=1 to run locally)"
+    echo "[pre-push] -> skipping full Xcode build (fast Swift contracts run on Darwin; set PEBBLE_FULL_PREPUSH=1 for Xcode build)"
   elif [[ "$(uname -s)" != "Darwin" ]]; then
     echo "[pre-push] -> skipping Xcode build (non-Darwin host: $(uname -s))"
   elif ! command -v xcodebuild >/dev/null 2>&1; then

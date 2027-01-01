@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "description": "Cross-client golden traces for SSE cursor reconnect, stale remote bot_status/delta anti-resurrection, and UTF-16 chunk offset merge (CJK + emoji surrogate pairs).",
+  "cursorReconnectCases": [
+    {
+      "name": "bootstrap_cursor_drops_replay_then_delivers_live",
+      "bootstrapCursor": "ep1:90",
+      "bootstrapSeq": 90,
+      "events": [
+        { "type": "turn_chunk", "id": "ep1:89", "seq": 89, "wantAction": "drop_stale" },
+        { "type": "message", "id": "ep1:90", "seq": 90, "wantAction": "drop_stale" },
+        { "type": "turn_chunk", "id": "ep1:91", "seq": 91, "wantAction": "deliver" },
+        { "type": "bot_status", "id": "ep2:1", "seq": 1, "wantAction": "deliver_and_resync" }
+      ],
+      "wantFinalSeq": 1,
+      "wantFinalEpoch": "ep2"
+    }
+  ],
+  "utf16ChunkMergeCases": [
+    {
+      "name": "cjk_and_emoji_surrogate_overlap_and_segment_reset",
+      "botId": "alpha",
+      "turnId": "turn_golden_u16_1",
+      "sessionId": "ses_golden_1",
+      "turn": 1,
+      "chunks": [
+        { "chunk": "你好😀", "segmentSeq": 1, "interimKind": "prose", "textOffset": 0, "interimOffset": 0 },
+        { "chunk": "😀世界和平", "segmentSeq": 1, "interimKind": "prose", "textOffset": 2, "interimOffset": 2 },
+        { "chunk": "!", "segmentSeq": 1, "interimKind": "prose", "textOffset": 8, "interimOffset": 8 },
+        { "chunk": "\nSeg2", "segmentSeq": 2, "interimKind": "prose", "interimText": "Seg2", "textOffset": 9, "interimOffset": 0 },
+        { "chunk": " ok", "segmentSeq": 2, "interimKind": "prose", "textOffset": 14, "interimOffset": 4 }
+      ],
+      "wantText": "你好😀世界和平!\nSeg2 ok",
+      "wantTextUtf16Len": 17,
+      "wantInterimText": "Seg2 ok",
+      "wantInterimUtf16Len": 7
+    },
+    {
+      "name": "mid_surrogate_cut_advances_cleanly",
+      "existing": "A😀B",
+      "existingOffset": 4,
+      "incoming": "A😀B!",
+      "incomingOffset": 0,
+      "wantText": "A😀B!",
+      "wantOffset": 5,
+      "sliceSample": "A😀B",
+      "sliceSkipUtf16": 2,
+      "wantSliceResult": "B"
+    }
+  ],
+  "staleStatusAntiResurrectionCases": [
+    {
+      "name": "settled_turn_rejects_stale_remote_busy_and_delta",
+      "botId": "alpha",
+      "settledTurnId": "turn_settled_2",
+      "settledAssistantMsgId": "msg_asst_2",
+      "settledAssistantText": "Done.",
+      "settledUpdatedAtMs": 2000,
+      "incomingStaleStatus": {
+        "busy": true,
+        "turnId": "turn_settled_2",
+        "updatedAtMs": 1500
+      },
+      "wantBusy": false,
+      "wantLiveTurnCleared": true
+    }
+  ]
+}

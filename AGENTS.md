@@ -61,3 +61,4 @@
 - [UI 改动截图报告与多端视觉回归手册](docs/rules/visual-regression.md)：**仅涉及 `web/` 或原生客户端 UI/布局/视觉/交互改动时阅读**（按改动范围截屏原则、常见页面核对参考、macOS/iOS/iPadOS/Android/Web 驱动命令、默认拼图与改前/改后对比拼图画廊规范及先 `read_file` 自审要求）。
 - [构建入口、隔离联调与合入 main 换包规范](docs/rules/local-dev-and-release.md)：**构建特定端、启动隔离服务或合并 `main` 换包重装时阅读**。
 - [版本号管理与发版流程](docs/rules/release-and-versioning.md)：**调整版本号、校验多端版本一致性或执行 Release 打包发布时阅读**。
+- [第一性原理测试规范](docs/rules/testing-first-principles.md)：**修改核心状态机、跨端协议、并发逻辑或提交 `fix:` 前必读**（6 条不可妥协系统不变量、L0–L3 四层防线与反脆弱下沉规则）。
