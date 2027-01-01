@@ -25,6 +25,24 @@ enum MacMenuBarTests {
         let queuedOnlySnap = MacMenuBarPlanner.build(bots: [BotStatus(id: "queued-only", name: "QueuedBot", busy: false)], unread: [:], tools: [:], lastMessages: [:], tasks: ["queued-only": [queuedPlainTask, queuedDepsTask]], pinnedIds: [], approvals: [], questions: [], secrets: [], takeovers: [], desktopTargets: [], resolveDesktopName: { $0.id }, isSelfControlDesktop: { _ in false }, isConnected: true, connIsError: false, hostMode: "local", hostLink: "", hostStatusState: "", hostDaemonError: "", failoverActive: false, canFailback: false, remoteFallbackName: "Remote")
         expectEqual(queuedOnlySnap.hasBusyBots, false, "queued and waiting_deps sub-tasks do not mark menu bar bot busy")
         expectEqual(queuedOnlySnap.bots.first?.isBusy, false, "menu bar bot item ignores queued-only sub-tasks")
+        let mixedTargets = [
+            DesktopTarget(id: "host:predator-a0c1", name: "predator", local: false),
+            DesktopTarget(id: "host:predator-a0c1:virtual:beacon", name: "predator · Virtual Screen beacon", local: false, virtual: true),
+            DesktopTarget(id: "virtual:local-slot", name: "Virtual Screen · local-slot", local: true, virtual: true),
+            DesktopTarget(id: "host:mac-mini", name: "Junrongs-Mac-mini", local: true),
+        ]
+        let virtualTakeovers = [TakeoverRequest(id: "to-virt", target: "host:predator-a0c1:virtual:beacon", botId: "unread", botName: nil, reason: "Captcha")]
+        let physOnlySnap = MacMenuBarPlanner.build(bots: [], unread: [:], tools: [:], lastMessages: [:], tasks: [:], pinnedIds: [], approvals: [], questions: [], secrets: [], takeovers: virtualTakeovers, desktopTargets: mixedTargets, resolveDesktopName: { $0.name ?? $0.id }, isSelfControlDesktop: { $0 == "host:mac-mini" }, isConnected: true, connIsError: false, hostMode: "local", hostLink: "", hostStatusState: "", hostDaemonError: "", failoverActive: false, canFailback: false, remoteFallbackName: "Remote")
+        expectEqual(physOnlySnap.desktopTargets.map(\.id), ["host:predator-a0c1", "host:mac-mini"], "menu bar lists only physical machines")
+        expectEqual(physOnlySnap.desktopTargets.first?.hasTakeover, true, "takeover on virtual screen marks parent physical machine")
+        let activeVS = DesktopTargetHelpers.filterActiveVirtualScreens([
+            DesktopMachineVirtualScreen(id: "host:predator-a0c1:virtual:beacon", slot: "beacon", powerState: "running"),
+            DesktopMachineVirtualScreen(id: "host:predator-a0c1:virtual:atlas", slot: "atlas", powerState: "frozen"),
+            DesktopMachineVirtualScreen(id: "host:predator-a0c1:virtual:gone", slot: "gone", powerState: "stopped"),
+            DesktopMachineVirtualScreen(id: "host:predator-a0c1:virtual:idle", slot: "idle", powerState: nil),
+        ])
+        expectEqual(activeVS.map { "\($0.slot ?? ""):\($0.powerState ?? "")" }, ["beacon:running", "atlas:frozen"], "only running and frozen virtual screens are exposed")
+        expectEqual(DesktopTargetHelpers.resolveBasePhysicalTarget("host:predator-a0c1:virtual:beacon", targets: mixedTargets, selfHostId: "mac-mini"), "host:predator-a0c1", "resolves virtual screen back to parent physical machine")
         if failed > 0 { fputs("MacMenuBarTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("MacMenuBarTests: \(passed) passed, 0 failed")
     }
 }

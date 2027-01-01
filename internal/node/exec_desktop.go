@@ -74,6 +74,13 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 			return jsonOut(map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(desktop.PowerRunning), "timestamp": fr.Timestamp}, nil)
 		}
 	}
+	if action == "desktop_virtual_slots" {
+		slots := a.activeVirtualScreens()
+		if slots == nil {
+			slots = []NodeVirtualScreen{}
+		}
+		return jsonOut(map[string]any{"virtualScreens": slots}, nil)
+	}
 	var (
 		eng *desktop.Engine
 		err error
@@ -81,6 +88,20 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 	if strings.TrimSpace(slotArgs.Slot) == "" && (action == "desktop_status" || action == "desktop_permissions") {
 		eng = a.desktopStatusEngine()
 	} else {
+		if strings.TrimSpace(slotArgs.Slot) != "" && action == "desktop_status" {
+			a.deskMu.Lock()
+			pool := a.desk
+			a.deskMu.Unlock()
+			if pool == nil || pool.PeekSlot(slotArgs.Slot) == nil {
+				statusEng := a.desktopStatusEngine()
+				return jsonOut(&desktop.HostStatus{
+					Platform:   runtime.GOOS,
+					Supported:  statusEng != nil && statusEng.VirtualSupported(),
+					Virtual:    true,
+					PowerState: string(desktop.PowerStopped),
+				}, nil)
+			}
+		}
 		eng, err = a.desktopPool().ForSlot(slotArgs.Slot)
 	}
 	if err != nil {

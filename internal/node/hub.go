@@ -272,9 +272,15 @@ type NodeInfo struct {
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
-	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
-	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
-	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
+	MeshListenAddrs     []string            `json:"meshListenAddrs,omitempty"`
+	EmbeddingModels     []string            `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool                `json:"embeddingWarm,omitempty"`
+	VirtualScreens      []NodeVirtualScreen `json:"virtualScreens,omitempty"`
+}
+
+type NodeVirtualScreen struct {
+	Slot       string `json:"slot"`
+	PowerState string `json:"powerState,omitempty"`
 }
 
 func (n NodeInfo) HasCapability(capName string) bool {
@@ -307,11 +313,24 @@ type PollRequest struct {
 	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	RestrictWorkspaces  bool              `json:"restrictWorkspaces,omitempty"`
-	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
-	MeshPeerID          string            `json:"meshPeerId,omitempty"`
-	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
-	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
-	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
+	MaxPermissionMode   string              `json:"maxPermissionMode,omitempty"`
+	MeshPeerID          string              `json:"meshPeerId,omitempty"`
+	MeshListenAddrs     []string            `json:"meshListenAddrs,omitempty"`
+	EmbeddingModels     []string            `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool                `json:"embeddingWarm,omitempty"`
+	VirtualScreens      []NodeVirtualScreen `json:"virtualScreens,omitempty"`
+}
+
+func (r *Registry) SetVirtualScreens(nodeID string, slots []NodeVirtualScreen) {
+	id := strings.TrimSpace(nodeID)
+	if r == nil || id == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.nodes[id]; ok && e != nil {
+		e.info.VirtualScreens = append([]NodeVirtualScreen(nil), slots...)
+	}
 }
 type Command struct {
 	CallID     string          `json:"callId"`
@@ -862,7 +881,8 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.info.MeshPeerID != strings.TrimSpace(req.MeshPeerID) ||
 		!slices.Equal(e.info.MeshListenAddrs, req.MeshListenAddrs) ||
 		!slices.Equal(e.info.EmbeddingModels, req.EmbeddingModels) ||
-		e.info.EmbeddingWarm != req.EmbeddingWarm
+		e.info.EmbeddingWarm != req.EmbeddingWarm ||
+		!slices.Equal(e.info.VirtualScreens, req.VirtualScreens)
 	if e.offlineTimer != nil {
 		e.offlineTimer.Stop()
 		e.offlineTimer = nil
@@ -872,7 +892,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.graceTimer = nil
 	}
 	e.inGrace, e.transport, e.reportedActiveTasks = false, "poll", reportedActive
-	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), RestrictWorkspaces: req.RestrictWorkspaces, MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm}
+	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), RestrictWorkspaces: req.RestrictWorkspaces, MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm, VirtualScreens: append([]NodeVirtualScreen(nil), req.VirtualScreens...)}
 	e.connected = true
 	e.setLastSeen(now)
 	e.activePolls++

@@ -956,7 +956,8 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         boot.nodes?.let { nodes = it }
         boot.takeovers?.let { syncTakeoverStateAndNotifications(it, notifyNew = false) }
         boot.desktopTargets?.let { tg ->
-            desktopTargets = tg.targets.orEmpty()
+            desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(tg.targets.orEmpty())
+            tg.machines?.let { desktopMachines = it }
             tg.activeTarget?.let { activeDesktopTarget = it }
         }
         boot.questions?.let { questions = it }
@@ -1052,7 +1053,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     if (boot.settings == null) scope.launch { runCatching { bgClient.call<SettingsData>("/api/settings") }.getOrNull()?.let { s -> if (seq == connSeq) Snapshot.withMutableSnapshot { applySettingsFromServer(s) } } }
     if (boot.nodes == null) scope.launch { runCatching { bgClient.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
     if (boot.takeovers == null) scope.launch { runCatching { bgClient.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) syncTakeoverStateAndNotifications(it, notifyNew = false) } }
-    if (boot.desktopTargets == null) scope.launch { runCatching { bgClient.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { tg -> if (seq == connSeq) { desktopTargets = tg.targets.orEmpty(); tg.activeTarget?.let { activeDesktopTarget = it } } } }
+    if (boot.desktopTargets == null) scope.launch { runCatching { bgClient.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { tg -> if (seq == connSeq) { desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(tg.targets.orEmpty()); tg.machines?.let { desktopMachines = it }; tg.activeTarget?.let { activeDesktopTarget = it } } } }
     if (boot.questions == null) scope.launch { runCatching { bgClient.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
     if (boot.secrets == null) scope.launch { runCatching { bgClient.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
     if (boot.approvals == null) scope.launch { runCatching { bgClient.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
@@ -1153,7 +1154,7 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             scope.launch {
                 coroutineScope {
                     val settingsDef = async { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull() }; val nodesDef = async { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes }; val takeoversDef = async { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items }; val targetsDef = async { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull() }; val questionsDef = async { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items }; val secretsDef = async { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items }; val approvalsDef = async { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items }; val s = settingsDef.await(); val n = nodesDef.await(); val to = takeoversDef.await(); val tg = targetsDef.await(); val q = questionsDef.await(); val sec = secretsDef.await(); val apr = approvalsDef.await()
-                    if (seq == connSeq) { Snapshot.withMutableSnapshot { if (s != null) { applySettingsFromServer(s) }; if (n != null) nodes = n; if (to != null) takeovers = to; if (tg != null) { desktopTargets = tg.targets.orEmpty(); tg.activeTarget?.let { activeDesktopTarget = it } }; if (q != null) questions = q; if (sec != null) secrets = sec; if (apr != null) approvals = apr } }
+                    if (seq == connSeq) { Snapshot.withMutableSnapshot { if (s != null) { applySettingsFromServer(s) }; if (n != null) nodes = n; if (to != null) takeovers = to; if (tg != null) { desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(tg.targets.orEmpty()); tg.machines?.let { desktopMachines = it }; tg.activeTarget?.let { activeDesktopTarget = it } }; if (q != null) questions = q; if (sec != null) secrets = sec; if (apr != null) approvals = apr } }
                 }
             }
             scope.launch { coroutineScope { val tailcatDef = async { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull() }; val hostTsDef = async { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull() }; val updateDef = async { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull() }; val tc = tailcatDef.await(); val hts = hostTsDef.await(); val upd = updateDef.await(); if (seq == connSeq) { Snapshot.withMutableSnapshot { if (tc != null) tailcat = tc; if (hts != null) { hostTailscale = hts; saveHostTailscaleHint(hts, activeServer) }; if (upd != null) updateStatus = upd } } } }
@@ -1283,7 +1284,7 @@ internal suspend fun PebbleStore.resumeImpl() {
                     scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
                     scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
                     scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
-                    scope.launch { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t -> if (seq == connSeq) { desktopTargets = t.targets.orEmpty(); t.activeTarget?.let { activeDesktopTarget = it } } } }
+                    scope.launch { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t -> if (seq == connSeq) { desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(t.targets.orEmpty()); t.machines?.let { desktopMachines = it }; t.activeTarget?.let { activeDesktopTarget = it } } } }
                 }
             } catch (t: Throwable) {
                 if (seq == connSeq) {
@@ -1343,7 +1344,7 @@ private suspend fun PebbleStore.resyncSnapshotPass(url: String, tok: String, seq
         scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
         scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
         scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
-        scope.launch { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t -> if (seq == connSeq) { desktopTargets = t.targets.orEmpty(); t.activeTarget?.let { activeDesktopTarget = it } } } }
+        scope.launch { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t -> if (seq == connSeq) { desktopTargets = DesktopTargetHelpers.filterPhysicalTargets(t.targets.orEmpty()); t.machines?.let { desktopMachines = it }; t.activeTarget?.let { activeDesktopTarget = it } } } }
         scope.launch { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
     }
 }

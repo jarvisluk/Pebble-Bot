@@ -223,33 +223,39 @@ func (m ClusterManifest) IsHostRevoked(hostID string) bool {
 	return false
 }
 
+type PeerVirtualScreen struct {
+	Slot       string `json:"slot"`
+	PowerState string `json:"powerState,omitempty"`
+}
+
 type PeerObservation struct {
-	HostID              string          `json:"hostId"`
-	Priority            int             `json:"priority"`
-	Online              bool            `json:"online"`
-	RoleState           RoleState       `json:"roleState,omitempty"`
-	ActiveHostID        string          `json:"activeHostId,omitempty"`
-	ActiveHostOnline    bool            `json:"activeHostOnline,omitempty"`
-	Version             string          `json:"version,omitempty"`
-	ProtocolVersion     int             `json:"protocolVersion,omitempty"`
-	MinSupportedVersion string          `json:"minSupportedVersion,omitempty"`
-	ClusterFingerprint  string          `json:"clusterFingerprint,omitempty"`
-	ManifestEpoch       int64           `json:"manifestEpoch,omitempty"`
-	Commit              string          `json:"commit,omitempty"`
-	OS                  string          `json:"os,omitempty"`
-	Arch                string          `json:"arch,omitempty"`
-	InstallKind         string          `json:"installKind,omitempty"`
-	MinPeerVersion      string          `json:"minPeerVersion,omitempty"`
-	UpdateState            string          `json:"updateState,omitempty"`
-	SelfBundleSupported    bool            `json:"selfBundleSupported,omitempty"`
-	ArtifactRelaySupported bool            `json:"artifactRelaySupported,omitempty"`
-	CompatStatus           string          `json:"compatStatus,omitempty"`
-	CompatReason        string          `json:"compatReason,omitempty"`
-	RequiredVersion     string          `json:"requiredVersion,omitempty"`
-	Incompatible        bool            `json:"incompatible,omitempty"`
-	AllowPeerView       *bool           `json:"allowPeerView,omitempty"`
-	AllowPeerControl    *bool           `json:"allowPeerControl,omitempty"`
-	AllowPeerIntranet   *bool           `json:"allowPeerIntranet,omitempty"`
+	HostID              string              `json:"hostId"`
+	Priority            int                 `json:"priority"`
+	Online              bool                `json:"online"`
+	RoleState           RoleState           `json:"roleState,omitempty"`
+	ActiveHostID        string              `json:"activeHostId,omitempty"`
+	ActiveHostOnline    bool                `json:"activeHostOnline,omitempty"`
+	Version             string              `json:"version,omitempty"`
+	ProtocolVersion     int                 `json:"protocolVersion,omitempty"`
+	MinSupportedVersion string              `json:"minSupportedVersion,omitempty"`
+	ClusterFingerprint  string              `json:"clusterFingerprint,omitempty"`
+	ManifestEpoch       int64               `json:"manifestEpoch,omitempty"`
+	Commit              string              `json:"commit,omitempty"`
+	OS                  string              `json:"os,omitempty"`
+	Arch                string              `json:"arch,omitempty"`
+	InstallKind         string              `json:"installKind,omitempty"`
+	MinPeerVersion      string              `json:"minPeerVersion,omitempty"`
+	UpdateState            string           `json:"updateState,omitempty"`
+	SelfBundleSupported    bool             `json:"selfBundleSupported,omitempty"`
+	ArtifactRelaySupported bool             `json:"artifactRelaySupported,omitempty"`
+	CompatStatus           string           `json:"compatStatus,omitempty"`
+	CompatReason        string              `json:"compatReason,omitempty"`
+	RequiredVersion     string              `json:"requiredVersion,omitempty"`
+	Incompatible        bool                `json:"incompatible,omitempty"`
+	AllowPeerView       *bool               `json:"allowPeerView,omitempty"`
+	AllowPeerControl    *bool               `json:"allowPeerControl,omitempty"`
+	AllowPeerIntranet   *bool               `json:"allowPeerIntranet,omitempty"`
+	VirtualScreens      []PeerVirtualScreen `json:"virtualScreens,omitempty"`
 	PriorityTier        string          `json:"priorityTier,omitempty"`
 	PriorityWeight      int             `json:"priorityWeight,omitempty"`
 	AlwaysOn            *bool           `json:"alwaysOn,omitempty"`

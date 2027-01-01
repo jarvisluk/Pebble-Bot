@@ -42,7 +42,7 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
         activeSubBotItems > 0 -> store.t("stageSubBotsActiveSummary", mapOf("active" to activeSubBotItems, "total" to totalSubBotItems))
         else -> store.t("stageSubBotsSummary", mapOf("total" to totalSubBotItems))
     }
-    val onlineScreens = store.desktopTargets.filter { it.isOnline }
+    val onlineScreens = store.physicalDesktopTargets.filter { it.isOnline }
     Box(modifier = modifier .fillMaxSize() .background(p.page) .verticalScroll(rememberScrollState()) .padding(24.dp), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier .widthIn(max = 460.dp) .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             if (!showingSubBots) {

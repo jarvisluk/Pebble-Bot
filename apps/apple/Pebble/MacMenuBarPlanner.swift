@@ -114,17 +114,20 @@ enum MacMenuBarPlanner {
             displayedBots.append(MacMenuBarBotItem(id: bot.id, name: bot.displayName, avatar: bot.avatar, color: bot.color, botIndex: entry.index, isBusy: entry.isBusy, unreadCount: entry.unreadCount, isPinned: entry.pinRank != Int.max, activeTool: tool))
         }
 
+        let physicalTargets = DesktopTargetHelpers.filterPhysicalTargets(desktopTargets)
         var takeoverTargets: Set<String> = []
         if !takeovers.isEmpty {
-            takeoverTargets.reserveCapacity(takeovers.count)
+            takeoverTargets.reserveCapacity(takeovers.count * 2)
             for to in takeovers {
                 let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                takeoverTargets.insert(t.isEmpty ? "local" : t)
+                let norm = t.isEmpty ? "local" : t
+                takeoverTargets.insert(norm)
+                takeoverTargets.insert(DesktopTargetHelpers.resolveBasePhysicalTarget(norm, targets: physicalTargets, selfHostId: ""))
             }
         }
         var mappedDesktops: [MacMenuBarDesktopItem] = []
-        mappedDesktops.reserveCapacity(desktopTargets.count)
-        for tr in desktopTargets {
+        mappedDesktops.reserveCapacity(physicalTargets.count)
+        for tr in physicalTargets {
             mappedDesktops.append(MacMenuBarDesktopItem(id: tr.id, name: resolveDesktopName(tr), hasTakeover: takeoverTargets.contains(tr.id), isSelfControl: isSelfControlDesktop(tr.id)))
         }
         if mappedDesktops.count > 1 {

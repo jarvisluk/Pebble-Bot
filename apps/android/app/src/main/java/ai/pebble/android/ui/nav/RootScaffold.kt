@@ -113,8 +113,8 @@ class PebbleRouter {
 }
 internal data class QuickDesktopDestination(val target: String, val gridMode: Boolean = false)
 internal fun resolveQuickDesktopDestination(takeovers: List<TakeoverRequest>, targets: List<ai.pebble.android.data.DesktopTarget>, activeDesktopTarget: String, isSelfControl: (String) -> Boolean = { false }): QuickDesktopDestination {
-    val firstTakeover = takeovers.firstOrNull(); if (firstTakeover != null) { val takeoverTarget = StageStateOps.resolveTakeoverTarget(firstTakeover); return QuickDesktopDestination(target = takeoverTarget, gridMode = false) }; if (targets.size > 1) { val remoteTargets = targets.filter { !isSelfControl(it.id) }; return if (remoteTargets.size == 1) { QuickDesktopDestination(target = remoteTargets.first().id, gridMode = false) } else { QuickDesktopDestination(target = "local", gridMode = true) } }; val activeTarget = activeDesktopTarget.trim()
-    val fallback = targets.firstOrNull()?.id?.trim().orEmpty().ifEmpty { activeTarget }
+    val firstTakeover = takeovers.firstOrNull(); if (firstTakeover != null) { val takeoverTarget = StageStateOps.resolveTakeoverTarget(firstTakeover); return QuickDesktopDestination(target = takeoverTarget, gridMode = false) }; val physicalTargets = ai.pebble.android.data.DesktopTargetHelpers.filterPhysicalTargets(targets); if (physicalTargets.size > 1) { val remoteTargets = physicalTargets.filter { !isSelfControl(it.id) }; return if (remoteTargets.size == 1) { QuickDesktopDestination(target = remoteTargets.first().id, gridMode = false) } else { QuickDesktopDestination(target = "local", gridMode = true) } }; val activeTarget = activeDesktopTarget.trim()
+    val fallback = physicalTargets.firstOrNull()?.id?.trim().orEmpty().ifEmpty { activeTarget }
         .ifEmpty { "local" }
     return QuickDesktopDestination(target = fallback, gridMode = false)
 }

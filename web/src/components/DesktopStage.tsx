@@ -6,6 +6,8 @@ import type {
   ActiveDesktopTarget,
   DesktopFrame,
   DesktopHostStatus,
+  DesktopMachine,
+  DesktopMachineVirtualScreen,
   DesktopTarget,
   DesktopWindow,
   ResolvedLang,
@@ -37,6 +39,7 @@ import {
   isSelfControlDesktopTarget,
   normalizeDesktopQualityPreset,
   type DesktopClipboardPayload,
+  type DesktopDisplayInfo,
   type DesktopQualityPreset,
 } from './desktop/desktopV2Protocol';
 import { DesktopHealthDock, type DesktopHealthDockLabels } from './desktop/DesktopHealthDock';
@@ -78,6 +81,14 @@ import {
   uploadDesktopFile,
   type DesktopTransferFile,
 } from './desktop/desktopFiles';
+import {
+  extractVirtualDesktopSlot,
+  filterActiveVirtualScreens,
+  filterPhysicalDesktopTargets,
+  findMachineForDesktopTarget,
+  isVirtualDesktopTarget,
+  resolveBasePhysicalTarget,
+} from './desktop/desktopTarget';
 import { useDesktopAudio } from './desktop/useDesktopAudio';
 import { useDesktopControl } from './desktop/useDesktopControl';
 import { useDesktopInput } from './desktop/useDesktopInput';
@@ -168,6 +179,15 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [targets, setTargets] = useState<DesktopTarget[]>([]);
+  const [machines, setMachines] = useState<DesktopMachine[]>([]);
+  const [liveVirtualScreensByBase, setLiveVirtualScreensByBase] = useState<
+    Record<string, DesktopMachineVirtualScreen[]>
+  >({});
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const displayMenuWrapRef = useRef<HTMLDivElement>(null);
+  const physicalDisplaysByBaseRef = useRef<Record<string, DesktopDisplayInfo[]>>({});
+  const pendingPhysicalDisplayIdRef = useRef('');
+  const virtualFallbackHandledRef = useRef('');
   const [windows, setWindows] = useState<DesktopWindow[]>([]);
   const [selectedWindowId, setSelectedWindowId] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -543,6 +563,21 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     target,
     onScreenState: setScreen,
     onTargetState: (msg) => {
+      const stLower = (msg.state || '').trim().toLowerCase();
+      if (stLower === 'stopped' && isVirtualDesktopTarget(targetRef.current)) {
+        if (virtualFallbackHandledRef.current !== targetRef.current) {
+          virtualFallbackHandledRef.current = targetRef.current;
+          const fallbackBase = resolveBasePhysicalTarget(
+            targetRef.current,
+            filterPhysicalDesktopTargets(targetsRef.current),
+            selfHostId
+          );
+          setSelectedWindowId('');
+          onChangeTarget(fallbackBase);
+          showToast(t('deskVirtualScreenReleasedFallback'), 3200);
+          return;
+        }
+      }
       notifyTargetStateRef.current(msg.state, msg.code, msg.error);
     },
     onPermissionsChange: (perms) => {
@@ -618,6 +653,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     frameRef,
     hostStatusRef,
     setTargets,
+    setMachines,
     setWindows,
     setFps,
     setRtt: setRttGuarded,
@@ -628,6 +664,42 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     setScreen,
     setHostStatus,
     setInstallCmdHint,
+    onVirtualScreensUpdate: (runTarget, vsList, nextStatus) => {
+      const base = resolveBasePhysicalTarget(
+        runTarget,
+        filterPhysicalDesktopTargets(targetsRef.current),
+        selfHostId
+      );
+      const activeList = filterActiveVirtualScreens(vsList);
+      setLiveVirtualScreensByBase((prev) => {
+        const cur = prev[base];
+        if (
+          cur &&
+          cur.length === activeList.length &&
+          cur.every(
+            (item, idx) =>
+              item.id === activeList[idx].id &&
+              item.slot === activeList[idx].slot &&
+              item.powerState === activeList[idx].powerState
+          )
+        ) {
+          return prev;
+        }
+        return { ...prev, [base]: activeList };
+      });
+      if (
+        isVirtualDesktopTarget(runTarget) &&
+        nextStatus?.virtual &&
+        (nextStatus.powerState || '').trim().toLowerCase() === 'stopped'
+      ) {
+        if (virtualFallbackHandledRef.current !== runTarget) {
+          virtualFallbackHandledRef.current = runTarget;
+          setSelectedWindowId('');
+          onChangeTarget(base);
+          showToast(t('deskVirtualScreenReleasedFallback'), 3200);
+        }
+      }
+    },
     onUnsupportedCap,
     onChangeTarget,
     onActiveTargetSync,
@@ -1301,6 +1373,175 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     }
     sendInput({ kind: 'text', text: typeDraft });
     setTypeDraft('');
+  };
+
+  const physicalTargets = useMemo(() => filterPhysicalDesktopTargets(targets), [targets]);
+  const isVirtualTarget = isVirtualDesktopTarget(target);
+  const activeVirtualSlot = extractVirtualDesktopSlot(target);
+  const basePhysicalTarget = useMemo(
+    () => resolveBasePhysicalTarget(target, physicalTargets, selfHostId),
+    [target, physicalTargets, selfHostId]
+  );
+  const matchedMachine = useMemo(
+    () => findMachineForDesktopTarget(basePhysicalTarget, machines, selfHostId),
+    [basePhysicalTarget, machines, selfHostId]
+  );
+  const activeVirtualScreens = useMemo(() => {
+    const source =
+      liveVirtualScreensByBase[basePhysicalTarget] !== undefined
+        ? liveVirtualScreensByBase[basePhysicalTarget]
+        : matchedMachine?.virtualScreens || [];
+    return filterActiveVirtualScreens(source);
+  }, [basePhysicalTarget, liveVirtualScreensByBase, matchedMachine]);
+
+  useEffect(() => {
+    virtualFallbackHandledRef.current = '';
+    setDisplayMenuOpen(false);
+  }, [target]);
+
+  useEffect(() => {
+    if (!isVirtualTarget && control.displays.length > 0) {
+      physicalDisplaysByBaseRef.current[basePhysicalTarget] = control.displays;
+    }
+  }, [isVirtualTarget, basePhysicalTarget, control.displays]);
+
+  useEffect(() => {
+    if (isVirtualTarget || !control.connected || control.displays.length === 0) return;
+    const pendingId = pendingPhysicalDisplayIdRef.current;
+    if (!pendingId) return;
+    pendingPhysicalDisplayIdRef.current = '';
+    if (
+      control.displays.some((d) => d.id === pendingId) &&
+      control.activeDisplayId !== pendingId
+    ) {
+      control.sendSwitchDisplay(pendingId);
+    }
+  }, [isVirtualTarget, control.connected, control.displays, control.activeDisplayId, control]);
+
+  useEffect(() => {
+    if (!displayMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!displayMenuWrapRef.current?.contains(e.target as Node)) {
+        setDisplayMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setDisplayMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [displayMenuOpen]);
+
+  const effectivePhysicalDisplays: DesktopDisplayInfo[] = useMemo(() => {
+    if (!isVirtualTarget && control.displays.length > 0) {
+      return control.displays;
+    }
+    const cached = physicalDisplaysByBaseRef.current[basePhysicalTarget];
+    if (cached && cached.length > 0) {
+      return cached;
+    }
+    if (isVirtualTarget) {
+      return [
+        {
+          id: '__physical__',
+          name: t('deskPhysicalDisplay'),
+          width: 0,
+          height: 0,
+          primary: true,
+          active: false,
+        },
+      ];
+    }
+    return [];
+  }, [isVirtualTarget, control.displays, basePhysicalTarget, lang]);
+
+  const hasMultipleScreens =
+    effectivePhysicalDisplays.length + activeVirtualScreens.length > 1 || isVirtualTarget;
+
+  const formatVirtualScreenLabel = (vs: DesktopMachineVirtualScreen): string => {
+    const slotName = (vs.slot || vs.name || vs.id).trim();
+    const isFrozen = (vs.powerState || '').trim().toLowerCase() === 'frozen';
+    return t(isFrozen ? 'deskVirtualScreenFrozen' : 'deskVirtualScreenRunning', {
+      name: slotName,
+    });
+  };
+
+  const formatPhysicalDisplayLabel = (d: DesktopDisplayInfo, idx: number): string => {
+    const label = (d.name || '').trim() || `${t('deskDisplay')} ${idx + 1}`;
+    const suffix = d.primary && effectivePhysicalDisplays.length > 1 ? ` (${t('deskDisplayPrimary')})` : '';
+    return `${label}${suffix}`;
+  };
+
+  const activeScreenShortLabel = useMemo(() => {
+    if (isVirtualTarget) {
+      const matched = activeVirtualScreens.find(
+        (vs) => vs.id === target || (vs.slot && vs.slot === activeVirtualSlot)
+      );
+      if (matched) return formatVirtualScreenLabel(matched);
+      return t(
+        hostStatus?.powerState === 'frozen'
+          ? 'deskVirtualScreenFrozen'
+          : 'deskVirtualScreenRunning',
+        { name: activeVirtualSlot || target }
+      );
+    }
+    const idx = effectivePhysicalDisplays.findIndex(
+      (d) => d.id === control.activeDisplayId || (!control.activeDisplayId && d.primary)
+    );
+    const activeDisp = effectivePhysicalDisplays[idx >= 0 ? idx : 0];
+    if (activeDisp) {
+      return formatPhysicalDisplayLabel(activeDisp, idx >= 0 ? idx : 0);
+    }
+    return t('deskPhysicalDisplay');
+  }, [
+    isVirtualTarget,
+    activeVirtualScreens,
+    target,
+    activeVirtualSlot,
+    hostStatus?.powerState,
+    effectivePhysicalDisplays,
+    control.activeDisplayId,
+    lang,
+  ]);
+
+  const currentUnifiedDisplayValue = useMemo(() => {
+    if (isVirtualTarget) {
+      const matched = activeVirtualScreens.find(
+        (vs) => vs.id === target || (vs.slot && vs.slot === activeVirtualSlot)
+      );
+      return `virt:${matched?.id || target}`;
+    }
+    const activeId = control.activeDisplayId || effectivePhysicalDisplays[0]?.id || '__physical__';
+    return `phys:${activeId}`;
+  }, [isVirtualTarget, activeVirtualScreens, target, activeVirtualSlot, control.activeDisplayId, effectivePhysicalDisplays]);
+
+  const handleSelectPhysicalDisplay = (displayId: string) => {
+    setDisplayMenuOpen(false);
+    if (!isVirtualTarget) {
+      if (displayId && displayId !== '__physical__') {
+        control.sendSwitchDisplay(displayId);
+      }
+      return;
+    }
+    pendingPhysicalDisplayIdRef.current = displayId === '__physical__' ? '' : displayId;
+    setSelectedWindowId('');
+    onChangeTarget(basePhysicalTarget);
+  };
+
+  const handleSelectVirtualScreen = (vs: DesktopMachineVirtualScreen) => {
+    setDisplayMenuOpen(false);
+    pendingPhysicalDisplayIdRef.current = '';
+    if (vs.id === target) return;
+    setSelectedWindowId('');
+    onChangeTarget(vs.id);
   };
 
   const isRemoteMac = control.platform.toLowerCase().includes('darwin');
@@ -2039,6 +2280,107 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
         </div>
         )}
 
+        {/* Floating Unified Display Switcher Quick Entry (Physical Displays + Same-Machine Active Virtual Screens) */}
+        {hasMultipleScreens && !drawerOpen && !showTypeBarVisibly && !filesPopOpen && (
+          <div ref={displayMenuWrapRef} className="d-display-fab-wrap">
+            {displayMenuOpen && (
+              <div
+                id="deskDisplayMenu"
+                className="d-pill d-display-menu"
+                role="menu"
+                aria-label={t('deskSwitchDisplay')}
+              >
+                {effectivePhysicalDisplays.length > 0 && (
+                  <div className="d-display-sec">
+                    <div className="d-display-sec-lbl">{t('deskPhysicalDisplaysSection')}</div>
+                    {effectivePhysicalDisplays.map((d, idx) => {
+                      const active =
+                        !isVirtualTarget &&
+                        (d.id === control.activeDisplayId ||
+                          (!control.activeDisplayId && (d.primary || idx === 0)));
+                      const label = formatPhysicalDisplayLabel(d, idx);
+                      const dims = (d.width ?? 0) > 0 && (d.height ?? 0) > 0 ? `${d.width}×${d.height}` : '';
+                      return (
+                        <button
+                          key={`phys:${d.id}`}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`d-display-opt${active ? ' on' : ''}`}
+                          onClick={() => handleSelectPhysicalDisplay(d.id)}
+                        >
+                          <span className="d-display-opt-main">
+                            <span className="d-display-opt-name">{label}</span>
+                            {dims && <span className="d-display-opt-meta">{dims}</span>}
+                          </span>
+                          {active && (
+                            <svg className="d-display-chk" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="20 6 9 17 4 12" />
+                            </svg>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {activeVirtualScreens.length > 0 && (
+                  <>
+                    {effectivePhysicalDisplays.length > 0 && (
+                      <div className="d-display-sep" role="separator" />
+                    )}
+                    <div className="d-display-sec">
+                      <div className="d-display-sec-lbl">{t('deskVirtualScreensSection')}</div>
+                      {activeVirtualScreens.map((vs) => {
+                        const active =
+                          isVirtualTarget &&
+                          (vs.id === target || (Boolean(vs.slot) && vs.slot === activeVirtualSlot));
+                        const label = formatVirtualScreenLabel(vs);
+                        return (
+                          <button
+                            key={`virt:${vs.id}`}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`d-display-opt${active ? ' on' : ''}`}
+                            onClick={() => handleSelectVirtualScreen(vs)}
+                          >
+                            <span className="d-display-opt-main">
+                              <span className="d-display-opt-name">{label}</span>
+                            </span>
+                            {active && (
+                              <svg className="d-display-chk" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <polyline points="20 6 9 17 4 12" />
+                              </svg>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              id="deskDisplayFab"
+              className={`d-pill d-display-fab${displayMenuOpen ? ' on' : ''}`}
+              aria-label={t('deskSwitchDisplay')}
+              title={t('deskSwitchDisplay')}
+              aria-haspopup="menu"
+              aria-expanded={displayMenuOpen}
+              aria-controls="deskDisplayMenu"
+              onClick={() => setDisplayMenuOpen((v) => !v)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="14" height="10" rx="2" />
+                <path d="M6 18h6M9 14v4" />
+                <path d="M18 8h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-1" />
+              </svg>
+              <span className="d-display-fab-lbl">{activeScreenShortLabel}</span>
+            </button>
+          </div>
+        )}
+
         {/* Pebble Native Connection Health Dock (A + C + Soft-Jade Pebble above 3-bar sliver) */}
         <DesktopHealthDock
           brand="pebble"
@@ -2251,32 +2593,33 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                   id="deskTarget"
                   className="d-sel"
                   aria-label={t('deskTarget')}
-                  value={target}
+                  value={basePhysicalTarget}
                   onChange={(e) => {
+                    pendingPhysicalDisplayIdRef.current = '';
                     setSelectedWindowId('');
                     onChangeTarget(e.target.value);
                   }}
                 >
-                  {targets.map((tr) => {
+                  {physicalTargets.map((tr) => {
                     const rawName = (tr.name || '').trim();
                     const baseLabel =
                       rawName && rawName !== 'This Device'
                         ? rawName
                         : tr.hostId || tr.id.replace(/^host:/, '');
-                    const isSelfOpt = isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets });
+                    const isSelfOpt = isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets: physicalTargets });
                     return (
                       <option key={tr.id} value={tr.id}>
                         {isSelfOpt ? `${baseLabel} (${t('deskSelfControlViewOnlyBadge')})` : baseLabel}
                       </option>
                     );
                   })}
-                  {target && !targets.some((tr) => tr.id === target) && (
-                    <option key={target} value={target}>
-                      {target}
+                  {basePhysicalTarget && !physicalTargets.some((tr) => tr.id === basePhysicalTarget) && (
+                    <option key={basePhysicalTarget} value={basePhysicalTarget}>
+                      {basePhysicalTarget}
                     </option>
                   )}
                 </select>
-                {standalone && targets.length > 1 && onOpenAllScreens && (
+                {standalone && physicalTargets.length > 1 && onOpenAllScreens && (
                   <button
                     type="button"
                     id="deskAllScreensBtn"
@@ -2299,7 +2642,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               </div>
             </div>
 
-            {control.displays.length > 1 && (
+            {hasMultipleScreens && (
               <div className="d-more-row">
                 <label className="d-more-lbl" htmlFor="deskDisplay">
                   {t('deskDisplay')}
@@ -2308,20 +2651,38 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                   id="deskDisplay"
                   className="d-sel"
                   aria-label={t('deskDisplay')}
-                  value={control.activeDisplayId || control.displays[0]?.id || ''}
+                  value={currentUnifiedDisplayValue}
                   onChange={(e) => {
-                    control.sendSwitchDisplay(e.target.value);
+                    const val = e.target.value;
+                    if (val.startsWith('virt:')) {
+                      const vid = val.slice(5);
+                      const vs = activeVirtualScreens.find((item) => item.id === vid);
+                      if (vs) handleSelectVirtualScreen(vs);
+                      return;
+                    }
+                    if (val.startsWith('phys:')) {
+                      handleSelectPhysicalDisplay(val.slice(5));
+                    }
                   }}
                 >
-                  {control.displays.map((d, idx) => {
-                    const label = (d.name || '').trim() || `${t('deskDisplay')} ${idx + 1}`;
-                    const suffix = d.primary ? ` (${t('deskDisplayPrimary')})` : '';
-                    return (
-                      <option key={d.id} value={d.id}>
-                        {`${label}${suffix}`}
-                      </option>
-                    );
-                  })}
+                  {effectivePhysicalDisplays.length > 0 && (
+                    <optgroup label={t('deskPhysicalDisplaysSection')}>
+                      {effectivePhysicalDisplays.map((d, idx) => (
+                        <option key={`phys:${d.id}`} value={`phys:${d.id}`}>
+                          {formatPhysicalDisplayLabel(d, idx)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {activeVirtualScreens.length > 0 && (
+                    <optgroup label={t('deskVirtualScreensSection')}>
+                      {activeVirtualScreens.map((vs) => (
+                        <option key={`virt:${vs.id}`} value={`virt:${vs.id}`}>
+                          {formatVirtualScreenLabel(vs)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
             )}

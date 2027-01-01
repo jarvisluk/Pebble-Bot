@@ -1667,10 +1667,11 @@ struct DesktopTarget: Codable, Identifiable, Hashable {
     var protocolVersion: Int?; var outdated: Bool?; var powerState: String?; var backend: String?; var screen: ScreenState?
 }
 struct DesktopFrame: Codable { var jpegBase64: String; var imageWidth: Double?; var imageHeight: Double?; var logicalX: Double?; var logicalY: Double?; var logicalWidth: Double?; var logicalHeight: Double? }
-struct DesktopStatus: Codable { var screenRecording: String?; var accessibility: String? }
+struct DesktopStatus: Codable { var screenRecording: String?; var accessibility: String?; var virtual: Bool? = nil; var powerState: String? = nil }
 struct DesktopState: Codable {
     var target: String? = nil; var isSelf: Bool? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil
     var screen: ScreenState?; var takeovers: [TakeoverRequest]?; var status: DesktopStatus?
+    var virtualScreens: [DesktopMachineVirtualScreen]? = nil
 }
 struct FallbackHost: Codable, Hashable { var label: String?; var address: String; var token: String? }
 struct ServerProfile: Codable, Identifiable, Hashable { var id: String; var label: String; var address: String; var token: String; var standbyAddress: String?; var standbyToken: String?; var fallbackHosts: [FallbackHost]? }
@@ -2551,7 +2552,115 @@ struct TaskQueueUpdateResp: Decodable { var task: BotTask }
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }
 struct ActiveDesktopTarget: Codable, Equatable { var target: String; var name: String?; var temporary: Bool; var expiresAt: String? }
-struct DesktopMachineVirtualScreen: Decodable, Identifiable, Hashable { var id: String; var canonicalId: String?; var slot: String?; var name: String?; var powerState: String?; var boundBotIds: [String]?; var screen: ScreenState? }
+struct DesktopMachineVirtualScreen: Codable, Identifiable, Hashable { var id: String; var canonicalId: String?; var slot: String?; var name: String?; var powerState: String?; var boundBotIds: [String]?; var screen: ScreenState? }
+enum DesktopTargetHelpers {
+    static func isVirtualTarget(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("virtual:") || lower.contains(":virtual:")
+    }
+    static func extractVirtualSlot(_ raw: String) -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = clean.lowercased()
+        if lower.hasPrefix("virtual:") {
+            return String(clean.dropFirst("virtual:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let range = lower.range(of: ":virtual:") {
+            let suffixStart = clean.index(clean.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: range.upperBound))
+            return String(clean[suffixStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+    static func stripVirtualTarget(_ raw: String, localFallback: String = "local") -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return localFallback }
+        let lower = clean.lowercased()
+        if lower.hasPrefix("virtual:") || lower.hasPrefix("local:virtual:") {
+            return localFallback
+        }
+        if let range = lower.range(of: ":virtual:") {
+            let prefixEnd = clean.index(clean.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: range.lowerBound))
+            let base = String(clean[..<prefixEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty || base.lowercased() == "local" { return localFallback }
+            return base
+        }
+        return clean
+    }
+    static func filterPhysicalTargets(_ targets: [DesktopTarget]) -> [DesktopTarget] {
+        targets.filter { $0.virtual != true && !isVirtualTarget($0.id) }
+    }
+    static func isActiveVirtualPowerState(_ raw: String?) -> Bool {
+        let ps = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ps == "running" || ps == "frozen"
+    }
+    static func filterActiveVirtualScreens(_ items: [DesktopMachineVirtualScreen]?) -> [DesktopMachineVirtualScreen] {
+        guard let items, !items.isEmpty else { return [] }
+        var out: [DesktopMachineVirtualScreen] = []
+        var seen: Set<String> = []
+        for item in items {
+            guard isActiveVirtualPowerState(item.powerState) else { continue }
+            let key = (item.slot ?? item.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            out.append(item)
+        }
+        return out
+    }
+    static func resolveBasePhysicalTarget(_ raw: String, targets: [DesktopTarget], selfHostId: String) -> String {
+        let physical = filterPhysicalTargets(targets)
+        let localMatch = physical.first(where: { $0.local == true }) ?? targets.first(where: { $0.local == true })
+        let cleanSelf = selfHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localFallback = localMatch?.id ?? (cleanSelf.isEmpty ? "local" : "host:\(cleanSelf)")
+        let stripped = stripVirtualTarget(raw, localFallback: localFallback)
+        if stripped.lowercased() == "local" { return localFallback }
+        let lower = stripped.lowercased()
+        let bare: String = if lower.hasPrefix("host:") {
+            String(stripped.dropFirst(5))
+        } else if lower.hasPrefix("node:") {
+            String(stripped.dropFirst(5))
+        } else {
+            stripped
+        }
+        if let exact = physical.first(where: { tr in
+            tr.id == stripped ||
+            tr.canonicalId == stripped ||
+            tr.id == bare ||
+            tr.id == "host:\(bare)" ||
+            tr.canonicalId == "host:\(bare)" ||
+            tr.canonicalId == "node:\(bare)"
+        }) {
+            return exact.id
+        }
+        if !cleanSelf.isEmpty && bare == cleanSelf {
+            return localFallback
+        }
+        return stripped
+    }
+    static func findMachine(for target: String, machines: [DesktopMachine], selfHostId: String) -> DesktopMachine? {
+        guard !machines.isEmpty else { return nil }
+        let cleanSelf = selfHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localFallback = cleanSelf.isEmpty ? "local" : "host:\(cleanSelf)"
+        let base = stripVirtualTarget(target, localFallback: localFallback)
+        let lower = base.lowercased()
+        let bare: String = if lower.hasPrefix("host:") {
+            String(base.dropFirst(5))
+        } else if lower.hasPrefix("node:") {
+            String(base.dropFirst(5))
+        } else {
+            base
+        }
+        for m in machines {
+            let candidates = [m.primaryTargetId, m.machineId, m.canonicalId, m.hostId, m.nodeId]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if candidates.contains(base) || candidates.contains(bare) || candidates.contains("host:\(bare)") || candidates.contains("node:\(bare)") {
+                return m
+            }
+        }
+        if lower == "local" {
+            return machines.first
+        }
+        return nil
+    }
+}
 struct DesktopMachine: Decodable, Identifiable, Hashable {
     var machineId: String; var kind: String?; var hostId: String?; var nodeId: String?; var priority: Int?; var roleState: String?; var name: String?; var os: String?; var arch: String?; var online: Bool?; var powerState: String?; var capabilities: [String]?; var primaryTargetId: String?; var canonicalId: String?
     var selfControl: Bool? = nil

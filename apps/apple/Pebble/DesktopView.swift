@@ -117,13 +117,16 @@ struct DesktopView: View {
         }
     }
     private var targets: [DesktopTarget] {
-        var list = hub.desktopTargets
+        var list = hub.physicalDesktopTargets
         if list.isEmpty {
             let fallbackId = hub.defaultDesktopTargetId
             let fallbackName = hub.selfDeviceDisplayName
             list = [DesktopTarget(id: fallbackId, name: fallbackName.isEmpty ? fallbackId : fallbackName, local: hub.isLocalDesktopTarget(fallbackId), supported: true)]
         }
-        if !target.isEmpty, !list.contains(where: { $0.id == target }) { list.append(DesktopTarget(id: target, name: target, local: hub.isLocalDesktopTarget(target), supported: true)) }
+        let baseTarget = DesktopTargetHelpers.resolveBasePhysicalTarget(target, targets: list, selfHostId: hub.serverInfo?.hostId ?? "")
+        if !baseTarget.isEmpty, !DesktopTargetHelpers.isVirtualTarget(baseTarget), !list.contains(where: { $0.id == baseTarget }) {
+            list.append(DesktopTarget(id: baseTarget, name: baseTarget, local: hub.isLocalDesktopTarget(baseTarget), supported: true))
+        }
         return list
     }
     private var isSelfControlTarget: Bool { hub.isSelfControlDesktopTarget(target) || (hub.desktopStream.controlClient.isRunningForTarget == target && hub.desktopStream.controlClient.selfControl) }
