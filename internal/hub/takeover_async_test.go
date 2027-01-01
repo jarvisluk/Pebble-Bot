@@ -324,7 +324,7 @@ func TestApprovalAndQuestionWaitPauseTurnTimeout(t *testing.T) {
 	th := &taskTestHarness{
 		kind: "aprqpause", caps: harness.PermissionCapabilities{Modes: []string{config.PermissionModeAsk, config.PermissionModeAuto}, InteractiveApproval: true},
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			turnCtx, cancel := harness.NewPausableTimeout(ctx, 150*time.Millisecond)
+			turnCtx, cancel := harness.NewPausableTimeout(ctx, 80*time.Millisecond)
 			defer cancel()
 			pResp, err := opts.OnPermission(turnCtx, harness.PermissionRequest{ToolName: "bash", Summary: "echo hi"})
 			if err != nil {
@@ -352,7 +352,7 @@ func TestApprovalAndQuestionWaitPauseTurnTimeout(t *testing.T) {
 	},
 		"pending approval",
 	)
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(160 * time.Millisecond)
 	tbMustf(t, tbDrop1(h.ReplyApproval(aprID, "allow_once", "allow_once", "")), "ReplyApproval: %v")
 	var qID string
 	waitForHubCondition(t, 2*time.Second, func() bool {
@@ -364,7 +364,7 @@ func TestApprovalAndQuestionWaitPauseTurnTimeout(t *testing.T) {
 	},
 		"pending question",
 	)
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(160 * time.Millisecond)
 	tbMustf(t, tbDrop1(h.AnswerQuestion(qID, map[string]any{"env": "prod"}, false, "")), "AnswerQuestion: %v")
 	finished := tbVal(h.WaitTask(context.Background(), tk.ID))(t, "WaitTask: %v")
 	tbFailIf(t, finished.Status != state.TaskStatusCompleted || finished.Output != "allow_once:prod", "expected completed allow_once:prod, got status=%s output=%q err=%q", finished.Status, finished.Output, finished.Error)

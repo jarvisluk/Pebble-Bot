@@ -152,7 +152,45 @@ private func diagUncaughtExceptionHandler(_ exception: NSException) {
 @available(iOS 14.0, macOS 12.0, *)
 internal final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber {
     #if !os(macOS)
-    nonisolated func didReceive(_ payloads: [MXMetricPayload]) {}
+    nonisolated func didReceive(_ payloads: [MXMetricPayload]) {
+        for payload in payloads {
+            var fields: [String: String] = ["kind": "mx_metric"]
+            var peakMB: Double?
+            var avgSuspendedMB: Double?
+            if let mem = payload.memoryMetrics {
+                let peak = mem.peakMemoryUsage.converted(to: .megabytes).value
+                peakMB = peak
+                fields["peakMemoryMB"] = String(format: "%.1f", peak)
+                let avgSusp = mem.averageSuspendedMemory.averageMeasurement.converted(to: .megabytes).value
+                avgSuspendedMB = avgSusp
+                fields["avgSuspendedMB"] = String(format: "%.1f", avgSusp)
+            }
+            var fgJetsam = 0
+            var bgJetsam = 0
+            if let exits = payload.applicationExitMetrics {
+                fgJetsam = exits.foregroundExitData.cumulativeMemoryResourceLimitExitCount
+                bgJetsam = exits.backgroundExitData.cumulativeMemoryResourceLimitExitCount
+                fields["fgJetsamCount"] = "\(fgJetsam)"
+                fields["bgJetsamCount"] = "\(bgJetsam)"
+                fields["jetsamCount"] = "\(fgJetsam + bgJetsam)"
+                let fgWatchdog = exits.foregroundExitData.cumulativeAppWatchdogExitCount
+                let bgWatchdog = exits.backgroundExitData.cumulativeAppWatchdogExitCount
+                if fgWatchdog + bgWatchdog > 0 {
+                    fields["watchdogExitCount"] = "\(fgWatchdog + bgWatchdog)"
+                }
+            }
+            guard peakMB != nil || fgJetsam > 0 || bgJetsam > 0 else { continue }
+            let jetsamTotal = fgJetsam + bgJetsam
+            let level = jetsamTotal > 0 ? "warn" : "info"
+            let peakStr = peakMB.map { String(format: "%.1fMB", $0) } ?? "n/a"
+            let suspStr = avgSuspendedMB.map { String(format: "%.1fMB", $0) } ?? "n/a"
+            let msg = "MetricKit memory: peak=\(peakStr) avgSuspended=\(suspStr) jetsam=\(jetsamTotal)"
+            let capturedFields = fields
+            Task { @MainActor in
+                ClientDiagnosticsLogger.shared.log(level, category: "memory", msg, fields: capturedFields)
+            }
+        }
+    }
     #endif
 
     nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
@@ -663,6 +701,38 @@ public final class ClientDiagnosticsLogger {
             "coldStartMs": "\(ms)",
             "stage": stage
         ])
+    }
+
+    public static func currentPhysFootprintBytes() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<natural_t>.stride)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        return info.phys_footprint
+    }
+
+    public func recordMemoryWarning(reason: String = "didReceiveMemoryWarning") {
+        let footprintBytes = Self.currentPhysFootprintBytes()
+        let footprintMB = Double(footprintBytes) / (1024.0 * 1024.0)
+        var fields: [String: String] = [
+            "reason": reason,
+            "physFootprintBytes": "\(footprintBytes)",
+            "physFootprintMB": String(format: "%.1f", footprintMB)
+        ]
+        #if os(iOS)
+        let availBytes = UInt64(os_proc_available_memory())
+        let availMB = Double(availBytes) / (1024.0 * 1024.0)
+        fields["availableBytes"] = "\(availBytes)"
+        fields["availableMB"] = String(format: "%.1f", availMB)
+        let msg = String(format: "Memory warning (%@): physFootprint=%.1fMB available=%.1fMB", reason, footprintMB, availMB)
+        #else
+        let msg = String(format: "Memory warning (%@): physFootprint=%.1fMB", reason, footprintMB)
+        #endif
+        log("warn", category: "memory", msg, fields: fields)
     }
 
     public func attach(transport: any DiagLogTransport) {

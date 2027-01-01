@@ -461,6 +461,10 @@ func reconcilePortableMetaInStoreWithDigestsScoped(store *state.Store, botDigest
 			if existed && prev.Deleted && !scope.allowBot(bd.id) {
 				continue
 			}
+			// Never let a slower, older concurrent snapshot regress a newer metadata revision.
+			if existed && !prev.Deleted && prev.UpdatedAt != "" && prev.UpdatedAt > nowStr {
+				continue
+			}
 			if prev.Schedules == nil {
 				prev.Schedules = make(map[string]state.PortableScheduleMeta, len(bd.schedules))
 			}
@@ -516,6 +520,9 @@ func reconcilePortableMetaInStoreWithDigestsScoped(store *state.Store, botDigest
 			activeProjects[pd.id] = true
 			prev, existed := meta.Projects[pd.id]
 			if existed && prev.Deleted && !scope.allowProject(pd.id) {
+				continue
+			}
+			if existed && !prev.Deleted && prev.UpdatedAt != "" && prev.UpdatedAt > nowStr {
 				continue
 			}
 			if !existed || prev.Deleted || prev.Digest != pd.digest {
@@ -612,7 +619,7 @@ func (h *Hub) setPortableMetaCacheLocked(st state.PortableMetaState) portableMet
 	h.portableProjMetaCached = projMeta
 	h.portableMetaValid = true
 	h.portableMetaHasBase = true
-	h.portableMetaGen++
+	h.portableMetaGen.Add(1)
 	h.portableEntitiesDirty.Store(false)
 	return portableMetaConverted{
 		state:               st,
@@ -623,6 +630,10 @@ func (h *Hub) setPortableMetaCacheLocked(st state.PortableMetaState) portableMet
 }
 
 func (h *Hub) getOrReconcilePortableMetaConverted(bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time) portableMetaConverted {
+	return h.getOrReconcilePortableMetaConvertedWithGen(bots, projects, hostID, now, h.portableMetaGen.Load())
+}
+
+func (h *Hub) getOrReconcilePortableMetaConvertedWithGen(bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time, snapGen uint64) portableMetaConverted {
 	if h == nil || h.store == nil {
 		return portableMetaConverted{}
 	}
@@ -694,13 +705,31 @@ func (h *Hub) getOrReconcilePortableMetaConverted(bots []config.BotConfig, proje
 			h.portableMetaMu.Unlock()
 			st := reconcilePortableMetaInStoreWithDigests(h.store, botDigests, projDigests, hostID, now)
 			h.portableMetaMu.Lock()
-			snap = h.setPortableMetaCacheLocked(st)
+			if !h.portableMetaHasBase || h.portableMetaGen.Load() == snapGen {
+				snap = h.setPortableMetaCacheLocked(st)
+			} else {
+				snap = portableMetaConverted{
+					state:               st,
+					botMeta:             stateMetaToConfigMeta(st),
+					projMeta:            stateProjectMetaToConfigMeta(st),
+					primaryBotUpdatedAt: strings.TrimSpace(st.PrimaryBotUpdatedAt),
+				}
+			}
 			h.portableMetaMu.Unlock()
 		}
 	} else {
 		st := reconcilePortableMetaInStoreWithDigests(h.store, botDigests, projDigests, hostID, now)
 		h.portableMetaMu.Lock()
-		snap = h.setPortableMetaCacheLocked(st)
+		if !h.portableMetaHasBase || h.portableMetaGen.Load() == snapGen {
+			snap = h.setPortableMetaCacheLocked(st)
+		} else {
+			snap = portableMetaConverted{
+				state:               st,
+				botMeta:             stateMetaToConfigMeta(st),
+				projMeta:            stateProjectMetaToConfigMeta(st),
+				primaryBotUpdatedAt: strings.TrimSpace(st.PrimaryBotUpdatedAt),
+			}
+		}
 		h.portableMetaMu.Unlock()
 	}
 
@@ -724,7 +753,7 @@ func (h *Hub) invalidatePortableMetaCache() {
 	h.portableMetaMu.Lock()
 	h.portableMetaValid = false
 	h.portableMetaHasBase = false
-	h.portableMetaGen++
+	h.portableMetaGen.Add(1)
 	h.portableBotMetaCached = nil
 	h.portableProjMetaCached = nil
 	h.portableEntitiesDirty.Store(true)
@@ -801,14 +830,18 @@ func (h *Hub) syncPortableMetaSnapshotWithScope(scope portableResurrectScope) {
 		bots = cloneBotsSlice(h.cfg.Bots)
 		projects = config.CloneProjects(h.cfg.Projects)
 	}
+	snapGen := h.portableMetaGen.Load()
+	now := time.Now()
 	h.lanesMu.RUnlock()
 	reconcileBots := bots
 	if h.isPendingInitialMeshSync() && len(bots) == 1 && config.IsUnmodifiedStarterBot(bots[0]) && !scope.allowBot(bots[0].ID) {
 		reconcileBots = nil
 	}
-	st := reconcilePortableMetaInStoreScoped(h.store, reconcileBots, projects, h.HostID(), time.Now(), scope)
+	st := reconcilePortableMetaInStoreScoped(h.store, reconcileBots, projects, h.HostID(), now, scope)
 	h.portableMetaMu.Lock()
-	h.setPortableMetaCacheLocked(st)
+	if !h.portableMetaHasBase || h.portableMetaGen.Load() == snapGen {
+		h.setPortableMetaCacheLocked(st)
+	}
 	h.portableMetaMu.Unlock()
 	h.reconcileCurrentSettingsFieldMeta(time.Now())
 	h.InvalidateAppliedPortableHashes()
@@ -954,7 +987,7 @@ func (h *Hub) syncSingleBotPortableMetaMode(botID string, onCacheReady func(), a
 		snapBot.FieldUpdatedAt = maps.Clone(curBot.FieldUpdatedAt)
 	}
 	h.setPortableMetaCacheLocked(h.portableMetaCached)
-	expectedGen := h.portableMetaGen
+	expectedGen := h.portableMetaGen.Load()
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 
@@ -982,7 +1015,7 @@ func (h *Hub) syncSingleBotPortableMetaMode(botID string, onCacheReady func(), a
 		})
 		if err == nil && !canFastApply {
 			h.portableMetaMu.Lock()
-			if h.portableMetaGen == expectedGen {
+			if h.portableMetaGen.Load() == expectedGen {
 				h.setPortableMetaCacheLocked(st)
 			}
 			h.portableMetaMu.Unlock()
@@ -1503,6 +1536,8 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		Bots:                            cloneBotsSlice(h.cfg.Bots),
 	}
 	inMemTS := maps.Clone(h.settingsFieldTS)
+	snapGen := h.portableMetaGen.Load()
+	snapNow := time.Now()
 	h.lanesMu.RUnlock()
 	host := strings.TrimSpace(sourceHost)
 	if host == "" {
@@ -1515,12 +1550,11 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		settingsFieldUpdatedAt map[string]string
 	)
 	if h.store != nil {
-		now := time.Now()
-		conv := h.getOrReconcilePortableMetaConverted(cfgSnap.Bots, cfgSnap.Projects, host, now)
+		conv := h.getOrReconcilePortableMetaConvertedWithGen(cfgSnap.Bots, cfgSnap.Projects, host, snapNow, snapGen)
 		botMeta = conv.botMeta
 		projectMeta = conv.projMeta
 		primaryBotUpdatedAt = conv.primaryBotUpdatedAt
-		settingsFieldUpdatedAt = h.reconcileSettingsFieldMetaWithInMem(cfgSnap, inMemTS, now)
+		settingsFieldUpdatedAt = h.reconcileSettingsFieldMetaWithInMem(cfgSnap, inMemTS, snapNow)
 	}
 	b := config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{
 		BotMeta:                botMeta,
@@ -1561,8 +1595,10 @@ func (h *Hub) ensurePortableMetaWarmOutsideLock(hostID string, now time.Time) {
 	}
 	bots := cloneBotsSlice(h.cfg.Bots)
 	projects := config.CloneProjects(h.cfg.Projects)
+	snapGen := h.portableMetaGen.Load()
+	snapNow := time.Now()
 	h.lanesMu.RUnlock()
-	_ = h.getOrReconcilePortableMeta(bots, projects, hostID, now)
+	_ = h.getOrReconcilePortableMetaConvertedWithGen(bots, projects, hostID, snapNow, snapGen)
 }
 
 func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts config.PortableApplyOptions) (res config.PortableApplyResult, cfgSnap *config.HubConfig, err error) {
@@ -2206,13 +2242,13 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 	if canFastApply {
 		_ = applyFn(&h.portableMetaCached)
 		h.setPortableMetaCacheLocked(h.portableMetaCached)
-		expectedGen = h.portableMetaGen
+		expectedGen = h.portableMetaGen.Load()
 	}
 	h.portableMetaMu.Unlock()
 	persistMeta := func() {
 		if updatedMeta, merr := h.store.UpdatePortableMeta(applyFn); merr == nil && !canFastApply {
 			h.portableMetaMu.Lock()
-			if h.portableMetaGen == expectedGen {
+			if h.portableMetaGen.Load() == expectedGen {
 				h.setPortableMetaCacheLocked(updatedMeta)
 			}
 			h.portableMetaMu.Unlock()

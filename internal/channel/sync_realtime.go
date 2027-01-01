@@ -6,9 +6,11 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/coalesce"
@@ -28,7 +30,92 @@ const (
 	fastPeerSyncMaxCooldown         = 20 * time.Second
 	fastPeerSyncFailureThreshold    = 4
 	inlineSyncedMsgLimit            = 100
+	partialPortableCacheMaxBots     = 16
+	partialPortableBufMaxCap        = 64 << 10
 )
+
+type partialPortableCacheKey struct {
+	kind       string
+	hash       string
+	sourceHost string
+	updatedAt  string
+}
+
+var (
+	partialPortableBufPool = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 1024)) },
+	}
+	partialPortableCacheMu  sync.RWMutex
+	partialPortableSettings struct {
+		key partialPortableCacheKey
+		raw []byte
+	}
+	partialPortableBots map[partialPortableCacheKey][]byte
+)
+
+// marshalPortablePartialBundle encodes a partial ("settings" or "bots") portable
+// bundle using a pooled buffer and caches the immutable JSON bytes keyed by
+// (kind, contentHash, sourceHost, updatedAt) to avoid repeated reflection
+// json.Marshal when identical snapshots are re-dispatched.
+func marshalPortablePartialBundle(kind string, bundle config.PortableBundle) ([]byte, error) {
+	hasKey := bundle.ContentHash != ""
+	key := partialPortableCacheKey{
+		kind:       kind,
+		hash:       bundle.ContentHash,
+		sourceHost: bundle.SourceHost,
+		updatedAt:  bundle.UpdatedAt,
+	}
+	if hasKey {
+		partialPortableCacheMu.RLock()
+		if kind == "settings" {
+			if partialPortableSettings.key == key && len(partialPortableSettings.raw) > 0 {
+				raw := partialPortableSettings.raw
+				partialPortableCacheMu.RUnlock()
+				return raw, nil
+			}
+		} else if cached, ok := partialPortableBots[key]; ok && len(cached) > 0 {
+			partialPortableCacheMu.RUnlock()
+			return cached, nil
+		}
+		partialPortableCacheMu.RUnlock()
+	}
+
+	buf := partialPortableBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	err := enc.Encode(bundle)
+	var raw []byte
+	if err == nil {
+		b := buf.Bytes()
+		if len(b) > 0 && b[len(b)-1] == '\n' {
+			b = b[:len(b)-1]
+		}
+		raw = make([]byte, len(b))
+		copy(raw, b)
+	}
+	if buf.Cap() <= partialPortableBufMaxCap {
+		buf.Reset()
+		partialPortableBufPool.Put(buf)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if hasKey && len(raw) > 0 {
+		partialPortableCacheMu.Lock()
+		if kind == "settings" {
+			partialPortableSettings.key = key
+			partialPortableSettings.raw = raw
+		} else {
+			if partialPortableBots == nil || len(partialPortableBots) >= partialPortableCacheMaxBots {
+				partialPortableBots = make(map[partialPortableCacheKey][]byte, partialPortableCacheMaxBots)
+			}
+			partialPortableBots[key] = raw
+		}
+		partialPortableCacheMu.Unlock()
+	}
+	return raw, nil
+}
 
 type fastPeerSyncTask struct {
 	peer           config.SyncPeerConfig
@@ -531,7 +618,7 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 			if len(bundle.Bots) > 0 {
 				portableKind = "bots"
 				portableHash = bundle.ContentHash
-				if raw, err := json.Marshal(bundle); err == nil {
+				if raw, err := marshalPortablePartialBundle(portableKind, bundle); err == nil {
 					portableRaw = raw
 				}
 			}
@@ -539,7 +626,7 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 			bundle := s.hub.ExportPortableSettingsBundle(svc.HostID())
 			portableKind = "settings"
 			portableHash = bundle.ContentHash
-			if raw, err := json.Marshal(bundle); err == nil {
+			if raw, err := marshalPortablePartialBundle(portableKind, bundle); err == nil {
 				portableRaw = raw
 			}
 		}

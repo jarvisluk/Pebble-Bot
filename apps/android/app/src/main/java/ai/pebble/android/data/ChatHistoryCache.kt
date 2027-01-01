@@ -366,7 +366,10 @@ internal fun mergeCachedWithInMemory(cached: List<ChatMessage>, inMemory: List<C
     }
     return HydratedMessagesResult(out, dirty = dirty)
 }; internal fun sha256Hex(input: String): String { sha256Cache[input]?.let { return it }; val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8)); val chars = CharArray(digest.size * 2); for (i in digest.indices) { val v = digest[i].toInt() and 0xFF; chars[i * 2] = HEX_CHARS[v ushr 4]; chars[i * 2 + 1] = HEX_CHARS[v and 0x0F] }; val hex = String(chars); if (sha256Cache.size >= MAX_SHA256_CACHE_ENTRIES) { sha256Cache.clear() }; sha256Cache[input] = hex; return hex }
-internal class ChatHistoryCache(private val baseDir: File) {
+internal class ChatHistoryCache(
+    private val baseDir: File,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
     private data class BotWriteKey(val scope: String, val botId: String)
     private data class BotWriteFingerprint(val etag: String, val messages: List<ChatMessage>)
     private data class SnapshotWriteFingerprint(val bots: List<BotStatus>, val last: Map<String, ChatMessage>)
@@ -439,7 +442,7 @@ internal class ChatHistoryCache(private val baseDir: File) {
             val dir = scopeDir(scope)
             if (!dir.exists()) dir.mkdirs()
             val dest = snapshotFile(scope)
-            val snap = CachedBotSnapshot(version = 1, scope = scope, updatedAt = System.currentTimeMillis(), bots = cleanBots, last = cleanLast)
+            val snap = CachedBotSnapshot(version = 1, scope = scope, updatedAt = nowMs(), bots = cleanBots, last = cleanLast)
             val tmp = File(dir, ".${dest.name}.${System.nanoTime()}.tmp")
             try {
                 BufferedOutputStream(tmp.outputStream(), CACHE_IO_BUFFER_BYTES).use { stream ->
@@ -533,7 +536,7 @@ internal class ChatHistoryCache(private val baseDir: File) {
             val dir = scopeDir(scope)
             if (!dir.exists()) dir.mkdirs()
             val dest = botFile(scope, botId)
-            val entry = CachedBotHistory(version = 1, scope = scope, botId = botId, etag = etag, updatedAt = System.currentTimeMillis(), messages = prepared)
+            val entry = CachedBotHistory(version = 1, scope = scope, botId = botId, etag = etag, updatedAt = nowMs(), messages = prepared)
             val tmp = File(dir, ".${dest.name}.${System.nanoTime()}.tmp")
             try {
                 BufferedOutputStream(tmp.outputStream(), CACHE_IO_BUFFER_BYTES).use { stream ->

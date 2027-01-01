@@ -61,6 +61,8 @@ enum L {
     private static var hasRegisteredStrings = false
     private static var activeCacheLang: String = ""
     private static var activeCacheDict: [String: String]? = nil
+    private static let stringsJSONDecoderLock = NSLock()
+    private static let stringsJSONDecoder = JSONDecoder()
     static func registerStrings(_ map: [String: String], for langCode: String) {
         os_unfair_lock_lock(stringsLock)
         defer { os_unfair_lock_unlock(stringsLock) }
@@ -100,10 +102,11 @@ enum L {
         guard let resource = localeResourceNames[langCode] else { return enStrings }
         let loaded: [String: String] = {
             guard let url = Bundle.main.url(forResource: resource, withExtension: "json"),
-                  let data = try? Data(contentsOf: url),
-                  let map = try? JSONDecoder().decode([String: String].self, from: data)
+                  let data = try? Data(contentsOf: url)
             else { return [:] }
-            return map
+            stringsJSONDecoderLock.lock()
+            defer { stringsJSONDecoderLock.unlock() }
+            return (try? stringsJSONDecoder.decode([String: String].self, from: data)) ?? [:]
         }()
         os_unfair_lock_lock(stringsLock)
         defer { os_unfair_lock_unlock(stringsLock) }
@@ -5168,11 +5171,44 @@ func apiErrorCodeToI18nKey(_ code: String?) -> String? {
     return apiErrorCodeI18nMap[norm]
 }
 
+private let regexGroupsCacheLock = NSLock()
+private var regexGroupsCache: [String: NSRegularExpression] = [:]
+private var regexGroupsFailedCache: Set<String> = []
+private let regexGroupsCacheLimit = 256
+
+private func compiledRegexGroups(_ pattern: String) -> NSRegularExpression? {
+    regexGroupsCacheLock.lock()
+    if let cached = regexGroupsCache[pattern] {
+        regexGroupsCacheLock.unlock()
+        return cached
+    }
+    if regexGroupsFailedCache.contains(pattern) {
+        regexGroupsCacheLock.unlock()
+        return nil
+    }
+    regexGroupsCacheLock.unlock()
+
+    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+        regexGroupsCacheLock.lock()
+        if regexGroupsFailedCache.count >= regexGroupsCacheLimit { regexGroupsFailedCache.removeAll(keepingCapacity: true) }
+        regexGroupsFailedCache.insert(pattern)
+        regexGroupsCacheLock.unlock()
+        return nil
+    }
+
+    regexGroupsCacheLock.lock()
+    if regexGroupsCache.count >= regexGroupsCacheLimit { regexGroupsCache.removeAll(keepingCapacity: true) }
+    regexGroupsCache[pattern] = re
+    regexGroupsCacheLock.unlock()
+    return re
+}
+
 private func regexGroups(_ pattern: String, in text: String) -> [String]? {
-    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+    guard let re = compiledRegexGroups(pattern) else { return nil }
     let ns = text as NSString
     guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
     var groups: [String] = []
+    groups.reserveCapacity(max(0, m.numberOfRanges - 1))
     for i in 1..<m.numberOfRanges {
         let r = m.range(at: i)
         groups.append(r.location != NSNotFound ? ns.substring(with: r) : "")

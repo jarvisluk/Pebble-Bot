@@ -483,3 +483,54 @@ func TestSyncSingleBotPortableMetaConcurrentNoStaleRollback(t *testing.T) {
 		t.Fatalf("persisted store portableMeta regressed: got %s < maxSeen %s", storeMeta.Bots["pebble"].UpdatedAt, maxSeen)
 	}
 }
+
+func TestExportPortableBundleConcurrentUpdateBotNoFieldTSRollback(t *testing.T) {
+	t.Parallel()
+	h, _ := newMeshSyncTestHub(t, `{"defaultHarness":"fake","bots":[{"id":"pebble","name":"Pebble","model":"m0","desktopTarget":"local"}]}`)
+	defer h.Close()
+
+	h.SyncPortableMetaSnapshot()
+
+	done := make(chan struct{})
+	var exportWG sync.WaitGroup
+	exportWG.Add(1)
+	go func() {
+		defer exportWG.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				h.markPortableEntitiesDirty()
+				_ = h.ExportPortableBundle("local")
+			}
+		}
+	}()
+
+	var maxDTTS string
+	for i := 0; i < 40; i++ {
+		model := fmt.Sprintf("openai/gpt-5.%d", i%5)
+		dt := fmt.Sprintf("host:bench-a:virtual:slot-%d", i%3)
+		_, err := h.UpdateBot("pebble", BotUpdate{
+			Model:         &model,
+			DesktopTarget: &dt,
+		})
+		tbMust(t, err)
+		b := h.ExportPortableBotsBundle("local", []string{"pebble"})
+		if len(b.Bots) != 1 {
+			t.Fatalf("iter %d: expected 1 bot in bundle", i)
+		}
+		dtTS := b.Bots[0].FieldUpdatedAt["desktopTarget"]
+		if dtTS == "" {
+			t.Fatalf("iter %d: missing desktopTarget FieldUpdatedAt", i)
+		}
+		if maxDTTS != "" && dtTS <= maxDTTS {
+			close(done)
+			exportWG.Wait()
+			t.Fatalf("iter %d: desktopTarget FieldUpdatedAt failed to advance (got %s <= prev %s)", i, dtTS, maxDTTS)
+		}
+		maxDTTS = dtTS
+	}
+	close(done)
+	exportWG.Wait()
+}

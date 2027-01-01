@@ -25,7 +25,6 @@ import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleMoodFor
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.animation.animateContentSize
-import androidx.compose.runtime.key
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -869,19 +868,24 @@ internal fun LiveTurnCard(
     val lastTool = liveTurn.lastTool.orEmpty()
     val compactLastTool = remember(lastTool) { if (lastTool.isNotEmpty()) compactToolLabel(lastTool) else "" }
     val activeKind = liveTurn.interimKind.orEmpty()
-    val pillLabel = when {
-        semanticSummary.isNotEmpty() -> semanticSummary
-        compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
-        showThinking && activeKind == "thought" -> store.t("thinking")
-        else -> store.t("processing")
+    val pillLabel = remember(semanticSummary, compactLastTool, showThinking, activeKind, store.langRevision) {
+        when {
+            semanticSummary.isNotEmpty() -> semanticSummary
+            compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
+            showThinking && activeKind == "thought" -> store.t("thinking")
+            else -> store.t("processing")
+        }
     }
     val lastTimelineItem = visibleTimeline.lastOrNull()
-    val shimmerLabel = when {
-        showThinking && (lastTimelineItem as? LiveTimelineItem.Segment)?.kind == "thought" -> store.t("thinking")
-        compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
-        else -> store.t(if (showThinking) "thinking" else "processing")
+    val lastTimelineItemKind = (lastTimelineItem as? LiveTimelineItem.Segment)?.kind
+    val shimmerLabel = remember(showThinking, lastTimelineItemKind, compactLastTool, store.langRevision) {
+        when {
+            showThinking && lastTimelineItemKind == "thought" -> store.t("thinking")
+            compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
+            else -> store.t(if (showThinking) "thinking" else "processing")
+        }
     }
-    val mood = pebbleMoodFor(lastTool, activeKind, waiting)
+    val mood = remember(lastTool, activeKind, waiting) { pebbleMoodFor(lastTool, activeKind, waiting) }
     val plan = liveTurn.plan?.takeIf { it.total > 0 }
 
     ChatBubbleRow(
@@ -916,9 +920,12 @@ internal fun LiveTurnCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (canToggle) {
+                    val toggleDesc = remember(expanded, store.langRevision) {
+                        store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand")
+                    }
                     Icon(
                         painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                        contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
+                        contentDescription = toggleDesc,
                         tint = p.mute,
                         modifier = Modifier.size(scaledIconDp(14.dp)),
                     )
@@ -954,8 +961,8 @@ internal fun LiveTurnCard(
                 InterimPlanRow(store = store, plan = plan)
             }
 
-            val expandLabel = store.t("expand")
-            val collapseLabel = store.t("collapse")
+            val expandLabel = remember(store.langRevision) { store.t("expand") }
+            val collapseLabel = remember(store.langRevision) { store.t("collapse") }
             visibleTimeline.forEach { item ->
                 key(item.id) {
                     when (item) {
@@ -997,7 +1004,7 @@ internal fun LiveTurnCard(
                 }
             }
 
-            val tailHasActiveProse = (visibleTimeline.lastOrNull() as? LiveTimelineItem.Segment)
+            val tailHasActiveProse = (lastTimelineItem as? LiveTimelineItem.Segment)
                 ?.let { it.kind != "thought" && it.isActive } == true
             if ((visibleTimeline.isNotEmpty() || plan != null) && !tailHasActiveProse) {
                 InterimShimmerFooter(

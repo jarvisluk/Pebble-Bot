@@ -30,13 +30,14 @@ class ChatHistoryCacheTest {
     @Test fun writeBotAndSnapshotDeduplicateIdenticalWritesAndInvalidateOnDeletePruneRemove() = runBlocking {
         val tmpDir = Files.createTempDirectory("pebble-chat-cache-dedup-test").toFile()
         try {
-            val cache = ChatHistoryCache(tmpDir)
+            var fakeNow = 1_700_000_000_000L
+            val cache = ChatHistoryCache(tmpDir, nowMs = { fakeNow })
             val msgs = listOf(msg("d1"), msg("d2"))
             cache.writeBot("s-dedup", "alpha", msgs, "\"e1\"")
             val first = cache.readBot("s-dedup", "alpha")
             assertNotNull(first)
             val firstUpdatedAt = first!!.updatedAt
-            Thread.sleep(10L)
+            fakeNow += 10L
 
             // Identical write (plus synthetic message) skips disk rewrite
             cache.writeBot("s-dedup", "alpha", msgs + msg("cmd_9", role = "system", from = "command"), "\"e1\"")
@@ -74,7 +75,7 @@ class ChatHistoryCacheTest {
             val snap1 = cache.readBotSnapshotSync("s-dedup")
             assertNotNull(snap1)
             val snap1UpdatedAt = snap1!!.updatedAt
-            Thread.sleep(10L)
+            fakeNow += 10L
             cache.writeBotSnapshot("s-dedup", listOf(busyBot.copy(busy = false, queued = 0)), mapOf("alpha" to msg("d2")))
             val snap2 = cache.readBotSnapshotSync("s-dedup")
             assertEquals(snap1UpdatedAt, snap2?.updatedAt)

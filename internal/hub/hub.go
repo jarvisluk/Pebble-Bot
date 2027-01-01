@@ -411,6 +411,7 @@ type Hub struct {
 	taskBaseCtx                                                  context.Context
 	taskBaseCancel                                               context.CancelFunc
 	taskWg                                                       sync.WaitGroup
+	taskWakeCoalescer                                            atomic.Pointer[taskWakeCoalescer]
 	tasksMu                                                      sync.RWMutex
 	tasks                                                        map[string]*taskRuntimeState
 	taskStallThreshold                                           time.Duration
@@ -658,7 +659,7 @@ type Hub struct {
 	portableProjMetaCached                                       map[string]config.PortableProjectMeta
 	portableMetaValid                                            bool
 	portableMetaHasBase                                          bool
-	portableMetaGen                                              uint64
+	portableMetaGen                                              atomic.Uint64
 	settingsFieldTS                                              map[string]string // guarded by lanesMu
 	portableReconcileMu                                          sync.Mutex
 	portableReconcileFlight                                      *portableMetaReconcileFlight
@@ -1547,7 +1548,7 @@ func (h *Hub) notifyLocalSyncChange(kind, msgID string) {
 	if kind == "portable" && msgID == "settings" {
 		h.reconcileCurrentSettingsFieldMeta(time.Now())
 	}
-	if kind == "portable" && msgID != "settings" {
+	if kind == "portable" && msgID != "settings" && !strings.HasPrefix(msgID, "bot:") {
 		h.markPortableEntitiesDirty()
 	}
 	if kind == "portable" && msgID != "rollback" {
