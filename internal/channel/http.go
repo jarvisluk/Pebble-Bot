@@ -412,6 +412,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), healthCacheTTL: defaultHealthCacheTTL, harnessesCacheTTL: defaultHarnessesCacheTTL, loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
 	s.rebuildAuthTokenIndexLocked()
 	if h != nil {
+		if cfgSnap := h.Config(); cfgSnap != nil && strings.TrimSpace(cfgSnap.ProjectRoot) != "" && h.Store() != nil {
+			syncer.ReconcileManagedWorkspaceArtifacts(cfgSnap.ProjectRoot, s.selfHostID(), h.Store())
+		}
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
 			_, err := s.updateManager().UpdateConfig(patch)
 			if err == nil {

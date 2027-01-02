@@ -99,10 +99,27 @@ enum NotificationAvatarTests {
                 expectEqual(c3.title, "Future alert title", "unknown titleKey keeps server fallback")
                 expectEqual(c3.body, "Future alert body", "unknown bodyKey keeps server fallback")
 
+                // File sync conflict plural localization across locales
+                locDefaults.set("zh-CN", forKey: "preferredLang")
+                let cFileConflict = UNMutableNotificationContent()
+                cFileConflict.title = "35 file sync conflicts"
+                cFileConflict.body = "workspaces/amber/notes.md"
+                cFileConflict.userInfo = [
+                    "loc": [
+                        "titleKey": "push_system_file_conflict_title",
+                        "titleArgs": ["35"],
+                    ]
+                ]
+                PebblePushLocalizer.apply(to: cFileConflict, defaults: locDefaults, bundle: nseBundle, preferredLanguages: ["en-US"])
+                expectEqual(cFileConflict.title, "35 个文件同步冲突", "zh-CN localizes multi file sync conflicts title")
+                expectEqual(cFileConflict.body, "workspaces/amber/notes.md", "file conflict preserves path preview body when bodyKey absent")
+
                 // Every one of the 9 locales resolves non-empty localized text
                 for lang in ["en", "zh-CN", "zh-TW", "ja", "ko", "ru", "es", "fr", "de"] {
                     let resolved = PebblePushLocalizer.resolve(key: "push_project_diverged_title", args: ["Pebble"], lang: lang, bundle: nseBundle)
                     expect(resolved != nil && resolved!.contains("Pebble"), "NSE bundle resolves push_project_diverged_title for \(lang)")
+                    let conflictResolved = PebblePushLocalizer.resolve(key: "push_system_file_conflict_title", args: ["35"], lang: lang, bundle: nseBundle)
+                    expect(conflictResolved != nil && conflictResolved!.contains("35"), "NSE bundle resolves push_system_file_conflict_title for \(lang)")
                 }
             } else { expect(false, "isolated pushloc UserDefaults suite creation") }
         } else { expect(false, "load PebbleNotificationService bundle at \(nsePath)") }

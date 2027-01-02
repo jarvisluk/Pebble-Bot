@@ -237,6 +237,9 @@ func NewWithStore(cfg *config.HubConfig, store *state.Store) *Syncer {
 	}
 	if store != nil {
 		host = store.GetOrCreateHostID(host)
+		if cfg != nil && strings.TrimSpace(cfg.ProjectRoot) != "" {
+			ReconcileManagedWorkspaceArtifacts(cfg.ProjectRoot, host, store)
+		}
 	}
 	return &Syncer{cfg: cfg, store: store, hostID: host, dirCache: newManifestDirCache()}
 }
@@ -1456,6 +1459,9 @@ func (s *Syncer) pullFilesAgainstManifest(ctx context.Context, cli *http.Client,
 	}
 	toApply := make([]FileEntry, 0, capHint)
 	forEachManifestCandidate(remoteManifest.Files, localManifest.Files, func(rf FileEntry, lf FileEntry, ok bool) {
+		if !ShouldSyncPath(rf.Path) {
+			return
+		}
 		if rf.UpdatedBy == "" {
 			rf.UpdatedBy = remoteManifest.HostID
 		}
@@ -3313,8 +3319,10 @@ func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, ho
 	defer putSyncerBodyBuf(pb)
 	if resp.StatusCode >= 400 {
 		bodyStr := strings.TrimSpace(string(raw))
+		skipHdr := strings.TrimSpace(resp.Header.Get("X-Pebble-Sync-Skip"))
 		if resp.StatusCode == http.StatusRequestEntityTooLarge ||
-			strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-Pebble-Sync-Skip")), "local_oversized") ||
+			strings.EqualFold(skipHdr, "local_oversized") ||
+			strings.EqualFold(skipHdr, "managed_path") ||
 			strings.Contains(strings.ToLower(bodyStr), "exceeds max sync size") {
 			return "", fmt.Errorf("%w (http %d): %s", ErrPeerFileSkippedOversized, resp.StatusCode, bodyStr)
 		}

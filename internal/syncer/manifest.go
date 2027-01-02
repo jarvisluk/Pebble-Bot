@@ -311,10 +311,120 @@ func ComputeManifestETag(m *Manifest) string {
 var (
 	platformInstructionsLower       = strings.ToLower(config.PlatformInstructionsFilename)
 	legacyPlatformInstructionsLower = strings.ToLower(config.LegacyPlatformInstructionsFilename)
-	setupSkillAgentsSuffix          = "/.agents/skills/" + strings.ToLower(config.PebbleSetupSkillName) + "/skill.md"
-	setupSkillClaudeSuffix          = "/.claude/skills/" + strings.ToLower(config.PebbleSetupSkillName) + "/skill.md"
 	mediaRelPrefix                  = config.DefaultMediaRelDir + "/"
+	managedBuiltinSkillMarkers      = buildManagedBuiltinSkillMarkers()
+	managedBuiltinRuleMarkers       = []string{
+		"/.agents/rules/pebble.md",
+		"/.agents/rules/bot-hub.md",
+		"/.agents/rules/user-prefs.md",
+	}
 )
+
+func buildManagedBuiltinSkillMarkers() []string {
+	names := config.BuiltinWorkspaceSkillNames()
+	out := make([]string, 0, len(names)*2)
+	for _, name := range names {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "" {
+			continue
+		}
+		out = append(out, "/.agents/skills/"+lower, "/.claude/skills/"+lower)
+	}
+	return out
+}
+
+func isPebbleManagedDotPath(clean string) bool {
+	if strings.Index(clean, "/.") < 0 {
+		return false
+	}
+	for _, marker := range managedBuiltinSkillMarkers {
+		if hasFoldSuffix(clean, marker) || containsFold(clean, marker+"/") {
+			return true
+		}
+	}
+	for _, marker := range managedBuiltinRuleMarkers {
+		if hasFoldSuffix(clean, marker) || containsFold(clean, marker+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPebbleManagedWorkspacePath reports whether relPath is a non-secret workspace
+// file automatically materialized locally by Pebble (platform instructions,
+// built-in skills and their reference docs, or built-in harness rule mirrors).
+// Secret-bearing local configs (.env, .pebble, opencode.json, mcp_config.json,
+// .pi/mcp.json), traversal paths, and user-authored custom skills/rules return false.
+func IsPebbleManagedWorkspacePath(relPath string) bool {
+	p := strings.TrimSpace(relPath)
+	if p == "" || strings.ContainsRune(p, 0) {
+		return false
+	}
+	if strings.IndexByte(p, '\\') >= 0 {
+		p = strings.ReplaceAll(p, "\\", "/")
+	}
+	if p[0] == '/' {
+		return false
+	}
+	clean := p
+	if strings.Contains(p, "//") || strings.Contains(p, "/.") || p[0] == '.' || p[len(p)-1] == '/' {
+		clean = path.Clean(p)
+	}
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
+		return false
+	}
+	if !strings.HasPrefix(clean, "workspaces/") || clean == "workspaces" {
+		return false
+	}
+	var seg1, base string
+	segIdx := 0
+	rest := clean
+	for {
+		slash := strings.IndexByte(rest, '/')
+		var seg string
+		if slash < 0 {
+			seg = rest
+		} else {
+			seg = rest[:slash]
+		}
+		if isDisallowedSyncSegment(seg) {
+			return false
+		}
+		if segIdx == 1 {
+			seg1 = seg
+		} else if segIdx == 2 && strings.EqualFold(seg, "_shared") && !strings.EqualFold(seg1, "_shared") {
+			return false
+		}
+		if slash < 0 {
+			base = seg
+			break
+		}
+		rest = rest[slash+1:]
+		segIdx++
+	}
+	if strings.EqualFold(base, "opencode.json") {
+		return false
+	}
+	if strings.Index(clean, "/.") >= 0 {
+		if hasFoldSuffix(clean, "/.agents/mcp_config.json") ||
+			containsFold(clean, "/.agents/mcp_config.json/") ||
+			hasFoldSuffix(clean, "/.pi/mcp.json") ||
+			containsFold(clean, "/.pi/mcp.json/") {
+			return false
+		}
+	}
+	if strings.IndexByte(base, '.') >= 0 {
+		if hasSyncTempPrefix(base) || containsFold(base, ".conflict-") || hasDisallowedSyncExt(base) {
+			return false
+		}
+	}
+	if strings.EqualFold(base, platformInstructionsLower) ||
+		strings.EqualFold(base, legacyPlatformInstructionsLower) ||
+		strings.EqualFold(base, "claude.md") {
+		return true
+	}
+	return isPebbleManagedDotPath(clean)
+}
 
 func isDisallowedSyncSegment(seg string) bool {
 	if len(seg) == 0 {
@@ -440,7 +550,7 @@ func ShouldSyncPath(relPath string) bool {
 			containsFold(clean, "/.pi/mcp.json/") {
 			return false
 		}
-		if hasFoldSuffix(clean, setupSkillAgentsSuffix) || hasFoldSuffix(clean, setupSkillClaudeSuffix) {
+		if isPebbleManagedDotPath(clean) {
 			return false
 		}
 	}
@@ -534,9 +644,13 @@ func shouldSkipSyncDir(root, rel, name string) bool {
 			return true
 		}
 	}
-	// Prune rare directories masquerading as disallowed MCP config paths.
+	// Prune rare directories masquerading as disallowed MCP config paths, plus
+	// built-in Pebble skill/rule trees materialized locally per host.
 	if (len(name) == 15 && strings.EqualFold(name, "mcp_config.json") && hasFoldSuffix(rel, "/.agents/mcp_config.json")) ||
 		(len(name) == 8 && strings.EqualFold(name, "mcp.json") && hasFoldSuffix(rel, "/.pi/mcp.json")) {
+		return true
+	}
+	if isPebbleManagedDotPath(rel) {
 		return true
 	}
 	return false
@@ -554,9 +668,6 @@ func shouldSyncWalkedFile(rel, base string) bool {
 		if strings.EqualFold(base, "mcp.json") && hasFoldSuffix(rel, "/.pi/mcp.json") {
 			return false
 		}
-		if strings.EqualFold(base, "skill.md") && (hasFoldSuffix(rel, setupSkillAgentsSuffix) || hasFoldSuffix(rel, setupSkillClaudeSuffix)) {
-			return false
-		}
 	case 9:
 		if strings.EqualFold(base, "claude.md") {
 			return false
@@ -569,6 +680,9 @@ func shouldSyncWalkedFile(rel, base string) bool {
 		if strings.EqualFold(base, "mcp_config.json") && hasFoldSuffix(rel, "/.agents/mcp_config.json") {
 			return false
 		}
+	}
+	if isPebbleManagedDotPath(rel) {
+		return false
 	}
 	if len(base) == len(platformInstructionsLower) && strings.EqualFold(base, platformInstructionsLower) {
 		return false
@@ -620,15 +734,12 @@ func shouldSkipWalkedFileName(base string) bool {
 }
 
 // shouldSkipWalkedFileRel checks the rare path-suffix exclusions (e.g.
-// /.pi/mcp.json, /.agents/mcp_config.json, setup skill) after filename-only
-// checks have already passed.
+// /.pi/mcp.json, /.agents/mcp_config.json, builtin skills & rules) after
+// filename-only checks have already passed.
 func shouldSkipWalkedFileRel(rel, base string) bool {
 	switch len(base) {
 	case 8:
 		if strings.EqualFold(base, "mcp.json") && hasFoldSuffix(rel, "/.pi/mcp.json") {
-			return true
-		}
-		if strings.EqualFold(base, "skill.md") && (hasFoldSuffix(rel, setupSkillAgentsSuffix) || hasFoldSuffix(rel, setupSkillClaudeSuffix)) {
 			return true
 		}
 	case 15:
@@ -636,7 +747,7 @@ func shouldSkipWalkedFileRel(rel, base string) bool {
 			return true
 		}
 	}
-	return false
+	return isPebbleManagedDotPath(rel)
 }
 
 func readDirUnsorted(absDir string) ([]fs.DirEntry, error) {

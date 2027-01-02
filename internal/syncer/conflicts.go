@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -182,4 +183,64 @@ func CleanupResolvedConflictCopies(projectRoot string, store *state.Store, resol
 		}
 	}
 	return removed
+}
+
+// ReconcileManagedWorkspaceArtifacts self-heals legacy sync state for Pebble
+// auto-materialized workspace files (built-in skills, reference docs, and
+// harness rule mirrors) that are now excluded from cross-node sync:
+//  1. Auto-resolves any unresolved sync_conflicts for managed paths as
+//     keep_local (removing the .conflict-* sibling copy and allowing the
+//     resolution tombstone to propagate cleanly to peers via SyncDelta).
+//  2. Removes any leftover .conflict-* copies on disk from previously resolved
+//     or superseded managed-path conflicts.
+//  3. Prunes stale sync_files rows for managed paths so tracked DB state stays
+//     clean without emitting delete tombstones to legacy peers.
+func ReconcileManagedWorkspaceArtifacts(projectRoot, hostID string, store *state.Store) (resolved []state.SyncConflict, prunedSyncFiles int) {
+	if store == nil {
+		return nil, 0
+	}
+	root := strings.TrimSpace(projectRoot)
+	if unresolved, err := store.ListSyncConflicts(false); err == nil && len(unresolved) > 0 {
+		for _, c := range unresolved {
+			if !IsPebbleManagedWorkspacePath(c.Path) {
+				continue
+			}
+			if res, rErr := ResolveConflict(root, hostID, store, c.ConflictID, "keep_local"); rErr == nil {
+				resolved = append(resolved, res)
+			}
+		}
+	}
+	if root != "" {
+		if allConflicts, err := store.ListSyncConflicts(true); err == nil && len(allConflicts) > 0 {
+			var managedResolved []state.SyncConflict
+			for _, c := range allConflicts {
+				if c.Status == "resolved" && IsPebbleManagedWorkspacePath(c.Path) && strings.TrimSpace(c.ConflictPath) != "" {
+					// Always delete leftover conflict copies for managed paths, even if
+					// previously marked superseded/missing_copy.
+					c.Resolution = "keep_local"
+					managedResolved = append(managedResolved, c)
+				}
+			}
+			if len(managedResolved) > 0 {
+				CleanupResolvedConflictCopies(root, store, managedResolved)
+			}
+		}
+	}
+	if tracked, err := store.ListSyncFiles(); err == nil && len(tracked) > 0 {
+		var stale []string
+		for _, rec := range tracked {
+			if IsPebbleManagedWorkspacePath(rec.Path) {
+				stale = append(stale, rec.Path)
+			}
+		}
+		if len(stale) > 0 {
+			if n, dErr := store.DeleteSyncFiles(stale); dErr == nil {
+				prunedSyncFiles = n
+			}
+		}
+	}
+	if len(resolved) > 0 || prunedSyncFiles > 0 {
+		log.Printf("[sync] auto-resolved %d managed workspace conflict(s) and pruned %d stale sync_files record(s)", len(resolved), prunedSyncFiles)
+	}
+	return resolved, prunedSyncFiles
 }

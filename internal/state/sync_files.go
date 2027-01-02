@@ -349,6 +349,57 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 	return nil
 }
 
+func (s *Store) DeleteSyncFiles(paths []string) (int, error) {
+	if s == nil || s.db == nil || len(paths) == 0 {
+		return 0, nil
+	}
+	unique := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		unique = append(unique, p)
+	}
+	if len(unique) == 0 {
+		return 0, nil
+	}
+	s.syncFilesWriteMu.Lock()
+	defer s.syncFilesWriteMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`DELETE FROM sync_files WHERE path = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	var total int64
+	for _, p := range unique {
+		res, err := stmt.Exec(p)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if total > 0 {
+		s.syncFilesCache.bump()
+	}
+	return int(total), nil
+}
+
 func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil

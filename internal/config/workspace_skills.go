@@ -13,6 +13,13 @@ import (
 
 const PebbleSetupSkillName, PebbleRippleSkillName = "pebble-setup", "pebble-ripple"
 
+// BuiltinWorkspaceSkillNames returns the canonical names of built-in skills
+// automatically materialized by Pebble into bot workspaces (.agents/skills and
+// .claude/skills). Single source of truth for sync/worktree exclusion guards.
+func BuiltinWorkspaceSkillNames() []string {
+	return []string{PebbleSetupSkillName, PebbleRippleSkillName}
+}
+
 //go:embed skills/pebble-setup/SKILL.md
 var pebbleSetupSkillMD string
 

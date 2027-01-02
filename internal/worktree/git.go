@@ -199,7 +199,7 @@ func NewGitCmd(ctx context.Context, dir string, extraEnv []string, args ...strin
 	return cmd
 }
 func PebbleExcludePathspecs() []string {
-	return []string{":(exclude).pebble", ":(exclude,glob)**/.pebble", ":(exclude,glob)**/.pebble/**", ":(exclude)opencode.json", ":(exclude,glob)**/opencode.json", ":(exclude).agents/mcp_config.json", ":(exclude,glob)**/.agents/mcp_config.json", ":(exclude).pi/mcp.json", ":(exclude,glob)**/.pi/mcp.json", ":(exclude)_shared", ":(exclude,glob)**/_shared", ":(exclude,glob)**/_shared/**", ":(exclude).agents/skills/pebble-setup", ":(exclude,glob)**/.agents/skills/pebble-setup", ":(exclude,glob)**/.agents/skills/pebble-setup/**", ":(exclude).claude/skills/pebble-setup", ":(exclude,glob)**/.claude/skills/pebble-setup", ":(exclude,glob)**/.claude/skills/pebble-setup/**", ":(exclude).claude/skills/pebble-ripple", ":(exclude,glob)**/.claude/skills/pebble-ripple", ":(exclude,glob)**/.claude/skills/pebble-ripple/**", ":(exclude).agents/rules/pebble.md", ":(exclude,glob)**/.agents/rules/pebble.md"}
+	return []string{":(exclude).pebble", ":(exclude,glob)**/.pebble", ":(exclude,glob)**/.pebble/**", ":(exclude)opencode.json", ":(exclude,glob)**/opencode.json", ":(exclude).agents/mcp_config.json", ":(exclude,glob)**/.agents/mcp_config.json", ":(exclude).pi/mcp.json", ":(exclude,glob)**/.pi/mcp.json", ":(exclude)_shared", ":(exclude,glob)**/_shared", ":(exclude,glob)**/_shared/**", ":(exclude).agents/skills/pebble-setup", ":(exclude,glob)**/.agents/skills/pebble-setup", ":(exclude,glob)**/.agents/skills/pebble-setup/**", ":(exclude).claude/skills/pebble-setup", ":(exclude,glob)**/.claude/skills/pebble-setup", ":(exclude,glob)**/.claude/skills/pebble-setup/**", ":(exclude).agents/skills/pebble-ripple", ":(exclude,glob)**/.agents/skills/pebble-ripple", ":(exclude,glob)**/.agents/skills/pebble-ripple/**", ":(exclude).claude/skills/pebble-ripple", ":(exclude,glob)**/.claude/skills/pebble-ripple", ":(exclude,glob)**/.claude/skills/pebble-ripple/**", ":(exclude).agents/rules/pebble.md", ":(exclude,glob)**/.agents/rules/pebble.md", ":(exclude).agents/rules/bot-hub.md", ":(exclude,glob)**/.agents/rules/bot-hub.md", ":(exclude).agents/rules/user-prefs.md", ":(exclude,glob)**/.agents/rules/user-prefs.md"}
 }
 func isLowerASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -249,11 +249,13 @@ func IsPebbleExcludedPath(rel string) bool {
 	if strings.HasSuffix(lower, ".pi/mcp.json") && (len(lower) == len(".pi/mcp.json") || lower[len(lower)-len(".pi/mcp.json")-1] == '/') {
 		return true
 	}
-	if strings.HasSuffix(lower, ".agents/rules/pebble.md") && (len(lower) == len(".agents/rules/pebble.md") || lower[len(lower)-len(".agents/rules/pebble.md")-1] == '/') {
-		return true
+	for _, ruleSuffix := range [3]string{".agents/rules/pebble.md", ".agents/rules/bot-hub.md", ".agents/rules/user-prefs.md"} {
+		if strings.HasSuffix(lower, ruleSuffix) && (len(lower) == len(ruleSuffix) || lower[len(lower)-len(ruleSuffix)-1] == '/') {
+			return true
+		}
 	}
 	if strings.Contains(lower, "pebble-") {
-		for _, dirMarker := range [3]string{".agents/skills/pebble-setup", ".claude/skills/pebble-setup", ".claude/skills/pebble-ripple"} {
+		for _, dirMarker := range [4]string{".agents/skills/pebble-setup", ".claude/skills/pebble-setup", ".agents/skills/pebble-ripple", ".claude/skills/pebble-ripple"} {
 			if idx := strings.Index(lower, dirMarker); idx >= 0 {
 				if (idx == 0 || lower[idx-1] == '/') && (idx+len(dirMarker) == len(lower) || lower[idx+len(dirMarker)] == '/') {
 					return true

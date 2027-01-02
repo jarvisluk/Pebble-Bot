@@ -71,7 +71,7 @@ func baselineShouldSyncPathR18(relPath string) bool {
 		containsFold(clean, "/.pi/mcp.json/") {
 		return false
 	}
-	if hasFoldSuffix(clean, setupSkillAgentsSuffix) || hasFoldSuffix(clean, setupSkillClaudeSuffix) {
+	if isPebbleManagedDotPath(clean) {
 		return false
 	}
 	if containsFold(base, ".conflict-") {

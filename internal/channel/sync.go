@@ -1282,6 +1282,20 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "path"))
 	if !syncer.ShouldSyncPath(rel) {
+		if syncer.IsPebbleManagedWorkspacePath(rel) {
+			// Legacy peers running older binaries may still list newly excluded
+			// Pebble-managed builtin skill/rule paths in their manifests and push
+			// them during rolling upgrades. Return 413 + X-Pebble-Sync-Skip before
+			// reading the body so older peers treat it as a non-fatal skip and
+			// cache it (0 repeated PUTs on subsequent rounds) instead of aborting
+			// the entire PushToPeer cycle.
+			w.Header().Set("X-Pebble-Sync-Skip", "managed_path")
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+				"error": "path is locally managed by pebble",
+				"skip":  "managed_path",
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is not syncable"})
 		return
 	}

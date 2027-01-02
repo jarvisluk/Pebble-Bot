@@ -301,7 +301,7 @@ func TestSystemAlertsAggregationDedupRecoveryAndUpgrade(t *testing.T) {
 		}
 	}
 
-	// Re-trigger a new file conflict after recovery -> pushes once again!
+	// Re-trigger multiple file conflicts after recovery -> pushes plural PushLoc + clean fallback title!
 	if _, err := h.Store().RecordSyncConflict(state.SyncConflict{
 		Path:         "notes/plan2.md",
 		LocalHost:    "mac",
@@ -313,15 +313,32 @@ func TestSystemAlertsAggregationDedupRecoveryAndUpgrade(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RecordSyncConflict 2: %v", err)
 	}
+	if _, err := h.Store().RecordSyncConflict(state.SyncConflict{
+		Path:         "notes/plan3.md",
+		LocalHost:    "mac",
+		RemoteHost:   "predator",
+		WinnerSHA:    "eee555",
+		ConflictSHA:  "fff666",
+		ConflictPath: "notes/plan3.conflict.md",
+		Status:       "unresolved",
+	}); err != nil {
+		t.Fatalf("RecordSyncConflict 3: %v", err)
+	}
 	h.SyncSystemAlerts()
 	waitPushCondition(t, sender.notify, 2*time.Second, func() bool {
 		n := 0
+		sawPlural := false
 		for _, r := range sender.snapshot() {
 			if pl, ok := r.Payload.(push.APNSPayload); ok && pl.Kind == "system_file_conflict" {
 				n++
+				if pl.APS.Alert != nil && pl.APS.Alert.Title == "2 file sync conflicts" &&
+					pl.Loc != nil && pl.Loc.TitleKey == push.LocKeySystemFileConflictTitle &&
+					len(pl.Loc.TitleArgs) == 1 && pl.Loc.TitleArgs[0] == "2" {
+					sawPlural = true
+				}
 			}
 		}
-		return n == 2
+		return n == 2 && sawPlural
 	})
 
 	// Dismiss update_rollback -> clears from ActiveSystemAlerts.

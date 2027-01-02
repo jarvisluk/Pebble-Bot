@@ -563,8 +563,10 @@ func buildSystemAlertPushPayload(a SystemAlert) (push.SystemAlertPushPayload, bo
 			}
 		}
 		loc := &push.PushLoc{}
+		title := fmt.Sprintf("%d file sync conflicts", count)
 		if count == 1 {
 			loc.TitleKey = push.LocKeySystemFileConflictTitleOne
+			title = "1 file sync conflict"
 		} else {
 			loc.TitleKey = push.LocKeySystemFileConflictTitle
 			loc.TitleArgs = []string{fmt.Sprintf("%d", count)}
@@ -577,7 +579,7 @@ func buildSystemAlertPushPayload(a SystemAlert) (push.SystemAlertPushPayload, bo
 		}
 		return push.SystemAlertPushPayload{
 			Kind:       "system_file_conflict",
-			Title:      a.Title,
+			Title:      title,
 			Body:       body,
 			Loc:        loc,
 			Level:      "active",
@@ -595,8 +597,10 @@ func buildSystemAlertPushPayload(a SystemAlert) (push.SystemAlertPushPayload, bo
 			}
 		}
 		loc := &push.PushLoc{}
+		title := fmt.Sprintf("%d Vault sync conflicts", count)
 		if count == 1 {
 			loc.TitleKey = push.LocKeySystemVaultConflictTitleOne
+			title = "1 Vault sync conflict"
 		} else {
 			loc.TitleKey = push.LocKeySystemVaultConflictTitle
 			loc.TitleArgs = []string{fmt.Sprintf("%d", count)}
@@ -609,7 +613,7 @@ func buildSystemAlertPushPayload(a SystemAlert) (push.SystemAlertPushPayload, bo
 		}
 		return push.SystemAlertPushPayload{
 			Kind:       "system_vault_conflict",
-			Title:      a.Title,
+			Title:      title,
 			Body:       body,
 			Loc:        loc,
 			Level:      "active",
