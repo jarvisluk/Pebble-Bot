@@ -12,7 +12,7 @@ final class HubStore {
             if !ephemeralPrefs { UserDefaults.standard.set(langPref, forKey: "bothub.lang") }
             L.lang = lang
             #if os(iOS)
-            if !ephemeralPrefs { PebbleSharedStore.setPreferredLang(lang) }
+            if !ephemeralPrefs { PebbleSharedStore.setPreferredLang(langPref == "system" ? "system" : lang) }
             #endif
         }
     }
@@ -478,8 +478,8 @@ final class HubStore {
         L.lang = lang
         #if os(iOS)
         if !ephemeralPrefs {
-            let initialLang = lang
-            Task.detached(priority: .utility) { PebbleSharedStore.setPreferredLang(initialLang) }
+            let initialSharedLang = langPref == "system" ? "system" : lang
+            Task.detached(priority: .utility) { PebbleSharedStore.setPreferredLang(initialSharedLang) }
         }
         #endif
         if managedMode && !ephemeralPrefs { let env = ProcessInfo.processInfo.environment; let customDataDir = !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty; if !customDataDir, let savedScope = d.string(forKey: "pebble.mac.lastCacheScope"), !savedScope.isEmpty { prehydrateCachedScope(savedScope) }; if !customDataDir, let savedMode = d.string(forKey: "pebble.mac.lastMode"), !savedMode.isEmpty { connState = .connecting } }

@@ -4,7 +4,17 @@ object NotificationHelper {
     const val CHANNEL_ACTIVITY = "pebble_activity"; const val CHANNEL_ALERTS = "pebble_alerts"; private const val FOREGROUND_ID = 9001; private val BRAND_COLOR_INT: Int = AndroidColor.parseColor(PEBBLE_COLOR_HEX); private val BUSY_COLOR_INT: Int = AndroidColor.parseColor("#f59e0b")
     private fun botAccentColorInt(botId: String, botIndex: Int, botColor: String?): Int = runCatching { AndroidColor.parseColor(botColorHex(botId, botIndex, botColor)) }
             .getOrDefault(BRAND_COLOR_INT)
-    fun hasNotificationPermission(context: Context): Boolean { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) { return false } }; return NotificationManagerCompat.from(context).areNotificationsEnabled() }; fun ensureChannels(context: Context) { if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return; val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager; mgr.createNotificationChannel(NotificationChannel(CHANNEL_ACTIVITY, L.t("notifChannelActivity"), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }); mgr.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, L.t("notifChannelAlerts"), NotificationManager.IMPORTANCE_HIGH).apply { setShowBadge(true) }) }
+    fun hasNotificationPermission(context: Context): Boolean { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) { return false } }; return NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    fun resolvePushLocText(key: String?, args: List<String>, fallback: String): String {
+        val trimmed = key?.trim().orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        val vars = if (args.isEmpty()) emptyMap<String, Any>() else buildMap(args.size) {
+            for (i in args.indices) put(i.toString(), args[i])
+        }
+        val rendered = L.t(trimmed, vars)
+        return if (rendered == trimmed || rendered.isBlank()) fallback else rendered
+    }
+    fun ensureChannels(context: Context) { if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return; val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager; mgr.createNotificationChannel(NotificationChannel(CHANNEL_ACTIVITY, L.t("notifChannelActivity"), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }); mgr.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, L.t("notifChannelAlerts"), NotificationManager.IMPORTANCE_HIGH).apply { setShowBadge(true) }) }
     fun buildForegroundNotification(context: Context, botNames: List<String>): Notification {
         ensureChannels(context); val openIntent = deepLinkPendingIntent(context, "pebble://", FOREGROUND_ID); val title = if (botNames.size == 1) { L.t("notifFgSingle", mapOf("name" to botNames.first())) } else { L.t("notifFgMulti", mapOf("n" to botNames.size)) }
         val text = if (botNames.isEmpty()) L.t("notifFgIdle") else botNames.joinToString(" · "); return NotificationCompat.Builder(context, CHANNEL_ACTIVITY).setSmallIcon(R.drawable.ic_stat_pebble).setLargeIcon(renderPebbleBrandBitmap()).setColor(BRAND_COLOR_INT).setContentTitle(title).setContentText(text).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(openIntent).setPriority(NotificationCompat.PRIORITY_LOW).build()

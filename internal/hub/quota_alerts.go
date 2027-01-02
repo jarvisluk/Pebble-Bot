@@ -58,6 +58,7 @@ type QuotaAlertEvent struct {
 	DeepLink   string
 	Title      string
 	Body       string
+	Loc        *push.PushLoc
 	Suppressed bool // true when suppressed by quiet hours / DND
 }
 
@@ -251,6 +252,12 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 				DeepLink:   deepLink,
 				Title:      fmt.Sprintf("%s quota reset", target),
 				Body:       fmt.Sprintf("%s is back to %.0f%% remaining.", bucketName, rem),
+				Loc: &push.PushLoc{
+					TitleKey:  push.LocKeyQuotaResetTitle,
+					TitleArgs: []string{target},
+					BodyKey:   push.LocKeyQuotaResetBody,
+					BodyArgs:  []string{bucketName, fmt.Sprintf("%.0f", rem)},
+				},
 				Suppressed: inDND,
 			})
 			next.ResetSentCycle = resetCycleKey
@@ -341,6 +348,12 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 			DeepLink:   deepLink,
 			Title:      fmt.Sprintf("%s quota critical", target),
 			Body:       fmt.Sprintf("%s has %.0f%% remaining.", bucketName, rem),
+			Loc: &push.PushLoc{
+				TitleKey:  push.LocKeyQuotaCriticalTitle,
+				TitleArgs: []string{target},
+				BodyKey:   push.LocKeyQuotaCriticalBody,
+				BodyArgs:  []string{bucketName, fmt.Sprintf("%.0f", rem)},
+			},
 			Suppressed: suppressed,
 		})
 		next.CriticalSentAt = formatFixedUTCString(nowUTC)
@@ -353,6 +366,12 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 			DeepLink:   deepLink,
 			Title:      fmt.Sprintf("%s quota low", target),
 			Body:       fmt.Sprintf("%s has %.0f%% remaining.", bucketName, rem),
+			Loc: &push.PushLoc{
+				TitleKey:  push.LocKeyQuotaWarnTitle,
+				TitleArgs: []string{target},
+				BodyKey:   push.LocKeyQuotaWarnBody,
+				BodyArgs:  []string{bucketName, fmt.Sprintf("%.0f", rem)},
+			},
 			Suppressed: inDND,
 		})
 		next.WarnSentAt = formatFixedUTCString(nowUTC)
@@ -377,6 +396,12 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 						DeepLink:   deepLink,
 						Title:      fmt.Sprintf("%s resets soon", target),
 						Body:       fmt.Sprintf("%s resets in %dm (%.0f%% left).", bucketName, mins, rem),
+						Loc: &push.PushLoc{
+							TitleKey:  push.LocKeyQuotaResetSoonTitle,
+							TitleArgs: []string{target},
+							BodyKey:   push.LocKeyQuotaResetSoonBody,
+							BodyArgs:  []string{bucketName, strconv.Itoa(mins), fmt.Sprintf("%.0f", rem)},
+						},
 						Suppressed: inDND,
 					})
 					next.ResetSoonSentAt = formatFixedUTCString(nowUTC)
@@ -402,6 +427,12 @@ func EvaluateQuotaBucketAlert(cfg state.QuotaAlertsConfig, prev *state.QuotaAler
 						DeepLink:   deepLink,
 						Title:      fmt.Sprintf("%s burning quota fast", target),
 						Body:       fmt.Sprintf("%s dropped %.0f%% (~%.0f%%/h), %.0f%% remaining.", bucketName, drop, ratePerHour, rem),
+						Loc: &push.PushLoc{
+							TitleKey:  push.LocKeyQuotaBurnFastTitle,
+							TitleArgs: []string{target},
+							BodyKey:   push.LocKeyQuotaBurnFastBody,
+							BodyArgs:  []string{bucketName, fmt.Sprintf("%.0f", drop), fmt.Sprintf("%.0f", ratePerHour), fmt.Sprintf("%.0f", rem)},
+						},
 						Suppressed: inDND,
 					})
 					next.BurnFastSentAt = formatFixedUTCString(nowUTC)
@@ -683,6 +714,10 @@ func (h *Hub) SendTestQuotaAlert(ctx context.Context) bool {
 			Title: "Quota alerts test",
 			Body:  "Notifications for low quota and resets are working.",
 		},
+		Loc: &push.PushLoc{
+			TitleKey: push.LocKeyQuotaTestTitle,
+			BodyKey:  push.LocKeyQuotaTestBody,
+		},
 		Level:       "active",
 		CollapseID:  harness.QuotaCollapseID("test", "test", "quota_test"),
 		DeepLink:    "pebble://settings/quota",
@@ -880,6 +915,7 @@ func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas
 							Title: ev.Title,
 							Body:  ev.Body,
 						},
+						Loc:         ev.Loc,
 						Level:       ev.Level,
 						CollapseID:  ev.CollapseID,
 						DeepLink:    ev.DeepLink,

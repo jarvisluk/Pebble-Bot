@@ -212,18 +212,24 @@ func TestSystemAlertsAggregationDedupRecoveryAndUpgrade(t *testing.T) {
 		}
 	}
 
-	// Verify file_conflict + vault_conflict + update_rollback each dispatched exactly 1 deduplicated push.
+	// Verify file_conflict + vault_conflict + update_rollback each dispatched exactly 1 deduplicated push with structured PushLoc.
 	waitPushCondition(t, sender.notify, 2*time.Second, func() bool {
 		var filePushes, vaultPushes, rbPushes int
 		for _, r := range sender.snapshot() {
 			if pl, ok := r.Payload.(push.APNSPayload); ok {
 				switch pl.Kind {
 				case "system_file_conflict":
-					filePushes++
+					if pl.Loc != nil && pl.Loc.TitleKey == push.LocKeySystemFileConflictTitleOne {
+						filePushes++
+					}
 				case "system_vault_conflict":
-					vaultPushes++
+					if pl.Loc != nil && pl.Loc.TitleKey == push.LocKeySystemVaultConflictTitleOne {
+						vaultPushes++
+					}
 				case "system_update_rollback":
-					rbPushes++
+					if pl.Loc != nil && pl.Loc.TitleKey == push.LocKeySystemUpdateRollbackTitle && pl.Loc.BodyKey == push.LocKeySystemUpdateRollbackBody {
+						rbPushes++
+					}
 				}
 			}
 		}

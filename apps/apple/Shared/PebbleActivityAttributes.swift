@@ -579,9 +579,11 @@ enum PebbleSharedStore {
 
     static var appGroupID: String {
         let bundleID = Bundle.main.bundleIdentifier ?? "local.pebble.mobile"
-        if bundleID.hasSuffix(".LiveActivity") {
-            let mainID = String(bundleID.dropLast(".LiveActivity".count))
-            return "group.\(mainID)"
+        for suffix in [".LiveActivity", ".NotificationService"] {
+            if bundleID.hasSuffix(suffix) {
+                let mainID = String(bundleID.dropLast(suffix.count))
+                return "group.\(mainID)"
+            }
         }
         return "group.\(bundleID)"
     }
@@ -608,9 +610,14 @@ enum PebbleSharedStore {
     }
 
     static func normalizeLocaleCode(_ raw: String) -> String {
+        normalizeLocaleCodeOrNil(raw) ?? "en"
+    }
+
+    private static func normalizeLocaleCodeOrNil(_ raw: String) -> String? {
         let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "_", with: "-")
             .lowercased()
+        guard !norm.isEmpty, norm != "system" else { return nil }
         if norm == "zh" || norm.hasPrefix("zh-") {
             let parts = norm.split(separator: "-")
             if parts.contains(where: { $0 == "hant" || $0 == "tw" || $0 == "hk" || $0 == "mo" }) {
@@ -620,17 +627,22 @@ enum PebbleSharedStore {
         }
         let primary = String(norm.split(separator: "-").first ?? Substring(norm))
         switch primary {
-        case "ja", "ko", "ru", "es", "fr", "de": return primary
-        default: return "en"
+        case "en", "ja", "ko", "ru", "es", "fr", "de": return primary
+        default: return nil
         }
     }
 
     static var preferredLang: String {
-        if let saved = defaults?.string(forKey: "preferredLang"), !saved.isEmpty {
-            return normalizeLocaleCode(saved)
+        if let saved = defaults?.string(forKey: "preferredLang"),
+           let resolved = normalizeLocaleCodeOrNil(saved) {
+            return resolved
         }
-        let sys = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
-        return normalizeLocaleCode(sys)
+        for tag in Locale.preferredLanguages + Bundle.main.preferredLocalizations {
+            if let matched = normalizeLocaleCodeOrNil(tag) {
+                return matched
+            }
+        }
+        return "en"
     }
 
     static var preferredLprojCode: String {

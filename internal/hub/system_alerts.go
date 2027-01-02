@@ -554,28 +554,64 @@ func (h *Hub) ActiveSystemAlerts() []SystemAlert {
 func buildSystemAlertPushPayload(a SystemAlert) (push.SystemAlertPushPayload, bool) {
 	switch a.Code {
 	case SystemAlertCodeFileConflict:
+		count := a.Count
+		if count <= 0 {
+			if c, ok := a.Meta["count"].(int); ok && c > 0 {
+				count = c
+			} else {
+				count = 1
+			}
+		}
+		loc := &push.PushLoc{}
+		if count == 1 {
+			loc.TitleKey = push.LocKeySystemFileConflictTitleOne
+		} else {
+			loc.TitleKey = push.LocKeySystemFileConflictTitle
+			loc.TitleArgs = []string{fmt.Sprintf("%d", count)}
+		}
 		body := "Review and resolve conflicting synced files."
 		if paths, ok := a.Meta["paths"].([]string); ok && len(paths) > 0 {
 			body = strings.Join(paths, ", ")
+		} else {
+			loc.BodyKey = push.LocKeySystemFileConflictBodyDefault
 		}
 		return push.SystemAlertPushPayload{
 			Kind:       "system_file_conflict",
 			Title:      a.Title,
 			Body:       body,
+			Loc:        loc,
 			Level:      "active",
 			CollapseID: "system-file-conflict",
 			DeepLink:   cmp.Or(a.ActionTarget.DeepLink, "pebble://settings/devices?sub=conflicts"),
 			DedupKey:   "system_file_conflict:" + a.Fingerprint,
 		}, true
 	case SystemAlertCodeVaultConflict:
+		count := a.Count
+		if count <= 0 {
+			if c, ok := a.Meta["count"].(int); ok && c > 0 {
+				count = c
+			} else {
+				count = 1
+			}
+		}
+		loc := &push.PushLoc{}
+		if count == 1 {
+			loc.TitleKey = push.LocKeySystemVaultConflictTitleOne
+		} else {
+			loc.TitleKey = push.LocKeySystemVaultConflictTitle
+			loc.TitleArgs = []string{fmt.Sprintf("%d", count)}
+		}
 		body := "Review and resolve conflicting Vault entries."
 		if titles, ok := a.Meta["titles"].([]string); ok && len(titles) > 0 {
 			body = strings.Join(titles, ", ")
+		} else {
+			loc.BodyKey = push.LocKeySystemVaultConflictBodyDefault
 		}
 		return push.SystemAlertPushPayload{
 			Kind:       "system_vault_conflict",
 			Title:      a.Title,
 			Body:       body,
+			Loc:        loc,
 			Level:      "active",
 			CollapseID: "system-vault-conflict",
 			DeepLink:   cmp.Or(a.ActionTarget.DeepLink, "pebble://settings/vault?sub=conflicts"),
@@ -584,10 +620,23 @@ func buildSystemAlertPushPayload(a SystemAlert) (push.SystemAlertPushPayload, bo
 	case SystemAlertCodeUpdateRollback:
 		fromVer, _ := a.Meta["fromVersion"].(string)
 		toVer, _ := a.Meta["toVersion"].(string)
+		fromVer = strings.TrimSpace(fromVer)
+		toVer = strings.TrimSpace(toVer)
+		loc := &push.PushLoc{
+			TitleKey: push.LocKeySystemUpdateRollbackTitle,
+		}
+		if toVer != "" {
+			loc.BodyKey = push.LocKeySystemUpdateRollbackBody
+			loc.BodyArgs = []string{toVer, fromVer}
+		} else {
+			loc.BodyKey = push.LocKeySystemUpdateRollbackBodyPrev
+			loc.BodyArgs = []string{fromVer}
+		}
 		return push.SystemAlertPushPayload{
 			Kind:       "system_update_rollback",
 			Title:      "Update rolled back after startup crash",
 			Body:       fmt.Sprintf("Restored v%s after v%s failed startup health checks.", cmp.Or(toVer, "previous"), fromVer),
+			Loc:        loc,
 			Level:      "time-sensitive",
 			CollapseID: "system-update-rollback",
 			DeepLink:   cmp.Or(a.ActionTarget.DeepLink, "pebble://settings/devices?sub=maintenance"),

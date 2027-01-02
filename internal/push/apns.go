@@ -436,6 +436,47 @@ func appendAPNSPayloadJSON(dst []byte, p APNSPayload) ([]byte, bool) {
 		dst = append(dst, `,"kind":`...)
 		dst = appendPushJSONString(dst, p.Kind)
 	}
+	if !p.Loc.IsEmpty() {
+		dst = append(dst, `,"loc":{`...)
+		locFirst := true
+		addLocComma := func() {
+			if !locFirst {
+				dst = append(dst, ',')
+			}
+			locFirst = false
+		}
+		if p.Loc.TitleKey != "" {
+			addLocComma()
+			dst = append(dst, `"titleKey":`...)
+			dst = appendPushJSONString(dst, p.Loc.TitleKey)
+		}
+		if len(p.Loc.TitleArgs) > 0 {
+			addLocComma()
+			dst = append(dst, `"titleArgs":`...)
+			dst = appendPushStringSlice(dst, p.Loc.TitleArgs)
+		}
+		if p.Loc.SubtitleKey != "" {
+			addLocComma()
+			dst = append(dst, `"subtitleKey":`...)
+			dst = appendPushJSONString(dst, p.Loc.SubtitleKey)
+		}
+		if len(p.Loc.SubtitleArgs) > 0 {
+			addLocComma()
+			dst = append(dst, `"subtitleArgs":`...)
+			dst = appendPushStringSlice(dst, p.Loc.SubtitleArgs)
+		}
+		if p.Loc.BodyKey != "" {
+			addLocComma()
+			dst = append(dst, `"bodyKey":`...)
+			dst = appendPushJSONString(dst, p.Loc.BodyKey)
+		}
+		if len(p.Loc.BodyArgs) > 0 {
+			addLocComma()
+			dst = append(dst, `"bodyArgs":`...)
+			dst = appendPushStringSlice(dst, p.Loc.BodyArgs)
+		}
+		dst = append(dst, '}')
+	}
 	return append(dst, '}'), true
 }
 

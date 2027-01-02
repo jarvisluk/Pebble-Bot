@@ -814,6 +814,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 			return push.TaskProfile{ID: tid, Alias: alias, Title: title}, true
 		})
 		h.push.SetSelfHostID(h.HostID())
+		h.push.SetHostLookup(h.resolveHostDisplayName)
 		h.push.SetDispatchGuard(h.shouldDispatchPush)
 		h.push.SetAlertDedup(h.claimMeshPushAlert)
 		h.push.SetAlertDedupRelease(h.releaseMeshPushAlert)
@@ -1838,6 +1839,7 @@ func (h *Hub) SetPushManager(m *push.Manager) {
 		if hostID := strings.TrimSpace(h.selfCanonicalScheduleID()); hostID != "" {
 			m.SetSelfHostID(hostID)
 		}
+		m.SetHostLookup(h.resolveHostDisplayName)
 	}
 	if old != nil && old != m {
 		old.Close()

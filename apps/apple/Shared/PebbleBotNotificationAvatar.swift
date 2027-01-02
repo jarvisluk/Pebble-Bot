@@ -117,3 +117,151 @@ enum PebbleBotNotificationEnhancer {
         } catch { try? FileManager.default.removeItem(at: url); return nil }
     }
 }
+
+enum PebblePushLocalizer {
+    private static let missingSentinel = "__pebble_push_loc_missing__"
+
+    static func normalizeLocaleCode(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        guard !norm.isEmpty, norm != "system" else { return nil }
+        if norm == "zh" || norm.hasPrefix("zh-") {
+            let parts = norm.split(separator: "-")
+            if parts.contains(where: { $0 == "hant" || $0 == "tw" || $0 == "hk" || $0 == "mo" }) {
+                return "zh-TW"
+            }
+            return "zh-CN"
+        }
+        let primary = String(norm.split(separator: "-").first ?? Substring(norm))
+        switch primary {
+        case "en", "ja", "ko", "ru", "es", "fr", "de":
+            return primary
+        default:
+            return nil
+        }
+    }
+
+    static func preferredLang(defaults: UserDefaults? = nil, preferredLanguages: [String]? = nil) -> String {
+        let store = defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier)
+        if let saved = store?.string(forKey: "preferredLang"),
+           let resolved = normalizeLocaleCode(saved) {
+            return resolved
+        }
+        let candidates = preferredLanguages ?? (Locale.preferredLanguages + Bundle.main.preferredLocalizations)
+        for tag in candidates {
+            if let matched = normalizeLocaleCode(tag) {
+                return matched
+            }
+        }
+        return "en"
+    }
+
+    static func lprojCode(for lang: String) -> String {
+        switch lang {
+        case "zh-CN": return "zh-Hans"
+        case "zh-TW": return "zh-Hant"
+        default: return lang
+        }
+    }
+
+    static func interpolate(_ template: String, args: [String]) -> String {
+        guard !args.isEmpty, template.contains("{") else { return template }
+        var out = String()
+        out.reserveCapacity(template.count + args.count * 8)
+        let scalars = template.unicodeScalars
+        var idx = scalars.startIndex
+        while idx < scalars.endIndex {
+            let ch = scalars[idx]
+            if ch == "{" {
+                var scan = scalars.index(after: idx)
+                var num = 0
+                var digits = 0
+                while scan < scalars.endIndex {
+                    let s = scalars[scan]
+                    if s.value >= 48 && s.value <= 57 {
+                        num = num * 10 + Int(s.value - 48)
+                        digits += 1
+                        scan = scalars.index(after: scan)
+                    } else {
+                        break
+                    }
+                }
+                if digits > 0, scan < scalars.endIndex, scalars[scan] == "}", num < args.count {
+                    out.append(args[num])
+                    idx = scalars.index(after: scan)
+                    continue
+                }
+            }
+            out.unicodeScalars.append(ch)
+            idx = scalars.index(after: idx)
+        }
+        return out
+    }
+
+    static func template(forKey key: String, lang: String, bundle: Bundle = .main) -> String? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let code = lprojCode(for: lang)
+        if let path = bundle.path(forResource: code, ofType: "lproj"),
+           let locBundle = Bundle(path: path) {
+            let val = locBundle.localizedString(forKey: trimmed, value: missingSentinel, table: nil)
+            if val != missingSentinel && !val.isEmpty {
+                return val
+            }
+        }
+        if code != "en",
+           let enPath = bundle.path(forResource: "en", ofType: "lproj"),
+           let enBundle = Bundle(path: enPath) {
+            let val = enBundle.localizedString(forKey: trimmed, value: missingSentinel, table: nil)
+            if val != missingSentinel && !val.isEmpty {
+                return val
+            }
+        }
+        let direct = bundle.localizedString(forKey: trimmed, value: missingSentinel, table: nil)
+        if direct != missingSentinel && !direct.isEmpty {
+            return direct
+        }
+        return nil
+    }
+
+    static func resolve(key: String?, args: [String], lang: String, bundle: Bundle = .main) -> String? {
+        guard let key, let tmpl = template(forKey: key, lang: lang, bundle: bundle) else { return nil }
+        return interpolate(tmpl, args: args)
+    }
+
+    private static func stringArray(_ raw: Any?) -> [String] {
+        if let list = raw as? [String] { return list }
+        if let list = raw as? [Any] {
+            return list.compactMap { item in
+                if let s = item as? String { return s }
+                if let n = item as? NSNumber { return n.stringValue }
+                return nil
+            }
+        }
+        return []
+    }
+
+    static func apply(
+        to content: UNMutableNotificationContent,
+        defaults: UserDefaults? = nil,
+        bundle: Bundle = .main,
+        preferredLanguages: [String]? = nil
+    ) {
+        guard let loc = content.userInfo["loc"] as? [AnyHashable: Any], !loc.isEmpty else { return }
+        let lang = preferredLang(defaults: defaults, preferredLanguages: preferredLanguages)
+        if let title = resolve(key: loc["titleKey"] as? String, args: stringArray(loc["titleArgs"]), lang: lang, bundle: bundle),
+           !title.isEmpty {
+            content.title = title
+        }
+        if let subtitle = resolve(key: loc["subtitleKey"] as? String, args: stringArray(loc["subtitleArgs"]), lang: lang, bundle: bundle),
+           !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
+        if let body = resolve(key: loc["bodyKey"] as? String, args: stringArray(loc["bodyArgs"]), lang: lang, bundle: bundle),
+           !body.isEmpty {
+            content.body = body
+        }
+    }
+}

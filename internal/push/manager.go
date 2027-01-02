@@ -127,6 +127,7 @@ type activeTakeoverEntry struct {
 	ID, Target, TargetName, OriginHostID string
 	BotID, BotName, BotAvatar, BotColor  string
 	TaskID, TaskLabel, Reason            string
+	ReasonIsDefault                      bool
 	SubBots                              []LiveActivitySubBotItem
 	AliasKeys                            []string
 	StartedAt                            time.Time
@@ -174,6 +175,7 @@ type Manager struct {
 	botProfiles                                                                        map[string]BotProfile
 	botLookup                                                                          BotLookupFunc
 	taskLookup                                                                         TaskLookupFunc
+	hostLookup                                                                         HostLookupFunc
 	selfHostID                                                                         string
 	botActivityAlive                                                                   bool
 	lastBotPushAt                                                                      time.Time
@@ -327,6 +329,32 @@ func (m *Manager) SetTaskLookup(fn TaskLookupFunc) {
 	m.mu.Lock()
 	m.taskLookup = fn
 	m.mu.Unlock()
+}
+func (m *Manager) SetHostLookup(fn HostLookupFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.hostLookup = fn
+	m.mu.Unlock()
+}
+func (m *Manager) resolveHostLabel(raw string) string {
+	clean := strings.TrimSpace(raw)
+	clean = strings.TrimPrefix(clean, "host:")
+	clean = strings.TrimPrefix(clean, "node:")
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		return ""
+	}
+	m.mu.Lock()
+	fn := m.hostLookup
+	m.mu.Unlock()
+	if fn != nil {
+		if resolved := strings.TrimSpace(fn(clean)); resolved != "" {
+			return resolved
+		}
+	}
+	return clean
 }
 func (m *Manager) SetSelfHostID(hostID string) {
 	if m == nil {
@@ -927,11 +955,12 @@ func (m *Manager) handleSystemAlertPush(payload any) {
 	if !m.tryClaimLocalFoldWindow(dedupKey, projectDivergedDedupWindow) {
 		return
 	}
-	m.pushAlertWithOptions(
+	m.pushAlertWithOptionsAndLoc(
 		APSAlert{
 			Title: title,
 			Body:  body,
 		},
+		p.Loc,
 		level,
 		collapseID,
 		deepLink,
@@ -986,6 +1015,9 @@ func (m *Manager) handlePrimaryHostOfflineAlert(payload any) {
 	}
 	displayHost := strings.TrimSpace(p.HostName)
 	if displayHost == "" {
+		displayHost = m.resolveHostLabel(p.HostID)
+	}
+	if displayHost == "" {
 		displayHost = strings.TrimSpace(p.HostID)
 	}
 	if displayHost == "" {
@@ -1004,8 +1036,15 @@ func (m *Manager) handlePrimaryHostOfflineAlert(payload any) {
 		Title: displayHost + " is offline",
 		Body:  displayHost + " has been unreachable for over 2 minutes. Active tasks were paused safely on online hosts.",
 	}
-	m.pushAlertWithOptions(
+	loc := &PushLoc{
+		TitleKey:  LocKeyPrimaryHostOfflineTitle,
+		TitleArgs: []string{displayHost},
+		BodyKey:   LocKeyPrimaryHostOfflineBody,
+		BodyArgs:  []string{displayHost},
+	}
+	m.pushAlertWithOptionsAndLoc(
 		alert,
+		loc,
 		"time-sensitive",
 		collapseID,
 		"pebble://settings/remote",
@@ -1578,13 +1617,29 @@ func (m *Manager) pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harne
 	}
 	botName := m.resolveBotProfile(botID, "").Name
 	title := fmt.Sprintf("%s · Re-authentication required", botName)
+	loc := &PushLoc{
+		TitleKey:  LocKeyAuthExpiredTitleBot,
+		TitleArgs: []string{botName},
+		BodyKey:   LocKeyAuthExpiredBodyLocal,
+		BodyArgs:  []string{harnessLabel, botName},
+	}
 	if hostLabel != "this host" {
+		if resolved := compactPreview(m.resolveHostLabel(hostLabel), 48); resolved != "" {
+			hostLabel = resolved
+		}
 		title = fmt.Sprintf("%s · Sign-in required", hostLabel)
+		loc = &PushLoc{
+			TitleKey:  LocKeyAuthExpiredTitleHost,
+			TitleArgs: []string{hostLabel},
+			BodyKey:   LocKeyAuthExpiredBodyHost,
+			BodyArgs:  []string{harnessLabel, hostLabel, botName},
+		}
 	}
 	body := fmt.Sprintf("%s login expired on %s, affecting background tasks for %s. Please sign in again.", harnessLabel, hostLabel, botName)
 	collapseID := "auth-expired-" + hostKey + "-" + harnessKey
-	m.pushAlertWithOptions(
+	m.pushAlertWithOptionsAndLoc(
 		APSAlert{Title: title, Body: body},
+		loc,
 		"time-sensitive",
 		collapseID,
 		"pebble://bot/"+url.PathEscape(botID),
@@ -1601,35 +1656,40 @@ var (
 	reUserFacingInternalID = regexp.MustCompile(`\b(?:tsk|rpl)_[A-Za-z0-9_]+\b`)
 )
 
-func sanitizeUserFacingErrorSummary(rawErr string) string {
+func sanitizeUserFacingErrorSummaryWithLoc(rawErr string) (string, string) {
 	trimmed := strings.TrimSpace(rawErr)
 	if trimmed == "" {
-		return "Task failed"
+		return "Task failed", LocKeyTaskFailedBodyDefault
 	}
 	cls := harness.ClassifyError(errors.New(trimmed), "")
 	switch cls.Kind {
 	case harness.ErrorKindAuthRequired:
-		return "Sign-in or authorization expired. Please re-authenticate."
+		return "Sign-in or authorization expired. Please re-authenticate.", LocKeyErrorAuthRequired
 	case harness.ErrorKindUsageLimit:
-		return "Model quota or rate limit reached."
+		return "Model quota or rate limit reached.", LocKeyErrorUsageLimit
 	case harness.ErrorKindTimeout:
-		return "Request timed out."
+		return "Request timed out.", LocKeyErrorTimeout
 	}
 	low := strings.ToLower(trimmed)
 	if strings.Contains(low, "remote device offline") || strings.Contains(low, "went offline") || strings.Contains(low, "node offline") {
-		return "Execution host went offline."
+		return "Execution host went offline.", LocKeyErrorHostOffline
 	}
 	if strings.Contains(low, "dependency task") || strings.Contains(low, "tsk_") {
-		return "Waiting on an interrupted upstream task."
+		return "Waiting on an interrupted upstream task.", LocKeyErrorUpstreamTask
 	}
 	cleaned := reUserFacingInternalID.ReplaceAllString(trimmed, "background task")
 	cleaned = reUserFacingJSONRPC.ReplaceAllString(cleaned, "")
 	cleaned = strings.ReplaceAll(cleaned, "()", "")
 	cleaned = strings.TrimSpace(strings.Trim(cleaned, ":-;, "))
 	if cleaned == "" {
-		return "Task failed"
+		return "Task failed", LocKeyTaskFailedBodyDefault
 	}
-	return compactPreview(cleaned, 120)
+	return compactPreview(cleaned, 120), ""
+}
+
+func sanitizeUserFacingErrorSummary(rawErr string) string {
+	text, _ := sanitizeUserFacingErrorSummaryWithLoc(rawErr)
+	return text
 }
 
 func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, deviceID, originHost, harnessName, body string) {
@@ -1653,8 +1713,12 @@ func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, re
 			if taskLabel != "" {
 				title = fmt.Sprintf("%s · %s", title, taskLabel)
 			}
-			errBody := sanitizeUserFacingErrorSummary(body)
-			m.pushAlert(APSAlert{Title: title, Body: errBody}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_failed")
+			errBody, errLocKey := sanitizeUserFacingErrorSummaryWithLoc(body)
+			var loc *PushLoc
+			if errLocKey != "" {
+				loc = &PushLoc{BodyKey: errLocKey}
+			}
+			m.pushAlertWithLoc(APSAlert{Title: title, Body: errBody}, loc, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_failed")
 		}
 		return
 	}
@@ -1666,8 +1730,13 @@ func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, re
 	if taskLabel != "" {
 		title = fmt.Sprintf("%s · %s", title, taskLabel)
 	}
-	body = cmp.Or(compactPreview(body, 120), "Task completed")
-	m.pushAlert(APSAlert{Title: title, Body: body}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_completed")
+	preview := compactPreview(body, 120)
+	var loc *PushLoc
+	if preview == "" {
+		preview = "Task completed"
+		loc = &PushLoc{BodyKey: LocKeyTaskCompletedBodyDefault}
+	}
+	m.pushAlertWithLoc(APSAlert{Title: title, Body: preview}, loc, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_completed")
 }
 func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	var p struct {
@@ -1978,7 +2047,11 @@ func (m *Manager) deliverCardAlert(botID string, msg pushMessagePayload) {
 	if body == "" {
 		body = compactPreview(msg.Text, 120)
 	}
-	body = cmp.Or(body, "Action required")
+	var loc *PushLoc
+	if body == "" {
+		body = "Action required"
+		loc = &PushLoc{BodyKey: LocKeyCardBodyDefault}
+	}
 
 	level := "active"
 	if isUrgentBlockingCardCode(card.Code) {
@@ -1995,8 +2068,9 @@ func (m *Manager) deliverCardAlert(botID string, msg pushMessagePayload) {
 		dedupKey = "card:" + cardID
 		dedupWindow = botMessageDedupWindow
 	}
-	m.pushAlertInternal(
+	m.pushAlertInternalWithLoc(
 		APSAlert{Title: name, Subtitle: subtitle, Body: body},
+		loc,
 		level,
 		collapseID,
 		"pebble://bot/"+url.PathEscape(botID),
@@ -2039,14 +2113,18 @@ func (m *Manager) deliverMessageAlert(botID string, msg pushMessagePayload, forc
 	if dur < alertMinRunDuration && !isAutomatedReceipt && !recentTaskWake && !isTaskStage && !isExplicitSend {
 		return
 	}
-	preview = cmp.Or(preview, "New reply")
+	var loc *PushLoc
+	if preview == "" {
+		preview = "New reply"
+		loc = &PushLoc{BodyKey: LocKeyBotMessageBodyDefault}
+	}
 	dedupKey := ""
 	dedupWindow := alertDedupWindow
 	if cleanID := strings.TrimSpace(msg.ID); cleanID != "" {
 		dedupKey = "bot_message:" + cleanID
 		dedupWindow = botMessageDedupWindow
 	}
-	m.pushAlertWithOptions(APSAlert{Title: name, Body: preview}, "active", "bot-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "bot_message", dedupKey, dedupWindow)
+	m.pushAlertWithOptionsAndLoc(APSAlert{Title: name, Body: preview}, loc, "active", "bot-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "bot_message", dedupKey, dedupWindow)
 }
 func (m *Manager) handleRoutineRun(botID string, payload any) {
 	var run struct {
@@ -2069,14 +2147,22 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 	}
 	name, rtName := m.resolveBotProfile(botID, "").Name, strings.TrimSpace(run.RoutineName)
 	zzSet(rtName == "", &rtName, strings.TrimSpace(run.RoutineID))
-	errText, title := sanitizeUserFacingErrorSummary(run.Error), name
+	errText, errLocKey := sanitizeUserFacingErrorSummaryWithLoc(run.Error)
+	title := name
 	if rtName != "" {
 		title = fmt.Sprintf("%s · %s", name, rtName)
 	}
-	body := cmp.Or(errText, "Routine failed")
+	body := errText
+	var loc *PushLoc
+	if strings.TrimSpace(run.Error) == "" || errLocKey == LocKeyTaskFailedBodyDefault {
+		body = "Routine failed"
+		loc = &PushLoc{BodyKey: LocKeyRoutineErrorBodyDefault}
+	} else if errLocKey != "" {
+		loc = &PushLoc{BodyKey: errLocKey}
+	}
 	collapse := "routine-" + botID
 	if run.RoutineID != "" {
 		collapse += "-" + run.RoutineID
 	}
-	m.pushAlert(APSAlert{Title: title, Body: body}, "active", collapse, "pebble://bot/"+url.PathEscape(botID), botID, "", "routine_error")
+	m.pushAlertWithLoc(APSAlert{Title: title, Body: body}, loc, "active", collapse, "pebble://bot/"+url.PathEscape(botID), botID, "", "routine_error")
 }

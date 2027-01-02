@@ -2,6 +2,7 @@ package i18ncheck
 
 import (
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/push"
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
@@ -239,7 +240,7 @@ func TestNoClientCodeCJKLeaks(t *testing.T) {
 func TestEnglishResourcesNoCJK(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	candidates := []string{"i18n/en.json", "apps/apple/Pebble/strings-en.json", "apps/apple/Pebble/en.lproj/InfoPlist.strings", "apps/apple/Pebble/en.lproj/Localizable.strings", "apps/apple/PebbleLiveActivity/en.lproj/InfoPlist.strings", "apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings", "apps/apple/Info.plist", "apps/apple/Info-macOS.plist", "apps/apple/PebbleLiveActivity/Info.plist", "build/darwin/Info.plist", "build/darwin/en.lproj/InfoPlist.strings", "apps/android/app/src/main/res/values/strings.xml"}
+	candidates := []string{"i18n/en.json", "apps/apple/Pebble/strings-en.json", "apps/apple/Pebble/en.lproj/InfoPlist.strings", "apps/apple/Pebble/en.lproj/Localizable.strings", "apps/apple/PebbleLiveActivity/en.lproj/InfoPlist.strings", "apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings", "apps/apple/PebbleNotificationService/en.lproj/Localizable.strings", "apps/apple/Info.plist", "apps/apple/Info-macOS.plist", "apps/apple/PebbleLiveActivity/Info.plist", "build/darwin/Info.plist", "build/darwin/en.lproj/InfoPlist.strings", "apps/android/app/src/main/res/values/strings.xml"}
 	var violations []string
 	for _, rel := range candidates {
 		abs := filepath.Join(root, rel)
@@ -1148,6 +1149,104 @@ func TestAndroidStringsXMLParity(t *testing.T) {
 		for k := range loc {
 			if _, ok := en[k]; !ok {
 				t.Errorf("%s has extra key %q missing from values/strings.xml", rel, k)
+			}
+		}
+	}
+}
+
+func TestPushLocParity(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	specs := push.AllLocKeySpecs()
+	if len(specs) == 0 {
+		t.Fatal("push.AllLocKeySpecs() returned empty list")
+	}
+
+	specByKey := make(map[string]push.LocKeySpec, len(specs))
+	for _, s := range specs {
+		if _, dup := specByKey[s.Key]; dup {
+			t.Fatalf("duplicate push loc key spec: %q", s.Key)
+		}
+		specByKey[s.Key] = s
+	}
+
+	entryRE := regexp.MustCompile(`(?m)^\s*"([^"]+)"\s*=\s*"((?:\\.|[^"])*)"\s*;`)
+	phRE := regexp.MustCompile(`\{([0-9]+)\}`)
+
+	parseStrings := func(rel string) map[string]string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		out := make(map[string]string)
+		for _, m := range entryRE.FindAllStringSubmatch(string(raw), -1) {
+			unesc, err := strconv.Unquote(`"` + m[2] + `"`)
+			if err != nil {
+				unesc = m[2]
+			}
+			out[m[1]] = unesc
+		}
+		return out
+	}
+
+	type canonicalSharedDoc struct {
+		Shared map[string]string `json:"shared"`
+	}
+
+	for _, locSpec := range allLocaleSpecs {
+		canonRel := "i18n/" + locSpec.Canonical + ".json"
+		raw, err := readFileCached(filepath.Join(root, canonRel))
+		if err != nil {
+			t.Fatalf("read %s: %v", canonRel, err)
+		}
+		var doc canonicalSharedDoc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", canonRel, err)
+		}
+
+		nseRel := "apps/apple/PebbleNotificationService/" + locSpec.AppleLproj + ".lproj/Localizable.strings"
+		nseMap := parseStrings(nseRel)
+
+		for _, ks := range specs {
+			canonVal, ok := doc.Shared[ks.Key]
+			if !ok || strings.TrimSpace(canonVal) == "" {
+				t.Errorf("%s missing or empty push key %q", canonRel, ks.Key)
+				continue
+			}
+			var gotIdx []int
+			for _, pm := range phRE.FindAllStringSubmatch(canonVal, -1) {
+				idx, err := strconv.Atoi(pm[1])
+				if err == nil {
+					gotIdx = append(gotIdx, idx)
+				}
+			}
+			sort.Ints(gotIdx)
+			wantIdx := make([]int, ks.Args)
+			for i := 0; i < ks.Args; i++ {
+				wantIdx[i] = i
+			}
+			if len(gotIdx) != len(wantIdx) {
+				t.Errorf("%s key %q placeholder count=%d, want %d (val=%q)", canonRel, ks.Key, len(gotIdx), len(wantIdx), canonVal)
+			} else {
+				for i := range wantIdx {
+					if gotIdx[i] != wantIdx[i] {
+						t.Errorf("%s key %q placeholders=%v, want %v (val=%q)", canonRel, ks.Key, gotIdx, wantIdx, canonVal)
+						break
+					}
+				}
+			}
+
+			nseVal, ok := nseMap[ks.Key]
+			if !ok || strings.TrimSpace(nseVal) == "" {
+				t.Errorf("%s missing or empty push key %q", nseRel, ks.Key)
+			} else if nseVal != canonVal {
+				t.Errorf("%s key %q drifted from %s:\n  nse:   %q\n  canon: %q", nseRel, ks.Key, canonRel, nseVal, canonVal)
+			}
+		}
+
+		for k := range nseMap {
+			if _, ok := specByKey[k]; !ok {
+				t.Errorf("%s has extra key %q not registered in push.AllLocKeySpecs()", nseRel, k)
 			}
 		}
 	}

@@ -229,25 +229,39 @@ func (m *Manager) dispatchTakeoverStart(entry *activeTakeoverEntry, isRemote boo
 	title := "Remote desktop takeover needed"
 	targetDisplay := compactPreview(cmp.Or(entry.TargetName, entry.Target), 64)
 	subtitle := targetDisplay
+	loc := &PushLoc{}
 	if entry.BotName != "" {
 		title = entry.BotName
 		switch {
 		case entry.TaskLabel != "" && targetDisplay != "" && !strings.EqualFold(targetDisplay, "local"):
 			subtitle = compactPreview(entry.TaskLabel+" · Takeover needed ("+targetDisplay+")", 80)
+			loc.SubtitleKey = LocKeyTakeoverSubtitleTaskTarget
+			loc.SubtitleArgs = []string{entry.TaskLabel, targetDisplay}
 		case entry.TaskLabel != "":
 			subtitle = compactPreview(entry.TaskLabel+" · Takeover needed", 80)
+			loc.SubtitleKey = LocKeyTakeoverSubtitleTask
+			loc.SubtitleArgs = []string{entry.TaskLabel}
 		case targetDisplay != "" && !strings.EqualFold(targetDisplay, "local"):
 			subtitle = compactPreview("Takeover needed · "+targetDisplay, 80)
+			loc.SubtitleKey = LocKeyTakeoverSubtitleTarget
+			loc.SubtitleArgs = []string{targetDisplay}
 		default:
 			subtitle = "Takeover needed"
+			loc.SubtitleKey = LocKeyTakeoverSubtitle
 		}
+	} else {
+		loc.TitleKey = LocKeyTakeoverTitle
+	}
+	if entry.ReasonIsDefault {
+		loc.BodyKey = LocKeyTakeoverBodyDefault
 	}
 	dedupKey := ""
 	if strings.TrimSpace(entry.ID) != "" {
 		dedupKey = "takeover:" + strings.TrimSpace(entry.ID)
 	}
-	m.pushAlertInternal(
+	m.pushAlertInternalWithLoc(
 		APSAlert{Title: title, Subtitle: subtitle, Body: entry.Reason},
+		loc,
 		"time-sensitive",
 		"takeover-"+entry.Target,
 		deepLink,
@@ -308,6 +322,7 @@ func (m *Manager) handleTakeover(payload any) {
 		if reason == "" {
 			reason = compactPreview(item.Reason, 160)
 		}
+		reasonIsDefault := reason == ""
 		reason = cmp.Or(reason, "Manual action required")
 		var botName, botAvatar, botColor string
 		if botID != "" {
@@ -330,24 +345,29 @@ func (m *Manager) handleTakeover(payload any) {
 		}
 		targetName := strings.TrimSpace(item.TargetName)
 		if targetName == "" || strings.EqualFold(targetName, "local") {
-			targetName = target
+			if !strings.EqualFold(target, "local") && (strings.HasPrefix(target, "host:") || strings.HasPrefix(target, "node:")) {
+				targetName = cmp.Or(m.resolveHostLabel(target), target)
+			} else {
+				targetName = target
+			}
 		}
 		aliasKeys := takeoverActivityKeys(target, originHostID, selfHostID)
 		entry := &activeTakeoverEntry{
-			ID:           strings.TrimSpace(item.ID),
-			Target:       target,
-			TargetName:   targetName,
-			OriginHostID: originHostID,
-			BotID:        botID,
-			BotName:      botName,
-			BotAvatar:    botAvatar,
-			BotColor:     botColor,
-			TaskID:       taskID,
-			TaskLabel:    taskLabel,
-			Reason:       reason,
-			SubBots:      subBots,
-			AliasKeys:    aliasKeys,
-			StartedAt:    now,
+			ID:              strings.TrimSpace(item.ID),
+			Target:          target,
+			TargetName:      targetName,
+			OriginHostID:    originHostID,
+			BotID:           botID,
+			BotName:         botName,
+			BotAvatar:       botAvatar,
+			BotColor:        botColor,
+			TaskID:          taskID,
+			TaskLabel:       taskLabel,
+			Reason:          reason,
+			ReasonIsDefault: reasonIsDefault,
+			SubBots:         subBots,
+			AliasKeys:       aliasKeys,
+			StartedAt:       now,
 		}
 		current[target] = entry
 		m.mu.Lock()
@@ -479,8 +499,15 @@ func (m *Manager) handleQuestions(payload any) {
 		name = cmp.Or(name, "Bot")
 		body := compactPreview(item.Title, 120)
 		zzIf(body == "", func() { body = compactPreview(item.Prompt, 120) })
-		body = cmp.Or(body, "Waiting for your reply")
-		m.pushAlert(APSAlert{Title: name + " is waiting for a reply", Body: body}, "active", "question-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "question")
+		loc := &PushLoc{
+			TitleKey:  LocKeyQuestionTitle,
+			TitleArgs: []string{name},
+		}
+		if body == "" {
+			body = "Waiting for your reply"
+			loc.BodyKey = LocKeyQuestionBodyDefault
+		}
+		m.pushAlertWithLoc(APSAlert{Title: name + " is waiting for a reply", Body: body}, loc, "active", "question-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "question")
 	}
 	m.mu.Lock()
 	for id := range m.knownQuestions {
@@ -511,7 +538,12 @@ func (m *Manager) handleSecrets(payload any) {
 		}
 		name := m.resolveBotProfile(item.BotID, item.BotName).Name
 		name = cmp.Or(name, "Bot")
-		m.pushAlert(APSAlert{Title: name + " is waiting for input", Body: "Input required"}, "active", "secret-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "secret")
+		loc := &PushLoc{
+			TitleKey:  LocKeySecretTitle,
+			TitleArgs: []string{name},
+			BodyKey:   LocKeySecretBodyDefault,
+		}
+		m.pushAlertWithLoc(APSAlert{Title: name + " is waiting for input", Body: "Input required"}, loc, "active", "secret-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "secret")
 	}
 	m.mu.Lock()
 	for id := range m.knownSecrets {
@@ -558,6 +590,7 @@ func (m *Manager) handleApprovals(payload any) {
 				body = summary
 			}
 		}
+		bodyIsDefault := body == ""
 		body = cmp.Or(body, "Approval required to run action")
 		if botID != "" && taskID != "" {
 			byTask := currentTaskApprs[botID]
@@ -593,7 +626,14 @@ func (m *Manager) handleApprovals(payload any) {
 		}
 		name := m.resolveBotProfile(botID, item.BotName).Name
 		name = cmp.Or(name, "Bot")
-		m.pushAlert(APSAlert{Title: name + " needs approval", Body: body}, "time-sensitive", "approval-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "approval")
+		apprLoc := &PushLoc{
+			TitleKey:  LocKeyApprovalTitle,
+			TitleArgs: []string{name},
+		}
+		if bodyIsDefault {
+			apprLoc.BodyKey = LocKeyApprovalBodyDefault
+		}
+		m.pushAlertWithLoc(APSAlert{Title: name + " needs approval", Body: body}, apprLoc, "time-sensitive", "approval-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "approval")
 		if botID != "" {
 			zzIf(startedAt.IsZero(), func() { startedAt = m.now() })
 			m.mu.Lock()
@@ -704,31 +744,58 @@ func (m *Manager) handleProjectDiverged(payload any) {
 		return
 	}
 	name := compactPreview(cmp.Or(strings.TrimSpace(p.ProjectName), projectID), 48)
+	branchesStr := strings.Join(cleanBranches, ", ")
 	branchLabel := "Branch: "
 	if len(cleanBranches) > 1 {
 		branchLabel = "Branches: "
 	}
-	body := branchLabel + strings.Join(cleanBranches, ", ")
+	body := branchLabel + branchesStr
 	cleanPeers := make([]string, 0, len(p.DivergedPeers))
+	seenPeers := make(map[string]struct{}, len(p.DivergedPeers))
 	for _, peer := range p.DivergedPeers {
-		if trimmed := strings.TrimSpace(peer); trimmed != "" {
-			cleanPeers = append(cleanPeers, trimmed)
+		if resolved := compactPreview(m.resolveHostLabel(peer), 48); resolved != "" {
+			if _, dup := seenPeers[resolved]; dup {
+				continue
+			}
+			seenPeers[resolved] = struct{}{}
+			cleanPeers = append(cleanPeers, resolved)
 		}
 	}
+	peersStr := strings.Join(cleanPeers, ", ")
 	if len(cleanPeers) > 0 {
-		body += " (" + strings.Join(cleanPeers, ", ") + ")"
+		body += " (" + peersStr + ")"
 	}
 	body = compactPreview(body, 160)
+
+	loc := &PushLoc{
+		TitleKey:  LocKeyProjectDivergedTitle,
+		TitleArgs: []string{name},
+	}
+	switch {
+	case len(cleanBranches) > 1 && len(cleanPeers) > 0:
+		loc.BodyKey = LocKeyProjectDivergedBodyBranchesPeers
+		loc.BodyArgs = []string{branchesStr, peersStr}
+	case len(cleanBranches) > 1:
+		loc.BodyKey = LocKeyProjectDivergedBodyBranches
+		loc.BodyArgs = []string{branchesStr}
+	case len(cleanPeers) > 0:
+		loc.BodyKey = LocKeyProjectDivergedBodyBranchPeers
+		loc.BodyArgs = []string{branchesStr, peersStr}
+	default:
+		loc.BodyKey = LocKeyProjectDivergedBodyBranch
+		loc.BodyArgs = []string{branchesStr}
+	}
 
 	dedupKey := ""
 	if fp := strings.TrimSpace(p.Fingerprint); fp != "" {
 		dedupKey = "project_diverged:" + projectID + ":" + fp
 	}
-	m.pushAlertWithOptions(
+	m.pushAlertWithOptionsAndLoc(
 		APSAlert{
 			Title: "Repo sync diverged: " + name,
 			Body:  body,
 		},
+		loc,
 		"active",
 		"project-diverged-"+projectID,
 		"pebble://settings/projects",
@@ -755,13 +822,22 @@ func (m *Manager) handleProjectSyncFailed(payload any) {
 		return
 	}
 	name := compactPreview(cmp.Or(strings.TrimSpace(p.ProjectName), projectID), 48)
-	errText := compactPreview(cmp.Or(strings.TrimSpace(p.Error), "Upstream sync failed"), 140)
+	rawErr := strings.TrimSpace(p.Error)
+	errText := compactPreview(cmp.Or(rawErr, "Upstream sync failed"), 140)
+	loc := &PushLoc{
+		TitleKey:  LocKeyProjectSyncFailedTitle,
+		TitleArgs: []string{name},
+	}
+	if rawErr == "" {
+		loc.BodyKey = LocKeyProjectSyncFailedBodyDefault
+	}
 	dedupKey := "project_sync_failed:" + projectID + ":" + buildAlertDedupKey("project_sync_failed", projectID, "", "", APSAlert{Body: errText})
-	m.pushAlertWithOptions(
+	m.pushAlertWithOptionsAndLoc(
 		APSAlert{
 			Title: "Repo sync failed: " + name,
 			Body:  errText,
 		},
+		loc,
 		"active",
 		"project-sync-failed-"+projectID,
 		"pebble://settings/projects",
@@ -803,9 +879,24 @@ func (m *Manager) handleTaskPausedQuota(botID string, payload any) {
 	} else if detail == "" {
 		detail = h
 	}
-	body := sanitizeUserFacingErrorSummary(cmp.Or(strings.TrimSpace(p.Error), "Quota or rate limit reached"))
+	rawErr := strings.TrimSpace(p.Error)
+	body, errLocKey := sanitizeUserFacingErrorSummaryWithLoc(cmp.Or(rawErr, "Quota or rate limit reached"))
 	if detail != "" {
 		body = compactPreview(detail+": "+body, 160)
+	}
+	loc := &PushLoc{
+		TitleKey:  LocKeyTaskPausedQuotaTitle,
+		TitleArgs: []string{name},
+	}
+	if rawErr == "" || errLocKey == LocKeyErrorUsageLimit {
+		if detail != "" {
+			loc.BodyKey = LocKeyTaskPausedQuotaBodyDetailLimit
+			loc.BodyArgs = []string{detail}
+		} else {
+			loc.BodyKey = LocKeyTaskPausedQuotaBodyLimit
+		}
+	} else if detail == "" && errLocKey != "" {
+		loc.BodyKey = errLocKey
 	}
 	deepLink := "pebble://settings/quota"
 	if resolvedBotID != "" {
@@ -820,12 +911,13 @@ func (m *Manager) handleTaskPausedQuota(botID string, payload any) {
 	if taskLabel != "" {
 		alertSubtitle = compactPreview(taskLabel, 64)
 	}
-	if !m.pushAlertInternal(
+	if !m.pushAlertInternalWithLoc(
 		APSAlert{
 			Title:    alertTitle,
 			Subtitle: alertSubtitle,
 			Body:     body,
 		},
+		loc,
 		"time-sensitive",
 		"task-paused-quota-"+cmp.Or(resolvedBotID, taskID)+"-"+strings.TrimSpace(p.Model),
 		deepLink,
@@ -859,16 +951,35 @@ func (m *Manager) handleMeshJoinRequest(payload any) {
 	if st := strings.TrimSpace(p.Status); st != "" && !strings.EqualFold(st, "pending") {
 		return
 	}
-	deviceName := compactPreview(cmp.Or(strings.TrimSpace(p.Name), strings.TrimSpace(p.PeerID), "New device"), 48)
+	rawName := cmp.Or(strings.TrimSpace(p.Name), strings.TrimSpace(p.PeerID))
+	deviceName := compactPreview(cmp.Or(rawName, "New device"), 48)
 	body := deviceName + " requested to join your mesh"
-	if sas := strings.TrimSpace(p.SASCode); sas != "" {
+	sas := strings.TrimSpace(p.SASCode)
+	if sas != "" {
 		body += " (code: " + sas + ")"
 	}
-	m.pushAlertWithOptions(
+	loc := &PushLoc{
+		TitleKey: LocKeyMeshJoinRequestTitle,
+	}
+	switch {
+	case rawName != "" && sas != "":
+		loc.BodyKey = LocKeyMeshJoinRequestBodyCode
+		loc.BodyArgs = []string{deviceName, sas}
+	case rawName != "":
+		loc.BodyKey = LocKeyMeshJoinRequestBody
+		loc.BodyArgs = []string{deviceName}
+	case sas != "":
+		loc.BodyKey = LocKeyMeshJoinRequestBodyAnonCode
+		loc.BodyArgs = []string{sas}
+	default:
+		loc.BodyKey = LocKeyMeshJoinRequestBodyAnon
+	}
+	m.pushAlertWithOptionsAndLoc(
 		APSAlert{
 			Title: "New device join request",
 			Body:  compactPreview(body, 160),
 		},
+		loc,
 		"time-sensitive",
 		"mesh-join-"+reqID,
 		"pebble://settings/remote",
@@ -884,6 +995,7 @@ func (m *Manager) handleMeshJoinRequest(payload any) {
 // dedup key and custom dedup window (bypassing the default 30s body-hash dedup).
 type QuotaAlertOptions struct {
 	Alert       APSAlert
+	Loc         *PushLoc
 	Level       string        // "active" or "time-sensitive"
 	CollapseID  string        // short stable collapse ID (<= 64 chars)
 	DeepLink    string
@@ -914,11 +1026,15 @@ func (m *Manager) SendQuotaAlert(opts QuotaAlertOptions) bool {
 	if dedupWindow <= 0 {
 		dedupWindow = alertDedupWindow
 	}
-	return m.pushAlertWithOptions(opts.Alert, level, collapseID, opts.DeepLink, "", "", kind, strings.TrimSpace(opts.DedupKey), dedupWindow)
+	return m.pushAlertWithOptionsAndLoc(opts.Alert, opts.Loc, level, collapseID, opts.DeepLink, "", "", kind, strings.TrimSpace(opts.DedupKey), dedupWindow)
 }
 
 func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, target, kind string) {
-	m.pushAlertWithOptions(alert, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
+	m.pushAlertWithOptionsAndLoc(alert, nil, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
+}
+
+func (m *Manager) pushAlertWithLoc(alert APSAlert, loc *PushLoc, level, collapseID, deepLink, botID, target, kind string) {
+	m.pushAlertWithOptionsAndLoc(alert, loc, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
 }
 
 func (m *Manager) effectiveAlertSendTimeout() time.Duration {
@@ -1050,10 +1166,18 @@ func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevic
 }
 
 func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration) bool {
-	return m.pushAlertInternal(alert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey, dedupWindow, "", "")
+	return m.pushAlertInternalWithLoc(alert, nil, level, collapseID, deepLink, botID, target, kind, explicitDedupKey, dedupWindow, "", "")
+}
+
+func (m *Manager) pushAlertWithOptionsAndLoc(alert APSAlert, loc *PushLoc, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration) bool {
+	return m.pushAlertInternalWithLoc(alert, loc, level, collapseID, deepLink, botID, target, kind, explicitDedupKey, dedupWindow, "", "")
 }
 
 func (m *Manager) pushAlertInternal(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration, taskID, taskLabel string) bool {
+	return m.pushAlertInternalWithLoc(alert, nil, level, collapseID, deepLink, botID, target, kind, explicitDedupKey, dedupWindow, taskID, taskLabel)
+}
+
+func (m *Manager) pushAlertInternalWithLoc(alert APSAlert, loc *PushLoc, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration, taskID, taskLabel string) bool {
 	parentCtx := m.parentContext()
 	sender := m.activeSender()
 	if parentCtx.Err() != nil || m.store == nil || sender == nil || !m.isKindEnabled(kind) || !m.shouldDispatch(parentCtx) {
@@ -1123,7 +1247,7 @@ func (m *Manager) pushAlertInternal(alert APSAlert, level, collapseID, deepLink,
 		return false
 	}
 	badgeCount := m.computeAlertBadge()
-	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &badgeCount, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, TaskID: strings.TrimSpace(taskID), TaskLabel: strings.TrimSpace(taskLabel), Target: target, Kind: kind}
+	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &badgeCount, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, TaskID: strings.TrimSpace(taskID), TaskLabel: strings.TrimSpace(taskLabel), Target: target, Kind: kind, Loc: loc.Clone()}
 	if cleanBotID != "" {
 		prof := m.resolveBotProfile(cleanBotID, "")
 		payload.APS.ThreadID, payload.BotID, payload.BotName, payload.BotAvatar, payload.BotColor = "bot-"+cleanBotID, cleanBotID, prof.Name, prof.Avatar, prof.Color

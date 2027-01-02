@@ -1,6 +1,7 @@
 package ai.pebble.android
 
 import ai.pebble.android.i18n.L
+import ai.pebble.android.notify.NotificationHelper
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -80,5 +81,45 @@ class I18nStringsTest {
         assertEquals("0 projects", L.t("projectCount", mapOf("n" to 0)))
         assertEquals("1 project", L.t("projectCount", mapOf("n" to 1)))
         assertEquals("2 projects", L.t("projectCount", mapOf("n" to 2)))
+    }
+
+    @Test
+    fun resolvesPushLocTemplatesAcrossAllNineLocales() {
+        for (loc in L.supportedLangs) {
+            L.lang = loc
+            val title = NotificationHelper.resolvePushLocText(
+                key = "push_project_diverged_title",
+                args = listOf("Pebble"),
+                fallback = "Repo sync diverged: Pebble",
+            )
+            assertTrue("push_project_diverged_title should contain Pebble for $loc", title.contains("Pebble"))
+            assertNotEquals("push_project_diverged_title should resolve for $loc", "push_project_diverged_title", title)
+        }
+
+        L.lang = "zh-CN"
+        assertEquals(
+            "分支：main（Mac mini, Predator）",
+            NotificationHelper.resolvePushLocText(
+                key = "push_project_diverged_body_branch_peers",
+                args = listOf("main", "Mac mini, Predator"),
+                fallback = "Branch: main (Mac mini, Predator)",
+            ),
+        )
+        assertEquals(
+            "v0.3.280 启动自检失败，已自动恢复至 v0.3.279。",
+            NotificationHelper.resolvePushLocText(
+                key = "push_system_update_rollback_body",
+                args = listOf("0.3.279", "0.3.280"),
+                fallback = "Restored v0.3.279 after v0.3.280 failed startup health checks.",
+            ),
+        )
+        assertEquals(
+            "Fallback text",
+            NotificationHelper.resolvePushLocText(
+                key = "push_future_unknown_key",
+                args = emptyList(),
+                fallback = "Fallback text",
+            ),
+        )
     }
 }

@@ -1,4 +1,4 @@
-import Foundation; @main
+import Foundation; import UserNotifications; @main
 enum NotificationAvatarTests {
     private static var passed = 0; private static var failed = 0
     private static func expect(_ condition: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { if condition { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n", stderr) } }
@@ -33,6 +33,80 @@ enum NotificationAvatarTests {
             }
             expectEqual(mismatches, 0, "concurrent bot cache and badge store codec access is thread-safe")
         } else { expect(false, "isolated concurrent UserDefaults suite creation") }
+
+        // Push notification localization tests
+        expectEqual(PebblePushLocalizer.normalizeLocaleCode("zh-Hans-CN"), "zh-CN", "normalizeLocaleCode zh-Hans-CN")
+        expectEqual(PebblePushLocalizer.normalizeLocaleCode("zh_Hant_HK"), "zh-TW", "normalizeLocaleCode zh_Hant_HK")
+        expectEqual(PebblePushLocalizer.normalizeLocaleCode("ja-JP"), "ja", "normalizeLocaleCode ja-JP")
+        expectEqual(PebblePushLocalizer.normalizeLocaleCode("system"), nil, "normalizeLocaleCode system returns nil")
+        expectEqual(PebblePushLocalizer.interpolate("Branch: {0} ({1})", args: ["{1}-branch", "Mac mini"]), "Branch: {1}-branch (Mac mini)", "single-pass interpolation prevents placeholder injection")
+        expectEqual(PebblePushLocalizer.interpolate("v{1} -> v{0}", args: ["0.3.279", "0.3.280"]), "v0.3.280 -> v0.3.279", "reordered positional args interpolate properly")
+
+        let nsePath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("PebbleNotificationService")
+            .path
+        if let nseBundle = Bundle(path: nsePath) {
+            let locSuiteName = "pebble.test.pushloc.\(UUID().uuidString)"
+            if let locDefaults = UserDefaults(suiteName: locSuiteName) {
+                defer { locDefaults.removePersistentDomain(forName: locSuiteName) }
+
+                // Explicit App Group preference overrides system preferredLanguages
+                locDefaults.set("zh-CN", forKey: "preferredLang")
+                let c1 = UNMutableNotificationContent()
+                c1.title = "Repo sync diverged: Pebble"
+                c1.body = "Branches: main, dev (Mac mini, Predator)"
+                c1.userInfo = [
+                    "loc": [
+                        "titleKey": "push_project_diverged_title",
+                        "titleArgs": ["Pebble"],
+                        "bodyKey": "push_project_diverged_body_branches_peers",
+                        "bodyArgs": ["main, dev", "Mac mini, Predator"],
+                    ]
+                ]
+                PebblePushLocalizer.apply(to: c1, defaults: locDefaults, bundle: nseBundle, preferredLanguages: ["en-US"])
+                expectEqual(c1.title, "仓库同步分叉：Pebble", "zh-CN explicit App Group pref localizes project diverged title")
+                expectEqual(c1.body, "分支：main, dev（Mac mini, Predator）", "zh-CN explicit App Group pref localizes project diverged body")
+
+                // "system" App Group value falls back dynamically to preferredLanguages
+                locDefaults.set("system", forKey: "preferredLang")
+                let c2 = UNMutableNotificationContent()
+                c2.title = "Update rolled back after startup crash"
+                c2.body = "Restored v0.3.279 after v0.3.280 failed startup health checks."
+                c2.userInfo = [
+                    "loc": [
+                        "titleKey": "push_system_update_rollback_title",
+                        "bodyKey": "push_system_update_rollback_body",
+                        "bodyArgs": ["0.3.279", "0.3.280"],
+                    ]
+                ]
+                PebblePushLocalizer.apply(to: c2, defaults: locDefaults, bundle: nseBundle, preferredLanguages: ["zh-Hant-TW", "en-US"])
+                expectEqual(c2.title, "啟動當機，更新已自動回溯", "system pref resolves zh-TW title")
+                expectEqual(c2.body, "v0.3.280 啟動自檢失敗，已自動還原至 v0.3.279。", "system pref resolves zh-TW reordered rollback args")
+
+                // Unknown key gracefully preserves server English fallback
+                let c3 = UNMutableNotificationContent()
+                c3.title = "Future alert title"
+                c3.body = "Future alert body"
+                c3.userInfo = [
+                    "loc": [
+                        "titleKey": "push_future_unknown_key",
+                        "bodyKey": "push_future_unknown_body",
+                    ]
+                ]
+                PebblePushLocalizer.apply(to: c3, defaults: locDefaults, bundle: nseBundle, preferredLanguages: ["ja-JP"])
+                expectEqual(c3.title, "Future alert title", "unknown titleKey keeps server fallback")
+                expectEqual(c3.body, "Future alert body", "unknown bodyKey keeps server fallback")
+
+                // Every one of the 9 locales resolves non-empty localized text
+                for lang in ["en", "zh-CN", "zh-TW", "ja", "ko", "ru", "es", "fr", "de"] {
+                    let resolved = PebblePushLocalizer.resolve(key: "push_project_diverged_title", args: ["Pebble"], lang: lang, bundle: nseBundle)
+                    expect(resolved != nil && resolved!.contains("Pebble"), "NSE bundle resolves push_project_diverged_title for \(lang)")
+                }
+            } else { expect(false, "isolated pushloc UserDefaults suite creation") }
+        } else { expect(false, "load PebbleNotificationService bundle at \(nsePath)") }
+
         print("NotificationAvatarTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

@@ -106,14 +106,15 @@ type Status struct {
 // SystemAlertPushPayload describes a deduplicated system-level anomaly push
 // dispatched when a system alert first triggers or escalates.
 type SystemAlertPushPayload struct {
-	Kind        string `json:"kind"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	Level       string `json:"level,omitempty"` // "active" | "time-sensitive"
-	CollapseID  string `json:"collapseId"`
-	DeepLink    string `json:"deepLink"`
-	DedupKey    string `json:"dedupKey"`
-	DedupPrefix string `json:"dedupPrefix,omitempty"`
+	Kind        string   `json:"kind"`
+	Title       string   `json:"title"`
+	Body        string   `json:"body"`
+	Loc         *PushLoc `json:"loc,omitempty"`
+	Level       string   `json:"level,omitempty"` // "active" | "time-sensitive"
+	CollapseID  string   `json:"collapseId"`
+	DeepLink    string   `json:"deepLink"`
+	DedupKey    string   `json:"dedupKey"`
+	DedupPrefix string   `json:"dedupPrefix,omitempty"`
 }
 type LiveActivitySubBotItem struct {
 	TaskID     string `json:"taskId"`
@@ -177,6 +178,7 @@ type TaskProfile struct {
 	ID, BotID, Alias, Title string
 }
 type TaskLookupFunc func(taskID string) (TaskProfile, bool)
+type HostLookupFunc func(hostID string) string
 type APSAlert struct {
 	Title    string `json:"title,omitempty"`
 	Subtitle string `json:"subtitle,omitempty"`
@@ -197,16 +199,17 @@ type APSBody struct {
 	DismissalDate     int64                     `json:"dismissal-date,omitempty"`
 }
 type APNSPayload struct {
-	APS       APSBody `json:"aps"`
-	DeepLink  string  `json:"deepLink,omitempty"`
-	BotID     string  `json:"botId,omitempty"`
-	BotName   string  `json:"botName,omitempty"`
-	BotAvatar string  `json:"botAvatar,omitempty"`
-	BotColor  string  `json:"botColor,omitempty"`
-	TaskID    string  `json:"taskId,omitempty"`
-	TaskLabel string  `json:"taskLabel,omitempty"`
-	Target    string  `json:"target,omitempty"`
-	Kind      string  `json:"kind,omitempty"`
+	APS       APSBody  `json:"aps"`
+	DeepLink  string   `json:"deepLink,omitempty"`
+	BotID     string   `json:"botId,omitempty"`
+	BotName   string   `json:"botName,omitempty"`
+	BotAvatar string   `json:"botAvatar,omitempty"`
+	BotColor  string   `json:"botColor,omitempty"`
+	TaskID    string   `json:"taskId,omitempty"`
+	TaskLabel string   `json:"taskLabel,omitempty"`
+	Target    string   `json:"target,omitempty"`
+	Kind      string   `json:"kind,omitempty"`
+	Loc       *PushLoc `json:"loc,omitempty"`
 }
 
 // ToolUseEvent is optionally implemented by strongly-typed tool_use payloads
