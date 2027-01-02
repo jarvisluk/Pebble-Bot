@@ -178,6 +178,27 @@ func TestAdaptiveTransportDirectDegradeCooldownAndRecoveryProbe(t *testing.T) {
 	_, _ = io.ReadAll(r3.Body)
 	_ = r3.Body.Close()
 	waitSignal(t, probeDoneCh, "failed recovery probe")
+	// DirectProbe signals probeDoneCh in defer before AdaptiveTransport's
+	// probe goroutine records the failure, computes lastFailUntil using
+	// tr.now(), and clears probingLink. Wait until that state transition
+	// finishes so advancing the fake clock cannot race with it.
+	settleTicker := time.NewTicker(time.Millisecond)
+	defer settleTicker.Stop()
+	settleTimer := time.NewTimer(2 * time.Second)
+	defer settleTimer.Stop()
+	for {
+		tr.mu.Lock()
+		settled := tr.probingLink == "" && tr.directBackoffLevel >= 2
+		tr.mu.Unlock()
+		if settled {
+			break
+		}
+		select {
+		case <-settleTicker.C:
+		case <-settleTimer.C:
+			t.Fatal("timed out waiting for failed recovery probe backoff state to settle")
+		}
+	}
 	if tr.IsDirectUpgraded() {
 		t.Fatal("failed recovery probe must not re-enable direct path")
 	}
