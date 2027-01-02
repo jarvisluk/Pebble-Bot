@@ -410,7 +410,7 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	urlPattern := `%/api/media/` + storageID + `%`
 	idPattern := `%"id":"` + storageID + `"%`
 	if err := s.reader().QueryRow(
-		`SELECT COUNT(*) FROM messages WHERE media_json != '[]' AND (media_json LIKE ? OR media_json LIKE ?)`,
+		`SELECT COUNT(*) FROM messages WHERE media_json != '[]' AND media_json != '' AND (media_json LIKE ? OR media_json LIKE ?)`,
 		urlPattern, idPattern,
 	).Scan(&msgRefs); err == nil {
 		count += msgRefs
@@ -563,7 +563,7 @@ func (s *Store) FindMediaBlobHash(mediaID string) (blobHash string, originHost s
 	urlPattern := `%/api/media/` + id + `%`
 	idPattern := `%"id":"` + id + `"%`
 	rows, err := s.reader().Query(
-		`SELECT media_json, origin_host FROM messages WHERE media_json != '[]' AND (media_json LIKE ? OR media_json LIKE ?) ORDER BY created_at DESC, id DESC LIMIT 16`,
+		`SELECT media_json, origin_host FROM messages WHERE media_json != '[]' AND media_json != '' AND (media_json LIKE ? OR media_json LIKE ?) ORDER BY created_at DESC, id DESC LIMIT 16`,
 		urlPattern, idPattern,
 	)
 	if err != nil {

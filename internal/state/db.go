@@ -829,6 +829,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_bot_task ON messages(bot_id, task_id, ro
 CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal');
 CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host_user ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%';
 CREATE INDEX IF NOT EXISTS idx_messages_context_rotation ON messages(id) WHERE role = 'context_rotation' AND rotation_json != '';
+CREATE INDEX IF NOT EXISTS idx_messages_has_media_created ON messages(created_at DESC, id DESC) WHERE media_json != '[]' AND media_json != '';
+CREATE INDEX IF NOT EXISTS idx_messages_has_media_id ON messages(id) WHERE media_json != '[]' AND media_json != '';
 
 -- routine_runs
 CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine ON routine_runs(bot_id, routine_id, started_at DESC);
