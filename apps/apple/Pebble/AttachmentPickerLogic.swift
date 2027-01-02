@@ -433,10 +433,12 @@ enum HubComposerAttachmentTransferPlanner {
         return draft + (needLead ? " " : "") + "[Image #\(index)] "
     }
 
+    private static let imageTokenRegex = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#)
+
     static func removeImageToken(from draft: String, removedIndex: Int) -> String {
         guard !draft.isEmpty, removedIndex > 0 else { return draft }
         let ns = draft as NSString
-        guard let regex = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) else { return draft }
+        guard let regex = Self.imageTokenRegex else { return draft }
         let matches = regex.matches(in: draft, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return draft }
         var out = ""

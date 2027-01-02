@@ -24,7 +24,7 @@ type routineTriageState struct {
 func normalizeTriageErrSig(errText string) string {
 	s := strings.TrimSpace(strings.ToLower(errText))
 	if len(s) > 200 {
-		s = s[:200]
+		s = truncateUTF8Bytes(s, 200)
 	}
 	return s
 }

@@ -15,14 +15,16 @@ enum PebbleNotificationAppGroup {
 }
 enum PebbleNotificationBotCache {
     private static let storageKey = "pebble.notification.botProfiles.v1"
+    private static let encoderLock = NSLock(); private static let sharedEncoder = JSONEncoder()
+    private static let decoderLock = NSLock(); private static let sharedDecoder = JSONDecoder()
     static func save(_ profiles: [PebbleNotificationBotProfile], defaults: UserDefaults? = nil) {
-        let store = defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier); guard let store else { return }; var map: [String: PebbleNotificationBotProfile] = [:]; map.reserveCapacity(profiles.count); for p in profiles where !p.id.isEmpty { map[p.id] = p }; if let data = try? JSONEncoder().encode(map) { store.set(data, forKey: storageKey) }
+        let store = defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier); guard let store else { return }; var map: [String: PebbleNotificationBotProfile] = [:]; map.reserveCapacity(profiles.count); for p in profiles where !p.id.isEmpty { map[p.id] = p }; let data: Data? = { encoderLock.lock(); defer { encoderLock.unlock() }; return try? sharedEncoder.encode(map) }(); if let data { store.set(data, forKey: storageKey) }
     }
     static func profile(for botId: String, defaults: UserDefaults? = nil) -> PebbleNotificationBotProfile? {
         let clean = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty else { return nil }; let store = defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier)
-        guard let data = store?.data(forKey: storageKey),
-              let map = try? JSONDecoder().decode([String: PebbleNotificationBotProfile].self, from: data) else { return nil }
-        return map[clean]
+        guard let data = store?.data(forKey: storageKey) else { return nil }
+        let map: [String: PebbleNotificationBotProfile]? = { decoderLock.lock(); defer { decoderLock.unlock() }; return try? sharedDecoder.decode([String: PebbleNotificationBotProfile].self, from: data) }()
+        return map?[clean]
     }
 }
 func computeAppBadgeCount(unread: [String: Int], takeoverCount: Int, approvalCount: Int, questionCount: Int, secretCount: Int) -> Int {
@@ -34,7 +36,7 @@ func computeAppBadgeCount(unread: [String: Int], takeoverCount: Int, approvalCou
         + max(0, secretCount)
 }
 enum PebbleNotificationBadgeStore {
-    private static let badgeCountKey = "pebble.notification.badgeCount.v1"; private static let pendingBotUnreadKey = "pebble.notification.pendingBotUnread.v1"; private static func resolvedDefaults(_ defaults: UserDefaults?) -> UserDefaults? { defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier) }
+    private static let badgeCountKey = "pebble.notification.badgeCount.v1"; private static let pendingBotUnreadKey = "pebble.notification.pendingBotUnread.v1"; private static let encoderLock = NSLock(); private static let sharedEncoder = JSONEncoder(); private static let decoderLock = NSLock(); private static let sharedDecoder = JSONDecoder(); private static func resolvedDefaults(_ defaults: UserDefaults?) -> UserDefaults? { defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier) }
     static func currentCount(defaults: UserDefaults? = nil) -> Int {
         guard let store = resolvedDefaults(defaults) else { return 0 }; return max(0, store.integer(forKey: badgeCountKey))
     }
@@ -48,12 +50,12 @@ enum PebbleNotificationBadgeStore {
         guard let store = resolvedDefaults(defaults) else { return [:] }; let pending = loadPendingBotUnread(from: store); if !pending.isEmpty { store.removeObject(forKey: pendingBotUnreadKey) }; return pending
     }
     private static func loadPendingBotUnread(from store: UserDefaults) -> [String: Int] {
-        guard let data = store.data(forKey: pendingBotUnreadKey),
-              let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else { return [:] }
-        return decoded
+        guard let data = store.data(forKey: pendingBotUnreadKey) else { return [:] }
+        decoderLock.lock(); defer { decoderLock.unlock() }
+        return (try? sharedDecoder.decode([String: Int].self, from: data)) ?? [:]
     }
     private static func savePendingBotUnread(_ map: [String: Int], to store: UserDefaults) {
-        if map.isEmpty { store.removeObject(forKey: pendingBotUnreadKey) } else if let data = try? JSONEncoder().encode(map) { store.set(data, forKey: pendingBotUnreadKey) }
+        if map.isEmpty { store.removeObject(forKey: pendingBotUnreadKey) } else { let data: Data? = { encoderLock.lock(); defer { encoderLock.unlock() }; return try? sharedEncoder.encode(map) }(); if let data { store.set(data, forKey: pendingBotUnreadKey) } }
     }
 }
 enum PebbleBotAvatarRenderer {

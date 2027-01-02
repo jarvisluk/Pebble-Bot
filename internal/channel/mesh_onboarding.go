@@ -1164,7 +1164,7 @@ func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.
 	}
 	name := cmp.Or(strings.TrimSpace(body.Name), "New Device")
 	if len(name) > 64 {
-		name = name[:64]
+		name = truncateUTF8Bytes(name, 64)
 	}
 	role, tier := normalizeJoinRole(body.Role), strings.TrimSpace(body.PriorityTier)
 	if role == protocol.PeerPriorityClientOnly {
@@ -1728,7 +1728,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	includeBootstrap := body.IncludeBootstrap || qInclude == "1" || strings.EqualFold(qInclude, "true")
 	devName := cmp.Or(strings.TrimSpace(body.Name), strings.TrimSpace(body.DeviceName), "New Device")
 	if len(devName) > 64 {
-		devName = devName[:64]
+		devName = truncateUTF8Bytes(devName, 64)
 	}
 	joinCompat := s.evaluateJoinCompat(r, body.App, cmp.Or(body.Version, body.ClientVersion), body.ProtocolVersion, body.Capabilities)
 

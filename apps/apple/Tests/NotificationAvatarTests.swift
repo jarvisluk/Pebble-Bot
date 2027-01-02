@@ -13,6 +13,26 @@ enum NotificationAvatarTests {
             expectEqual(consumed, ["alpha": 2], "only message-like pushes accumulate pending bot unread"); expectEqual(PebbleNotificationBadgeStore.consumePendingBotUnread(defaults: defaults), [:], "pending bot unread is cleared after consume"); PebbleNotificationBadgeStore.syncAuthoritative(totalCount: 0, defaults: defaults)
             expectEqual(PebbleNotificationBadgeStore.currentCount(defaults: defaults), 0, "authoritative sync resets badge to 0")
         } else { expect(false, "isolated UserDefaults suite creation") }
+        let concSuiteName = "pebble.test.notifcache.conc.\(UUID().uuidString)"
+        if let concDefaults = UserDefaults(suiteName: concSuiteName) {
+            defer { concDefaults.removePersistentDomain(forName: concSuiteName) }
+            let allProfiles = (0..<4).map { i in
+                PebbleNotificationBotProfile(id: "bot-\(i)", name: "Bot \(i)", avatar: "pebble-1", color: "#5b8def", index: i)
+            }
+            let mismatchLock = NSLock()
+            var mismatches = 0
+            DispatchQueue.concurrentPerform(iterations: 100) { idx in
+                let i = idx % 4
+                let botId = "bot-\(i)"
+                PebbleNotificationBotCache.save(allProfiles, defaults: concDefaults)
+                if PebbleNotificationBotCache.profile(for: botId, defaults: concDefaults) != allProfiles[i] {
+                    mismatchLock.lock(); mismatches += 1; mismatchLock.unlock()
+                }
+                _ = PebbleNotificationBadgeStore.recordRemoteNotification(botId: botId, kind: "bot_message", defaults: concDefaults)
+                _ = PebbleNotificationBadgeStore.consumePendingBotUnread(defaults: concDefaults)
+            }
+            expectEqual(mismatches, 0, "concurrent bot cache and badge store codec access is thread-safe")
+        } else { expect(false, "isolated concurrent UserDefaults suite creation") }
         print("NotificationAvatarTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

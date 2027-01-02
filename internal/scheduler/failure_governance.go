@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -167,6 +168,20 @@ var (
 	reNumericToken    = regexp.MustCompile(`\b\d+\b`)
 )
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func stripInternalIDsForSummary(text string) string {
 	s := strings.TrimSpace(text)
 	if s == "" {
@@ -175,7 +190,7 @@ func stripInternalIDsForSummary(text string) string {
 	s = reInternalIDToken.ReplaceAllString(s, "[internal-id]")
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 240 {
-		s = s[:240] + "..."
+		s = truncateUTF8Bytes(s, 240) + "..."
 	}
 	return s
 }
@@ -201,7 +216,7 @@ func normalizeRoutineFailureFoldKey(failureCode, errText string) string {
 	norm = reNumericToken.ReplaceAllString(norm, "#n")
 	norm = strings.Join(strings.Fields(norm), " ")
 	if len(norm) > 96 {
-		norm = norm[:96]
+		norm = truncateUTF8Bytes(norm, 96)
 	}
 	return code + "|" + norm
 }

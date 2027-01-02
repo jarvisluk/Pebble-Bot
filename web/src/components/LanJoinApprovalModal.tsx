@@ -14,6 +14,7 @@ import {
   withOwnerAuthTimeout,
 } from '../lib/ownerAuth';
 import { translate } from '../lib/i18n';
+import { createBrowserTimerLifecycleEnv, startDeadlineCountdown } from '../lib/timerLifecycleCore';
 import { PebbleButton, PebblePill } from './PebblePrimitives';
 
 const FALLBACK_JOIN_REQUEST_TTL_MS = 90_000;
@@ -130,10 +131,15 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({
   useEffect(() => {
     if (!request) return;
     const deadlineMs = resolveDeadlineMs(request);
-    const tick = () => {
-      const rem = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
-      setRemainingSeconds(rem);
-      if (rem <= 0 && !expiredRef.current) {
+    return startDeadlineCountdown({
+      deadlineMs,
+      intervalMs: 1000,
+      env: createBrowserTimerLifecycleEnv(),
+      onRemaining: (rem) => {
+        setRemainingSeconds(rem);
+      },
+      onExpire: () => {
+        if (expiredRef.current) return;
         expiredRef.current = true;
         // Abort any stalled in-flight approval so an expired request is never
         // trapped in a pending loading state and can always be closed cleanly.
@@ -146,11 +152,8 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({
         setPinRequired(false);
         setPin('');
         setErr(translate(lang, 'lanApproveExpired'));
-      }
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+      },
+    });
   }, [request?.id, request?.expiresAt, request?.createdAt, lang]);
 
   useEffect(() => {

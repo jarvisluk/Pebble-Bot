@@ -103,6 +103,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal fun shouldStopMeshInviteCountdown(expMs: Long?, nowMs: Long): Boolean =
+    expMs != null && nowMs >= expMs
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun NetworkSettingsTab(
@@ -201,10 +204,13 @@ fun NetworkSettingsTab(
             ensureMeshInvite(forceNew = true)
         }
     }
-    LaunchedEffect(meshInvite?.id) {
-        if (meshInvite == null) return@LaunchedEffect
+    LaunchedEffect(meshInvite?.id, meshInvite?.expiresAt) {
+        val inv = meshInvite ?: return@LaunchedEffect
+        val expMs = inv.expiresAtEpochMs
         while (true) {
-            meshInviteNowMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            meshInviteNowMs = now
+            if (shouldStopMeshInviteCountdown(expMs, now)) break
             delay(1000)
         }
     }

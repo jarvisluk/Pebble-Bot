@@ -773,7 +773,7 @@ func compactStandbySyncErr(err error) string {
 	}
 	s := strings.Join(strings.Fields(strings.TrimSpace(err.Error())), " ")
 	if len(s) > 240 {
-		return s[:240] + "..."
+		return truncateUTF8Bytes(s, 240) + "..."
 	}
 	return s
 }

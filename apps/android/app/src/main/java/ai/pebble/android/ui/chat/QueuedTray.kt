@@ -78,6 +78,16 @@ internal fun isQueuedItemInHandoff(
     resuming: Boolean = false,
 ): Boolean = item.isInHandoff || item.id in handoffIds || resuming
 
+internal fun hasPendingTimedWakeup(wakeups: List<DeferredWakeup>, nowMs: Long): Boolean {
+    for (wakeup in wakeups) {
+        val fireMs = parseIsoInstant(wakeup.fireAt)?.toEpochMilli()
+        if (fireMs != null && nowMs < fireMs) return true
+        val timeoutMs = parseIsoInstant(wakeup.timeoutAt)?.toEpochMilli()
+        if (timeoutMs != null && nowMs < timeoutMs) return true
+    }
+    return false
+}
+
 @Composable internal fun QueuedTray(store: PebbleStore, items: List<QueuedItem>, queuedCount: Int, queueHeld: Boolean, running: Boolean, supportsSteer: Boolean, pal: BotAccent, inSidebar: Boolean = false, compact: Boolean = false, subBotStyle: Boolean = false, wakeups: List<DeferredWakeup> = emptyList(), onFireWakeupNow: (suspend (String) -> Unit)? = null, onCancelWakeup: (suspend (String) -> Unit)? = null, onResume: (suspend () -> Unit)?, onSteerItem: (suspend (Long) -> String?)?, onEditItem: (suspend (Long, String) -> Unit)?, onDeleteItem: (suspend (Long) -> Unit)?, onError: (String) -> Unit, revealedOverride: RevealedQueueState? = null) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); var expanded by remember { mutableStateOf(false) }; var editingId by remember { mutableStateOf<Long?>(null) }; var editDraft by remember { mutableStateOf("") }; var handoffIds by remember { mutableStateOf<Set<Long>>(emptySet()) }; var savingEditIds by remember { mutableStateOf<Set<Long>>(emptySet()) }; var busyWakeupId by remember { mutableStateOf<String?>(null) }; var resuming by remember { mutableStateOf(false) }; val revealed = revealedOverride ?: rememberRevealedQueueState(items = items, queuedCount = queuedCount, queueHeld = queueHeld); if (!revealed.hasVisible && wakeups.isEmpty()) return; val shownItems = revealed.items; val count = if (shownItems.isNotEmpty()) shownItems.size else revealed.queuedCount; val visible = if (expanded) shownItems else shownItems.take(MAX_COLLAPSED_QUEUE); val hiddenCount = (shownItems.size - visible.size).coerceAtLeast(0)
     val shownItemIds = remember(shownItems) { shownItems.map { it.id } }
@@ -96,12 +106,17 @@ internal fun isQueuedItemInHandoff(
             }
         }
     }
+    val wakeupDeadlinesKey = remember(wakeups) {
+        wakeups.map { Triple(it.id, it.fireAt, it.timeoutAt) }
+    }
     val hasTimedWakeup = wakeups.any { it.fireAt.isNotBlank() || it.timeoutAt.isNotBlank() }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(hasTimedWakeup) {
+    LaunchedEffect(hasTimedWakeup, wakeupDeadlinesKey) {
         if (!hasTimedWakeup) return@LaunchedEffect
         while (true) {
-            nowMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            nowMs = now
+            if (!hasPendingTimedWakeup(wakeups, now)) break
             delay(1000L)
         }
     }
