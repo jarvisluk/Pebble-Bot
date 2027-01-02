@@ -203,7 +203,10 @@ cleanup_lock() {
   fi
   if [ -n "$LOCK_MKDIR_PATH" ] && [ -d "$LOCK_MKDIR_PATH" ]; then
     if [ -f "$LOCK_MKDIR_PATH/pid" ] && [ "$(cat "$LOCK_MKDIR_PATH/pid" 2>/dev/null || true)" = "$$" ]; then
-      rm -rf "$LOCK_MKDIR_PATH" 2>/dev/null || true
+      local release_tmp="${LOCK_MKDIR_PATH}.releasing.$$"
+      if mv "$LOCK_MKDIR_PATH" "$release_tmp" 2>/dev/null; then
+        rm -rf "$release_tmp" 2>/dev/null || true
+      fi
     fi
   fi
   if [ "$LOCK_MODE" = "flock" ]; then
@@ -312,11 +315,18 @@ dir_age_seconds() {
   local now mtime
   now="$(date +%s)"
   if [ "$(uname -s)" = "Darwin" ]; then
-    mtime="$(stat -f '%m' "$d" 2>/dev/null || echo "$now")"
+    mtime="$(stat -f '%m' "$d" 2>/dev/null || true)"
   else
-    mtime="$(stat -c '%Y' "$d" 2>/dev/null || echo "$now")"
+    mtime="$(stat -c '%Y' "$d" 2>/dev/null || true)"
   fi
-  echo $((now - mtime))
+  case "$mtime" in
+    ''|*[!0-9]*) echo 0; return 0 ;;
+  esac
+  if [ "$now" -le "$mtime" ]; then
+    echo 0
+  else
+    echo $((now - mtime))
+  fi
 }
 
 pid_is_alive() {
@@ -350,15 +360,37 @@ try_reclaim_stale_mkdir() {
       local cur_holder
       cur_holder="$(cat "$ld/pid" 2>/dev/null || true)"
       if [ -n "$cur_holder" ] && ! pid_is_alive "$cur_holder"; then
-        rm -rf "$ld" 2>/dev/null || true
-        reclaimed=0
+        # Re-verify pid file still belongs to the confirmed-dead holder to avoid
+        # ABA/TOCTOU deletion of a freshly acquired lock after a clean release.
+        if [ -f "$ld/pid" ] && [ "$(cat "$ld/pid" 2>/dev/null || true)" = "$cur_holder" ]; then
+          local stale_tmp="${ld}.stale.$$"
+          if mv "$ld" "$stale_tmp" 2>/dev/null; then
+            rm -rf "$stale_tmp" 2>/dev/null || true
+            reclaimed=0
+          fi
+        fi
       fi
     else
       local age
       age="$(dir_age_seconds "$ld")"
-      if [ "$age" -ge 5 ]; then
-        rm -rf "$ld" 2>/dev/null || true
-        reclaimed=0
+      if [ "$age" -ge 5 ] && [ ! -f "$ld/pid" ]; then
+        # Only reclaim pid-less lock directories via atomic rmdir so a live
+        # holder writing pid/holder concurrently can never be rm -rf'd.
+        if rmdir "$ld" 2>/dev/null; then
+          reclaimed=0
+        elif [ "$age" -ge 10 ] && [ ! -f "$ld/pid" ]; then
+          local tmp_pid_file tmp_pid
+          for tmp_pid_file in "$ld"/.pid.*; do
+            [ -f "$tmp_pid_file" ] || continue
+            tmp_pid="${tmp_pid_file##*.pid.}"
+            if [ -n "$tmp_pid" ] && ! pid_is_alive "$tmp_pid"; then
+              rm -f "$tmp_pid_file" 2>/dev/null || true
+            fi
+          done
+          if [ ! -f "$ld/pid" ] && rmdir "$ld" 2>/dev/null; then
+            reclaimed=0
+          fi
+        fi
       fi
     fi
   fi
@@ -375,7 +407,10 @@ acquire_mkdir_lock() {
     for slot in $(seq 1 "$LOCK_SLOTS"); do
       ld="$(slot_lock_file "$slot").d"
       if mkdir "$ld" 2>/dev/null; then
-        printf '%s\n' "$$" >"$ld/pid" 2>/dev/null || true
+        local pid_tmp="$ld/.pid.$$"
+        if printf '%s\n' "$$" >"$pid_tmp" 2>/dev/null; then
+          mv -f "$pid_tmp" "$ld/pid" 2>/dev/null || true
+        fi
         if [ "$logged" -eq 1 ]; then
           echo "[android-gradle] acquired mkdir lock $ld after $(( $(date +%s) - start_ts ))s" >&2
         fi

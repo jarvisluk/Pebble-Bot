@@ -138,6 +138,18 @@ compute_hash
             )
             lock_file = Path(td) / "test.lock"
             env_base = os.environ.copy()
+            for k in (
+                "PEBBLE_NO_GRADLE_LOCK",
+                "PEBBLE_ANDROID_LOCK_HELD_PATH",
+                "PEBBLE_ANDROID_LOCK_SLOTS",
+                "PEBBLE_ANDROID_LOCK_BACKEND",
+                "PEBBLE_ANDROID_LOCK_TIMEOUT",
+                "PEBBLE_GRADLE_DAEMON",
+                "PEBBLE_KOTLIN_EXECUTION_STRATEGY",
+                "PEBBLE_GRADLE_WORKERS",
+                "PEBBLE_GRADLE_JVMARGS",
+            ):
+                env_base.pop(k, None)
             env_base.update({"PEBBLE_ANDROID_LOCK_FILE": str(lock_file), "PEBBLE_GRADLE_NICE": "0"})
             r_local = subprocess.run([str(wrapper), ":app:testDebugUnitTest"], env=env_base, capture_output=True, text=True, check=True)
             self.assertIn("--daemon", r_local.stdout)
@@ -178,9 +190,27 @@ compute_hash
                 self.assertEqual(p1.returncode, 0, msg=err1)
                 self.assertEqual(p2.returncode, 0, msg=err2)
                 events = log_file.read_text(encoding="utf-8").splitlines()
-                self.assertEqual(len(events), 4, msg=f"unexpected events for {backend}: {events}")
-                self.assertEqual(events[0].split(":")[0], events[1].split(":")[0], msg=f"concurrent overlap under {backend}: {events}")
-                self.assertEqual(events[2].split(":")[0], events[3].split(":")[0], msg=f"concurrent overlap under {backend}: {events}")
+                self.assertEqual(len(events), 4, msg=f"unexpected events for {backend}: {events} (err1={err1!r}, err2={err2!r})")
+                self.assertEqual(events[0].split(":")[0], events[1].split(":")[0], msg=f"concurrent overlap under {backend}: {events} (err1={err1!r}, err2={err2!r})")
+                self.assertEqual(events[2].split(":")[0], events[3].split(":")[0], msg=f"concurrent overlap under {backend}: {events} (err1={err1!r}, err2={err2!r})")
+            # Test multi-way contention under mkdir backend (guards atomic pid/release/reclaim)
+            log_4 = Path(td) / "events-mkdir-4way.log"
+            lock_4 = Path(td) / "lock-mkdir-4way"
+            env_4 = {**env_base, "PEBBLE_ANDROID_LOCK_FILE": str(lock_4), "PEBBLE_ANDROID_LOCK_BACKEND": "mkdir", "PEBBLE_ANDROID_LOCK_TIMEOUT": "15"}
+            cmd_4 = 'printf "%s:start\\n" "$1" >> "$2"; sleep 0.05; printf "%s:end\\n" "$1" >> "$2"'
+            procs_4 = [
+                subprocess.Popen([str(wrapper), "--run-locked", "--", "bash", "-c", cmd_4, "_", tag, str(log_4)], env=env_4, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for tag in ("A", "B", "C", "D")
+            ]
+            errs_4 = []
+            for p in procs_4:
+                _, err = p.communicate(timeout=15)
+                self.assertEqual(p.returncode, 0, msg=err)
+                errs_4.append(err)
+            events_4 = log_4.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(events_4), 8, msg=f"unexpected 4-way mkdir events: {events_4} (errs={errs_4!r})")
+            for idx in range(0, 8, 2):
+                self.assertEqual(events_4[idx].split(":")[0], events_4[idx + 1].split(":")[0], msg=f"4-way overlap under mkdir: {events_4} (errs={errs_4!r})")
             # Test stale mkdir lock recovery
             stale_lock = Path(td) / "stale-lock"
             stale_dir = Path(f"{stale_lock}.d")
@@ -194,4 +224,18 @@ compute_hash
                 check=True,
             )
             self.assertEqual(r_stale.stdout.strip(), "recovered")
+            # Test stale empty mkdir lock recovery (older than 5s)
+            empty_stale_lock = Path(td) / "empty-stale-lock"
+            empty_stale_dir = Path(f"{empty_stale_lock}.d")
+            empty_stale_dir.mkdir()
+            old_ts = time.time() - 10
+            os.utime(empty_stale_dir, (old_ts, old_ts))
+            r_empty_stale = subprocess.run(
+                [str(wrapper), "--run-locked", "--", "echo", "recovered-empty"],
+                env={**env_base, "PEBBLE_ANDROID_LOCK_FILE": str(empty_stale_lock), "PEBBLE_ANDROID_LOCK_BACKEND": "mkdir", "PEBBLE_ANDROID_LOCK_TIMEOUT": "5"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(r_empty_stale.stdout.strip(), "recovered-empty")
 if __name__ == "__main__": unittest.main()
