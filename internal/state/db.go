@@ -392,6 +392,7 @@ CREATE TABLE IF NOT EXISTS ripples (
   project_id           TEXT NOT NULL DEFAULT '',
   workspace_id         TEXT NOT NULL DEFAULT '',
   repo_root            TEXT NOT NULL DEFAULT '',
+  base_ref             TEXT NOT NULL DEFAULT '',
   target_branch        TEXT NOT NULL DEFAULT '',
   target_worktree_path TEXT NOT NULL DEFAULT '',
   land_to_main         INTEGER NOT NULL DEFAULT 0,
@@ -816,6 +817,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_bot_id ON messages(bot_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_bot_created ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_stage ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'stage';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_card ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'card';
+CREATE INDEX IF NOT EXISTS idx_messages_card_created ON messages(created_at DESC, id DESC) WHERE role = 'card';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_session_user_id ON messages(bot_id, session_id, id ASC) WHERE role = 'user';
 CREATE INDEX IF NOT EXISTS idx_messages_collab_sender ON messages(bot_id, sender, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
 CREATE INDEX IF NOT EXISTS idx_messages_collab_recipient ON messages(bot_id, recipient, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
@@ -2055,6 +2057,9 @@ var schemaMigrations = []struct {
 		{"manual_unread_at", "TEXT NOT NULL DEFAULT ''"},
 		{"updated_at", "TEXT NOT NULL DEFAULT ''"},
 		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
+	}},
+	{table: "ripples", cols: []schemaColSpec{
+		{"base_ref", "TEXT NOT NULL DEFAULT ''"},
 	}},
 	{table: "bot_pinned_artifacts", cols: []schemaColSpec{
 		{"title", "TEXT NOT NULL DEFAULT ''"},

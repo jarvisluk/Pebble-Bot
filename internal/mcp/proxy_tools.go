@@ -105,7 +105,7 @@ func (s *Server) isToolAllowedForDiscovery(ctx context.Context, name string) boo
 		if !s.client.CanSendOutboundMessage() && name == "send_message" {
 			return false
 		}
-		if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) {
+		if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) && !(name == "ripple_start" && s.client.CanStartRipple()) {
 			return false
 		}
 		if name == "task_approve" && (s.client.TaskID() != "" || !s.client.LiveCoordinatorCanApprove(ctx)) {

@@ -43,10 +43,10 @@ func TestStorageOpt20261228c_ScopedCacheInvalidation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	store.mu.Lock()
+	store.cacheMu.Lock()
 	_, step1StillCached := store.completedCache["task-a"][1]
 	_, step2StillCached := store.completedCache["task-a"][2]
-	store.mu.Unlock()
+	store.cacheMu.Unlock()
 	if !step1StillCached || !step2StillCached {
 		t.Fatalf("expected completedCache preserved on EventStepStarted, step1=%v step2=%v", step1StillCached, step2StillCached)
 	}
@@ -59,10 +59,10 @@ func TestStorageOpt20261228c_ScopedCacheInvalidation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	store.mu.Lock()
+	store.cacheMu.Lock()
 	_, step1StillCached = store.completedCache["task-a"][1]
 	step2Entry, step2StillCached := store.completedCache["task-a"][2]
-	store.mu.Unlock()
+	store.cacheMu.Unlock()
 	if !step1StillCached {
 		t.Fatalf("expected step 1 to remain cached when step 2 completes")
 	}
@@ -89,9 +89,9 @@ func TestStorageOpt20261228c_ScopedCacheInvalidation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	store.mu.Lock()
+	store.cacheMu.Lock()
 	valid := store.taskIDsValid
-	store.mu.Unlock()
+	store.cacheMu.Unlock()
 	if !valid {
 		t.Fatalf("expected taskIDsValid to remain true after incremental append")
 	}
@@ -159,9 +159,9 @@ func TestSQLiteStepStore_IncrementalCacheAndLogSeqParity(t *testing.T) {
 	}
 
 	// Compare cached record against a fresh cold DB read.
-	store.mu.Lock()
+	store.cacheMu.Lock()
 	store.stepsCache = nil
-	store.mu.Unlock()
+	store.cacheMu.Unlock()
 	freshSteps, err := store.LoadSteps(ctx, "task-p")
 	if err != nil || len(freshSteps) != 1 {
 		t.Fatalf("expected 1 fresh step, len=%d err=%v", len(freshSteps), err)
@@ -201,9 +201,9 @@ func BenchmarkStorageOpt20261228c_ListTaskIDsAfterNewTask(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		tid := fmt.Sprintf("bench-%d", i)
-		store.mu.Lock()
+		store.cacheMu.Lock()
 		store.applyAppendedStepCacheLocked(StepRecord{TaskID: tid, EventKind: EventStepStarted, StepSeq: 1}, 0, false, time.Time{})
-		store.mu.Unlock()
+		store.cacheMu.Unlock()
 		if _, err := store.ListTaskIDs(ctx); err != nil {
 			b.Fatal(err)
 		}

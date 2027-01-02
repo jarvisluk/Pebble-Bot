@@ -325,6 +325,7 @@ type Hub struct {
 	remoteTerminalHook                                           func(ctx context.Context, botID string, req CreateTerminalRequest) (*terminal.OpenResult, error)
 	projectsMu                                                   sync.Mutex
 	projectMounts                                                map[string]*projectMountRuntime
+	batchBaseRefs                                                map[string]string
 	meshPeerWorkspaces                                           map[string]meshPeerWorkspaceState
 	handoffPeerBreakers                                          map[string]*handoffPeerBreakerState
 	tempWorkspaceGrantsMu                                        sync.RWMutex

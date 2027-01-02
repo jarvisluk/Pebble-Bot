@@ -123,7 +123,7 @@ func (s *HTTPServer) handleMCPToolEvent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(ev.ErrorBrief) > maxMCPTelemetryErrorBriefLen {
-		ev.ErrorBrief = ev.ErrorBrief[:maxMCPTelemetryErrorBriefLen]
+		ev.ErrorBrief = truncateUTF8Bytes(ev.ErrorBrief, maxMCPTelemetryErrorBriefLen)
 	}
 	s.hub.RecordMCPToolTelemetry(hub.MCPToolTelemetry{
 		BotID:      p.BotID,

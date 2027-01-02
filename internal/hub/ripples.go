@@ -602,6 +602,29 @@ func (h *Hub) broadcastRippleUpdated(rippleID string) {
 	hydrated := h.hydrateRipple(r, true)
 	h.broadcast(Event{Type: "ripple_updated", BotID: hydrated.BotID, Payload: hydrated})
 }
+
+// TaskCanStartRipple reports whether the given sub-task is an eligible cross-bot
+// handoff worker (not already inside a Ripple) permitted to create a Ripple on
+// its own bot.
+func (h *Hub) TaskCanStartRipple(taskID, botID string) bool {
+	if h == nil || h.store == nil {
+		return false
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return false
+	}
+	task, ok, err := h.store.GetBotTask(tid)
+	if err != nil || !ok {
+		return false
+	}
+	if botID != "" && task.BotID != botID {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(task.Kind), state.TaskKindWorker) &&
+		strings.TrimSpace(task.ReplyToBotID) != "" &&
+		strings.TrimSpace(task.RippleID) == ""
+}
 func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state.Ripple, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed

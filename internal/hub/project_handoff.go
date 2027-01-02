@@ -219,6 +219,8 @@ type taskProjectHandoffRequest struct {
 	WorkspaceID  string
 	Workdir      string
 	IncludeDirty bool
+	RippleID     string
+	ParentTaskID string
 }
 
 type taskProjectHandoffResult struct {
@@ -385,8 +387,246 @@ func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHand
 	}
 	if ref == "" {
 		res.ResolvedFromRef, res.DivergenceNotice = h.resolveTaskAutoAlignRef(ctx, proj, req.DeviceID, resolvedWorkdir, req.Branch, req.IncludeDirty)
+		res.ResolvedFromRef, res.DivergenceNotice = h.resolveOrPinBatchBaseRef(ctx, proj, req, resolvedWorkdir, res.ResolvedFromRef, res.DivergenceNotice)
 	}
 	return res, nil
+}
+
+func batchAnchorKey(rippleID, parentTaskID, projectID string) (key string, isRipple bool) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return "", false
+	}
+	if rid := strings.TrimSpace(rippleID); rid != "" {
+		return "ripple:" + rid + ":" + strings.ToLower(pid), true
+	}
+	if par := strings.TrimSpace(parentTaskID); par != "" {
+		return "parent:" + par + ":" + strings.ToLower(pid), false
+	}
+	return "", false
+}
+
+func (h *Hub) resolveOrPinBatchBaseRef(ctx context.Context, proj project.ProjectConfig, req taskProjectHandoffRequest, resolvedWorkdir, autoAlignRef, divergenceNotice string) (string, string) {
+	if h == nil || strings.TrimSpace(req.FromRef) != "" {
+		return autoAlignRef, divergenceNotice
+	}
+	key, isRipple := batchAnchorKey(req.RippleID, req.ParentTaskID, proj.ID)
+	if key == "" {
+		return autoAlignRef, divergenceNotice
+	}
+	// Check in-memory cache first.
+	h.projectsMu.Lock()
+	existing := strings.TrimSpace(h.batchBaseRefs[key])
+	h.projectsMu.Unlock()
+	if existing != "" {
+		return existing, divergenceNotice
+	}
+	// For Ripples, check persisted base_ref on the Ripple record.
+	if isRipple && h.store != nil {
+		if r, ok, err := h.store.GetRipple(strings.TrimSpace(req.RippleID)); err == nil && ok {
+			if saved := strings.TrimSpace(r.BaseRef); saved != "" && (strings.TrimSpace(r.ProjectID) == "" || strings.EqualFold(strings.TrimSpace(r.ProjectID), proj.ID)) {
+				h.projectsMu.Lock()
+				if h.batchBaseRefs == nil {
+					h.batchBaseRefs = make(map[string]string)
+				}
+				h.batchBaseRefs[key] = saved
+				h.projectsMu.Unlock()
+				return saved, divergenceNotice
+			}
+		}
+	}
+	// Do not silently pin a drifting commit when branch divergence is unresolved.
+	if strings.TrimSpace(divergenceNotice) != "" {
+		log.Printf("[projects] batch base_ref anchor skipped due to divergence project=%s batch=%s", proj.ID, key)
+		return "", divergenceNotice
+	}
+	var anchorSHA string
+	isLocal := h.isLocalNodeTarget(req.DeviceID)
+	var mirrorPath string
+	if h.mirrors != nil {
+		if mp, err := h.mirrors.MirrorPath(proj.ID); err == nil {
+			mirrorPath = mp
+		}
+	}
+	tryRevParse := func(dir, ref string) string {
+		dir, ref = strings.TrimSpace(dir), strings.TrimSpace(ref)
+		if dir == "" || ref == "" {
+			return ""
+		}
+		if sha, err := runGit(ctx, dir, []string{"GIT_OPTIONAL_LOCKS=0"}, "rev-parse", "--verify", ref+"^{commit}"); err == nil {
+			return strings.TrimSpace(sha)
+		}
+		return ""
+	}
+	if autoAlignRef != "" {
+		if mirrorPath != "" {
+			anchorSHA = tryRevParse(mirrorPath, autoAlignRef)
+		}
+		if anchorSHA == "" && isLocal && resolvedWorkdir != "" {
+			anchorSHA, _ = resolveTaskFromRef(ctx, resolvedWorkdir, autoAlignRef, proj.Relay.EffectiveRefNamespace())
+		}
+	}
+	if anchorSHA == "" && mirrorPath != "" {
+		for _, cand := range []string{req.Branch, proj.DefaultBranch, "HEAD"} {
+			if cand = strings.TrimSpace(cand); cand == "" {
+				continue
+			}
+			if sha := tryRevParse(mirrorPath, cand); sha != "" {
+				anchorSHA = sha
+				break
+			}
+			if !strings.HasPrefix(cand, "refs/") && cand != "HEAD" {
+				if sha := tryRevParse(mirrorPath, "refs/heads/"+cand); sha != "" {
+					anchorSHA = sha
+					break
+				}
+			}
+		}
+	}
+	if anchorSHA == "" && isLocal && resolvedWorkdir != "" {
+		anchorSHA = tryRevParse(resolvedWorkdir, "HEAD")
+	}
+	if anchorSHA == "" {
+		log.Printf("[projects] batch base_ref anchor unavailable project=%s batch=%s (no consistent baseline commit)", proj.ID, key)
+		return autoAlignRef, divergenceNotice
+	}
+	h.projectsMu.Lock()
+	if h.batchBaseRefs == nil {
+		h.batchBaseRefs = make(map[string]string)
+	}
+	if prev := strings.TrimSpace(h.batchBaseRefs[key]); prev != "" {
+		h.projectsMu.Unlock()
+		return prev, divergenceNotice
+	}
+	h.batchBaseRefs[key] = anchorSHA
+	h.projectsMu.Unlock()
+	if isRipple && h.store != nil {
+		if r, ok, err := h.store.GetRipple(strings.TrimSpace(req.RippleID)); err == nil && ok && strings.TrimSpace(r.BaseRef) == "" {
+			r.BaseRef = anchorSHA
+			if uErr := h.store.UpdateRipple(r); uErr != nil {
+				log.Printf("[projects] failed to persist ripple base_ref ripple=%s baseRef=%s err=%v", r.ID, anchorSHA, uErr)
+			}
+		}
+	}
+	log.Printf("[projects] batch base_ref anchored project=%s batch=%s baseRef=%s", proj.ID, key, anchorSHA)
+	return anchorSHA, divergenceNotice
+}
+
+// syncUpstreamDepsBeforeRun flushes upstream dependency nodes to the Hub mirror
+// and runs a bounded blocking fetch on the downstream task's execution node so
+// upstream worktree refs (refs/pebble/nodes/*) are present before the agent runs.
+// Returns an optional warning notice to inject into the task prompt on failure.
+func (h *Hub) syncUpstreamDepsBeforeRun(ctx context.Context, task state.BotTask) string {
+	if h == nil || strings.TrimSpace(task.ProjectID) == "" || len(task.DependsOn) == 0 {
+		return ""
+	}
+	pid := strings.TrimSpace(task.ProjectID)
+	proj, ok := h.findProjectConfig(pid)
+	if !ok {
+		msg := fmt.Sprintf("[Mirror Sync Warning] project %q not found while syncing upstream dependencies for task %s; refs/pebble/nodes/* may be stale.", pid, task.ID)
+		log.Printf("[projects] post-dep sync skipped task=%s project=%s err=project_not_found", task.ID, pid)
+		return msg
+	}
+	targetIsLocal := h.isLocalNodeTarget(task.DeviceID)
+	targetCanon := strings.TrimSpace(task.DeviceID)
+	if targetIsLocal {
+		targetCanon = h.localProjectNodeID()
+	}
+
+	type depNode struct {
+		nodeID  string
+		isLocal bool
+	}
+	seen := make(map[string]bool)
+	var upNodes []depNode
+	if h.store != nil {
+		for _, depID := range task.DependsOn {
+			dep, found, err := h.store.GetBotTask(depID)
+			if err != nil || !found {
+				continue
+			}
+			isLoc := h.isLocalNodeTarget(dep.DeviceID)
+			nid := strings.TrimSpace(dep.DeviceID)
+			if isLoc {
+				nid = h.localProjectNodeID()
+			}
+			key := strings.ToLower(nid)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			if isLoc == targetIsLocal && strings.EqualFold(nid, targetCanon) {
+				continue
+			}
+			upNodes = append(upNodes, depNode{nodeID: nid, isLocal: isLoc})
+		}
+	}
+
+	var warnings []string
+	if len(upNodes) > 0 {
+		pushCtx, pushCancel := context.WithTimeout(ctx, handoffFlushPushTimeout)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		pushedAny := false
+		for _, un := range upNodes {
+			wg.Add(1)
+			go func(u depNode) {
+				defer wg.Done()
+				ok := h.handoffPushSinglePeer(pushCtx, proj, u.nodeID, u.isLocal, false)
+				mu.Lock()
+				if ok {
+					pushedAny = true
+				} else {
+					warnings = append(warnings, fmt.Sprintf("push-flush from upstream node %q did not complete (timeout or error)", u.nodeID))
+				}
+				mu.Unlock()
+			}(un)
+		}
+		wg.Wait()
+		pushCancel()
+		if pushedAny {
+			h.invalidateMirrorDigest(proj.ID)
+			if h.mirrors != nil {
+				h.mirrors.InvalidateInspectCache(proj.ID)
+			}
+		}
+	}
+
+	execNode, exErr := h.projectNodeExecutor(task.DeviceID)
+	if exErr != nil {
+		warn := fmt.Sprintf("fetch on downstream node %q unavailable: %s", cmp.Or(strings.TrimSpace(task.DeviceID), "local"), compactLogError(exErr))
+		warnings = append(warnings, warn)
+		log.Printf("[projects] post-dep fetch skipped task=%s project=%s node=%s err=%s", task.ID, proj.ID, task.DeviceID, compactLogError(exErr))
+	} else if !targetIsLocal || strings.TrimSpace(task.Workdir) != "" {
+		fctx, fcancel := context.WithTimeout(ctx, handoffFlushFetchTimeout)
+		fres, ferr := execNode.Sync(fctx, node.ProjectSyncArgs{
+			ProjectID:    proj.ID,
+			WorkspaceID:  task.WorkspaceID,
+			Path:         task.Workdir,
+			Direction:    "fetch",
+			RemoteName:   project.DefaultRemoteName,
+			RelayMode:    proj.Relay.EffectiveMode(),
+			RelayURL:     proj.Relay.URL,
+			RefNamespace: proj.Relay.EffectiveRefNamespace(),
+			CredEnvVar:   proj.Relay.CredEnvVar,
+			ExpectedRoot: proj.RootCommit,
+		})
+		fcancel()
+		if ferr != nil {
+			warn := fmt.Sprintf("fetch refs/pebble/nodes/* on node %q failed: %s", execNode.NodeID(), compactLogError(ferr))
+			warnings = append(warnings, warn)
+			log.Printf("[projects] post-dep fetch failed task=%s project=%s node=%s err=%s", task.ID, proj.ID, execNode.NodeID(), compactLogError(ferr))
+		} else if fres != nil && fres.Fetch != nil && fres.Fetch.Deferred {
+			warn := fmt.Sprintf("fetch refs/pebble/nodes/* on node %q deferred (busyOp=%s)", execNode.NodeID(), fres.Fetch.BusyOp)
+			warnings = append(warnings, warn)
+			log.Printf("[projects] post-dep fetch deferred task=%s project=%s node=%s busyOp=%s", task.ID, proj.ID, execNode.NodeID(), fres.Fetch.BusyOp)
+		}
+	}
+
+	if len(warnings) == 0 {
+		return ""
+	}
+	return "[Mirror Sync Warning] " + strings.Join(warnings, "; ") + ". Upstream refs/pebble/nodes/* may be stale—verify commit SHAs before editing or merging."
 }
 
 type handoffPeerCandidate struct {

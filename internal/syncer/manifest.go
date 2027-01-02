@@ -1523,8 +1523,20 @@ func applyRemoteFileEntryWithBatch(
 			upsertRec(rec)
 			return false, "", nil
 		}
+		var (
+			localDataLoaded bool
+			localDataCache  []byte
+			localDataErr    error
+		)
+		loadLocalData := func() ([]byte, error) {
+			if !localDataLoaded {
+				localDataLoaded = true
+				localDataCache, localDataErr = readLocalFileBounded(abs, MaxSyncFileSize)
+			}
+			return localDataCache, localDataErr
+		}
 		if strings.EqualFold(path.Base(remote.Path), "AGENTS.md") {
-			localData, rErr := os.ReadFile(abs)
+			localData, rErr := loadLocalData()
 			localBootstrap := rErr == nil && isBootstrapAgentsMD(localData)
 			remoteBootstrap := isBootstrapAgentsMD(data)
 			if localBootstrap && !remoteBootstrap {
@@ -1544,7 +1556,7 @@ func applyRemoteFileEntryWithBatch(
 			}
 		}
 		if IsDailyLogRelPath(remote.Path) {
-			if localData, rErr := os.ReadFile(abs); rErr == nil {
+			if localData, rErr := loadLocalData(); rErr == nil {
 				merged := MergeDailyLogMarkdown(localData, data, remote.Path)
 				mergedSum := sha256.Sum256(merged)
 				mergedSHA := encodeSHA256Hex(mergedSum)
@@ -1593,7 +1605,7 @@ func applyRemoteFileEntryWithBatch(
 		}
 		isCoreMemItem := IsCoreMemoryItemRelPath(remote.Path)
 		if remoteWinsConflict(rec, localVC, remote, remoteVC) {
-			if localData, rErr := os.ReadFile(abs); rErr == nil {
+			if localData, rErr := loadLocalData(); rErr == nil {
 				conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(rec.UpdatedBy))
 				if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
 					conflictBytes := localData
@@ -1655,6 +1667,50 @@ func fetchAndVerifyRemoteData(remote FileEntry, fetchData func() ([]byte, error)
 		return nil, "", fmt.Errorf("sha256 mismatch for %q: got %s want %s", remote.Path, actualSHA, want)
 	}
 	return data, actualSHA, nil
+}
+func readLocalFileBounded(abs string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	size := int64(-1)
+	if info, statErr := f.Stat(); statErr == nil {
+		if info.Size() > maxBytes {
+			return nil, ErrLocalFileExceedsMaxSyncSize
+		}
+		size = info.Size()
+	}
+	if size >= 0 {
+		buf := make([]byte, size+1)
+		n, err := io.ReadFull(io.LimitReader(f, maxBytes+1), buf)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return nil, err
+		}
+		if n <= int(size) {
+			return buf[:n], nil
+		}
+		if int64(n) > maxBytes {
+			return nil, ErrLocalFileExceedsMaxSyncSize
+		}
+		// File grew past stat size; finish bounded read.
+		rest, err := io.ReadAll(io.LimitReader(f, maxBytes+1-int64(n)))
+		if err != nil {
+			return nil, err
+		}
+		if int64(n+len(rest)) > maxBytes {
+			return nil, ErrLocalFileExceedsMaxSyncSize
+		}
+		return append(buf[:n], rest...), nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrLocalFileExceedsMaxSyncSize
+	}
+	return data, nil
 }
 func remoteWinsConflict(localRec state.SyncFileRecord, localVC VectorClock, remote FileEntry, remoteVC VectorClock) bool {
 	lm, rm := localVC.MaxClock(), remoteVC.MaxClock()

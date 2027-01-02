@@ -1,11 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const libDir = join(webRoot, 'src', 'lib');
+const testDirs = [
+  join('src', 'lib'),
+  'tests',
+];
 const compileCacheDir = process.env.NODE_COMPILE_CACHE || join(webRoot, 'node_modules/.cache/node-compile-cache');
 
 try {
@@ -15,10 +18,15 @@ try {
 }
 
 const extraArgs = process.argv.slice(2);
-const allTestFiles = readdirSync(libDir)
-  .filter((name) => name.endsWith('.test.mjs'))
-  .sort()
-  .map((name) => join('src', 'lib', name));
+const allTestFiles = testDirs
+  .flatMap((relDir) => {
+    const absDir = join(webRoot, relDir);
+    if (!existsSync(absDir)) return [];
+    return readdirSync(absDir)
+      .filter((name) => name.endsWith('.test.mjs'))
+      .map((name) => join(relDir, name));
+  })
+  .sort();
 
 const supportsTestIsolationNone =
   spawnSync(process.execPath, ['--test-isolation=none', '-e', ''], { stdio: 'ignore' }).status === 0;

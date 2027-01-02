@@ -402,9 +402,15 @@ fun ApprovalCardView(store: PebbleStore, approval: PendingApproval, pal: BotAcce
     var nowMs by remember(approval.id) { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(approval.id, approval.expiresAt) {
-        if (approval.expiresAt.isNullOrBlank()) return@LaunchedEffect
+        val targetMs = parseIsoInstant(approval.expiresAt)?.toEpochMilli() ?: return@LaunchedEffect
         while (true) {
-            delay(15_000L)
+            val currentMs = System.currentTimeMillis()
+            val remainingMs = targetMs - currentMs
+            if (remainingMs <= 0L) {
+                if (nowMs < targetMs) nowMs = currentMs
+                break
+            }
+            delay(minOf(15_000L, remainingMs))
             nowMs = System.currentTimeMillis()
         }
     }

@@ -34,6 +34,7 @@ type Ripple struct {
 	ProjectID          string      `json:"projectId,omitempty"`
 	WorkspaceID        string      `json:"workspaceId,omitempty"`
 	RepoRoot           string      `json:"repoRoot,omitempty"`
+	BaseRef            string      `json:"baseRef,omitempty"`
 	TargetBranch       string      `json:"targetBranch,omitempty"`
 	TargetWorktreePath string      `json:"targetWorktreePath,omitempty"`
 	LandToMain         bool        `json:"landToMain,omitempty"`
@@ -85,14 +86,14 @@ type RipplePostFilter struct {
 
 const rippleSelectCols = `
   id, bot_id, title, goal, status, workdir, device_id, project_id, workspace_id,
-  repo_root, target_branch, target_worktree_path, land_to_main, setup_cmd, coordinator_read_seq,
+  repo_root, base_ref, target_branch, target_worktree_path, land_to_main, setup_cmd, coordinator_read_seq,
   max_turns, total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at, origin_host
 `
 
 func scanRippleRow(scanner rowScanner) (Ripple, error) {
 	var r Ripple
 	var landToMain int
-	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.TargetBranch, &r.TargetWorktreePath, &landToMain, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt, &r.OriginHost); err != nil {
+	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.BaseRef, &r.TargetBranch, &r.TargetWorktreePath, &landToMain, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt, &r.OriginHost); err != nil {
 		return Ripple{}, err
 	}
 	r.LandToMain = landToMain != 0
@@ -126,15 +127,15 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	var err error
 	if st := s.getLazyStmt(lazyStmtCreateRipple); st != nil {
 		_, err = st.Exec(
-			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt, r.OriginHost,
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.BaseRef, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt, r.OriginHost,
 		)
 	} else {
 		_, err = s.db.Exec(
 			`
 		INSERT INTO ripples(`+rippleSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt, r.OriginHost,
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.BaseRef, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt, r.OriginHost,
 		)
 	}
 	if err == nil {
@@ -181,19 +182,19 @@ func (s *Store) UpdateRipple(r Ripple) error {
 	)
 	if st := s.getLazyStmt(lazyStmtUpdateRipple); st != nil {
 		res, err = st.Exec(
-			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.BaseRef, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
 		)
 	} else {
 		res, err = s.db.Exec(
 			`
 			UPDATE ripples
 			SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
-			    repo_root = ?, target_branch = ?, target_worktree_path = ?, land_to_main = ?, setup_cmd = ?,
+			    repo_root = ?, base_ref = ?, target_branch = ?, target_worktree_path = ?, land_to_main = ?, setup_cmd = ?,
 			    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
 			    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
 			WHERE id = ?
 		`,
-			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.BaseRef, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
 		)
 	}
 	if err != nil {

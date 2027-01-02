@@ -149,6 +149,17 @@ func (c *Client) CanSendOutboundMessage() bool {
 	}
 	return strings.TrimSpace(c.replyToBotID) != "" && strings.TrimSpace(c.rippleID) == ""
 }
+func (c *Client) CanStartRipple() bool {
+	if c.Policy().IsComputerUse() {
+		return false
+	}
+	if !c.IsSubBotSession() {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(c.taskKind), "worker") &&
+		strings.TrimSpace(c.replyToBotID) != "" &&
+		strings.TrimSpace(c.rippleID) == ""
+}
 func (c *Client) Check(cap Capability, actionLabel string) error {
 	return c.Policy().Check(cap, actionLabel)
 }

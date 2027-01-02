@@ -132,15 +132,22 @@ private final class DesktopConnectTrace: @unchecked Sendable {
         lock.lock()
         let aid = attemptId
         lock.unlock()
-        var fields: [String: String] = [
-            "traceId": traceId,
-            "attemptId": "\(aid)",
-            "target": target,
-            "tier": tier,
-            "elapsedMs": "\(elapsed)"
-        ]
+        var fields: [String: String] = [:]
+        fields.reserveCapacity(5 + extra.count)
+        fields["traceId"] = traceId
+        fields["attemptId"] = "\(aid)"
+        fields["target"] = target
+        fields["tier"] = tier
+        fields["elapsedMs"] = "\(elapsed)"
         for (k, v) in extra { fields[k] = v }
-        let summary = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")" }.joined(separator: " ")
+        var summary = ""
+        summary.reserveCapacity(fields.count * 24)
+        for (idx, k) in fields.keys.sorted().enumerated() {
+            if idx > 0 { summary.append(" ") }
+            summary.append(k)
+            summary.append("=")
+            summary.append(fields[k] ?? "")
+        }
         switch level {
         case "error":
             desktopConnectOSLogger.error("\(event, privacy: .public) \(summary, privacy: .public)")
@@ -149,6 +156,7 @@ private final class DesktopConnectTrace: @unchecked Sendable {
         default:
             desktopConnectOSLogger.info("\(event, privacy: .public) \(summary, privacy: .public)")
         }
+        // ClientDiagnosticsLogger is @MainActor-isolated; retain MainActor hop.
         Task { @MainActor in
             ClientDiagnosticsLogger.shared.log(level, category: "connect", event, fields: fields)
         }
