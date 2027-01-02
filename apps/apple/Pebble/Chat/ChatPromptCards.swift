@@ -135,28 +135,71 @@ private let approvalExpiryFallbackFormatter: ISO8601DateFormatter = {
     return f
 }()
 
-private func parseApprovalDate(_ raw: String?) -> Date? {
-    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-    return approvalExpiryFormatter.date(from: s) ?? approvalExpiryFallbackFormatter.date(from: s)
+enum ApprovalExpiryLogic {
+    static let refreshInterval: TimeInterval = 15
+
+    static func parseDate(_ raw: String?) -> Date? {
+        guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        return approvalExpiryFormatter.date(from: s) ?? approvalExpiryFallbackFormatter.date(from: s)
+    }
+
+    static func format(expiresDate: Date?, now: Date, translate: (String, [String: Any]) -> String) -> (text: String, expired: Bool)? {
+        guard let date = expiresDate else { return nil }
+        let remaining = date.timeIntervalSince(now)
+        if remaining <= 0 {
+            return (translate("approvalExpired", [:]), true)
+        }
+        let totalSec = Int(ceil(remaining))
+        if totalSec < 60 {
+            return (translate("approvalExpiresInSec", ["sec": max(1, totalSec)]), false)
+        }
+        let mins = Int(ceil(remaining / 60.0))
+        return (translate("approvalExpiresInMin", ["min": mins]), false)
+    }
+
+    static func shouldRefresh(expiresDate: Date?, now: Date, energyTierIsSuspended: Bool) -> Bool {
+        guard !energyTierIsSuspended, let date = expiresDate else { return false }
+        return date > now
+    }
+
+    static func nextScheduleDate(after current: Date, expiresDate: Date, interval: TimeInterval = refreshInterval) -> Date? {
+        guard current < expiresDate else { return nil }
+        let upcoming = current.addingTimeInterval(max(1, interval))
+        return upcoming < expiresDate ? upcoming : expiresDate
+    }
 }
 
-private func formatApprovalExpiry(expiresAt: String?, now: Date, translate: (String, [String: Any]) -> String) -> (text: String, expired: Bool)? {
-    guard let date = parseApprovalDate(expiresAt) else { return nil }
-    let remaining = date.timeIntervalSince(now)
-    if remaining <= 0 {
-        return (translate("approvalExpired", [:]), true)
+private struct BoundedExpiryTimelineSchedule: TimelineSchedule {
+    let expiresDate: Date
+    let interval: TimeInterval
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
+        Entries(next: startDate, expiresDate: expiresDate, interval: interval)
     }
-    let totalSec = Int(ceil(remaining))
-    if totalSec < 60 {
-        return (translate("approvalExpiresInSec", ["sec": max(1, totalSec)]), false)
+
+    struct Entries: Sequence, IteratorProtocol {
+        var next: Date
+        let expiresDate: Date
+        let interval: TimeInterval
+        private var finished = false
+
+        mutating func next() -> Date? {
+            if finished { return nil }
+            let current = next
+            if let upcoming = ApprovalExpiryLogic.nextScheduleDate(after: current, expiresDate: expiresDate, interval: interval) {
+                next = upcoming
+            } else {
+                finished = true
+            }
+            return current
+        }
     }
-    let mins = Int(ceil(remaining / 60.0))
-    return (translate("approvalExpiresInMin", ["min": mins]), false)
 }
 
 struct ApprovalCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.pebbleEnergyTier) private var energyTier
     var approval: PendingApproval
     var pal: BotPalette
     var inSidebar: Bool = false
@@ -166,6 +209,14 @@ struct ApprovalCardView: View {
     @State private var submitting = false
     @State private var err = ""
     @State private var submitFeedbackSeq = 0
+    @State private var expiresDate: Date?
+
+    init(approval: PendingApproval, pal: BotPalette, inSidebar: Bool = false) {
+        self.approval = approval
+        self.pal = pal
+        self.inSidebar = inSidebar
+        _expiresDate = State(initialValue: ApprovalExpiryLogic.parseDate(approval.expiresAt))
+    }
 
     private var isWorkspaceAuth: Bool { approval.isWorkspaceAuth }
     private var isUpdate: Bool { approval.isUpdateApproval }
@@ -219,9 +270,35 @@ struct ApprovalCardView: View {
             .filter { !$0.isEmpty }
 
         ChatL4CardContainer(inSidebar: inSidebar, warning: isHighRisk) {
-            if let expiresAt = approval.expiresAt, !expiresAt.isEmpty {
-                TimelineView(.periodic(from: .now, by: 15)) { context in
-                    let expiry = formatApprovalExpiry(expiresAt: expiresAt, now: context.date) { hub.t($0, $1) }
+            if let date = expiresDate {
+                let now = Date()
+                if ApprovalExpiryLogic.shouldRefresh(
+                    expiresDate: date,
+                    now: now,
+                    energyTierIsSuspended: energyTier == .suspended
+                ) {
+                    TimelineView(
+                        BoundedExpiryTimelineSchedule(
+                            expiresDate: date,
+                            interval: ApprovalExpiryLogic.refreshInterval
+                        )
+                    ) { context in
+                        let expiry = ApprovalExpiryLogic.format(expiresDate: date, now: context.date) { hub.t($0, $1) }
+                        ChatL4Eyebrow(
+                            text: eyebrowParts.joined(separator: " · "),
+                            dotColor: isHighRisk ? p.danger : p.busy,
+                            textColor: isHighRisk ? p.pinkInk : p.busyInk
+                        ) {
+                            if let expiry {
+                                Text(expiry.text)
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(expiry.expired ? p.pinkInk : p.mute)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } else {
+                    let expiry = ApprovalExpiryLogic.format(expiresDate: date, now: now) { hub.t($0, $1) }
                     ChatL4Eyebrow(
                         text: eyebrowParts.joined(separator: " · "),
                         dotColor: isHighRisk ? p.danger : p.busy,
@@ -327,6 +404,10 @@ struct ApprovalCardView: View {
             showDetails = false
             submitting = false
             err = ""
+            expiresDate = ApprovalExpiryLogic.parseDate(approval.expiresAt)
+        }
+        .onChange(of: approval.expiresAt) { _, newValue in
+            expiresDate = ApprovalExpiryLogic.parseDate(newValue)
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
     }

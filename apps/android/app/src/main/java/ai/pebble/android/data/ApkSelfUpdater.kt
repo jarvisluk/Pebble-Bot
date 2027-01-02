@@ -214,6 +214,7 @@ object ApkSelfUpdater {
 
     private const val STREAM_BUFFER_BYTES = 128 * 1024
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
+    private val SAFE_APK_VERSION_REGEX = Regex("[^A-Za-z0-9._-]")
 
     internal fun bytesToHex(bytes: ByteArray): String {
         val out = CharArray(bytes.size * 2)
@@ -239,7 +240,7 @@ object ApkSelfUpdater {
     }
 
     internal fun stagedApkFile(updatesDir: File, version: String): File {
-        val cleanVer = normalizeVersion(version).replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val cleanVer = normalizeVersion(version).replace(SAFE_APK_VERSION_REGEX, "_")
         return if (cleanVer.isNotEmpty()) File(updatesDir, "$cleanVer.apk") else File(updatesDir, "pebble-update.apk")
     }
 

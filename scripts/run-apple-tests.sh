@@ -159,11 +159,27 @@ if s == -1 or e == -1:
 with open(dst_path, "w", encoding="utf-8") as f:
     f.write("import SwiftUI\n\n" + text[s:e] + "\n")
 PYEOF
+
+python3 - apps/apple/Pebble/Chat/ChatPromptCards.swift "$TMP_DIR/extracted_approval_expiry.swift" << 'PYEOF'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+start_marker = "private let approvalExpiryFormatter: ISO8601DateFormatter = {"
+end_marker = "\nprivate struct BoundedExpiryTimelineSchedule: TimelineSchedule {"
+s = text.find(start_marker)
+e = text.find(end_marker, s if s != -1 else 0)
+if s == -1 or e == -1:
+    sys.exit(f"[apple-tests] ERROR: failed to extract ApprovalExpiryLogic from {src_path}")
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write("import Foundation\n\n" + text[s:e] + "\n")
+PYEOF
 fi
 
 # Each entry: NAME|src1 src2 ...
-# Tokens @LAN, @ISO, @L, @CHAT_CACHE, @HUB_ERROR, @WINDOW_SIZING, @BUBBLE_ROW_LAYOUT expand to temp standalone stubs/extracts above.
+# Tokens @LAN, @ISO, @L, @CHAT_CACHE, @HUB_ERROR, @WINDOW_SIZING, @BUBBLE_ROW_LAYOUT, @APPROVAL_EXPIRY expand to temp standalone stubs/extracts above.
 CONTRACT_TESTS=(
+  "ApprovalExpiryTests|apps/apple/Tests/ApprovalExpiryTests.swift @APPROVAL_EXPIRY"
   "AttachmentPickerTests|apps/apple/Tests/AttachmentPickerTests.swift apps/apple/Pebble/AttachmentPickerLogic.swift"
   "BotListLayoutTests|apps/apple/Tests/BotListLayoutTests.swift apps/apple/Pebble/BotListLayout.swift apps/apple/Pebble/Models.swift @LAN"
   "ChatHistoryCacheTests|apps/apple/Tests/ChatHistoryCacheTests.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift apps/apple/Pebble/Models.swift @LAN @ISO @CHAT_CACHE @HUB_ERROR"
@@ -236,6 +252,7 @@ stub_map = {
     "@WINDOW_SIZING": os.path.join(tmp_dir, "extracted_desktop_window_sizing.swift"),
     "@VISIBILITY_POLICY": os.path.join(tmp_dir, "extracted_visibility_policy.swift"),
     "@BUBBLE_ROW_LAYOUT": os.path.join(tmp_dir, "extracted_bubble_row_layout.swift"),
+    "@APPROVAL_EXPIRY": os.path.join(tmp_dir, "extracted_approval_expiry.swift"),
 }
 
 specs = []

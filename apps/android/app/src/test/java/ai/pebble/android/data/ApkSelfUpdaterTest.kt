@@ -159,6 +159,22 @@ class ApkSelfUpdaterTest {
     }
 
     @Test
+    fun stagedAndPartApkFileSanitizeBoundaryCharacters() {
+        val tmpDir = kotlin.io.path.createTempDirectory("pebble-apk-name-test").toFile()
+        try {
+            assertEquals("0.5.0.apk", ApkSelfUpdater.stagedApkFile(tmpDir, "  v0.5.0  ").name)
+            assertEquals("0.5.0.apk.part", ApkSelfUpdater.partApkFile(tmpDir, "V0.5.0").name)
+            assertEquals("pebble-update.apk", ApkSelfUpdater.stagedApkFile(tmpDir, "   ").name)
+            assertEquals("pebble-update.apk.part", ApkSelfUpdater.partApkFile(tmpDir, "").name)
+            assertEquals(".._.._1.2.3-beta_1.apk", ApkSelfUpdater.stagedApkFile(tmpDir, "v../../1.2.3-beta+1").name)
+            assertEquals(".._.._1.2.3-beta_1.apk.part", ApkSelfUpdater.partApkFile(tmpDir, "v../../1.2.3-beta+1").name)
+            assertEquals("1.0_rc_2_x.apk", ApkSelfUpdater.stagedApkFile(tmpDir, "1.0 rc:2/x").name)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun cleanupOldUpdatesRemovesStaleApksAndTempFiles() {
         val tmpDir = kotlin.io.path.createTempDirectory("pebble-apk-cleanup-test").toFile()
         try {
@@ -167,6 +183,7 @@ class ApkSelfUpdaterTest {
             val staleTmp = File(tmpDir, "pebble-update-123.apk.tmp").apply { writeText("tmp") }
             val keepApk = File(tmpDir, "0.5.0.apk").apply { writeText("keep") }
             val keepPart = File(tmpDir, "0.5.0.apk.part").apply { writeText("keep-part") }
+            val unrelated = File(tmpDir, "notes.txt").apply { writeText("keep-unrelated") }
 
             ApkSelfUpdater.cleanupOldUpdates(tmpDir, "v0.5.0")
 
@@ -175,6 +192,17 @@ class ApkSelfUpdaterTest {
             assertFalse(staleTmp.exists())
             assertTrue(keepApk.exists())
             assertTrue(keepPart.exists())
+            assertTrue(unrelated.exists())
+
+            // Boundary characters in keepVersion match sanitized apk/part filenames.
+            val sanitizedKeep = File(tmpDir, "1.0_beta_1.apk").apply { writeText("sanitized") }
+            val sanitizedPart = File(tmpDir, "1.0_beta_1.apk.part").apply { writeText("sanitized-part") }
+            ApkSelfUpdater.cleanupOldUpdates(tmpDir, "v1.0+beta:1")
+            assertFalse(keepApk.exists())
+            assertFalse(keepPart.exists())
+            assertTrue(sanitizedKeep.exists())
+            assertTrue(sanitizedPart.exists())
+            assertTrue(unrelated.exists())
         } finally {
             tmpDir.deleteRecursively()
         }
