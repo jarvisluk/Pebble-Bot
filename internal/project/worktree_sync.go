@@ -452,7 +452,8 @@ func captureSingleWorktreeWIP(ctx context.Context, wtDir, nodeID, wipKey string,
 		maxFiles = DefaultMaxWIPUntrackedFiles
 	}
 	if opts.IncludeUntracked {
-		untrackedOut, untrackedTrunc, uErr := runGitRaw(ctx, repoRoot, []string{"GIT_OPTIONAL_LOCKS=0"}, 4<<20, "ls-files", "--others", "--exclude-standard", "-z")
+		lsEnv := append(append([]string(nil), gitEnv...), "GIT_OPTIONAL_LOCKS=0")
+		untrackedOut, untrackedTrunc, uErr := runGitRaw(ctx, repoRoot, lsEnv, 4<<20, "ls-files", "--others", "--exclude-standard", "-z")
 		if uErr != nil {
 			return res, uErr
 		}
@@ -541,6 +542,9 @@ func captureSingleWorktreeWIP(ctx context.Context, wtDir, nodeID, wipKey string,
 	if err != nil {
 		return res, err
 	}
+	if curHead, curErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); curErr != nil || strings.TrimSpace(curHead) != headSHA {
+		return res, nil
+	}
 	if len(bytes.TrimSpace(remOut)) == 0 {
 		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", res.WIPRef)
 		return res, nil
@@ -563,6 +567,9 @@ func captureSingleWorktreeWIP(ctx context.Context, wtDir, nodeID, wipKey string,
 	commitSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "commit-tree", treeSHA, "-p", headSHA, "-m", commitMsg)
 	if err != nil {
 		return res, err
+	}
+	if curHead, curErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); curErr != nil || strings.TrimSpace(curHead) != headSHA {
+		return res, nil
 	}
 	if _, err := runGit(ctx, repoRoot, nil, nil, "update-ref", res.WIPRef, strings.TrimSpace(commitSHA)); err != nil {
 		return res, err
@@ -838,7 +845,16 @@ func ResolveSyncedTaskWorktree(ctx context.Context, opts ResolveSyncedTaskWorktr
 	// Select the freshest working snapshot among WIP, branch HEAD, and explicit checkpoint.
 	snapRef, snapSHA, snapTS := best.head.fullRef, best.head.sha, best.head.committedAt
 	if best.wip.sha != "" {
-		useWIP := snapSHA == "" || isAncestor(ctx, repoDir, snapSHA, best.wip.sha) || !isAfterTimestamp(snapTS, best.wip.committedAt)
+		wipStaleBehindHead := false
+		if snapSHA != "" && !isAncestor(ctx, repoDir, snapSHA, best.wip.sha) {
+			if wipParent, perr := runGitReadOnly(ctx, repoDir, "rev-parse", "--verify", best.wip.sha+"^"); perr == nil {
+				wipParent = strings.TrimSpace(wipParent)
+				if wipParent != "" && wipParent != snapSHA && isAncestor(ctx, repoDir, wipParent, snapSHA) {
+					wipStaleBehindHead = true
+				}
+			}
+		}
+		useWIP := !wipStaleBehindHead && (snapSHA == "" || isAncestor(ctx, repoDir, snapSHA, best.wip.sha) || !isAfterTimestamp(snapTS, best.wip.committedAt))
 		if useWIP {
 			snapRef, snapSHA, snapTS = best.wip.fullRef, best.wip.sha, best.wip.committedAt
 		}
