@@ -1037,7 +1037,8 @@ private struct MacWindowVisibilityModifier: ViewModifier {
             .environment(\.hubAppActive, appActive && !screenLocked && !displayAsleep)
             .environment(\.hubDesktopKeepalive, effectiveVisible)
             .environment(\.hubDesktopBackgroundPaused, screenLocked || displayAsleep)
-            .environment(\.pebbleStageAnimationsActive, effectiveVisible && appActive)
+            .environment(\.pebbleStageAnimationsActive, effectiveVisible && appActive && PebbleEnergyBudget.shared.allowsPrimaryAnimation)
+            .environment(\.pebbleStageAnimationInterval, PebbleEnergyBudget.shared.animationInterval)
             .background(MacWindowVisibilityBridge(visible: $visible))
             .onReceive(NotificationCenter.default.publisher(for: .hubMacWindowRevealing)) { _ in
                 if !visible { visible = true }
@@ -1375,7 +1376,8 @@ private struct IOSWindowVisibilityModifier: ViewModifier {
             .environment(\.hubAppActive, scenePhase == .active)
             .environment(\.hubDesktopKeepalive, desktopKeepalive)
             .environment(\.hubDesktopBackgroundPaused, bgPaused)
-            .environment(\.pebbleStageAnimationsActive, scenePhase == .active)
+            .environment(\.pebbleStageAnimationsActive, scenePhase == .active && PebbleEnergyBudget.shared.allowsPrimaryAnimation)
+            .environment(\.pebbleStageAnimationInterval, PebbleEnergyBudget.shared.animationInterval)
             .onChange(of: scenePhase) { _, next in
                 handleScenePhaseChange(next)
             }

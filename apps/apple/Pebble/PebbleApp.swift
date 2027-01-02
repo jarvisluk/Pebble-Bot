@@ -67,6 +67,8 @@ struct PebbleApp: App {
                 .environment(router)
                 .environment(\.pebbleEnergyBudget, PebbleEnergyBudget.shared)
                 .environment(\.pebbleEnergyTier, PebbleEnergyBudget.shared.tier)
+                .environment(\.pebbleStageAnimationsActive, PebbleEnergyBudget.shared.allowsPrimaryAnimation)
+                .environment(\.pebbleStageAnimationInterval, PebbleEnergyBudget.shared.animationInterval)
         }
         .commands { HubAppCommands(hub: hub) }
     }
@@ -946,7 +948,8 @@ private struct MacWindowRootView: View {
         .environment(\.pebbleEnergyTier, PebbleEnergyBudget.shared.tier)
         .environment(\.hubDesktopKeepalive, snap.isMainContentVisible)
         .environment(\.hubDesktopBackgroundPaused, false)
-        .environment(\.pebbleStageAnimationsActive, snap.isAnimationsActive)
+        .environment(\.pebbleStageAnimationsActive, snap.isAnimationsActive && PebbleEnergyBudget.shared.allowsPrimaryAnimation)
+        .environment(\.pebbleStageAnimationInterval, PebbleEnergyBudget.shared.animationInterval)
         .macSeamlessWindowToolbar()
         .background {
             if !runtime.isRegressionMode { MacBackgroundLaunchWindowSuppressor() }
@@ -1814,7 +1817,8 @@ private struct RootFullScreenCoverContent: View {
             .environment(\.hubAppActive, appActive)
             .environment(\.hubDesktopKeepalive, desktopKeepalive)
             .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
-            .environment(\.pebbleStageAnimationsActive, windowVisible && appActive)
+            .environment(\.pebbleStageAnimationsActive, windowVisible && appActive && PebbleEnergyBudget.shared.allowsPrimaryAnimation)
+            .environment(\.pebbleStageAnimationInterval, PebbleEnergyBudget.shared.animationInterval)
             .environment(router)
             .environment(hub)
             .tint(palette.accent)
@@ -1916,7 +1920,8 @@ private struct RootSheetEnvironmentModifier: ViewModifier {
             .environment(\.hubAppActive, appActive)
             .environment(\.hubDesktopKeepalive, desktopKeepalive)
             .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
-            .environment(\.pebbleStageAnimationsActive, windowVisible && appActive)
+            .environment(\.pebbleStageAnimationsActive, windowVisible && appActive && PebbleEnergyBudget.shared.allowsPrimaryAnimation)
+            .environment(\.pebbleStageAnimationInterval, PebbleEnergyBudget.shared.animationInterval)
             .environment(router)
             .environment(hub)
             .tint(palette.accent)

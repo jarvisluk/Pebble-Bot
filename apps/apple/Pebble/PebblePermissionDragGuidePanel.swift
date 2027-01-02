@@ -754,7 +754,7 @@ private struct PebblePermissionDragGuideContentView: View {
     let onLayoutNeedsUpdate: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.pebbleEnergyBudget) private var energyBudget
+    @Environment(\.pebbleStageAnimationsActive) private var animationsActive
     @State private var pulse = false
 
     private var contentLayoutKey: String {
@@ -850,7 +850,7 @@ private struct PebblePermissionDragGuideContentView: View {
                             .allowsHitTesting(false)
                     }
                     .animation(
-                        (!reduceMotion && energyBudget.allowsPrimaryAnimation && pulse)
+                        (!reduceMotion && animationsActive && pulse)
                             ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true)
                             : nil,
                         value: pulse
@@ -866,8 +866,8 @@ private struct PebblePermissionDragGuideContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .task(id: !reduceMotion && energyBudget.allowsPrimaryAnimation) {
-                    let active = !reduceMotion && energyBudget.allowsPrimaryAnimation
+                .task(id: !reduceMotion && animationsActive) {
+                    let active = !reduceMotion && animationsActive
                     guard active else {
                         pulse = false
                         return

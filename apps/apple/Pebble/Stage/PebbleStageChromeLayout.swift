@@ -10,13 +10,24 @@ private struct PebbleStageAnimationsActiveKey: EnvironmentKey {
     static let defaultValue: Bool = true
 }
 
+private struct PebbleStageAnimationIntervalKey: EnvironmentKey {
+    static let defaultValue: TimeInterval? = 1.0 / 24.0
+}
+
 public extension EnvironmentValues {
-    /// Controls whether stage chrome animations (such as `PebbleHealthMascotView`'s 24fps
+    /// Controls whether stage chrome animations (such as `PebbleHealthMascotView`'s
     /// `TimelineView` and `PebbleDesktopHealthDock`'s background sampling) are permitted to run.
-    /// Defaults to `true`; set to `false` when the hosting window/tab is hidden, occluded, or backgrounded.
+    /// Defaults to `true`; set to `false` when the hosting window/tab is hidden, occluded, backgrounded, or energy-paused.
     var pebbleStageAnimationsActive: Bool {
         get { self[PebbleStageAnimationsActiveKey.self] }
         set { self[PebbleStageAnimationsActiveKey.self] = newValue }
+    }
+
+    /// Optional minimum tick interval for stage chrome `TimelineView` animations.
+    /// Defaults to 24fps (`1.0 / 24.0`); set to a lower cadence (e.g. 12fps/6fps) or `nil` (paused) under energy budgets.
+    var pebbleStageAnimationInterval: TimeInterval? {
+        get { self[PebbleStageAnimationIntervalKey.self] }
+        set { self[PebbleStageAnimationIntervalKey.self] = newValue }
     }
 }
 
@@ -1572,7 +1583,7 @@ internal struct PebbleHealthMascotView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pebbleStageAnimationsActive) private var animationsActive
-    @Environment(\.pebbleEnergyBudget) private var energyBudget
+    @Environment(\.pebbleStageAnimationInterval) private var stageAnimationInterval
     #if os(macOS)
     @State private var isMacAppActive: Bool = {
         guard let app = NSApp else { return true }
@@ -1582,6 +1593,9 @@ internal struct PebbleHealthMascotView: View {
     #endif
 
     private var isAnimationPaused: Bool {
+        if stageAnimationInterval == nil {
+            return true
+        }
         #if os(macOS)
         return PebbleStageActivityPolicy.shouldPauseAnimation(
             scenePhase: scenePhase,
@@ -1598,13 +1612,11 @@ internal struct PebbleHealthMascotView: View {
     }
 
     var body: some View {
-        let energyInterval = energyBudget.animationInterval
-        let paused = isAnimationPaused || energyInterval == nil
         ZStack(alignment: .topTrailing) {
-            if mood == .idle || reduceMotion || paused {
+            if mood == .idle || reduceMotion || isAnimationPaused {
                 mascotCanvas(t: 0)
-            } else if let interval = energyInterval {
-                TimelineView(.animation(minimumInterval: interval, paused: paused)) { context in
+            } else if let interval = stageAnimationInterval {
+                TimelineView(.animation(minimumInterval: interval, paused: isAnimationPaused)) { context in
                     mascotCanvas(t: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 600))
                 }
             }
@@ -1892,7 +1904,6 @@ public struct PebbleDesktopHealthDock: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pebbleStageAnimationsActive) private var animationsActive
-    @Environment(\.pebbleEnergyBudget) private var energyBudget
     #if os(macOS)
     @State private var isMacAppActive: Bool = {
         guard let app = NSApp else { return true }
@@ -2002,7 +2013,7 @@ public struct PebbleDesktopHealthDock: View {
 
     private var isSamplingActive: Bool {
         #if os(macOS)
-        return energyBudget.allowsPrimaryAnimation && !PebbleStageActivityPolicy.shouldPauseAnimation(
+        return !PebbleStageActivityPolicy.shouldPauseAnimation(
             scenePhase: scenePhase,
             animationsActive: animationsActive,
             isAppActive: isMacAppActive,
