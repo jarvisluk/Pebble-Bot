@@ -1099,13 +1099,22 @@ func TestLegacyV1DiskCacheMissingAgyAccountTriggersSWR(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected background SWR refresh for v1 disk entry missing account")
 	}
+	// Wait for both the in-memory cache swap and the subsequent async disk write
+	// to finish before returning so t.TempDir() cleanup never races writeQuotaDiskFile.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		q2 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
 		if q2.Account == "upgraded@example.com" {
-			return
+			if raw, err := os.ReadFile(cacheFile); err == nil {
+				var persisted quotaDiskFile
+				if json.Unmarshal(raw, &persisted) == nil && persisted.Version == 2 {
+					if entry, ok := persisted.Entries["agy"]; ok && entry.Quota.Account == "upgraded@example.com" {
+						return
+					}
+				}
+			}
 		}
 		time.Sleep(10 * time.Millisecond) // archcheck:allow bounded polling for background SWR cache swap
 	}
-	t.Fatalf("expected upgraded@example.com backfilled after background SWR")
+	t.Fatalf("expected upgraded@example.com backfilled in cache and disk file after background SWR")
 }
