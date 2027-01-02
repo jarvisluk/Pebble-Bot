@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ResolvedLang } from '../types';
 import { translate } from '../lib/i18n';
+import { createBrowserTimerLifecycleEnv, startVisibilityAwarePoll } from '../lib/timerLifecycleCore';
 import {
   loadKnownPeerHosts,
   probePeerHostReachable,
@@ -25,6 +26,7 @@ export const HostDisconnectBanner: React.FC<HostDisconnectBannerProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [hosts, setHosts] = useState<ProbedPeerHost[]>([]);
   const [probing, setProbing] = useState(false);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (!visible) {
@@ -37,6 +39,8 @@ export const HostDisconnectBanner: React.FC<HostDisconnectBannerProps> = ({
     if (known.length === 0) return;
 
     const runProbe = async () => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
       setProbing(true);
       try {
         const results = await Promise.all(
@@ -52,18 +56,23 @@ export const HostDisconnectBanner: React.FC<HostDisconnectBannerProps> = ({
         });
         setHosts(results);
       } finally {
+        inFlightRef.current = false;
         if (!cancelled) setProbing(false);
       }
     };
 
     void runProbe();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void runProbe();
-    }, 8000);
+    const stopPoll = startVisibilityAwarePoll({
+      intervalMs: 8000,
+      env: createBrowserTimerLifecycleEnv(),
+      onPoll: () => {
+        void runProbe();
+      },
+    });
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPoll();
     };
   }, [visible]);
 

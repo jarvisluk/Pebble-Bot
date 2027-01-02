@@ -10,7 +10,7 @@ import type {
 } from '../../types';
 import { APIError, fetchIntranetServices } from '../../lib/api';
 import { createIntranetSession, upsertIntranetForward } from '../../lib/apiMesh';
-import { translate } from '../../lib/i18n'; import { normalizeBrowserPath, parseBrowserTabPortAndPath } from '../../lib/stageTabs'; import { StageIcon } from './StageIcon';
+import { translate } from '../../lib/i18n'; import { normalizeBrowserPath, parseBrowserTabPortAndPath } from '../../lib/stageTabs'; import { createBrowserTimerLifecycleEnv, startVisibilityAwarePoll } from '../../lib/timerLifecycleCore'; import { StageIcon } from './StageIcon';
 interface StageBrowserPaneProps {
   tab: StageTab;
   active: boolean;
@@ -76,20 +76,22 @@ export const StageBrowserPane: React.FC<StageBrowserPaneProps> = React.memo(({
     [target, port, activePath]
   );
   useEffect(() => {
+    if (!active) return;
     void ensureSession(false); void loadDiscovery(false);
-  }, [ensureSession, loadDiscovery]);
+  }, [active, ensureSession, loadDiscovery]);
   useEffect(() => {
     if (!active) return;
     if (errCode === 'intranet_disabled' || errCode === 'port_blocked') return;
     // Continue probing even when reachable so offline hosts or stopped ports
     // never leave a stale green indicator.
     const intervalMs = sessionState?.reachable ? 8000 : 2500;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) {
+    return startVisibilityAwarePoll({
+      intervalMs,
+      env: createBrowserTimerLifecycleEnv(),
+      onPoll: () => {
         void ensureSession(true);
-      }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
+      },
+    });
   }, [active, sessionState?.reachable, errCode, ensureSession]);
   useEffect(() => {
     if (!switcherOpen) return;
