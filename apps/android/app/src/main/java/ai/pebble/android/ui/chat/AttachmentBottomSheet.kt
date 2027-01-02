@@ -99,6 +99,14 @@ internal enum class AttachGridActionKind {
 
 internal object AttachmentSheetPolicy {
     const val DEFAULT_MAX_PHOTO_SELECTION = 5
+    const val SHEET_CORNER_RADIUS_DP = 32
+    const val PHOTO_TILE_SIZE_DP = 108
+    const val PHOTO_CORNER_RADIUS_DP = 24
+    const val PHOTO_STRIP_SPACING_DP = 10
+    const val SECTION_SPACING_DP = 20
+    const val ACTION_GRID_SPACING_DP = 12
+    const val ACTION_TILE_MIN_HEIGHT_DP = 92
+    const val ACTION_TILE_CORNER_RADIUS_DP = 20
 
     fun shouldAutoRequestPhotoPermissionOnOpen(): Boolean = false
 
@@ -132,6 +140,7 @@ internal data class RecentPhotoEntry(
     val id: Long,
     val uri: Uri,
     val dateAddedSec: Long,
+    val previewBitmap: ImageBitmap? = null,
 )
 
 internal fun detectPhotoReadAccess(
@@ -217,7 +226,7 @@ internal suspend fun queryRecentPhotos(
 private suspend fun loadRecentPhotoThumbnail(
     context: Context,
     uri: Uri,
-    sizePx: Int = 240,
+    sizePx: Int = 320,
 ): ImageBitmap? = withContext(Dispatchers.IO) {
     runCatching {
         val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -279,9 +288,9 @@ internal fun AttachmentBottomSheet(
 
     val showRecentStrip = AttachmentSheetPolicy.shouldShowRecentPhotos(accessState, recentPhotos.size)
     val gridActions = remember { AttachmentSheetPolicy.gridActions(hasWakeup = true) }
-    val photoShape = RoundedCornerShape(12.dp)
-    val photoSize = 96.dp
-    val gridTileShape = RoundedCornerShape(16.dp)
+    val photoShape = RoundedCornerShape(AttachmentSheetPolicy.PHOTO_CORNER_RADIUS_DP.dp)
+    val photoSize = AttachmentSheetPolicy.PHOTO_TILE_SIZE_DP.dp
+    val gridTileShape = RoundedCornerShape(AttachmentSheetPolicy.ACTION_TILE_CORNER_RADIUS_DP.dp)
     val gridTileBg = if (p.dark) p.s1 else p.page
     val handleColor = if (p.dark) p.s3 else p.mute.copy(alpha = 0.45f)
 
@@ -291,18 +300,21 @@ internal fun AttachmentBottomSheet(
         containerColor = p.sheet,
         contentColor = p.text,
         scrimColor = Color.Black.copy(alpha = if (p.dark) 0.56f else 0.32f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(
+            topStart = AttachmentSheetPolicy.SHEET_CORNER_RADIUS_DP.dp,
+            topEnd = AttachmentSheetPolicy.SHEET_CORNER_RADIUS_DP.dp,
+        ),
         dragHandle = {
             Box(
                 modifier = Modifier
                     .testTag("chat.attach.dragHandle")
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 14.dp),
+                    .padding(top = 14.dp, bottom = 20.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 36.dp, height = 4.dp)
+                        .size(width = 40.dp, height = 4.dp)
                         .clip(CircleShape)
                         .background(handleColor),
                 )
@@ -313,9 +325,9 @@ internal fun AttachmentBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 18.dp)
+                .padding(bottom = 34.dp)
                 .testTag("chat.attach.sheet"),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(AttachmentSheetPolicy.SECTION_SPACING_DP.dp),
         ) {
             if (showRecentStrip) {
                 LazyRow(
@@ -323,7 +335,7 @@ internal fun AttachmentBottomSheet(
                         .fillMaxWidth()
                         .testTag("chat.attach.recentStrip"),
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(AttachmentSheetPolicy.PHOTO_STRIP_SPACING_DP.dp),
                 ) {
                     items(recentPhotos, key = { it.id }) { entry ->
                         val isSelected = entry.uri in selectedUris
@@ -366,7 +378,7 @@ internal fun AttachmentBottomSheet(
                                 onAddRecentPhotos(chosen)
                             }
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = pal.accent,
                             contentColor = pal.onAccent,
@@ -402,7 +414,7 @@ internal fun AttachmentBottomSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .testTag("chat.attach.grid"),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(AttachmentSheetPolicy.ACTION_GRID_SPACING_DP.dp),
             ) {
                 gridActions.forEach { action ->
                     when (action) {
@@ -461,7 +473,7 @@ internal fun AttachmentBottomSheet(
             if (canPasteClipboard) {
                 AttachClipboardBar(
                     label = store.t("pasteClipboard"),
-                    tileShape = RoundedCornerShape(14.dp),
+                    tileShape = RoundedCornerShape(16.dp),
                     tileBg = gridTileBg,
                     onClick = {
                         onDismiss()
@@ -484,17 +496,17 @@ private fun AttachGridTile(
     onClick: () -> Unit,
 ) {
     val p = LocalPalette.current
-    val iconSize = scaledIconDp(22.dp, maxScale = 1.25f)
+    val iconSize = scaledIconDp(24.dp, maxScale = 1.25f)
     Column(
         modifier = modifier
-            .heightIn(min = 76.dp)
+            .heightIn(min = AttachmentSheetPolicy.ACTION_TILE_MIN_HEIGHT_DP.dp)
             .clip(tileShape)
             .background(tileBg)
             .border(0.5.dp, p.s2, tileShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 12.dp)
+            .padding(horizontal = 6.dp, vertical = 14.dp)
             .testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
@@ -510,12 +522,12 @@ private fun AttachGridTile(
             overflow = TextOverflow.Clip,
             autoSize = TextAutoSize.StepBased(
                 minFontSize = PebbleFont.caption * 0.75f,
-                maxFontSize = PebbleFont.caption,
+                maxFontSize = PebbleFont.secondary,
                 stepSize = PebbleFont.caption * 0.05f,
             ),
             style = TextStyle(
                 color = p.text2,
-                fontSize = PebbleFont.caption,
+                fontSize = PebbleFont.secondary,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
             ),
@@ -573,8 +585,8 @@ private fun RecentPhotoCard(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
-    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = entry.uri) {
-        value = loadRecentPhotoThumbnail(context, entry.uri)
+    val thumb by produceState<ImageBitmap?>(initialValue = entry.previewBitmap, key1 = entry.uri, key2 = entry.previewBitmap) {
+        value = entry.previewBitmap ?: loadRecentPhotoThumbnail(context, entry.uri)
     }
     Box(
         modifier = Modifier
@@ -604,7 +616,7 @@ private fun RecentPhotoCard(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(6.dp)
+                .padding(8.dp)
                 .size(22.dp)
                 .clip(CircleShape)
                 .background(if (selected) p.photoSelect else Color.Black.copy(alpha = 0.28f))
@@ -622,7 +634,7 @@ private fun RecentPhotoCard(
                     painter = painterResource(PebbleIcons.Check),
                     contentDescription = null,
                     tint = p.onPhotoSelect,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }

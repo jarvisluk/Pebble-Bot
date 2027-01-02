@@ -53,13 +53,18 @@ enum HubAttachmentGridActionKind: Equatable, Sendable {
 
 enum HubAttachmentSheetPolicy {
     static let defaultMaxPhotoSelection = 5
-    static let minCompactSheetHeight: CGFloat = 124
-    static let maxCompactSheetHeight: CGFloat = 460
-    static let largeDetentThresholdHeight: CGFloat = 360
-    static let recentPhotoTileSize: CGFloat = 84
+    static let minCompactSheetHeight: CGFloat = 144
+    static let maxCompactSheetHeight: CGFloat = 540
+    static let largeDetentThresholdHeight: CGFloat = 420
+    static let recentPhotoTileSize: CGFloat = 108
+    static let recentPhotoCornerRadius: CGFloat = 24
+    static let recentPhotoSpacing: CGFloat = 10
     static let recentPhotoFetchLimit: Int = 20
     static let recentPhotoPrefetchCount: Int = 6
-    static let actionTileMinHeight: CGFloat = 68
+    static let sectionSpacing: CGFloat = 22
+    static let actionGridSpacing: CGFloat = 12
+    static let actionTileMinHeight: CGFloat = 96
+    static let actionTileCornerRadius: CGFloat = 20
 
     static func shouldAutoRequestPhotoPermissionOnOpen() -> Bool { false }
 
@@ -83,21 +88,23 @@ enum HubAttachmentSheetPolicy {
         hasPhotoSelection: Bool,
         showLimitHint: Bool
     ) -> CGFloat {
-        // 124pt base keeps full-width floating Liquid Glass sheet geometry without triggering
-        // iOS 26/27 narrow capsule pinch on the outer action tiles, while staying tighter than 140pt.
-        var height: CGFloat = 124
+        // 144pt base fits top 40 + action row 96 + compact bottom 6 cleanly alongside
+        // iOS's built-in floating sheet bottom safe area without capsule pinch or dead void.
+        var height: CGFloat = 144
         if hasRecentPhotos {
-            // 200pt total fits top 22 + photo strip 84 + gap 12 + action row 68 + bottom cushion cleanly.
-            height += 76
+            // 274pt detent (~296pt visual floating sheet, ~35% of phone height) fits
+            // top 40 + photo strip 108 + section gap 22 + action row 96 + bottom 6 with
+            // symmetric top/bottom breathing room (~38pt top vs ~40pt bottom).
+            height += 130
             if hasPhotoSelection {
-                height += 56
+                height += 60
                 if showLimitHint {
-                    height += 20
+                    height += 22
                 }
             }
         }
         if hasClipboardAttachment {
-            height += 56
+            height += 62
         }
         return height
     }

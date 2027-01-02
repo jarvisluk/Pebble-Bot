@@ -190,7 +190,7 @@ private final class HubRecentPhotosStore {
     @ObservationIgnored private var foregroundToken: NSObjectProtocol?
 
     private static var defaultPrefetchPixelSize: CGFloat {
-        // 84pt tile at 2.5x (~210px) stays crisp on 3x screens while decoding significantly faster than 3x.
+        // 108pt tile at 2.5x (~270px) stays crisp on 3x screens while decoding significantly faster than 3x.
         HubAttachmentSheetPolicy.recentPhotoTileSize * 2.5
     }
 
@@ -532,12 +532,12 @@ private struct HubRecentPhotoTileView: View {
                             .foregroundStyle(Color.white)
                     } else {
                         Circle()
-                            .fill(Color.black.opacity(0.32))
+                            .fill(Color.black.opacity(0.28))
                             .frame(width: 22, height: 22)
                             .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
                     }
                 }
-                .padding(6)
+                .padding(8)
                 .accessibilityHidden(true)
             }
             .frame(width: tileSize, height: tileSize)
@@ -601,8 +601,8 @@ private struct HubIOSAttachmentSheet: View {
     @State private var measuredContentHeight: CGFloat? = nil
 
     private let tileSize: CGFloat = HubAttachmentSheetPolicy.recentPhotoTileSize
-    private let photoCornerRadius: CGFloat = 14
-    private let actionCornerRadius: CGFloat = 16
+    private let photoCornerRadius: CGFloat = HubAttachmentSheetPolicy.recentPhotoCornerRadius
+    private let actionCornerRadius: CGFloat = HubAttachmentSheetPolicy.actionTileCornerRadius
 
     private var isAuthorizedForPhotos: Bool {
         HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: photosStore.accessState)
@@ -657,7 +657,7 @@ private struct HubIOSAttachmentSheet: View {
 
     @ViewBuilder
     private var sheetContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: HubAttachmentSheetPolicy.sectionSpacing) {
             if hasRecentPhotos {
                 recentPhotosStrip
             }
@@ -669,8 +669,8 @@ private struct HubIOSAttachmentSheet: View {
             }
             actionGridRow
         }
-        .padding(.top, 22)
-        .padding(.bottom, 6)
+        .padding(.top, 40)
+        .padding(.bottom, compact ? 6 : 24)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             guard height.isFinite, height > 0 else { return }
             if let prev = measuredContentHeight, abs(prev - height) < 1 { return }
@@ -691,7 +691,7 @@ private struct HubIOSAttachmentSheet: View {
     @ViewBuilder
     private var recentPhotosStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 10) {
+            LazyHStack(spacing: HubAttachmentSheetPolicy.recentPhotoSpacing) {
                 if isLoadingInitialPhotos {
                     ForEach(0..<4, id: \.self) { _ in
                         RoundedRectangle(cornerRadius: photoCornerRadius, style: .continuous)
@@ -724,7 +724,7 @@ private struct HubIOSAttachmentSheet: View {
 
     @ViewBuilder
     private var selectionConfirmBar: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 let ids = selection.selectedIds
                 let store = photosStore
@@ -737,7 +737,7 @@ private struct HubIOSAttachmentSheet: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.roundedRectangle(radius: 12))
+            .buttonBorderShape(.roundedRectangle(radius: 16))
             .tint(accentColor)
             .controlSize(platformControlSize)
             .accessibilityIdentifier("chat.attach.addSelected")
@@ -770,15 +770,15 @@ private struct HubIOSAttachmentSheet: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget)
-            .background(tileFill, in: RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: max(platformMinHitTarget, 48))
+            .background(tileFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(tileStroke, lineWidth: 0.5)
             )
-            .contentShape(RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(PressStyle())
         .padding(.horizontal, 16)
@@ -790,7 +790,7 @@ private struct HubIOSAttachmentSheet: View {
     private var actionGridRow: some View {
         let hasWakeup = !(wakeupShortLabel ?? "").isEmpty
         let actions = HubAttachmentSheetPolicy.gridActions(hasWakeup: hasWakeup)
-        HStack(spacing: 10) {
+        HStack(spacing: HubAttachmentSheetPolicy.actionGridSpacing) {
             ForEach(Array(actions.enumerated()), id: \.offset) { _, kind in
                 switch kind {
                 case .photos:
@@ -848,19 +848,19 @@ private struct HubIOSAttachmentSheet: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 9) {
                 Image(systemName: systemImage)
-                    .font(AppFont.font(.title, weight: .regular))
+                    .font(AppFont.font(.hero, weight: .regular))
                     .foregroundStyle(p.text)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(AppFont.font(.caption, weight: .medium))
+                    .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.text2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .padding(.vertical, 10)
-            .padding(.horizontal, 4)
+            .padding(.vertical, 14)
+            .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: HubAttachmentSheetPolicy.actionTileMinHeight)
             .background(tileFill, in: RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
             .overlay(
@@ -1045,7 +1045,7 @@ struct HubAttachmentMenuButton: View {
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
             .environment(\.hubCompact, compact)
-            .hubSheetFrame(width: 460, height: 320)
+            .hubSheetFrame(width: 460, height: 340)
             .hubCompactFitDetents(
                 compact,
                 height: targetCompactSheetHeight,
