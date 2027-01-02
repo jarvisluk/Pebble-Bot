@@ -122,6 +122,7 @@ final class EnergyTelemetrySampler {
     }
 
     nonisolated static func readCurrentProcessRusage() -> RawEnergyRusage? {
+        #if os(macOS)
         var info = rusage_info_v4()
         let result = withUnsafeMutablePointer(to: &info) { ptr -> Int32 in
             ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rusagePtr in
@@ -143,5 +144,19 @@ final class EnergyTelemetrySampler {
             pkgIdleWakeups: info.ri_pkg_idle_wkups,
             interruptWakeups: info.ri_interrupt_wkups
         )
+        #else
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return nil }
+        let userNs = UInt64(max(0, usage.ru_utime.tv_sec)) &* 1_000_000_000
+            &+ UInt64(max(0, Int(usage.ru_utime.tv_usec))) &* 1_000
+        let sysNs = UInt64(max(0, usage.ru_stime.tv_sec)) &* 1_000_000_000
+            &+ UInt64(max(0, Int(usage.ru_stime.tv_usec))) &* 1_000
+        return RawEnergyRusage(
+            userTimeNs: userNs,
+            systemTimeNs: sysNs,
+            pkgIdleWakeups: 0,
+            interruptWakeups: 0
+        )
+        #endif
     }
 }
