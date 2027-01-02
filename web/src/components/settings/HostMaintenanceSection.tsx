@@ -47,6 +47,7 @@ import {
   formatOwnerAuthError,
   isRemoteWebContext,
 } from '../../lib/ownerAuth';
+import { createBrowserTimerLifecycleEnv, startVisibilityAwarePoll } from '../../lib/timerLifecycleCore';
 import { translate } from '../../lib/i18n';
 import { DEFAULT_LOCAL_EMBED_IDLE_SEC, MAX_LOCAL_EMBED_IDLE_SEC } from '../../lib/localEmbed';
 import { fetchMemoryStatus } from '../../lib/memoryApi';
@@ -219,19 +220,22 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
     const embedActive = Boolean(localEmbed?.install?.active);
     const asrActive = Boolean(localAsr?.install?.active);
     if (!embedActive && !asrActive) return;
-    const timer = window.setInterval(() => {
-      if (embedActive) {
-        void fetchLocalEmbedStatus(hostId)
-          .then((st) => { if (mountedRef.current) setLocalEmbed(st); })
-          .catch(() => {});
-      }
-      if (asrActive) {
-        void fetchLocalASRStatus(hostId)
-          .then((st) => { if (mountedRef.current) setLocalAsr(st); })
-          .catch(() => {});
-      }
-    }, 1200);
-    return () => window.clearInterval(timer);
+    return startVisibilityAwarePoll({
+      intervalMs: 1200,
+      env: createBrowserTimerLifecycleEnv(),
+      onPoll: () => {
+        if (embedActive) {
+          void fetchLocalEmbedStatus(hostId)
+            .then((st) => { if (mountedRef.current) setLocalEmbed(st); })
+            .catch(() => {});
+        }
+        if (asrActive) {
+          void fetchLocalASRStatus(hostId)
+            .then((st) => { if (mountedRef.current) setLocalAsr(st); })
+            .catch(() => {});
+        }
+      },
+    });
   }, [active, readOnly, hostId, localEmbed?.install?.active, localAsr?.install?.active]);
 
   useEffect(() => {
