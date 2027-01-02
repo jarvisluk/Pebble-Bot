@@ -261,6 +261,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_hlc ON events(hlc_ms, hlc_seq, author_peer, event_id);
 CREATE INDEX IF NOT EXISTS idx_events_stream_hlc ON events(stream_id, hlc_ms, hlc_seq, author_peer, event_id);
 CREATE INDEX IF NOT EXISTS idx_events_durable_lease_stream ON events(stream_id, hlc_ms, hlc_seq, author_peer, event_id) WHERE kind = 'durable.lease';
+CREATE INDEX IF NOT EXISTS idx_events_projected_hlc ON events(hlc_ms, hlc_seq, author_peer, event_id) WHERE kind LIKE 'bot.%' OR kind LIKE 'project.%' OR kind LIKE 'msg.%' OR kind LIKE 'task.%' OR kind LIKE 'compaction_block.%';
 CREATE TABLE IF NOT EXISTS blobs (
   hash       BLOB PRIMARY KEY,
   mime       TEXT NOT NULL DEFAULT '',
