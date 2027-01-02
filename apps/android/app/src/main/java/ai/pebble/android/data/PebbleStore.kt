@@ -170,6 +170,21 @@ class PebbleStore(context: Context) {
         internal set
     val effectiveOfflinePrimaryHosts: List<PrimaryHostOfflineAlert>
         get() = liveOfflinePrimaryHosts ?: clusterStatus?.offlinePrimaryHosts.orEmpty()
+    var systemAlerts by mutableStateOf<List<SystemAlert>>(emptyList())
+        internal set
+    suspend fun dismissSystemAlert(id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        systemAlerts = systemAlerts.filterNot { it.id == clean }
+        val resp = runCatching {
+            api.call<SystemAlertsResp>(
+                "/api/system/alerts/${encodeURIComponent(clean)}/dismiss",
+                method = "POST",
+                body = emptyMap<String, Any?>(),
+            )
+        }.getOrNull()
+        resp?.alerts?.let { systemAlerts = it }
+    }
     var meshStatus by mutableStateOf<MeshStatus?>(null)
         internal set
     var lanJoinRequests by mutableStateOf<List<LANJoinRequestView>>(emptyList())

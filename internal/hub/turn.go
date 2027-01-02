@@ -108,6 +108,7 @@ type botLane struct {
 	activeInFlightMeta                                                                                                               botInFlightMeta
 	liveMu                                                                                                                           sync.Mutex
 	live                                                                                                                             *LiveTurnStatus
+	mcpToolTelemetry                                                                                                                 []string
 	inFlightSeedSessionID                                                                                                            string
 	inFlightSeedTokens                                                                                                               int
 	liveChunk                                                                                                                        []byte

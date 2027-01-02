@@ -3,6 +3,8 @@ package hub
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net"
 	"os"
 	"strconv"
@@ -40,9 +42,22 @@ func (h *Hub) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardStor
 	h.meshUpgradeOnce.Do(func() {
 		stateDir := h.meshStateDir()
 		m := upgrade.NewMigrator(stateDir)
-		_, _ = m.Run(h.meshConfigPath(), nil)
+		if _, migErr := m.Run(h.meshConfigPath(), nil); migErr != nil {
+			log.Printf("[mesh] startup mesh migration failed (stateDir=%s): %v", stateDir, migErr)
+			h.LogDiag("error", "mesh", fmt.Sprintf("startup mesh migration failed: %v", migErr), map[string]string{
+				"stateDir": stateDir,
+				"err":      migErr.Error(),
+			})
+		}
 		h.meshMigrator = m
 		h.peerCardStore, h.meshUpgradeErr = upgrade.NewPeerCardStore(stateDir)
+		if h.meshUpgradeErr != nil {
+			log.Printf("[mesh] load peer card store failed (stateDir=%s): %v", stateDir, h.meshUpgradeErr)
+			h.LogDiag("error", "mesh", fmt.Sprintf("load peer card store failed: %v", h.meshUpgradeErr), map[string]string{
+				"stateDir": stateDir,
+				"err":      h.meshUpgradeErr.Error(),
+			})
+		}
 		if h.peerCardStore != nil {
 			for _, card := range h.peerCardStore.List() {
 				if pid, parseErr := mesh.ParsePeerID(card.PeerID); parseErr == nil && !pid.IsZero() && len(card.Capabilities) > 0 {

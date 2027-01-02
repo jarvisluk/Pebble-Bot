@@ -718,7 +718,7 @@ internal fun HostSoftwareUpdateSection(
     val canSelfUpdate = !readOnly && store.supports("update.apply") && (st?.selfUpdateSupported == true)
     val checkedText = formatCheckedAt(st?.checkedAt)
     val autoCheck = st?.config?.autoCheck ?: true
-    val autoApply = st?.config?.autoApply ?: false
+    val autoApply = st?.config?.autoApply ?: true
     val autoFollowPeers = st?.config?.autoFollowPeers ?: true
     val interval = st?.config?.interval ?: "6h"
     val channel = st?.config?.channel ?: "stable"

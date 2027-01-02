@@ -1,28 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { isResolvedLang, resolveLang, translate } from '../lib/i18n';
+import { installWinWindowShellBridge } from '../lib/winShell';
 import type { ResolvedLang } from '../types';
 import { WinWindowControls as WinWindowControlsCore } from './WinWindowControlsCore';
-
-type WinBridgeWindow = Window & {
-  _wails?: { invoke?: (msg: string) => void };
-  chrome?: { webview?: { postMessage?: (msg: string) => void } };
-  wails?: { Events?: { Emit?: (eventName: string) => void } };
-};
-
-function emitWinToggleMaximize() {
-  const eventName = 'pebble:win:maximize';
-  const msg = `wails:event:emit:${eventName}`;
-  const w = window as unknown as WinBridgeWindow;
-  if (typeof w._wails?.invoke === 'function') {
-    w._wails.invoke(msg);
-    return;
-  }
-  if (typeof w.chrome?.webview?.postMessage === 'function') {
-    w.chrome.webview.postMessage(msg);
-    return;
-  }
-  w.wails?.Events?.Emit?.(eventName);
-}
 
 function readDocumentLang(): ResolvedLang {
   const raw = document.documentElement.lang;
@@ -41,18 +21,16 @@ export const WinWindowControls: React.FC = () => {
     sync();
     const obs = new MutationObserver(sync);
     obs.observe(root, { attributes: true, attributeFilter: ['lang'] });
-    return () => obs.disconnect();
+    const uninstallShell = installWinWindowShellBridge();
+    return () => {
+      obs.disconnect();
+      uninstallShell();
+    };
   }, []);
 
   return (
     <header className="win-titlebar">
-      <div
-        className="win-titlebar-drag"
-        onDoubleClick={(e) => {
-          e.preventDefault();
-          emitWinToggleMaximize();
-        }}
-      >
+      <div className="win-titlebar-drag">
         <span className="win-titlebar-brand" aria-hidden="true">
           <svg className="win-titlebar-logo" width="13" height="13" viewBox="0 0 100 100" fill="none">
             <g transform="rotate(-8 50 50)">

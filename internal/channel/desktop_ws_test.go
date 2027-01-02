@@ -80,6 +80,46 @@ func TestV1FrameQueueZeroReorderingAndDropToIDR(t *testing.T) {
 		t.Fatalf("unexpected pop order: first=(%+v,%v) second=(%+v,%v)", first, ok1, second, ok2)
 	}
 }
+func TestV1FrameQueuePopZeroesTailSlot(t *testing.T) {
+	t.Parallel()
+	q := newV1FrameQueue()
+	defer q.Close()
+	d1 := make([]byte, 16)
+	d2 := make([]byte, 16)
+	d3 := make([]byte, 16)
+	d1[0], d2[0], d3[0] = 1, 2, 3
+	q.Push(desktop.H264Chunk{Data: d1})
+	q.Push(desktop.H264Chunk{Data: d2})
+	q.Push(desktop.H264Chunk{Data: d3})
+
+	got, ok := q.Pop()
+	tbFailIf(t, !ok || len(got.Data) == 0 || got.Data[0] != 1, "first pop = (%+v, %v), want delta 1", got, ok)
+	q.mu.Lock()
+	if len(q.deltas) != 2 {
+		q.mu.Unlock()
+		t.Fatalf("len(q.deltas) = %d, want 2", len(q.deltas))
+	}
+	backing := q.deltas[:cap(q.deltas)]
+	tailData := backing[2].Data
+	q.mu.Unlock()
+	if tailData != nil {
+		t.Fatalf("expected shifted tail slot Data to be nil after Pop, got len=%d", len(tailData))
+	}
+
+	got, ok = q.Pop()
+	tbFailIf(t, !ok || len(got.Data) == 0 || got.Data[0] != 2, "second pop = (%+v, %v), want delta 2", got, ok)
+	got, ok = q.Pop()
+	tbFailIf(t, !ok || len(got.Data) == 0 || got.Data[0] != 3, "third pop = (%+v, %v), want delta 3", got, ok)
+	q.mu.Lock()
+	backing = q.deltas[:cap(q.deltas)]
+	for i := 0; i < 3; i++ {
+		if backing[i].Data != nil {
+			q.mu.Unlock()
+			t.Fatalf("expected backing slot %d Data to be nil after draining, got len=%d", i, len(backing[i].Data))
+		}
+	}
+	q.mu.Unlock()
+}
 func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"ws-v1-sec"},"bots":[{"id":"a","name":"A"}]}`)

@@ -112,6 +112,7 @@ struct BotListView: View {
         if hub.showCompatBanner { statusBannerCard(fill: hub.isClientUpgradeRequired ? p.pink : p.s1, isCompactList: isCompactList) { compatBanner } }
         if hub.showUpdateBanner { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { updateBanner } }
         if isCompactList && !hub.effectiveOfflinePrimaryHosts.isEmpty { statusBannerCard(fill: p.s1, isCompactList: true) { PrimaryHostOfflineBanner(embeddedInCard: true) } }
+        if isCompactList && !hub.systemAlerts.isEmpty { statusBannerCard(fill: p.s1, isCompactList: true) { SystemAlertsBanner(embeddedInCard: true) } }
         if isCompactList && hub.activeTravelTimezoneChange != nil { statusBannerCard(fill: p.s1, isCompactList: true) { TravelTimezoneBanner(embeddedInCard: true) } }
         if hub.totalRoutineErrors > 0 { statusBannerCard(fill: p.pink, isCompactList: isCompactList) { routineErrorBanner } }
         if includeTakeover, let to = hub.takeovers.first { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { takeoverCard(to) } }

@@ -3,6 +3,7 @@ package push
 import (
 	"bot-hub/internal/state"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -600,6 +601,7 @@ func (m *Manager) syncUnifiedBotActivityWithOptions(opts unifiedSyncOptions) {
 	if attrs, stateVal, activeCount, snapSeq := m.buildUnifiedBotActivitySnapshotWithSeq(); activeCount > 0 {
 		m.mu.Lock()
 		m.cancelEndTimerLocked()
+		m.cancelEndRetryTimerLocked()
 		m.cancelToolFlushLocked()
 		if opts.immediateStart {
 			m.cancelStartTimerLocked()
@@ -638,6 +640,7 @@ func (m *Manager) syncUnifiedBotActivityWithOptions(opts unifiedSyncOptions) {
 	if opts.immediateEndIfIdle || idleDelay <= 0 {
 		m.mu.Lock()
 		m.cancelEndTimerLocked()
+		m.cancelEndRetryTimerLocked()
 		m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, false
 		m.lastUnifiedPhase = ""
 		m.recentlyEndedUnifiedAt = m.now()
@@ -872,7 +875,30 @@ func (m *Manager) sendUnifiedBotCompletedUpdate(attrs LiveActivityAttributes, st
 		_ = m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, 0)
 	}
 }
+const (
+	defaultUnifiedEndRetryBaseDelay   = 5 * time.Second
+	defaultUnifiedEndRetryMaxAttempts = 4
+)
+
+func (m *Manager) effectiveUnifiedEndRetryBaseDelay() time.Duration {
+	if m != nil && m.endRetryBaseDelay > 0 {
+		return m.endRetryBaseDelay
+	}
+	return defaultUnifiedEndRetryBaseDelay
+}
+
+func (m *Manager) effectiveUnifiedEndRetryMaxAttempts() int {
+	if m != nil && m.endRetryMaxAttempts > 0 {
+		return m.endRetryMaxAttempts
+	}
+	return defaultUnifiedEndRetryMaxAttempts
+}
+
 func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveActivityContentState, immediateDismiss bool) {
+	m.sendUnifiedBotEndAttempt(attrs, stateVal, immediateDismiss, 0)
+}
+
+func (m *Manager) sendUnifiedBotEndAttempt(attrs LiveActivityAttributes, stateVal LiveActivityContentState, immediateDismiss bool, retryAttempt int) {
 	parentCtx := m.parentContext()
 	sender := m.activeSender()
 	if parentCtx.Err() != nil || m.store == nil || sender == nil {
@@ -886,6 +912,7 @@ func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveA
 	apnsTS := m.nextAPNsTimestamp(nowUnix)
 	dismissDate := nowUnix
 	zzSet(!immediateDismiss, &dismissDate, nowUnix+dismissAfterSeconds)
+	needsRetry := false
 	for _, d := range devices {
 		if parentCtx.Err() != nil {
 			return
@@ -897,9 +924,57 @@ func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveA
 		if actToken == "" {
 			continue
 		}
-		if _ = m.sendSingleLiveActivity(parentCtx, d, "end", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, dismissDate); parentCtx.Err() == nil {
-			_ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", unifiedBotActivityKey, actToken)
+		sendErr := m.sendSingleLiveActivity(parentCtx, d, "end", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, apnsTS, dismissDate)
+		if sendErr == nil {
+			if parentCtx.Err() == nil {
+				m.clearInvalidToken(d.DeviceID, "activity", unifiedBotActivityKey, actToken)
+			}
+		} else if !errors.Is(sendErr, ErrInvalidToken) && !errors.Is(sendErr, context.Canceled) && parentCtx.Err() == nil {
+			// Retain the activity token when end push fails so a subsequent retry can
+			// dismiss the Live Activity instead of leaving it stuck on screen for 8h.
+			needsRetry = true
 		}
+	}
+	if needsRetry && parentCtx.Err() == nil && retryAttempt < m.effectiveUnifiedEndRetryMaxAttempts() {
+		delay := m.effectiveUnifiedEndRetryBaseDelay() << retryAttempt
+		m.mu.Lock()
+		if !m.closed && !m.hasAnyActiveLiveActivityLocked() {
+			m.scheduleUnifiedEndRetryLocked(attrs, stateVal, immediateDismiss, retryAttempt+1, delay)
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) scheduleUnifiedEndRetryLocked(attrs LiveActivityAttributes, stateVal LiveActivityContentState, immediateDismiss bool, nextAttempt int, delay time.Duration) {
+	m.cancelEndRetryTimerLocked()
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	m.endRetryTimerGen++
+	gen := m.endRetryTimerGen
+	m.endRetryTimer = time.AfterFunc(delay, func() {
+		m.enqueueTimerAction(func() {
+			m.mu.Lock()
+			if m.closed || gen != m.endRetryTimerGen {
+				m.mu.Unlock()
+				return
+			}
+			m.endRetryTimer = nil
+			if m.hasAnyActiveLiveActivityLocked() || m.pendingCompleted != nil {
+				m.mu.Unlock()
+				return
+			}
+			m.mu.Unlock()
+			m.sendUnifiedBotEndAttempt(attrs, stateVal, immediateDismiss, nextAttempt)
+		})
+	})
+}
+
+func (m *Manager) cancelEndRetryTimerLocked() {
+	m.endRetryTimerGen++
+	if m.endRetryTimer != nil {
+		m.endRetryTimer.Stop()
+		m.endRetryTimer = nil
 	}
 }
 func (m *Manager) flushPendingBotActivityStart(gen uint64) {
@@ -1217,6 +1292,7 @@ func (m *Manager) handleRemoteHostOffline(payload any) {
 		if stateChanged {
 			m.mu.Lock()
 			m.cancelEndTimerLocked()
+			m.cancelEndRetryTimerLocked()
 			m.cancelToolFlushLocked()
 			m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, true
 			m.lastUnifiedPhase = stateVal.Phase
@@ -1234,6 +1310,7 @@ func (m *Manager) handleRemoteHostOffline(payload any) {
 	m.cancelStartTimerLocked()
 	m.cancelToolFlushLocked()
 	m.cancelEndTimerLocked()
+	m.cancelEndRetryTimerLocked()
 	m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, false
 	m.lastUnifiedPhase = ""
 	m.recentlyEndedUnifiedAt = now

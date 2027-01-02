@@ -42,7 +42,7 @@ var appIcon []byte
 const (
 	desktopShellInitJS = "window.__pebbleDesktopShell=true;"
 	macShellInitJS     = "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}"
-	winShellInitJS     = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');}"
+	winShellInitJS     = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;window.__pebbleWinNativeDrag=true;document.documentElement.classList.add('win-app');}"
 )
 
 func winStateSyncJS(maximized, fullscreen bool) string {
@@ -73,7 +73,13 @@ func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
 		Windows: application.WindowsWindow{
 			Theme:                             application.SystemDefault,
 			DisableFramelessWindowDecorations: false,
-			NonClientRegionSupport:            true,
+			// Keep WebView2's HWND-hosted NonClientRegionSupport disabled: under
+			// COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS on HiDPI displays (125%/150%/200%),
+			// WebView2's native app-region hit-testing shrinks to the top-left 1/scale
+			// portion of the titlebar and intercepts the top resize border. Instead,
+			// WinWindowControls + winShell.ts handle CSS-pixel hit-testing and invoke
+			// native Win32 drag/resize/sysmenu via pebble:win:* events.
+			NonClientRegionSupport: false,
 		},
 	}
 }
@@ -115,6 +121,7 @@ type desktop struct {
 	win                   *application.WebviewWindow
 	destroyingWinIDs      map[uint]struct{}
 	imeGuard              *winIMEFocusGuard
+	winChrome             *winChromeController
 	windowState           *desktopWindowStateStore
 	suppressWindowCapture atomic.Bool
 	quitting              atomic.Bool
@@ -240,10 +247,14 @@ func (d *desktop) handleHostSnapshotChange(snap desktophost.Snapshot) {
 	origin := loopbackOriginFromURL(snap.ActiveURL)
 	if snap.Mode != "local" || origin == "" {
 		d.authSyncMu.Lock()
+		hadSynced := d.hasSyncedAuth
 		d.hasSyncedAuth = false
 		d.lastSyncedOrigin = ""
 		d.lastSyncedToken = ""
 		d.authSyncMu.Unlock()
+		if hadSynced && snap.StatusState == "error" && !d.quitting.Load() {
+			d.setWindowURL("/desktop-setup")
+		}
 		return
 	}
 	d.authSyncMu.Lock()
@@ -458,7 +469,11 @@ func (d *desktop) captureWindowState(win *application.WebviewWindow, flushNow bo
 func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 	isWin := runtime.GOOS == "windows"
 	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
-		win.ExecJS(desktopShellInitJS)
+		if isWin {
+			win.ExecJS(desktopShellInitJS + winShellInitJS + winStateSyncJS(win.IsMaximised(), win.IsFullscreen()))
+		} else {
+			win.ExecJS(desktopShellInitJS)
+		}
 		go d.syncWebviewAuth(false)
 	})
 	win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(win.NativeWindow()) })
@@ -689,6 +704,7 @@ func (d *desktop) run() {
 		go d.syncWebviewAuth(true)
 	})
 	if isWin {
+		d.winChrome = d.newPlatformWinChrome()
 		d.app.Event.On("pebble:win:minimize", func(*application.CustomEvent) {
 			if win := d.currentWindow(); win != nil {
 				win.Minimise()
@@ -708,6 +724,24 @@ func (d *desktop) run() {
 				win.Close()
 			}
 		})
+		d.app.Event.On("pebble:win:drag", func(*application.CustomEvent) {
+			if d.winChrome != nil {
+				d.winChrome.startDrag()
+			}
+		})
+		d.app.Event.On("pebble:win:sysmenu", func(*application.CustomEvent) {
+			if d.winChrome != nil {
+				d.winChrome.showSystemMenu()
+			}
+		})
+		for _, edge := range winResizeEdges {
+			edgeName := edge
+			d.app.Event.On("pebble:win:resize:"+edgeName, func(*application.CustomEvent) {
+				if d.winChrome != nil {
+					d.winChrome.startResize(edgeName)
+				}
+			})
+		}
 	}
 	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.openOrFocusWindow() })
 	tray := d.app.SystemTray.New()

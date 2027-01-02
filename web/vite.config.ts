@@ -297,7 +297,8 @@ export default defineConfig({
             id.includes('/src/components/chat/ChatComposerController.tsx') ||
             id.includes('/src/components/chat/ComposerAttachmentMenu.tsx') ||
             id.includes('/src/components/chat/ComposerAttachmentSheet.tsx') ||
-            id.includes('/src/components/chat/useChatAutocomplete.ts')
+            id.includes('/src/components/chat/useChatAutocomplete.ts') ||
+            id.includes('/src/lib/composerAutoResize.ts')
           ) {
             return 'chat-composer';
           }

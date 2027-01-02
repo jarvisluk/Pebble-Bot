@@ -65,6 +65,17 @@ type ComposerPredictionTriggerResult struct {
 	Prediction *ComposerPrediction `json:"prediction,omitempty"`
 }
 
+// ComposerPredictionPreflight captures the local pre-gate evaluation for a bot's
+// on-demand composer prediction trigger before deciding whether to run locally
+// or forward to a capable Mesh peer.
+type ComposerPredictionPreflight struct {
+	Done       bool
+	Result     ComposerPredictionTriggerResult
+	SessionID  string
+	MessageID  string
+	OriginHost string
+}
+
 type composerPredState struct {
 	epoch             uint64
 	updatedAt         string
@@ -1212,6 +1223,138 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 	_, _ = h.TriggerComposerPrediction(botID, "")
 }
 
+func checkComposerPredictionDedupeLocked(st *composerPredState, key, sessID, msgID string) (ComposerPredictionTriggerResult, bool) {
+	if st == nil || key == "" {
+		return ComposerPredictionTriggerResult{}, false
+	}
+	if st.dismissedKey == key {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "dismissed"}, true
+	}
+	if st.current != nil && strings.TrimSpace(st.current.Text) != "" &&
+		st.current.SessionID == sessID && st.current.MessageID == msgID {
+		cp := *st.current
+		return ComposerPredictionTriggerResult{Status: "cached", Reason: "cached", Prediction: &cp}, true
+	}
+	if st.emptyKey == key {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_cached"}, true
+	}
+	if st.cancel != nil && st.inFlightKey == key {
+		return ComposerPredictionTriggerResult{Status: "triggered", Reason: "in_flight"}, true
+	}
+	return ComposerPredictionTriggerResult{}, false
+}
+
+type preparedComposerPrediction struct {
+	done       bool
+	result     ComposerPredictionTriggerResult
+	bid        string
+	pctx       composerPredictionContext
+	originHost string
+	key        string
+}
+
+func (h *Hub) prepareComposerPredictionTrigger(botID, requestedSessionID string) (preparedComposerPrediction, error) {
+	if h == nil {
+		return preparedComposerPrediction{}, ErrBotNotFound
+	}
+	bid := strings.TrimSpace(botID)
+	if bid == "" {
+		return preparedComposerPrediction{}, ErrBotNotFound
+	}
+	if _, ok := h.GetBot(bid); !ok {
+		return preparedComposerPrediction{}, fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
+	}
+	if h.isHubClosed() {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "hub_closed"}}, nil
+	}
+	if h.IsDraining() {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "draining"}}, nil
+	}
+	if !h.ComposerPredictionsEnabled() {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "disabled"}}, nil
+	}
+	if !h.BackgroundModelConfigured() {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "background_model_unconfigured"}}, nil
+	}
+	if !h.isLaneIdleForPrediction(bid) {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "generating"}}, nil
+	}
+	if remote, ok := h.lookupRemoteBotLive(bid); ok && remote.IsActive() {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "generating"}}, nil
+	}
+
+	reqSessID := strings.TrimSpace(requestedSessionID)
+	sessID, lastMsg, recentMsgs, hasVisible := h.latestVisibleSessionContext(bid)
+	if reqSessID != "" && sessID != reqSessID {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}}, nil
+	}
+	if !hasVisible {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_visible_message"}}, nil
+	}
+	if lastMsg.Role != "assistant" {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "last_message_not_assistant"}}, nil
+	}
+	lastText := strings.TrimSpace(lastMsg.Text)
+	if lastText == "" || strings.EqualFold(lastText, "NO_REPLY") {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_or_no_reply"}}, nil
+	}
+	if hasPendingNextSteps(&lastMsg) || hasPendingChatCardInCurrentTurn(recentMsgs, sessID) || h.hasPendingInteractivePromptForBot(bid) {
+		h.clearComposerPredictionIfActive(bid)
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "pending_interaction"}}, nil
+	}
+	bgWork := h.inspectActiveBackgroundWorkForPrediction(bid)
+	if bgWork.hasActive() && !assistantMessageExplicitlyRequestsUserInput(lastText) {
+		h.clearComposerPredictionIfActive(bid)
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "active_background_tasks"}}, nil
+	}
+	if isTransitionalDispatchAck(lastText) {
+		h.clearComposerPredictionIfActive(bid)
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "transitional_reply"}}, nil
+	}
+
+	h.ensureComposerPredictionLoaded(bid)
+	key := makeComposerPredKey(sessID, lastMsg.ID)
+
+	h.composerPredMu.Lock()
+	if res, done := checkComposerPredictionDedupeLocked(h.composerPreds[bid], key, sessID, lastMsg.ID); done {
+		h.composerPredMu.Unlock()
+		return preparedComposerPrediction{done: true, result: res}, nil
+	}
+	h.composerPredMu.Unlock()
+
+	pctx, ok := collectComposerPredictionContextFromMessages(sessID, recentMsgs, bgWork)
+	if !ok {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_dialog_context"}}, nil
+	}
+	if reqSessID != "" && pctx.sessionID != reqSessID {
+		return preparedComposerPrediction{done: true, result: ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}}, nil
+	}
+	key = makeComposerPredKey(pctx.sessionID, pctx.lastMsgID)
+	return preparedComposerPrediction{
+		bid:        bid,
+		pctx:       pctx,
+		originHost: strings.TrimSpace(lastMsg.OriginHost),
+		key:        key,
+	}, nil
+}
+
+// PreflightComposerPrediction runs the local pre-gates and deduplication checks
+// for botID without spawning a background model turn. Callers can inspect Done
+// to short-circuit locally or forward to an eligible Mesh peer using OriginHost.
+func (h *Hub) PreflightComposerPrediction(botID, requestedSessionID string) (ComposerPredictionPreflight, error) {
+	prep, err := h.prepareComposerPredictionTrigger(botID, requestedSessionID)
+	if err != nil {
+		return ComposerPredictionPreflight{}, err
+	}
+	return ComposerPredictionPreflight{
+		Done:       prep.done,
+		Result:     prep.result,
+		SessionID:  prep.pctx.sessionID,
+		MessageID:  prep.pctx.lastMsgID,
+		OriginHost: prep.originHost,
+	}, nil
+}
+
 // TriggerComposerPrediction evaluates on-demand composer prediction for botID.
 // It enforces pre-gates (toggle enabled, background model configured, bot idle,
 // latest visible non-internal message is a substantive assistant reply),
@@ -1219,105 +1362,16 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 // dismissed, intentional-empty, and in-flight states, and launches at most one
 // asynchronous background model call per key.
 func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (ComposerPredictionTriggerResult, error) {
-	if h == nil {
-		return ComposerPredictionTriggerResult{}, ErrBotNotFound
+	prep, err := h.prepareComposerPredictionTrigger(botID, requestedSessionID)
+	if err != nil {
+		return ComposerPredictionTriggerResult{}, err
 	}
-	bid := strings.TrimSpace(botID)
-	if bid == "" {
-		return ComposerPredictionTriggerResult{}, ErrBotNotFound
+	if prep.done {
+		return prep.result, nil
 	}
-	if _, ok := h.GetBot(bid); !ok {
-		return ComposerPredictionTriggerResult{}, fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
-	}
-	if h.isHubClosed() {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "hub_closed"}, nil
-	}
-	if h.IsDraining() {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "draining"}, nil
-	}
-	if !h.ComposerPredictionsEnabled() {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "disabled"}, nil
-	}
-	if !h.BackgroundModelConfigured() {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "background_model_unconfigured"}, nil
-	}
-	if !h.isLaneIdleForPrediction(bid) {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "generating"}, nil
-	}
-	if remote, ok := h.lookupRemoteBotLive(bid); ok && remote.IsActive() {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "generating"}, nil
-	}
-
-	reqSessID := strings.TrimSpace(requestedSessionID)
-	sessID, lastMsg, recentMsgs, hasVisible := h.latestVisibleSessionContext(bid)
-	if reqSessID != "" && sessID != reqSessID {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}, nil
-	}
-	if !hasVisible {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_visible_message"}, nil
-	}
-	if lastMsg.Role != "assistant" {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "last_message_not_assistant"}, nil
-	}
-	lastText := strings.TrimSpace(lastMsg.Text)
-	if lastText == "" || strings.EqualFold(lastText, "NO_REPLY") {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_or_no_reply"}, nil
-	}
-	if hasPendingNextSteps(&lastMsg) || hasPendingChatCardInCurrentTurn(recentMsgs, sessID) || h.hasPendingInteractivePromptForBot(bid) {
-		h.clearComposerPredictionIfActive(bid)
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "pending_interaction"}, nil
-	}
-	bgWork := h.inspectActiveBackgroundWorkForPrediction(bid)
-	if bgWork.hasActive() && !assistantMessageExplicitlyRequestsUserInput(lastText) {
-		h.clearComposerPredictionIfActive(bid)
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "active_background_tasks"}, nil
-	}
-	if isTransitionalDispatchAck(lastText) {
-		h.clearComposerPredictionIfActive(bid)
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "transitional_reply"}, nil
-	}
-
-	h.ensureComposerPredictionLoaded(bid)
-	key := makeComposerPredKey(sessID, lastMsg.ID)
-
-	checkDedupeLocked := func(st *composerPredState) (ComposerPredictionTriggerResult, bool) {
-		if st == nil || key == "" {
-			return ComposerPredictionTriggerResult{}, false
-		}
-		if st.dismissedKey == key {
-			return ComposerPredictionTriggerResult{Status: "skipped", Reason: "dismissed"}, true
-		}
-		if st.current != nil && strings.TrimSpace(st.current.Text) != "" &&
-			st.current.SessionID == sessID && st.current.MessageID == lastMsg.ID {
-			cp := *st.current
-			return ComposerPredictionTriggerResult{Status: "cached", Reason: "cached", Prediction: &cp}, true
-		}
-		if st.emptyKey == key {
-			return ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_cached"}, true
-		}
-		if st.cancel != nil && st.inFlightKey == key {
-			return ComposerPredictionTriggerResult{Status: "triggered", Reason: "in_flight"}, true
-		}
-		return ComposerPredictionTriggerResult{}, false
-	}
-
-	h.composerPredMu.Lock()
-	if res, done := checkDedupeLocked(h.composerPreds[bid]); done {
-		h.composerPredMu.Unlock()
-		return res, nil
-	}
-	h.composerPredMu.Unlock()
-
-	pctx, ok := collectComposerPredictionContextFromMessages(sessID, recentMsgs, bgWork)
-	if !ok {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_dialog_context"}, nil
-	}
-	if reqSessID != "" && pctx.sessionID != reqSessID {
-		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}, nil
-	}
-	sessID = pctx.sessionID
-	lastMsg.ID = pctx.lastMsgID
-	key = makeComposerPredKey(pctx.sessionID, pctx.lastMsgID)
+	bid := prep.bid
+	pctx := prep.pctx
+	key := prep.key
 
 	var storeEpoch uint64
 	if h.store != nil {
@@ -1337,7 +1391,7 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 		st = &composerPredState{}
 		h.composerPreds[bid] = st
 	}
-	if res, done := checkDedupeLocked(st); done {
+	if res, done := checkComposerPredictionDedupeLocked(st, key, pctx.sessionID, pctx.lastMsgID); done {
 		h.composerPredMu.Unlock()
 		cancel()
 		return res, nil

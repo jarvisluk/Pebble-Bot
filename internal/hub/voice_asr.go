@@ -411,16 +411,24 @@ func (h *Hub) StartLocalASRInstall(modelID, mirrorURL string, activate bool) (Lo
 		}
 		h.lanesMu.RUnlock()
 	}
-	return h.localWhisper.StartInstall(h.bgCtx, modelID, mirrorURL, func(installedID string, err error) {
+	return h.localWhisper.StartInstall(h.bgCtx, modelID, mirrorURL, func(installedID string, err error) error {
 		if err != nil || !activate {
-			return
+			return nil
 		}
 		prov := config.VoiceASRProviderLocal
 		id := installedID
-		_ = h.SetVoiceASRConfig(VoiceASRConfigPatch{
+		if setErr := h.SetVoiceASRConfig(VoiceASRConfigPatch{
 			Provider:   &prov,
 			LocalModel: &id,
-		})
+		}); setErr != nil {
+			log.Printf("[local-asr] failed to activate downloaded model %s: %v", installedID, setErr)
+			h.LogDiag("error", "voice_asr", fmt.Sprintf("activate local ASR model %s failed: %v", installedID, setErr), map[string]string{
+				"modelId": installedID,
+				"err":     setErr.Error(),
+			})
+			return setErr
+		}
+		return nil
 	})
 }
 

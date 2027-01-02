@@ -246,6 +246,21 @@ func TestRollbackGuardAndConfirmHealthy(t *testing.T) {
 func TestAutoApplyConfigPersistence(t *testing.T) {
 	dir := t.TempDir()
 	mgr := NewManager(Options{StateDir: dir, CurrentVersion: "1.0.0", CurrentBuild: 10})
+	if !mgr.Status().Config.AutoApply {
+		t.Fatal("expected AutoApply default true")
+	}
+	off := false
+	stOff, err := mgr.UpdateConfig(ConfigPatch{AutoApply: &off})
+	if err != nil {
+		t.Fatalf("update config off failed: %v", err)
+	}
+	if stOff.Config.AutoApply {
+		t.Fatal("expected AutoApply false")
+	}
+	if NewManager(Options{StateDir: dir, CurrentVersion: "1.0.0", CurrentBuild: 10}).Status().Config.AutoApply {
+		t.Fatal("expected AutoApply=false persisted across reload")
+	}
+
 	on := true
 	st, err := mgr.UpdateConfig(ConfigPatch{AutoApply: &on})
 	if err != nil {

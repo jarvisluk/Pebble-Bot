@@ -60,6 +60,85 @@ func (s *HTTPServer) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"output": out, "isError": isErr})
 }
 
+const (
+	maxMCPTelemetryToolLen       = 128
+	maxMCPTelemetryTargetToolLen = 128
+	maxMCPTelemetryNodeIDLen     = 128
+	maxMCPTelemetryServerIDLen   = 128
+	maxMCPTelemetryErrorCodeLen  = 64
+	maxMCPTelemetryErrorBriefLen = 512
+)
+
+func (s *HTTPServer) handleMCPToolEvent(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalDevice {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to report tool telemetry", "code": "forbidden"})
+		return
+	}
+	var ev struct {
+		Tool       string `json:"tool"`
+		TargetTool string `json:"targetTool"`
+		NodeID     string `json:"nodeId"`
+		ServerID   string `json:"serverId"`
+		IsError    bool   `json:"isError"`
+		ErrorCode  string `json:"errorCode"`
+		ErrorBrief string `json:"errorBrief"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&ev); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	ev.Tool = strings.TrimSpace(ev.Tool)
+	ev.TargetTool = strings.TrimSpace(ev.TargetTool)
+	ev.NodeID = strings.TrimSpace(ev.NodeID)
+	ev.ServerID = strings.TrimSpace(ev.ServerID)
+	ev.ErrorCode = strings.TrimSpace(ev.ErrorCode)
+	ev.ErrorBrief = strings.TrimSpace(ev.ErrorBrief)
+	if ev.TargetTool == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetTool is required"})
+		return
+	}
+	if len(ev.Tool) > maxMCPTelemetryToolLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "tool exceeds max length"})
+		return
+	}
+	if len(ev.TargetTool) > maxMCPTelemetryTargetToolLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetTool exceeds max length"})
+		return
+	}
+	if len(ev.NodeID) > maxMCPTelemetryNodeIDLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "nodeId exceeds max length"})
+		return
+	}
+	if len(ev.ServerID) > maxMCPTelemetryServerIDLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "serverId exceeds max length"})
+		return
+	}
+	if len(ev.ErrorCode) > maxMCPTelemetryErrorCodeLen {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "errorCode exceeds max length"})
+		return
+	}
+	if len(ev.ErrorBrief) > maxMCPTelemetryErrorBriefLen {
+		ev.ErrorBrief = ev.ErrorBrief[:maxMCPTelemetryErrorBriefLen]
+	}
+	s.hub.RecordMCPToolTelemetry(hub.MCPToolTelemetry{
+		BotID:      p.BotID,
+		TaskID:     p.TaskID,
+		Tool:       ev.Tool,
+		TargetTool: ev.TargetTool,
+		NodeID:     ev.NodeID,
+		ServerID:   ev.ServerID,
+		IsError:    ev.IsError,
+		ErrorCode:  ev.ErrorCode,
+		ErrorBrief: ev.ErrorBrief,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *HTTPServer) handleMCPServersList(w http.ResponseWriter, r *http.Request) {
 	p := authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {

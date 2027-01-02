@@ -6,6 +6,7 @@ import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -274,5 +275,31 @@ class ApkSelfUpdaterTest {
             server.stop(0)
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun updateConfigDefaultsAndExplicitFalsePreserved() {
+        val json = Json { ignoreUnknownKeys = true }
+
+        // Default constructor turns autoCheck, autoApply, and autoFollowPeers on.
+        val def = UpdateConfig()
+        assertTrue(def.autoCheck)
+        assertTrue(def.autoApply)
+        assertTrue(def.autoFollowPeers)
+
+        // Legacy payload omitting boolean switches defaults all of them to true.
+        val legacy = json.decodeFromString(UpdateConfig.serializer(), """{"interval":"6h","channel":"stable"}""")
+        assertTrue(legacy.autoCheck)
+        assertTrue(legacy.autoApply)
+        assertTrue(legacy.autoFollowPeers)
+
+        // Explicit false values are strictly preserved.
+        val explicitOff = json.decodeFromString(
+            UpdateConfig.serializer(),
+            """{"autoCheck":false,"autoApply":false,"autoFollowPeers":false,"interval":"6h","channel":"stable"}""",
+        )
+        assertFalse(explicitOff.autoCheck)
+        assertFalse(explicitOff.autoApply)
+        assertFalse(explicitOff.autoFollowPeers)
     }
 }

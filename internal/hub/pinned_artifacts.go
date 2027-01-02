@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -316,8 +317,12 @@ func (h *Hub) PinArtifact(botID, relPath, title, pinnedBy string) (state.PinnedA
 	var blobHash string
 	if info.Size() <= maxOutboundFileBytes {
 		bctx, bcancel := context.WithTimeout(context.Background(), 3*time.Second)
-		blobHash = h.putFileIntoEventLogBlob(bctx, absPath, mimeType)
+		var blobErr error
+		blobHash, blobErr = h.putFileIntoEventLogBlob(bctx, absPath, mimeType)
 		bcancel()
+		if blobErr != nil {
+			log.Printf("[pinned-artifacts] store eventlog blob failed bot=%s path=%s: %v", botID, cleanRel, blobErr)
+		}
 	}
 	h.publishMeshPinnedArtifactWithBlob(saved, blobHash)
 	h.notifyLocalSyncChange("pinned_artifacts", botID)

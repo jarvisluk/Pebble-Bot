@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"sort"
 	"strings"
@@ -552,7 +553,14 @@ func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 		defer h.bgWG.Done()
 		idxCtx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
 		defer cancel()
-		_, _ = h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32)
+		if _, err := h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("[memory] background session turn embedding backfill failed bot=%s session=%s: %v", botID, sessionID, err)
+			h.LogDiag("warn", "memory", fmt.Sprintf("session turn embedding backfill failed (bot=%s session=%s): %v", botID, sessionID, err), map[string]string{
+				"botId":     botID,
+				"sessionId": sessionID,
+				"err":       err.Error(),
+			})
+		}
 	}()
 }
 func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, turn int, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int, rotateDecision string) {

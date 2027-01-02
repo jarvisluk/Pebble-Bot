@@ -58,7 +58,6 @@ func compactLogError(err error) string {
 func (h *Hub) recordProjectUpstreamSuccess(projectID string, up *project.UpstreamConfig, now time.Time) int {
 	fp := projectUpstreamFingerprint(up)
 	h.projectsMu.Lock()
-	defer h.projectsMu.Unlock()
 	if h.projectUpstreamState == nil {
 		h.projectUpstreamState = make(map[string]*projectUpstreamSyncState)
 	}
@@ -68,6 +67,7 @@ func (h *Hub) recordProjectUpstreamSuccess(projectID string, up *project.Upstrea
 			lastFetch:   now,
 			fingerprint: fp,
 		}
+		h.projectsMu.Unlock()
 		return 0
 	}
 	prevFailures := st.consecFailures
@@ -79,6 +79,10 @@ func (h *Hub) recordProjectUpstreamSuccess(projectID string, up *project.Upstrea
 	st.alertedErr = ""
 	st.lastLogAt = time.Time{}
 	st.suppressedLogs = 0
+	h.projectsMu.Unlock()
+	if prevFailures >= projectUpstreamAlertThreshold {
+		h.SyncSystemAlerts()
+	}
 	return prevFailures
 }
 
@@ -132,6 +136,9 @@ func (h *Hub) recordProjectUpstreamFailure(projectID, fp string, interval time.D
 				"error":       errMsg,
 			},
 		})
+	}
+	if consec >= projectUpstreamAlertThreshold && !h.isClosed() {
+		h.SyncSystemAlerts()
 	}
 
 	if !shouldLog {

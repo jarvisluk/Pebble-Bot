@@ -1026,3 +1026,33 @@ test('IME composition suppresses ghost prediction, background hint, and key inte
     false,
   );
 });
+
+test('ComposerPredictionTriggerController treats skipped/peer_unreachable as transient retryable', async () => {
+  const clock = createFakeClock();
+  const calls = [];
+  let response = { status: 'skipped', reason: 'peer_unreachable' };
+  const ctrl = new ComposerPredictionTriggerController({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    trigger: (botId, sessionId) => {
+      calls.push({ botId, sessionId });
+      return Promise.resolve(response);
+    },
+  });
+  const bot = { id: 'prism', name: 'Prism', busy: false, queued: 0, session: { id: 'ses_p' } };
+  const msg = { id: 'm_1', role: 'assistant', sessionId: 'ses_p', text: 'Should we merge?' };
+
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: bot, latestVisibleMessage: msg });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+
+  // Returning to chat after peer comes back online retries because peer_unreachable was not added to handledKeys.
+  response = { status: 'triggered', reason: 'started' };
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: false, composerEmpty: true, activeBot: bot, latestVisibleMessage: msg });
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: bot, latestVisibleMessage: msg });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  await Promise.resolve();
+  assert.equal(calls.length, 2);
+});

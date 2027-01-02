@@ -114,6 +114,7 @@ func captureBareRefsStatTracker(mirrorPath string) *bareRefsStatTracker {
 		mtimeNano: rootInfo.ModTime().UnixNano(),
 	})
 
+	stagingRoot := filepath.Join(refsRoot, "pebble-staging")
 	walkErr := filepath.WalkDir(refsRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -124,6 +125,9 @@ func captureBareRefsStatTracker(mirrorPath string) *bareRefsStatTracker {
 			return err
 		}
 		if d.IsDir() {
+			if p == stagingRoot {
+				return filepath.SkipDir
+			}
 			if p != refsRoot {
 				fi, ierr := d.Info()
 				if ierr != nil {

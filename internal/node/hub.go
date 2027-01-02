@@ -405,6 +405,7 @@ type NodeAgentDispatcher interface {
 }
 
 const defaultMaxIdleAgentTasks = 64
+const defaultPollOfflineTimeout = 4 * time.Second
 
 type agentTaskEntry struct {
 	nodeID, taskID string
@@ -428,6 +429,7 @@ type Registry struct {
 	agentTasks            map[string]*agentTaskEntry
 	maxIdleAgentTasks     int
 	disconnectGracePeriod time.Duration
+	pollOfflineTimeout    time.Duration
 	hooks                 NodeLifecycleHooks
 	updateOfferFn         func() NodeUpdateOffer
 	diagLogFn             func(nodeID, nodeName string, entries []diaglog.Entry)
@@ -435,7 +437,7 @@ type Registry struct {
 }
 
 func NewRegistry(onChange func()) *Registry {
-	return &Registry{nodes: make(map[string]*nodeEntry), tokenNode: make(map[string]string), pending: make(map[string]chan Result), pendingNode: make(map[string]string), agentTasks: make(map[string]*agentTaskEntry), maxIdleAgentTasks: defaultMaxIdleAgentTasks, disconnectGracePeriod: defaultDisconnectGracePeriod, onChange: onChange}
+	return &Registry{nodes: make(map[string]*nodeEntry), tokenNode: make(map[string]string), pending: make(map[string]chan Result), pendingNode: make(map[string]string), agentTasks: make(map[string]*agentTaskEntry), maxIdleAgentTasks: defaultMaxIdleAgentTasks, disconnectGracePeriod: defaultDisconnectGracePeriod, pollOfflineTimeout: defaultPollOfflineTimeout, onChange: onChange}
 }
 func (r *Registry) RemoveAgentTask(taskID string) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
@@ -505,6 +507,14 @@ func (r *Registry) SetDisconnectGracePeriod(d time.Duration) {
 	d = max(d, 0)
 	r.mu.Lock()
 	r.disconnectGracePeriod = d
+	r.mu.Unlock()
+}
+func (r *Registry) SetPollOfflineTimeout(d time.Duration) {
+	if d <= 0 {
+		d = defaultPollOfflineTimeout
+	}
+	r.mu.Lock()
+	r.pollOfflineTimeout = d
 	r.mu.Unlock()
 }
 func (r *Registry) SetLifecycleHooks(hooks NodeLifecycleHooks) {
@@ -910,15 +920,57 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 			if e.offlineTimer != nil {
 				e.offlineTimer.Stop()
 			}
-			e.offlineTimer = time.AfterFunc(4*time.Second, func() {
+			timeout := r.pollOfflineTimeout
+			if timeout <= 0 {
+				timeout = defaultPollOfflineTimeout
+			}
+			minIdle := timeout - timeout/8
+			e.offlineTimer = time.AfterFunc(timeout, func() {
 				r.mu.Lock()
 				cur := r.nodes[id]
-				if cur != e || cur.activePolls > 0 || cur.ws != nil || cur.inGrace || !cur.connected || time.Since(cur.lastSeen) < 3500*time.Millisecond {
+				if cur != e || cur.activePolls > 0 || cur.ws != nil || cur.inGrace || !cur.connected || time.Since(cur.lastSeen) < minIdle {
 					r.mu.Unlock()
 					return
 				}
-				cur.connected, cur.offlineTimer = false, nil
+				cur.connected, cur.offlineTimer, cur.reportedActiveTasks = false, nil, 0
+				type pendingFail struct {
+					callID string
+					ch     chan Result
+				}
+				var waiters []pendingFail
+				for {
+					select {
+					case cmd := <-cur.cmdCh:
+						if ch, ok := r.pending[cmd.CallID]; ok {
+							waiters = append(waiters, pendingFail{callID: cmd.CallID, ch: ch})
+							delete(r.pending, cmd.CallID)
+							delete(r.pendingNode, cmd.CallID)
+						}
+					default:
+						goto drainedPoll
+					}
+				}
+			drainedPoll:
+				for callID, nid := range r.pendingNode {
+					if nid != id {
+						continue
+					}
+					if ch, ok := r.pending[callID]; ok {
+						waiters = append(waiters, pendingFail{callID: callID, ch: ch})
+						delete(r.pending, callID)
+					}
+					delete(r.pendingNode, callID)
+				}
+				lostTasks, offlineHook := r.failNodeTasksLocked(cur)
+				r.clearPendingPromptFramesLocked(id, "")
 				r.mu.Unlock()
+				for _, w := range waiters {
+					select {
+					case w.ch <- Result{CallID: w.callID, NodeID: id, OK: false, Error: "remote device node disconnected"}:
+					default:
+					}
+				}
+				r.notifyLostTasks(id, lostTasks, offlineHook, true, "remote device node offline (poll timeout)")
 				r.notify()
 			})
 		}
@@ -1000,7 +1052,7 @@ drained:
 		default:
 		}
 	}
-	r.notifyLostTasks(id, lostTasks, offlineHook, "remote device node disconnected")
+	r.notifyLostTasks(id, lostTasks, offlineHook, wasConnected, "remote device node disconnected")
 	if wasConnected {
 		r.notify()
 	}
@@ -1093,7 +1145,7 @@ func (r *Registry) ClearAll() []string {
 		}
 	}
 	for _, entry := range lostByNode {
-		r.notifyLostTasks(entry.nodeID, entry.tasks, offlineHook, "remote device node disconnected")
+		r.notifyLostTasks(entry.nodeID, entry.tasks, offlineHook, false, "remote device node disconnected")
 	}
 	if removed > 0 {
 		r.notify()
@@ -1119,22 +1171,22 @@ func (r *Registry) failNodeTasksLocked(e *nodeEntry) ([]*agentTaskEntry, func(st
 	for tid := range e.activeTasks {
 		delete(e.activeTasks, tid)
 	}
-	if len(lost) == 0 {
-		return nil, nil
-	}
 	return lost, r.hooks.OnNodeOffline
 }
-func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlineHook func(string, []string), reason string) {
-	if len(lost) == 0 {
+func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlineHook func(string, []string), invokeWhenEmpty bool, reason string) {
+	if len(lost) == 0 && !invokeWhenEmpty {
 		return
 	}
-	lostIDs := make([]string, 0, len(lost))
-	for _, task := range lost {
-		if lostIDs = append(lostIDs, task.taskID); task.cb.OnEvent != nil {
-			task.cb.OnEvent(AgentEvent{TaskID: task.taskID, DispatchSeq: task.dispatchSeq, Type: AgentEventError, Error: reason})
+	var lostIDs []string
+	if len(lost) > 0 {
+		lostIDs = make([]string, 0, len(lost))
+		for _, task := range lost {
+			if lostIDs = append(lostIDs, task.taskID); task.cb.OnEvent != nil {
+				task.cb.OnEvent(AgentEvent{TaskID: task.taskID, DispatchSeq: task.dispatchSeq, Type: AgentEventError, Error: reason})
+			}
 		}
+		sort.Strings(lostIDs)
 	}
-	sort.Strings(lostIDs)
 	if offlineHook != nil {
 		go offlineHook(nodeID, lostIDs)
 	}

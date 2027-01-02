@@ -1170,6 +1170,9 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	var toolOrder []string
 	toolCounts := make(map[string]int)
 	var totalToolCalls int
+	lane.liveMu.Lock()
+	lane.mcpToolTelemetry = nil
+	lane.liveMu.Unlock()
 
 	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
 	lane.cancelMu.Lock()
@@ -1328,9 +1331,12 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	lane.activeSessionID, lane.activeTurn = "", 0
 	lane.turnMu.Unlock()
 	liveSnap := h.endLiveTurn(lane)
+	lane.liveMu.Lock()
+	mcpTel := lane.mcpToolTelemetry
+	lane.mcpToolTelemetry = nil
+	lane.liveMu.Unlock()
 	toolMu.Lock()
-	tools := formatToolCounts(toolOrder, toolCounts)
-	observedToolCalls := totalToolCalls
+	tools, observedToolCalls := mergeMCPToolTelemetry(toolOrder, toolCounts, mcpTel, totalToolCalls)
 	toolMu.Unlock()
 
 	return &turnInvocation{

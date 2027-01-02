@@ -892,3 +892,55 @@ func TestRuntimeUpgrade1A2A3AEndToEnd(t *testing.T) {
 	close(runner.release)
 	<-turnDone
 }
+
+func TestUpdateConfigDefaultEnabledAndRemotePeerProxyParity(t *testing.T) {
+	t.Parallel()
+	remoteDir := t.TempDir()
+	remoteSrv, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "tok-remote"},
+		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
+	}`)
+	remoteSrv.SetUpdater(update.NewManager(update.Options{StateDir: filepath.Join(remoteDir, "state"), CurrentVersion: "0.3.274"}))
+	remoteTS := httptest.NewServer(remoteSrv.srv.Handler)
+	defer remoteTS.Close()
+
+	localDir := t.TempDir()
+	localSrv, _ := newTestServer(t, `{"http":{"host":"127.0.0.1","port":0,"apiToken":"tok-local"},"sync":{"peers":[{"id":"remote-a","label":"Remote A","url":"`+remoteTS.URL+`","token":"tok-remote"}]},"bots":[{"id":"a","name":"A","harness":"opencode"}]}`)
+	localSrv.SetUpdater(update.NewManager(update.Options{StateDir: filepath.Join(localDir, "state"), CurrentVersion: "0.3.274"}))
+
+	call := func(method, path, body string) update.Status {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer tok-local")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		localSrv.srv.Handler.ServeHTTP(rec, req)
+		tbLazyF(t, rec.Code != http.StatusOK, "%s %s failed: %d %s", func() []any { return []any{method, path, rec.Code, rec.Body.String()} })
+		var st update.Status
+		tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &st), "decode status: %v")
+		return st
+	}
+
+	// Both local and remote hosts default to autoCheck=true, autoApply=true, autoFollowPeers=true.
+	localDefault := call(http.MethodGet, "/api/update", "")
+	tbFailIf(t, !localDefault.Config.AutoCheck || !localDefault.Config.AutoApply || !localDefault.Config.AutoFollowPeers, "expected local defaults enabled: %+v", localDefault.Config)
+	remoteDefault := call(http.MethodGet, "/api/update?peerId=remote-a", "")
+	tbFailIf(t, !remoteDefault.Config.AutoCheck || !remoteDefault.Config.AutoApply || !remoteDefault.Config.AutoFollowPeers, "expected remote defaults enabled: %+v", remoteDefault.Config)
+
+	// Explicit false on remote host does not affect local host and persists on remote.
+	remotePatched := call(http.MethodPatch, "/api/update/config?peerId=remote-a", `{"autoApply":false}`)
+	tbFailIf(t, remotePatched.Config.AutoApply || !remotePatched.Config.AutoCheck || !remotePatched.Config.AutoFollowPeers, "unexpected remote patched config: %+v", remotePatched.Config)
+	localAfterRemote := call(http.MethodGet, "/api/update", "")
+	tbFailIf(t, !localAfterRemote.Config.AutoApply, "remote patch should not alter local host config: %+v", localAfterRemote.Config)
+	remoteAfter := call(http.MethodGet, "/api/update?peerId=remote-a", "")
+	tbFailIf(t, remoteAfter.Config.AutoApply, "expected remote explicit false preserved: %+v", remoteAfter.Config)
+
+	// Explicit false on local host persists cleanly.
+	localPatched := call(http.MethodPatch, "/api/update/config", `{"autoApply":false}`)
+	tbFailIf(t, localPatched.Config.AutoApply, "expected local explicit false: %+v", localPatched.Config)
+	localAfter := call(http.MethodGet, "/api/update", "")
+	tbFailIf(t, localAfter.Config.AutoApply, "expected local explicit false preserved: %+v", localAfter.Config)
+}

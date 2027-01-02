@@ -6,6 +6,7 @@ import type { DeferredWakeup, QueuedItem, QueuedItemKind, ResolvedLang } from '.
 import { translate } from '../../lib/i18n';
 import { filterUserQueuedItems, isQueuedItemInHandoff } from '../../lib/chatTimeline';
 import { parseIsoMs } from '../../lib/theme';
+import { useSharedSecondTick } from '../../hooks/useSharedSecondTick';
 import { MessageReplyReference } from './MessageReplyUi';
 
 interface QueuedTrayProps {
@@ -144,20 +145,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
     [pendingWakeups]
   );
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!hasTimedWakeup) return;
-    setNowMs(Date.now());
-    const tick = () => {
-      if (!document.hidden) setNowMs(Date.now());
-    };
-    const id = window.setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [hasTimedWakeup]);
+  const nowMs = useSharedSecondTick(hasTimedWakeup);
 
   const userItems = useMemo(() => filterUserQueuedItems(items), [items]);
   const effectiveQueuedCount = items.length === 0 ? Math.max(0, Math.floor(queuedCount || 0)) : userItems.length;

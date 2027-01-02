@@ -416,3 +416,32 @@ func TestClusterJoinAndManifestRedactPeerTokens(t *testing.T) {
 		tbFailIf(t, strings.Contains(rawAfter, secret), "GET /api/cluster/manifest after join leaked secret %q: %s", secret, rawAfter)
 	}
 }
+
+func BenchmarkSyncFilePutPostApplyVC_Before(b *testing.B) {
+	rawVC := `{"host-a":12,"host-b":7,"host-c":3}`
+	recVCJSON := rawVC
+	var sink syncer.VectorClock
+	b.ReportAllocs()
+	for b.Loop() {
+		sink = syncer.ParseVectorClock(recVCJSON)
+	}
+	_ = sink
+}
+
+func BenchmarkSyncFilePutPostApplyVC_After(b *testing.B) {
+	rawVC := `{"host-a":12,"host-b":7,"host-c":3}`
+	entryVC := syncer.ParseVectorClock(rawVC)
+	recVCJSON := rawVC
+	var sink syncer.VectorClock
+	b.ReportAllocs()
+	for b.Loop() {
+		if rawVC != "" && recVCJSON == rawVC {
+			sink = entryVC
+		} else if recVCJSON != "" && recVCJSON != "{}" {
+			sink = syncer.ParseVectorClock(recVCJSON)
+		} else {
+			sink = nil
+		}
+	}
+	_ = sink
+}

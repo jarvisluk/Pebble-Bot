@@ -192,6 +192,11 @@ type Manager struct {
 	pendingToolFlush                                                                   bool
 	endTimer                                                                           *time.Timer
 	endTimerGen                                                                        uint64
+	endRetryTimer                                                                      *time.Timer
+	endRetryTimerGen                                                                   uint64
+	endRetryBaseDelay                                                                  time.Duration
+	endRetryMaxAttempts                                                                int
+	lastPushError                                                                      *PushErrorStatus
 	syncedTimers                                                                       map[string]*syncedPushTimerEntry
 	syncedTimerSeq                                                                     uint64
 	pendingCompleted                                                                   *LiveActivityContentState
@@ -215,17 +220,26 @@ type rawEvent struct {
 
 func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 	var sender Sender
+	var initErrProvider string
+	var initErr error
 	if cfg != nil && cfg.Push.IsEnabled() {
 		apnsCfg := cfg.Push.APNs
 		if apns, err := NewAPNsSender(APNsSenderOptions{KeyPath: apnsCfg.KeyPath, KeyPEM: apnsCfg.KeyPEM, KeyID: apnsCfg.KeyID, TeamID: apnsCfg.TeamID, DefaultBundle: apnsCfg.BundleID, DefaultEnv: apnsCfg.DefaultEnv}); err == nil {
 			sender = apns
 		} else if !errors.Is(err, ErrNotConfigured) {
 			log.Printf("push: apns init error: %v", err)
+			initErrProvider, initErr = "apns", err
 		} else if relay, err := NewRelaySender(cfg.Push.RelayURL, nil); err == nil {
 			sender = relay
+		} else if !errors.Is(err, ErrNotConfigured) {
+			log.Printf("push: relay init error: %v", err)
+			initErrProvider, initErr = "relay", err
 		}
 	}
 	m := NewManagerWithSender(store, sender)
+	if initErr != nil {
+		m.RecordInitError(initErrProvider, initErr)
+	}
 	if cfg != nil {
 		m.SetCategories(cfg.Push.Categories)
 	}
@@ -285,6 +299,9 @@ func (m *Manager) SetSender(sender Sender) {
 		return
 	}
 	m.sender = sender
+	if sender != nil {
+		m.lastPushError = nil
+	}
 	startWorker := sender != nil && !m.workerStarted
 	if startWorker {
 		m.workerStarted = true
@@ -529,6 +546,7 @@ func (m *Manager) Close() {
 		m.cancelStartTimerLocked()
 		m.cancelToolFlushLocked()
 		m.cancelEndTimerLocked()
+		m.cancelEndRetryTimerLocked()
 		m.cancelSyncedTimersLocked()
 		m.mu.Unlock()
 		if m.cancel != nil {
@@ -589,6 +607,116 @@ func (m *Manager) cancelSyncedTimersLocked() {
 		delete(m.pendingTakeoverTimers, k)
 	}
 }
+func pushProviderFromSender(sender Sender) string {
+	if sender == nil {
+		return "push"
+	}
+	switch strings.ToLower(strings.TrimSpace(sender.Mode())) {
+	case "direct":
+		return "apns"
+	case "relay":
+		return "relay"
+	default:
+		return strings.TrimSpace(sender.Mode())
+	}
+}
+
+func classifyPushError(sender Sender, err error) (code, provider, message string) {
+	provider = pushProviderFromSender(sender)
+	var de *DeliveryError
+	if errors.As(err, &de) && de != nil {
+		code = cmp.Or(strings.TrimSpace(de.Code), "push_send_failed")
+		provider = cmp.Or(strings.TrimSpace(de.Provider), provider)
+		message = compactPreview(cmp.Or(strings.TrimSpace(de.Message), err.Error()), 240)
+		return code, provider, message
+	}
+	raw := strings.TrimSpace(err.Error())
+	low := strings.ToLower(raw)
+	msg := compactPreview(cmp.Or(sanitizeUserFacingErrorSummary(raw), raw), 240)
+	if provider == "apns" {
+		switch {
+		case strings.Contains(low, "expiredprovidertoken") || strings.Contains(low, "invalidprovidertoken") || strings.Contains(low, "invalidprovidercertificate") || strings.Contains(low, "private key") || strings.Contains(low, "pem") || strings.Contains(low, "p8") || strings.Contains(low, "keypath") || strings.Contains(low, "ecdsa") || strings.Contains(low, "status=403") || strings.Contains(low, "status=401") || strings.Contains(low, "badcertificate"):
+			return "apns_auth_invalid", provider, msg
+		case strings.Contains(low, "status=429"):
+			return "apns_rate_limited", provider, msg
+		case strings.Contains(low, "status=500") || strings.Contains(low, "status=503"):
+			return "apns_unavailable", provider, msg
+		}
+	}
+	if provider == "relay" {
+		switch {
+		case strings.Contains(low, "status=401") || strings.Contains(low, "status=403"):
+			return "relay_auth_failed", provider, msg
+		case errors.Is(err, ErrTransient) || strings.Contains(low, "status=503") || strings.Contains(low, "status=502") || strings.Contains(low, "status=504") || strings.Contains(low, "status=429") || strings.Contains(low, "timeout") || strings.Contains(low, "deadline") || strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "eof"):
+			return "relay_unavailable", provider, msg
+		default:
+			return "relay_error", provider, msg
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "network_error", provider, msg
+	}
+	if isRetryablePushError(err) {
+		return "network_error", provider, msg
+	}
+	return "push_send_failed", provider, msg
+}
+
+// RecordInitError stores a structured push initialization error (e.g. malformed
+// APNs .p8 key or invalid relay URL) so Settings can surface why push is degraded.
+func (m *Manager) RecordInitError(provider string, err error) {
+	if m == nil || err == nil {
+		return
+	}
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	code := "push_config_invalid"
+	switch prov {
+	case "apns":
+		code = "apns_auth_invalid"
+	case "relay":
+		code = "relay_config_invalid"
+	default:
+		prov = cmp.Or(prov, "push")
+	}
+	entry := &PushErrorStatus{
+		Code:       code,
+		Message:    compactPreview(err.Error(), 240),
+		Provider:   prov,
+		OccurredAt: m.now().UTC().Format(time.RFC3339),
+	}
+	m.mu.Lock()
+	m.lastPushError = entry
+	m.mu.Unlock()
+}
+
+func (m *Manager) recordPushError(sender Sender, err error) {
+	if m == nil || err == nil {
+		return
+	}
+	if errors.Is(err, ErrInvalidToken) || errors.Is(err, context.Canceled) || errors.Is(err, ErrUnsupportedPlatform) {
+		return
+	}
+	code, provider, message := classifyPushError(sender, err)
+	entry := &PushErrorStatus{
+		Code:       code,
+		Message:    message,
+		Provider:   provider,
+		OccurredAt: m.now().UTC().Format(time.RFC3339),
+	}
+	m.mu.Lock()
+	m.lastPushError = entry
+	m.mu.Unlock()
+}
+
+func (m *Manager) clearLastPushError() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.lastPushError = nil
+	m.mu.Unlock()
+}
+
 func (m *Manager) Status() Status {
 	mode, configured := "disabled", false
 	if sender := m.activeSender(); sender != nil {
@@ -601,11 +729,21 @@ func (m *Manager) Status() Status {
 			count = len(list)
 		}
 	}
-	return Status{Configured: configured, Mode: mode, DeviceCount: count}
+	var lastErr *PushErrorStatus
+	if m != nil {
+		m.mu.Lock()
+		if m.lastPushError != nil {
+			cp := *m.lastPushError
+			lastErr = &cp
+		}
+		m.mu.Unlock()
+	}
+	return Status{Configured: configured, Mode: mode, DeviceCount: count, LastPushError: lastErr}
 }
+
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline", "primary_host_offline_alert", "system_alert":
 		return true
 	default:
 		return false
@@ -613,7 +751,7 @@ func isPushRelevantEvent(evtType string) bool {
 }
 func isAlertBearingEvent(evtType string) bool {
 	switch evtType {
-	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert":
+	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed", "primary_host_offline_alert", "system_alert":
 		return true
 	default:
 		return false
@@ -711,7 +849,98 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleRemoteHostOffline(evt.Payload)
 	case "primary_host_offline_alert":
 		m.handlePrimaryHostOfflineAlert(evt.Payload)
+	case "system_alert":
+		m.handleSystemAlertPush(evt.Payload)
 	}
+}
+
+// NotifySystemAlert enqueues a single deduplicated mobile push for a
+// system-level exception (file conflict, vault conflict, auto-rollback, etc.).
+func (m *Manager) NotifySystemAlert(payload SystemAlertPushPayload) {
+	if m == nil || m.activeSender() == nil {
+		return
+	}
+	if strings.TrimSpace(payload.Kind) == "" || strings.TrimSpace(payload.Title) == "" {
+		return
+	}
+	m.enqueueRawEvent(rawEvent{
+		Type:    "system_alert",
+		Payload: payload,
+	})
+}
+
+// ClearLocalFoldPrefix clears local fold dedup keys matching prefix so that
+// after an anomaly recovers and clears, a future recurrence can notify again.
+func (m *Manager) ClearLocalFoldPrefix(prefix string) {
+	if m == nil {
+		return
+	}
+	clean := strings.TrimSpace(prefix)
+	if clean == "" {
+		return
+	}
+	m.mu.Lock()
+	for k := range m.recentFoldedAlerts {
+		if strings.HasPrefix(k, clean) {
+			delete(m.recentFoldedAlerts, k)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) handleSystemAlertPush(payload any) {
+	var p SystemAlertPushPayload
+	switch v := payload.(type) {
+	case SystemAlertPushPayload:
+		p = v
+	case *SystemAlertPushPayload:
+		if v != nil {
+			p = *v
+		}
+	default:
+		if !decodePayload(payload, &p) {
+			return
+		}
+	}
+	kind := strings.TrimSpace(p.Kind)
+	title := compactPreview(strings.TrimSpace(p.Title), 64)
+	body := compactPreview(strings.TrimSpace(p.Body), 160)
+	if kind == "" || title == "" {
+		return
+	}
+	level := strings.TrimSpace(p.Level)
+	if level == "" {
+		level = "active"
+	}
+	collapseID := strings.TrimSpace(p.CollapseID)
+	if collapseID == "" {
+		collapseID = strings.ReplaceAll(kind, "_", "-")
+	}
+	deepLink := strings.TrimSpace(p.DeepLink)
+	if deepLink == "" {
+		deepLink = "pebble://settings/devices"
+	}
+	dedupKey := strings.TrimSpace(p.DedupKey)
+	if dedupKey == "" {
+		dedupKey = kind + ":" + buildAlertDedupKey(kind, "", "", "", APSAlert{Title: title, Body: body})
+	}
+	if !m.tryClaimLocalFoldWindow(dedupKey, projectDivergedDedupWindow) {
+		return
+	}
+	m.pushAlertWithOptions(
+		APSAlert{
+			Title: title,
+			Body:  body,
+		},
+		level,
+		collapseID,
+		deepLink,
+		"",
+		"",
+		kind,
+		dedupKey,
+		projectDivergedDedupWindow,
+	)
 }
 
 type primaryHostOfflineAlertPayload struct {
@@ -1296,6 +1525,15 @@ func (m *Manager) tryClaimLocalFoldWindow(key string, window time.Duration) bool
 	return true
 }
 
+func (m *Manager) releaseLocalFoldWindow(key string) {
+	if m == nil || key == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.recentFoldedAlerts, key)
+	m.mu.Unlock()
+}
+
 func inferHarnessLabelFromError(harnessName, rawErr string) string {
 	if h := strings.TrimSpace(harnessName); h != "" {
 		return h
@@ -1398,13 +1636,25 @@ func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, re
 	if strings.EqualFold(strings.TrimSpace(taskKind), state.TaskKindRoutine) {
 		return
 	}
-	// Product Rule: background sub-task failures are digested by the main Bot
-	// internally and must NOT bypass it to spam the user's phone lock screen.
-	// Only user-actionable failures (such as expired Harness/model login requiring
-	// re-authentication) trigger a strongly folded, human-readable alert.
+	// Product Rule: ordinary wake/receipt background sub-task failures are
+	// digested by the main Bot internally and must NOT bypass it to spam the
+	// user's phone lock screen. However:
+	// 1. User-actionable auth-expired failures trigger a strongly folded alert.
+	// 2. Standalone silent-delivery sub-tasks (which push on completion) must not
+	//    invert behavior by staying silent on failure — push a sanitized failure
+	//    alert for them too.
 	if status == state.TaskStatusFailed {
 		if harness.ClassifyError(errors.New(strings.TrimSpace(body)), "").Kind == harness.ErrorKindAuthRequired {
 			m.pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harnessName, body)
+			return
+		}
+		if delivery == state.TaskDeliverySilent && strings.TrimSpace(replyToBotID) == "" {
+			title := m.resolveBotProfile(botID, "").Name
+			if taskLabel != "" {
+				title = fmt.Sprintf("%s · %s", title, taskLabel)
+			}
+			errBody := sanitizeUserFacingErrorSummary(body)
+			m.pushAlert(APSAlert{Title: title, Body: errBody}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_failed")
 		}
 		return
 	}
@@ -1542,10 +1792,49 @@ type pushMessagePayload struct {
 	Role       string          `json:"role"`
 	From       string          `json:"from"`
 	Text       string          `json:"text"`
+	Card       *state.ChatCard `json:"card,omitempty"`
 	DurationMs int64           `json:"durationMs"`
 	Tools      []string        `json:"tools"`
 	Stage      *state.StageRef `json:"stage"`
 	CreatedAt  string          `json:"createdAt"`
+}
+
+func isBlockingInteractiveCard(card *state.ChatCard) bool {
+	if card == nil {
+		return false
+	}
+	status := strings.ToLower(strings.TrimSpace(card.Status))
+	if status != "" && status != state.ChatCardStatusPending {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(card.Code))
+	switch code {
+	case "takeover_progress":
+		// Takeovers already dispatch dedicated takeover push + Live Activity.
+		return false
+	case "task_stalled", "task_recovery_confirm", "task_recovery_offline",
+		"stale_schedule_confirm", "stale_wakeup_confirm",
+		"vault_save_proposal", "vault_save_overwrite":
+		return true
+	}
+	kind := strings.ToLower(strings.TrimSpace(card.Kind))
+	switch kind {
+	case "info", "secret_receipt":
+		return false
+	case "confirm", "choice", "config", "settings":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUrgentBlockingCardCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "task_stalled", "task_recovery_confirm", "task_recovery_offline":
+		return true
+	default:
+		return false
+	}
 }
 
 func hasSendMessageTool(tools []string) bool {
@@ -1584,7 +1873,13 @@ func (m *Manager) handleMessage(botID string, payload any, forceAlert, synced bo
 	if !decodePayload(payload, &msg) {
 		return
 	}
-	if botID = cmp.Or(botID, msg.BotID); botID == "" || !strings.EqualFold(msg.Role, "assistant") {
+	botID = cmp.Or(botID, msg.BotID)
+	if botID == "" {
+		return
+	}
+	isAssistant := strings.EqualFold(msg.Role, "assistant")
+	isBlockingCard := strings.EqualFold(msg.Role, "card") && isBlockingInteractiveCard(msg.Card)
+	if !isAssistant && !isBlockingCard {
 		return
 	}
 	if synced {
@@ -1604,6 +1899,10 @@ func (m *Manager) handleMessage(botID string, payload any, forceAlert, synced bo
 			m.scheduleSyncedMessageAlert(botID, msg, forceAlert, delay)
 			return
 		}
+	}
+	if isBlockingCard {
+		m.deliverCardAlert(botID, msg)
+		return
 	}
 	m.deliverMessageAlert(botID, msg, forceAlert)
 }
@@ -1635,12 +1934,80 @@ func (m *Manager) scheduleSyncedMessageAlert(botID string, msg pushMessagePayloa
 				}
 				delete(m.syncedTimers, key)
 				m.mu.Unlock()
+				if strings.EqualFold(msg.Role, "card") && isBlockingInteractiveCard(msg.Card) {
+					m.deliverCardAlert(botID, msg)
+					return
+				}
 				m.deliverMessageAlert(botID, msg, forceAlert)
 			})
 		}),
 	}
 	m.syncedTimers[key] = ent
 	m.mu.Unlock()
+}
+
+func (m *Manager) deliverCardAlert(botID string, msg pushMessagePayload) {
+	if msg.Card == nil {
+		return
+	}
+	card := msg.Card
+	name := cmp.Or(strings.TrimSpace(m.resolveBotProfile(botID, "").Name), "Bot")
+	taskID := strings.TrimSpace(card.TaskID)
+	taskLabel := cloneDisplayName(&activeCloneInfo{
+		TaskID: taskID,
+		Alias:  strings.TrimSpace(card.TaskAlias),
+		Title:  strings.TrimSpace(card.TaskTitle),
+	})
+	if taskLabel == "" && taskID != "" {
+		taskLabel = m.resolveTaskLabel(botID, taskID)
+	}
+	badge := compactPreview(card.Badge, 40)
+	subtitle := ""
+	switch {
+	case taskLabel != "" && badge != "":
+		subtitle = compactPreview(taskLabel+" · "+badge, 80)
+	case taskLabel != "":
+		subtitle = compactPreview(taskLabel, 80)
+	case badge != "":
+		subtitle = badge
+	}
+	body := compactPreview(card.Title, 120)
+	if body == "" {
+		body = compactPreview(card.Description, 120)
+	}
+	if body == "" {
+		body = compactPreview(msg.Text, 120)
+	}
+	body = cmp.Or(body, "Action required")
+
+	level := "active"
+	if isUrgentBlockingCardCode(card.Code) {
+		level = "time-sensitive"
+	}
+	cardID := cmp.Or(strings.TrimSpace(card.ID), strings.TrimSpace(msg.ID))
+	collapseID := "card-" + cmp.Or(cardID, botID)
+	if len(collapseID) > 64 {
+		collapseID = "card-" + botID
+	}
+	dedupKey := ""
+	dedupWindow := alertDedupWindow
+	if cardID != "" {
+		dedupKey = "card:" + cardID
+		dedupWindow = botMessageDedupWindow
+	}
+	m.pushAlertInternal(
+		APSAlert{Title: name, Subtitle: subtitle, Body: body},
+		level,
+		collapseID,
+		"pebble://bot/"+url.PathEscape(botID),
+		botID,
+		"",
+		"card",
+		dedupKey,
+		dedupWindow,
+		taskID,
+		taskLabel,
+	)
 }
 
 func (m *Manager) deliverMessageAlert(botID string, msg pushMessagePayload, forceAlert bool) {

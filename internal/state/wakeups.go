@@ -56,6 +56,8 @@ type DeferredWakeup struct {
 	CreatedByBotID  string             `json:"createdByBotId,omitempty"`
 	CreatedByTaskID string             `json:"createdByTaskId,omitempty"`
 	NextRetryAt     string             `json:"nextRetryAt,omitempty"`
+	AttemptCount    int                `json:"attemptCount,omitempty"`
+	LastError       string             `json:"lastError,omitempty"`
 	CreatedAt       string             `json:"createdAt"`
 	UpdatedAt       string             `json:"updatedAt"`
 	OriginHost      string             `json:"originHost,omitempty"`
@@ -94,7 +96,7 @@ type wakeupPendingIndex struct {
 const deferredWakeupSelectCols = `
 	id, target_kind, target_id, wait_targets_json, wait_mode,
 	fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
-	hop, created_by_bot_id, created_by_task_id, next_retry_at, created_at, updated_at, origin_host
+	hop, created_by_bot_id, created_by_task_id, next_retry_at, attempt_count, last_error, created_at, updated_at, origin_host
 `
 
 func encodeWakeupWaitTargetsJSON(targets []WakeupWaitTarget) string {
@@ -424,7 +426,7 @@ func scanDeferredWakeupRow(r rowScanner) (DeferredWakeup, error) {
 	err := r.Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
-		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt, &w.OriginHost,
+		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.AttemptCount, &w.LastError, &w.CreatedAt, &w.UpdatedAt, &w.OriginHost,
 	)
 	if err != nil {
 		return DeferredWakeup{}, err
@@ -550,6 +552,9 @@ func (s *Store) ListDeferredWakeups(filter WakeupListFilter) ([]DeferredWakeup, 
 		limit = 500
 	}
 	st := strings.ToLower(strings.TrimSpace(filter.Status))
+	if st == "all" {
+		st = ""
+	}
 	tk := strings.ToLower(strings.TrimSpace(filter.TargetKind))
 	tid := strings.TrimSpace(filter.TargetID)
 

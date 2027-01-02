@@ -106,6 +106,11 @@ internal fun looksLikeQuotaEmail(raw: String): Boolean {
     return dot > 0 && dot < domain.length - 1
 }
 
+private fun stripQuotaHostPrefix(raw: String): String {
+    val s = raw.trim()
+    return if (s.lowercase(Locale.US).startsWith("host:")) s.substring(5).trim() else s
+}
+
 internal fun lookupQuotaAccountAlias(
     aliases: Map<String, String>,
     peerId: String,
@@ -113,16 +118,20 @@ internal fun lookupQuotaAccountAlias(
 ): String {
     if (aliases.isEmpty()) return ""
     val p = peerId.trim()
+    val barePeer = stripQuotaHostPrefix(p)
     val hRaw = harnessId.trim()
     val hNorm = hRaw.lowercase(Locale.US)
-    if (p.isEmpty() || hNorm.isEmpty()) return ""
+    if (barePeer.isEmpty() || hNorm.isEmpty()) return ""
     aliases["$p:$hNorm"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
     if (hRaw != hNorm) {
         aliases["$p:$hRaw"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
     }
-    val targetLower = "${p.lowercase(Locale.US)}:$hNorm"
+    if (barePeer != p) {
+        aliases["$barePeer:$hNorm"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    }
+    val targetLower = "${barePeer.lowercase(Locale.US)}:$hNorm"
     for ((k, v) in aliases) {
-        if (k.trim().lowercase(Locale.US) == targetLower) {
+        if (stripQuotaHostPrefix(k).lowercase(Locale.US) == targetLower) {
             val trimmed = v.trim()
             if (trimmed.isNotEmpty()) return trimmed
         }
@@ -138,7 +147,9 @@ internal fun looksLikeQuotaSecretToken(raw: String): Boolean {
         s.startsWith("pk-") ||
         s.startsWith("rk-") ||
         s.startsWith("ghp_") ||
+        s.startsWith("gho_") ||
         s.startsWith("gsk_") ||
+        s.startsWith("aiza") ||
         s.startsWith("bearer ")
 }
 
@@ -209,7 +220,7 @@ internal fun resolveQuotaAccountIdentity(
 
     return QuotaAccountIdentity(
         dedupKey = "$h|host|$pLower",
-        displayAccount = acct,
+        displayAccount = "",
         isAttributed = false,
         hasAutomaticIdentity = false,
         unaliasedHostName = cleanHost,

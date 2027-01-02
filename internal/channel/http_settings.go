@@ -708,7 +708,9 @@ func settingsPatchFields(body settingsBody) []string {
 	return fields
 }
 func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+	p := authPrincipalFromRequest(r)
+	isDryRun := queryBool(r, "dryRun")
+	if (!isBotPrincipal(p) || isDryRun) && s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
 		return
 	}
 	var body settingsBody
@@ -734,8 +736,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		nextPrimaryBotID = trimmed
 	}
-	p := authPrincipalFromRequest(r)
-	isDryRun := queryBool(r, "dryRun")
 	if body.CoordinatorCanApprove != nil && !canPrincipalProxyPeer(p) {
 		writeForbidden(w, "approval_permission_required", "only an administrator or full-access device can change global coordinatorCanApprove")
 		return
@@ -1300,6 +1300,14 @@ func (s *HTTPServer) handleTestBackgroundModel(w http.ResponseWriter, r *http.Re
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
+	if !isPeerForwardedRequest(r) {
+		if target, err := s.hub.ResolveBackgroundModelTarget("", patch); err == nil {
+			if res, handled := s.tryForwardBackgroundModelTest(ctx, r, "/api/settings/background-model/test", target, patch); handled {
+				writeJSON(w, http.StatusOK, res)
+				return
+			}
+		}
+	}
 	res := s.hub.TestBackgroundModel(ctx, patch)
 	writeJSON(w, http.StatusOK, res)
 }
@@ -1315,6 +1323,14 @@ func (s *HTTPServer) handleTestVoicePolishModel(w http.ResponseWriter, r *http.R
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
+	if !isPeerForwardedRequest(r) {
+		if target, err := s.hub.ResolveVoicePolishTarget(patch); err == nil {
+			if res, handled := s.tryForwardBackgroundModelTest(ctx, r, "/api/settings/voice-polish-model/test", target, patch); handled {
+				writeJSON(w, http.StatusOK, res)
+				return
+			}
+		}
+	}
 	res := s.hub.TestVoicePolishModel(ctx, patch)
 	writeJSON(w, http.StatusOK, res)
 }
@@ -1331,6 +1347,18 @@ func (s *HTTPServer) handleVoicePolish(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Text) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "text is required"})
 		return
+	}
+	if !isPeerForwardedRequest(r) {
+		if target, err := s.hub.ResolveVoicePolishTarget(nil); err == nil {
+			if fwdRes, handled, fwdErr := s.tryForwardVoicePolish(r.Context(), r, target, req); handled {
+				if fwdErr != nil {
+					writeJSON(w, http.StatusBadGateway, map[string]any{"error": fwdErr.Error()})
+					return
+				}
+				writeJSON(w, http.StatusOK, fwdRes)
+				return
+			}
+		}
 	}
 	res, err := s.hub.PolishVoiceTranscript(r.Context(), req)
 	if err != nil {

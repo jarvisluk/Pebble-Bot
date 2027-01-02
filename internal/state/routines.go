@@ -514,20 +514,30 @@ func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	return s.HasDailyRunOnDateInLocation(botID, routineID, localDate, time.Local)
 }
 func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
+	if s == nil || s.reader() == nil {
+		return false
+	}
 	zzSet(loc == nil, &loc, time.Local)
+	dateStr := strings.TrimSpace(localDate)
+	dayStart, err := time.ParseInLocation("2006-01-02", dateStr, loc)
+	if err != nil {
+		return false
+	}
+	startUTC := formatFixedUTC(dayStart.UTC())
+	endUTC := formatFixedUTC(dayStart.AddDate(0, 0, 1).UTC())
 	rows, err := s.reader().Query(
 		`
 		SELECT started_at
 		FROM routine_runs
 		WHERE bot_id = ? AND routine_id = ? AND trigger = 'schedule'
 		  AND status != 'cancelled'
+		  AND started_at >= ? AND started_at < ?
 		  AND slot_key NOT LIKE '%:interval:%'
 		  AND slot_key NOT LIKE '%:cron:%'
 		  AND slot_key NOT LIKE '%:once:%'
 		ORDER BY started_at DESC, rowid DESC
-		LIMIT 20
 	`,
-		botID, routineID,
+		botID, routineID, startUTC, endUTC,
 	)
 	if err != nil {
 		return false
@@ -539,11 +549,11 @@ func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, 
 			continue
 		}
 		if t, err := time.Parse(time.RFC3339Nano, startedAt); err == nil {
-			if t.In(loc).Format("2006-01-02") == localDate {
+			if t.In(loc).Format("2006-01-02") == dateStr {
 				return true
 			}
 		} else if t, err := time.Parse(time.RFC3339, startedAt); err == nil {
-			if t.In(loc).Format("2006-01-02") == localDate {
+			if t.In(loc).Format("2006-01-02") == dateStr {
 				return true
 			}
 		}

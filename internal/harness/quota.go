@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,9 +117,12 @@ var (
 	quotaInflight            = make(map[string]*quotaInflightCall)
 	claudePassiveMu        sync.RWMutex
 	claudePassiveQuota     *HarnessQuota
-	quotaExecFunc          = defaultQuotaExec
-	quotaHTTPClient        = newQuotaHTTPClient()
-	quotaCodexRPCFn        = defaultQueryCodexRateLimits
+	quotaExecFunc           = defaultQuotaExec
+	defaultQuotaExecPtr     = reflect.ValueOf(defaultQuotaExec).Pointer()
+	quotaAgyLoginStatusFn   = defaultQueryAgyLoginStatus
+	quotaClaudeAuthStatusFn = defaultQueryClaudeAuthStatus
+	quotaHTTPClient         = newQuotaHTTPClient()
+	quotaCodexRPCFn         = defaultQueryCodexRateLimits
 	deepseekBalURL         = "https://api.deepseek.com/user/balance"
 	xaiManagementBase      = "https://management-api.x.ai"
 	quotaNowFunc           = time.Now
@@ -646,6 +650,11 @@ func ensureQuotaDiskLoadedLocked() {
 		if ttl <= 0 {
 			ttl = quotaCacheTTL
 		}
+		// Legacy v1 disk caches predate automatic agy/claude account extraction;
+		// mark ok snapshots missing Account as stale so they revalidate once on upgrade.
+		if disk.Version < 2 && ent.Quota.Status == "ok" && strings.TrimSpace(ent.Quota.Account) == "" && (k == "agy" || k == "claude" || k == "codex") {
+			ttl = 0
+		}
 		fetched := time.Unix(ent.FetchedUnix, 0)
 		quotaCache[k] = quotaCacheEntry{
 			quota:         ent.Quota,
@@ -666,7 +675,7 @@ func ensureQuotaDiskLoadedLocked() {
 
 func snapshotQuotaCacheLocked() quotaDiskFile {
 	out := quotaDiskFile{
-		Version: 1,
+		Version: 2,
 		Entries: make(map[string]quotaDiskEntry, len(quotaCache)),
 	}
 	for k, ent := range quotaCache {
@@ -920,7 +929,7 @@ func queryHarnessQuotaLive(ctx context.Context, kind, label string) HarnessQuota
 	case "codex":
 		return queryCodexQuota(ctx, binPath, base)
 	case "claude":
-		return queryClaudeQuota(ctx, base)
+		return queryClaudeQuota(ctx, binPath, base)
 	case "grok":
 		return queryGrokQuota(ctx, base)
 	case "dsh":
@@ -1041,12 +1050,14 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 			base.Status = "error"
 			base.ErrorCode = "account_restricted"
 			base.Error = quotaErrorSummary(combined, 240)
+			base.Account = detectAgyAccount(ctx, binPath)
 			return base
 		}
 		if isRateLimitErrorText(combined) {
 			base.Status = "error"
 			base.ErrorCode = "rate_limited"
 			base.Error = quotaErrorSummary(combined, 180)
+			base.Account = detectAgyAccount(ctx, binPath)
 			return base
 		}
 		if isAuthErrorText(combined) {
@@ -1059,6 +1070,7 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 			base.Status = "error"
 			base.ErrorCode = "fetch_failed"
 			base.Error = quotaErrorSummary(combined, 180)
+			base.Account = detectAgyAccount(ctx, binPath)
 			return base
 		}
 	}
@@ -1073,6 +1085,7 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 			base.Status = "error"
 			base.ErrorCode = "account_restricted"
 			base.Error = quotaErrorSummary(combined, 240)
+			base.Account = detectAgyAccount(ctx, binPath)
 			return base
 		}
 		if isAuthErrorText(combined) {
@@ -1098,12 +1111,14 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 			base.Status = "error"
 			base.ErrorCode = "account_restricted"
 			base.Error = quotaErrorSummary(parsed.Error, 240)
+			base.Account = detectAgyAccount(ctx, binPath)
 			return base
 		}
 		if isRateLimitErrorText(parsed.Error) {
 			base.Status = "error"
 			base.ErrorCode = "rate_limited"
 			base.Error = quotaErrorSummary(parsed.Error, 180)
+			base.Account = detectAgyAccount(ctx, binPath)
 			return base
 		}
 		if isAuthErrorText(parsed.Error) {
@@ -1115,6 +1130,7 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 		base.Status = "error"
 		base.ErrorCode = "fetch_failed"
 		base.Error = quotaErrorSummary(parsed.Error, 180)
+		base.Account = detectAgyAccount(ctx, binPath)
 		return base
 	}
 	groups := make([]QuotaGroup, 0, len(parsed.Command.Data.Groups))
@@ -1146,13 +1162,85 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 	}
 	base.Status = "ok"
 	base.AuthStatus = "ready"
-	if acct := cmpOr(strings.TrimSpace(parsed.Command.Data.Account), strings.TrimSpace(parsed.Command.Data.Email)); acct != "" {
+	if acct := cmpOr(strings.TrimSpace(parsed.Command.Data.Account), strings.TrimSpace(parsed.Command.Data.Email)); acct != "" && !LooksLikeQuotaSecretToken(acct) {
 		base.Account = acct
-	} else if acct := detectAgyAccountLabel(); acct != "" {
+	} else if acct := detectAgyAccount(ctx, binPath); acct != "" {
 		base.Account = acct
 	}
 	base.Groups = groups
 	return base
+}
+
+func extractFirstEmailFromText(raw string) string {
+	for _, field := range strings.Fields(raw) {
+		cand := strings.Trim(field, "()[]{}<>\"'.,;:!?")
+		if LooksLikeEmail(cand) {
+			return strings.ToLower(cand)
+		}
+	}
+	return ""
+}
+
+// parseAgyLoginStatusAccount extracts the signed-in Google email from `agy login --status`
+// output (e.g. "Signed in as user@example.com (Google OAuth)." or JSON) while rejecting
+// non-email strings and API keys/secret tokens.
+func parseAgyLoginStatusAccount(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if obj := extractJSONObject([]byte(trimmed)); len(obj) > 0 {
+		var doc struct {
+			LoggedIn *bool  `json:"loggedIn"`
+			SignedIn *bool  `json:"signedIn"`
+			Email    string `json:"email"`
+			Account  string `json:"account"`
+			Active   string `json:"active"`
+		}
+		if json.Unmarshal(obj, &doc) == nil {
+			if (doc.LoggedIn != nil && !*doc.LoggedIn) || (doc.SignedIn != nil && !*doc.SignedIn) {
+				return ""
+			}
+			for _, cand := range []string{doc.Email, doc.Account, doc.Active} {
+				if LooksLikeEmail(cand) {
+					return strings.ToLower(strings.TrimSpace(cand))
+				}
+			}
+		}
+	}
+	low := strings.ToLower(trimmed)
+	if strings.Contains(low, "not signed in") || strings.Contains(low, "not logged in") {
+		return ""
+	}
+	return extractFirstEmailFromText(trimmed)
+}
+
+func defaultQueryAgyLoginStatus(ctx context.Context, binPath string) string {
+	if strings.TrimSpace(binPath) == "" {
+		return ""
+	}
+	// When unit tests override quotaExecFunc without overriding quotaAgyLoginStatusFn,
+	// avoid shelling out to a host `agy` binary on the developer machine.
+	if reflect.ValueOf(quotaExecFunc).Pointer() != defaultQuotaExecPtr {
+		return ""
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ""
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	code, stdout, stderr, err := defaultQuotaExec(subCtx, binPath, "login", "--status")
+	if err != nil || code != 0 {
+		return ""
+	}
+	return parseAgyLoginStatusAccount(string(stdout) + "\n" + string(stderr))
+}
+
+func detectAgyAccount(ctx context.Context, binPath string) string {
+	if acct := strings.TrimSpace(quotaAgyLoginStatusFn(ctx, binPath)); acct != "" && !LooksLikeQuotaSecretToken(acct) {
+		return acct
+	}
+	return detectAgyAccountLabel()
 }
 
 func detectAgyAccountLabel() string {
@@ -1173,7 +1261,7 @@ func detectAgyAccountLabel() string {
 			Email  string `json:"email"`
 		}
 		if json.Unmarshal(raw, &doc) == nil {
-			if v := cmpOr(strings.TrimSpace(doc.Active), strings.TrimSpace(doc.Email)); v != "" {
+			if v := cmpOr(strings.TrimSpace(doc.Active), strings.TrimSpace(doc.Email)); v != "" && !LooksLikeQuotaSecretToken(v) {
 				return v
 			}
 		}
@@ -1249,6 +1337,26 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 		}
 	}
 
+	res, parseErr := parseCodexAppServerStream(stdout)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	if res != nil {
+		return res, nil
+	}
+	if cctx.Err() != nil {
+		return nil, cctx.Err()
+	}
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return nil, errors.New(msg)
+	}
+	return nil, errors.New("codex app-server closed without rateLimits response")
+}
+
+// parseCodexAppServerStream reads JSON-RPC responses from `codex app-server`, handling
+// out-of-order delivery between id=2 (account/read) and id=3 (account/rateLimits/read)
+// so account email is never silently dropped when rateLimits returns first.
+func parseCodexAppServerStream(r io.Reader) (*codexRateLimitsResult, error) {
 	type rpcResp struct {
 		ID     json.RawMessage `json:"id"`
 		Result json.RawMessage `json:"result"`
@@ -1257,9 +1365,15 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	scanner := bufio.NewScanner(stdout)
+	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-	var accountLabel string
+	var (
+		accountLabel  string
+		gotAccount    bool
+		gotRateLimits bool
+		rateRes       *codexRateLimitsResult
+		rateErr       error
+	)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "{") {
@@ -1270,42 +1384,57 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 			continue
 		}
 		idStr := strings.TrimSpace(string(msg.ID))
-		if idStr == "2" && msg.Error == nil && len(msg.Result) > 0 {
-			var acctResp struct {
-				Account *struct {
-					Email    string `json:"email"`
-					Name     string `json:"name"`
-					Username string `json:"username"`
-					Type     string `json:"type"`
-				} `json:"account"`
+		if idStr == "2" {
+			gotAccount = true
+			if msg.Error == nil && len(msg.Result) > 0 {
+				var acctResp struct {
+					Account *struct {
+						Email    string `json:"email"`
+						Name     string `json:"name"`
+						Username string `json:"username"`
+						Type     string `json:"type"`
+					} `json:"account"`
+				}
+				if json.Unmarshal(msg.Result, &acctResp) == nil && acctResp.Account != nil {
+					cand := cmpOr(strings.TrimSpace(acctResp.Account.Email), cmpOr(strings.TrimSpace(acctResp.Account.Username), strings.TrimSpace(acctResp.Account.Name)))
+					if cand != "" && !LooksLikeQuotaSecretToken(cand) {
+						accountLabel = cand
+					}
+				}
 			}
-			if json.Unmarshal(msg.Result, &acctResp) == nil && acctResp.Account != nil {
-				accountLabel = cmpOr(strings.TrimSpace(acctResp.Account.Email), cmpOr(strings.TrimSpace(acctResp.Account.Username), strings.TrimSpace(acctResp.Account.Name)))
+			if gotRateLimits {
+				break
 			}
 			continue
 		}
 		if idStr != "3" {
 			continue
 		}
+		gotRateLimits = true
 		if msg.Error != nil {
-			return nil, fmt.Errorf("%s", msg.Error.Message)
+			rateErr = fmt.Errorf("%s", msg.Error.Message)
+		} else {
+			var res codexRateLimitsResult
+			if err := json.Unmarshal(msg.Result, &res); err != nil {
+				rateErr = err
+			} else {
+				rateRes = &res
+			}
 		}
-		var res codexRateLimitsResult
-		if err := json.Unmarshal(msg.Result, &res); err != nil {
-			return nil, err
+		if gotAccount {
+			break
 		}
-		if accountLabel != "" {
-			res.Account = accountLabel
+	}
+	if rateErr != nil {
+		return nil, rateErr
+	}
+	if rateRes != nil {
+		if accountLabel != "" && strings.TrimSpace(rateRes.Account) == "" {
+			rateRes.Account = accountLabel
 		}
-		return &res, nil
+		return rateRes, nil
 	}
-	if cctx.Err() != nil {
-		return nil, cctx.Err()
-	}
-	if msg := strings.TrimSpace(stderr.String()); msg != "" {
-		return nil, errors.New(msg)
-	}
-	return nil, errors.New("codex app-server closed without rateLimits response")
+	return nil, nil
 }
 
 func detectCodexAccountFromAuthFile() string {
@@ -1326,7 +1455,7 @@ func detectCodexAccountFromAuthFile() string {
 	if json.Unmarshal(raw, &doc) != nil {
 		return ""
 	}
-	if email := strings.TrimSpace(doc.Email); email != "" {
+	if email := strings.TrimSpace(doc.Email); email != "" && !LooksLikeQuotaSecretToken(email) {
 		return email
 	}
 	if doc.Tokens == nil || strings.TrimSpace(doc.Tokens.IDToken) == "" {
@@ -1336,18 +1465,30 @@ func detectCodexAccountFromAuthFile() string {
 	if len(parts) < 2 {
 		return ""
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	seg := strings.TrimRight(parts[1], "=")
+	payload, err := base64.RawURLEncoding.DecodeString(seg)
 	if err != nil {
 		return ""
 	}
 	var claims struct {
-		Email string `json:"email"`
-		Name  string `json:"name"`
+		Email   string `json:"email"`
+		Name    string `json:"name"`
+		Profile *struct {
+			Email string `json:"email"`
+		} `json:"https://api.openai.com/profile"`
 	}
 	if json.Unmarshal(payload, &claims) != nil {
 		return ""
 	}
-	return cmpOr(strings.TrimSpace(claims.Email), strings.TrimSpace(claims.Name))
+	profileEmail := ""
+	if claims.Profile != nil {
+		profileEmail = strings.TrimSpace(claims.Profile.Email)
+	}
+	cand := cmpOr(strings.TrimSpace(claims.Email), cmpOr(profileEmail, strings.TrimSpace(claims.Name)))
+	if LooksLikeQuotaSecretToken(cand) {
+		return ""
+	}
+	return cand
 }
 
 func formatCodexWindow(mins int) (windowKey, label string) {
@@ -1408,6 +1549,11 @@ func queryCodexQuota(ctx context.Context, binPath string, base HarnessQuota) Har
 	}
 	res, err := quotaCodexRPCFn(ctx, binPath)
 	if err != nil {
+		if hasAuthFile {
+			if acct := detectCodexAccountFromAuthFile(); acct != "" {
+				base.Account = acct
+			}
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			base.Status = "error"
 			base.ErrorCode = "timeout"
@@ -1426,6 +1572,13 @@ func queryCodexQuota(ctx context.Context, binPath string, base HarnessQuota) Har
 		return base
 	}
 	if res == nil || (res.RateLimits == nil && len(res.RateLimitsByLimitID) == 0) {
+		if res != nil && strings.TrimSpace(res.Account) != "" && !LooksLikeQuotaSecretToken(res.Account) {
+			base.Account = strings.TrimSpace(res.Account)
+		} else if hasAuthFile {
+			if acct := detectCodexAccountFromAuthFile(); acct != "" {
+				base.Account = acct
+			}
+		}
 		base.Status = "error"
 		base.ErrorCode = "fetch_failed"
 		base.Error = "Empty rateLimits response from Codex"
@@ -1663,7 +1816,65 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-func queryClaudeQuota(_ context.Context, base HarnessQuota) HarnessQuota {
+// parseClaudeAuthStatusAccount extracts the signed-in email and subscription plan from
+// the official `claude auth status` JSON output (never reading credential files or OAuth tokens).
+func parseClaudeAuthStatusAccount(raw string) (email, plan string) {
+	obj := extractJSONObject([]byte(raw))
+	if len(obj) == 0 {
+		return "", ""
+	}
+	var doc struct {
+		LoggedIn         *bool  `json:"loggedIn"`
+		Email            string `json:"email"`
+		AccountEmail     string `json:"accountEmail"`
+		SubscriptionType string `json:"subscriptionType"`
+		Account          *struct {
+			Email string `json:"email"`
+		} `json:"account"`
+		User *struct {
+			Email string `json:"email"`
+		} `json:"user"`
+	}
+	if json.Unmarshal(obj, &doc) != nil {
+		return "", ""
+	}
+	if doc.LoggedIn != nil && !*doc.LoggedIn {
+		return "", ""
+	}
+	candidates := []string{doc.Email, doc.AccountEmail}
+	if doc.Account != nil {
+		candidates = append(candidates, doc.Account.Email)
+	}
+	if doc.User != nil {
+		candidates = append(candidates, doc.User.Email)
+	}
+	for _, cand := range candidates {
+		if LooksLikeEmail(cand) {
+			email = strings.ToLower(strings.TrimSpace(cand))
+			break
+		}
+	}
+	if p := strings.TrimSpace(doc.SubscriptionType); p != "" && !LooksLikeQuotaSecretToken(p) {
+		plan = p
+	}
+	return email, plan
+}
+
+func defaultQueryClaudeAuthStatus(ctx context.Context, binPath string) (string, string) {
+	if strings.TrimSpace(binPath) == "" {
+		return "", ""
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return "", ""
+	}
+	code, out, err := runAuthCheckFunc(ctx, binPath, "auth", "status")
+	if err != nil || code != 0 {
+		return "", ""
+	}
+	return parseClaudeAuthStatusAccount(out)
+}
+
+func queryClaudeQuota(ctx context.Context, binPath string, base HarnessQuota) HarnessQuota {
 	claudePassiveMu.RLock()
 	var snap *HarnessQuota
 	if claudePassiveQuota != nil {
@@ -1672,6 +1883,27 @@ func queryClaudeQuota(_ context.Context, base HarnessQuota) HarnessQuota {
 	}
 	claudePassiveMu.RUnlock()
 	if snap != nil {
+		if strings.TrimSpace(snap.Account) == "" && strings.TrimSpace(binPath) != "" {
+			email, plan := quotaClaudeAuthStatusFn(ctx, binPath)
+			if email != "" || (snap.Plan == "" && plan != "") {
+				if email != "" {
+					snap.Account = email
+				}
+				if snap.Plan == "" && plan != "" {
+					snap.Plan = plan
+				}
+				claudePassiveMu.Lock()
+				if claudePassiveQuota != nil {
+					if email != "" && strings.TrimSpace(claudePassiveQuota.Account) == "" {
+						claudePassiveQuota.Account = email
+					}
+					if plan != "" && strings.TrimSpace(claudePassiveQuota.Plan) == "" {
+						claudePassiveQuota.Plan = plan
+					}
+				}
+				claudePassiveMu.Unlock()
+			}
+		}
 		nowUTC := quotaNowFunc().UTC()
 		if fetchedAt, ferr := time.Parse(time.RFC3339, strings.TrimSpace(snap.FetchedAt)); ferr == nil {
 			rolledAny := false
@@ -1710,6 +1942,9 @@ func queryGrokQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
 	teamID := strings.TrimSpace(os.Getenv("XAI_TEAM_ID"))
 	if mgmtKey != "" && teamID != "" {
 		base.Source = "xai_management_api"
+		if !LooksLikeQuotaSecretToken(teamID) {
+			base.Account = "team:" + teamID
+		}
 		endpoint := strings.TrimRight(xaiManagementBase, "/") + "/v1/billing/teams/" + teamID + "/prepaid/balance"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {

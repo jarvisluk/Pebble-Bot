@@ -351,6 +351,14 @@ func TestHealthEndpointFlagsMemoryDreamError(t *testing.T) {
 	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "_system", RoutineID: "memory_dream", RoutineName: "Memory Dream", Trigger: "schedule", Status: "ok", StartedAt: now.Add(-30 * time.Second).Format(state.FixedWidthUTCFormat), FinishedAt: now.Format(state.FixedWidthUTCFormat)})))
 	_, recovReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
 	tbFailIf(t, !recovReport.Healthy || len(recovReport.Issues) != 0, "expected memory_dream_error to clear after ok run, got %+v", recovReport)
+
+	// Morning notice failures also surface cleanly in health and clear upon ok run.
+	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "_system", RoutineID: "memory_dream_notice", RoutineName: "Dream Morning Notice", Trigger: "schedule", Status: "error", Error: "card delivery failed", StartedAt: now.Add(-20 * time.Second).Format(state.FixedWidthUTCFormat), FinishedAt: now.Add(-15 * time.Second).Format(state.FixedWidthUTCFormat)})))
+	_, noticeErrReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	tbFailIf(t, noticeErrReport.Healthy || len(noticeErrReport.Issues) != 1 || noticeErrReport.Issues[0].Code != "memory_dream_notice_error", "expected memory_dream_notice_error issue, got %+v", noticeErrReport)
+	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "_system", RoutineID: "memory_dream_notice", RoutineName: "Dream Morning Notice", Trigger: "schedule", Status: "ok", StartedAt: now.Add(-5 * time.Second).Format(state.FixedWidthUTCFormat), FinishedAt: now.Format(state.FixedWidthUTCFormat)})))
+	_, noticeRecov := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	tbFailIf(t, !noticeRecov.Healthy || len(noticeRecov.Issues) != 0, "expected memory_dream_notice_error to clear after ok run, got %+v", noticeRecov)
 }
 
 type blockingHealthHarness struct {

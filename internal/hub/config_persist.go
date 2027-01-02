@@ -3,12 +3,17 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"time"
 )
 
-const defaultConfigPersistCoalesceDelay = 25 * time.Millisecond
+const (
+	defaultConfigPersistCoalesceDelay = 25 * time.Millisecond
+	defaultConfigPersistMaxRetries    = 5
+	defaultConfigPersistMaxRetryDelay = 5 * time.Second
+)
 
 type configPersistOp struct {
 	key string
@@ -26,14 +31,87 @@ type configPersistFlusher struct {
 	projectRoot   string
 	timer         *time.Timer
 	coalesceDelay time.Duration
+	maxRetries    int
+	maxRetryDelay time.Duration
+	retryAttempt  int
 	batchDepth    int
 	needsFsync    bool
 	closed        bool
+	lastErr       error
+	lastErrAt     time.Time
+	errorCount    int64
+	onError       func(error)
 }
 
 func newConfigPersistFlusher() *configPersistFlusher {
 	return &configPersistFlusher{
 		coalesceDelay: defaultConfigPersistCoalesceDelay,
+		maxRetries:    defaultConfigPersistMaxRetries,
+		maxRetryDelay: defaultConfigPersistMaxRetryDelay,
+	}
+}
+
+func (f *configPersistFlusher) setOnError(fn func(error)) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.onError = fn
+	f.mu.Unlock()
+}
+
+func (f *configPersistFlusher) lastError() (error, int64) {
+	if f == nil {
+		return nil, 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastErr, f.errorCount
+}
+
+func (f *configPersistFlusher) recordError(err error) {
+	if f == nil || err == nil {
+		return
+	}
+	f.mu.Lock()
+	f.lastErr = err
+	f.lastErrAt = time.Now().UTC()
+	f.errorCount++
+	cb := f.onError
+	f.mu.Unlock()
+	if cb != nil {
+		cb(err)
+	}
+}
+
+func (f *configPersistFlusher) clearError() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.lastErr = nil
+	f.retryAttempt = 0
+	f.mu.Unlock()
+}
+
+func (f *configPersistFlusher) scheduleBackgroundFlushLocked(delay time.Duration) {
+	if f.closed || f.timer != nil {
+		return
+	}
+	if delay <= 0 {
+		delay = f.coalesceDelay
+		if delay <= 0 {
+			delay = defaultConfigPersistCoalesceDelay
+		}
+	}
+	f.timer = time.AfterFunc(delay, func() {
+		f.flushBackground()
+	})
+}
+
+func (f *configPersistFlusher) flushBackground() {
+	if err := f.flushInternal(true); err != nil {
+		log.Printf("[config-persist] background config flush failed: %v", err)
 	}
 }
 
@@ -45,12 +123,17 @@ func (f *configPersistFlusher) enqueue(cfgPath, projectRoot, key string, fn func
 	if f.closed {
 		f.mu.Unlock()
 		f.execMu.Lock()
-		_ = config.UpdateRaw(&config.HubConfig{ConfigPath: cfgPath, ProjectRoot: projectRoot}, fn)
+		err := config.UpdateRaw(&config.HubConfig{ConfigPath: cfgPath, ProjectRoot: projectRoot}, fn)
 		f.execMu.Unlock()
+		if err != nil {
+			log.Printf("[config-persist] synchronous fallback persist failed (%s): %v", cfgPath, err)
+			f.recordError(err)
+		}
 		return
 	}
 	f.cfgPath = cfgPath
 	f.projectRoot = projectRoot
+	f.retryAttempt = 0
 	if key != "" {
 		// Remove any older pending op with the same key and append at the end
 		// to preserve causal ordering relative to unkeyed ops while coalescing.
@@ -63,18 +146,67 @@ func (f *configPersistFlusher) enqueue(cfgPath, projectRoot, key string, fn func
 	}
 	f.ops = append(f.ops, configPersistOp{key: key, fn: fn})
 	if f.batchDepth == 0 && f.timer == nil {
-		delay := f.coalesceDelay
-		if delay <= 0 {
-			delay = defaultConfigPersistCoalesceDelay
-		}
-		f.timer = time.AfterFunc(delay, func() {
-			_ = f.flush()
-		})
+		f.scheduleBackgroundFlushLocked(0)
 	}
 	f.mu.Unlock()
 }
 
 func (f *configPersistFlusher) flush() error {
+	return f.flushInternal(false)
+}
+
+func (f *configPersistFlusher) requeueFailedOpsLocked(failedOps []configPersistOp, restoreFsync bool) {
+	if restoreFsync {
+		f.needsFsync = true
+	}
+	if len(failedOps) > 0 {
+		// Keep newer ops with the same coalescing key while preserving causal order.
+		newerKeys := make(map[string]struct{}, len(f.ops))
+		for _, op := range f.ops {
+			if op.key != "" {
+				newerKeys[op.key] = struct{}{}
+			}
+		}
+		kept := make([]configPersistOp, 0, len(failedOps)+len(f.ops))
+		for _, op := range failedOps {
+			if op.key != "" {
+				if _, superseded := newerKeys[op.key]; superseded {
+					continue
+				}
+			}
+			kept = append(kept, op)
+		}
+		f.ops = append(kept, f.ops...)
+	}
+}
+
+func (f *configPersistFlusher) scheduleRetryAfterFailureLocked(cfgPath string, opCount int, err error) {
+	maxRetries := f.maxRetries
+	if maxRetries <= 0 {
+		maxRetries = defaultConfigPersistMaxRetries
+	}
+	if f.closed || f.retryAttempt >= maxRetries {
+		log.Printf("[config-persist] giving up background config persist after %d attempt(s) (%s, ops=%d): %v", f.retryAttempt, cfgPath, opCount, err)
+		return
+	}
+	base := f.coalesceDelay
+	if base <= 0 {
+		base = defaultConfigPersistCoalesceDelay
+	}
+	maxDelay := f.maxRetryDelay
+	if maxDelay <= 0 {
+		maxDelay = defaultConfigPersistMaxRetryDelay
+	}
+	delay := base << f.retryAttempt
+	if delay <= 0 || delay > maxDelay {
+		delay = maxDelay
+	}
+	f.retryAttempt++
+	log.Printf("[config-persist] scheduling retry %d/%d in %s (%s, ops=%d): %v", f.retryAttempt, maxRetries, delay, cfgPath, opCount, err)
+	f.scheduleBackgroundFlushLocked(delay)
+}
+
+func (f *configPersistFlusher) flushInternal(fromBackground bool) error {
 	if f == nil {
 		return nil
 	}
@@ -91,7 +223,19 @@ func (f *configPersistFlusher) flush() error {
 		f.mu.Unlock()
 		f.execMu.Unlock()
 		if needSync && cfgPath != "" {
-			return config.SyncFile(cfgPath)
+			if err := config.SyncFile(cfgPath); err != nil {
+				f.recordError(err)
+				if fromBackground {
+					f.mu.Lock()
+					if !f.closed {
+						f.needsFsync = true
+						f.scheduleRetryAfterFailureLocked(cfgPath, 0, err)
+					}
+					f.mu.Unlock()
+				}
+				return err
+			}
+			f.clearError()
 		}
 		return nil
 	}
@@ -105,7 +249,7 @@ func (f *configPersistFlusher) flush() error {
 	if cfgPath == "" {
 		return nil
 	}
-	return config.UpdateRaw(&config.HubConfig{ConfigPath: cfgPath, ProjectRoot: projectRoot}, func(raw *config.HubConfig) error {
+	err := config.UpdateRaw(&config.HubConfig{ConfigPath: cfgPath, ProjectRoot: projectRoot}, func(raw *config.HubConfig) error {
 		for _, op := range ops {
 			if err := op.fn(raw); err != nil {
 				return err
@@ -113,6 +257,20 @@ func (f *configPersistFlusher) flush() error {
 		}
 		return nil
 	})
+	if err != nil {
+		f.recordError(err)
+		if fromBackground {
+			f.mu.Lock()
+			if !f.closed {
+				f.requeueFailedOpsLocked(ops, false)
+				f.scheduleRetryAfterFailureLocked(cfgPath, len(ops), err)
+			}
+			f.mu.Unlock()
+		}
+		return err
+	}
+	f.clearError()
+	return nil
 }
 
 // flushNoSync drains pending config mutations via atomic tmpfile+rename without
@@ -134,20 +292,14 @@ func (f *configPersistFlusher) flushNoSync() error {
 	cfgPath, projectRoot := f.cfgPath, f.projectRoot
 	f.needsFsync = true
 	if !f.closed && f.timer == nil {
-		delay := f.coalesceDelay
-		if delay <= 0 {
-			delay = defaultConfigPersistCoalesceDelay
-		}
-		f.timer = time.AfterFunc(delay, func() {
-			_ = f.flush()
-		})
+		f.scheduleBackgroundFlushLocked(0)
 	}
 	f.mu.Unlock()
 
 	if cfgPath == "" {
 		return nil
 	}
-	return config.UpdateRawNoSync(&config.HubConfig{ConfigPath: cfgPath, ProjectRoot: projectRoot}, func(raw *config.HubConfig) error {
+	err := config.UpdateRawNoSync(&config.HubConfig{ConfigPath: cfgPath, ProjectRoot: projectRoot}, func(raw *config.HubConfig) error {
 		for _, op := range ops {
 			if err := op.fn(raw); err != nil {
 				return err
@@ -155,6 +307,11 @@ func (f *configPersistFlusher) flushNoSync() error {
 		}
 		return nil
 	})
+	if err != nil {
+		f.recordError(err)
+		return err
+	}
+	return nil
 }
 
 func (f *configPersistFlusher) closeAndFlush() error {
@@ -192,7 +349,7 @@ func (f *configPersistFlusher) updateRawSync(cfg *config.HubConfig, fn func(raw 
 	f.ops = nil
 	f.mu.Unlock()
 
-	return config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+	err := config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
 		for _, op := range ops {
 			if err := op.fn(raw); err != nil {
 				return err
@@ -203,6 +360,12 @@ func (f *configPersistFlusher) updateRawSync(cfg *config.HubConfig, fn func(raw 
 		}
 		return nil
 	})
+	if err != nil {
+		f.recordError(err)
+		return err
+	}
+	f.clearError()
+	return nil
 }
 
 // updateRawNoSync drains any pending async config mutations and applies fn
@@ -227,13 +390,7 @@ func (f *configPersistFlusher) updateRawNoSync(cfg *config.HubConfig, fn func(ra
 		f.projectRoot = cfg.ProjectRoot
 		f.needsFsync = true
 		if f.timer == nil {
-			delay := f.coalesceDelay
-			if delay <= 0 {
-				delay = defaultConfigPersistCoalesceDelay
-			}
-			f.timer = time.AfterFunc(delay, func() {
-				_ = f.flush()
-			})
+			f.scheduleBackgroundFlushLocked(0)
 		}
 	} else if f.timer != nil {
 		f.timer.Stop()
@@ -252,10 +409,17 @@ func (f *configPersistFlusher) updateRawNoSync(cfg *config.HubConfig, fn func(ra
 		}
 		return nil
 	}
+	var err error
 	if closed {
-		return config.UpdateRaw(cfg, applyAll)
+		err = config.UpdateRaw(cfg, applyAll)
+	} else {
+		err = config.UpdateRawNoSync(cfg, applyAll)
 	}
-	return config.UpdateRawNoSync(cfg, applyAll)
+	if err != nil {
+		f.recordError(err)
+		return err
+	}
+	return nil
 }
 
 func (f *configPersistFlusher) beginBatch() {

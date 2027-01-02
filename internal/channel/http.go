@@ -319,6 +319,9 @@ func (s *HTTPServer) SetUpdater(u *update.Manager) {
 	s.updater = u
 	s.updaterMu.Unlock()
 	s.invalidateBootstrapSubCache("update")
+	if s.hub != nil && u != nil {
+		s.hub.SetUpdateRollbackProvider(u.RollbackEvent)
+	}
 }
 func (s *HTTPServer) apiToken() string {
 	s.cfgMu.RLock()
@@ -411,6 +414,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
 			_, err := s.updateManager().UpdateConfig(patch)
+			if err == nil {
+				s.invalidateBootstrapSubCache("update")
+			}
 			return err
 		})
 		h.SetLocalUpdateStatusHook(func() *update.Status {
@@ -421,6 +427,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			cleanID := normalizePeerTargetID(hostID)
 			if s.isSelfPeerTarget(cleanID) {
 				_, err := s.updateManager().UpdateConfig(patch)
+				if err == nil {
+					s.invalidateBootstrapSubCache("update")
+				}
 				return err
 			}
 			var resp update.Status
@@ -765,6 +774,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/push/status", s.handlePushStatus)
 	mux.HandleFunc("GET /api/push/categories", s.handleGetPushCategories)
 	mux.HandleFunc("PUT /api/push/categories", s.handlePutPushCategories)
+	mux.HandleFunc("GET /api/system/alerts", s.handleSystemAlerts)
+	mux.HandleFunc("POST /api/system/alerts/{id}/dismiss", s.handleSystemAlertDismiss)
 	mux.HandleFunc("GET /api/models", s.handleModels)
 	mux.HandleFunc("GET /api/harnesses", s.handleHarnesses)
 	mux.HandleFunc("GET /api/harnesses/quota", s.handleHarnessQuotas)
@@ -874,6 +885,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/nodes/{id}/call", s.handleNodeCall)
 	mux.HandleFunc("GET /api/mcp/catalog", s.handleMCPCatalog)
 	mux.HandleFunc("POST /api/mcp/call", s.handleMCPCall)
+	mux.HandleFunc("POST /api/mcp/tool-event", s.handleMCPToolEvent)
 	mux.HandleFunc("GET /api/mcp/servers", s.handleMCPServersList)
 	mux.HandleFunc("PATCH /api/mcp/servers", s.handleMCPServersPatch)
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)

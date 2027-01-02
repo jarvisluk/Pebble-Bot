@@ -318,7 +318,7 @@ func (h *SmartHTTPHandler) handleInfoRefs(w http.ResponseWriter, r *http.Request
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+proto)
 	}
 	loadWirePayload := func(loadCtx context.Context) ([]byte, error) {
-		args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", subcmd, "--stateless-rpc", "--advertise-refs", mirrorPath}
+		args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "transfer.hideRefs=refs/pebble-staging", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", subcmd, "--stateless-rpc", "--advertise-refs", mirrorPath}
 		cmd := exec.CommandContext(loadCtx, "git", args...)
 		cmd.Env = mergeGitEnv(extraEnv)
 		var stdout, stderr bytes.Buffer
@@ -441,7 +441,7 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 	if proto := sanitizeGitProtocolHeader(r.Header.Get("Git-Protocol")); proto != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+proto)
 	}
-	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", "upload-pack", "--stateless-rpc", mirrorPath}
+	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "transfer.hideRefs=refs/pebble-staging", "-c", "uploadpack.allowFilter=true", "-c", "uploadpack.allowAnySHA1InWant=true", "upload-pack", "--stateless-rpc", mirrorPath}
 	cmd := exec.CommandContext(r.Context(), "git", args...)
 	ConfigureGitProcessGroup(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
@@ -540,7 +540,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	if proto := sanitizeGitProtocolHeader(r.Header.Get("Git-Protocol")); proto != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+proto)
 	}
-	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "receive.denyNonFastForwards=false", "-c", "receive.denyDeletes=false", "receive-pack", "--stateless-rpc", mirrorPath}
+	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "transfer.hideRefs=refs/pebble-staging", "-c", "receive.denyNonFastForwards=false", "-c", "receive.denyDeletes=false", "receive-pack", "--stateless-rpc", mirrorPath}
 	cmd := exec.CommandContext(runCtx, "git", args...)
 	ConfigureGitProcessGroup(cmd)
 	cmd.Env = mergeGitEnv(extraEnv)
