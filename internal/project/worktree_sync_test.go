@@ -356,3 +356,74 @@ func TestWorktreeAutoSyncHeterogeneousOldNewMultiRoundConvergence(t *testing.T) 
 		}
 	}
 }
+
+func TestResolveSyncedTaskWorktreeIgnoresStaleWIPBehindHead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	wtTestInitRepo(t, repo)
+	baseSHA := testRunGit(t, repo, "rev-parse", "HEAD")
+
+	// Create a WIP commit parented on baseSHA (simulating a WIP snapshot taken before commit1).
+	if err := os.WriteFile(filepath.Join(repo, "uncommitted.go"), []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := captureSingleWorktreeWIP(ctx, repo, "host-a", "pebble/feat-race", shadowWIPOptions{IncludeUntracked: true}, true)
+	if err != nil || !res.Created {
+		t.Fatalf("captureSingleWorktreeWIP failed: res=%+v err=%v", res, err)
+	}
+	staleWIPSHA := testRunGit(t, repo, "rev-parse", res.WIPRef)
+
+	// Now advance HEAD with a new commit (same second as staleWIPSHA).
+	if err := os.WriteFile(filepath.Join(repo, "committed.go"), []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testRunGit(t, repo, "add", "committed.go")
+	testRunGit(t, repo, "commit", "-m", "commit1")
+	commit1SHA := testRunGit(t, repo, "rev-parse", "HEAD")
+
+	// Populate tracking refs as if Host B received both commit1SHA and staleWIPSHA.
+	testRunGit(t, repo, "update-ref", "refs/remotes/pebble/host-a/tasks/base/tsk_race", baseSHA)
+	testRunGit(t, repo, "update-ref", "refs/remotes/pebble/host-a/heads/pebble/feat-race", commit1SHA)
+	testRunGit(t, repo, "update-ref", "refs/remotes/pebble/host-a/wip/pebble/feat-race", staleWIPSHA)
+
+	snap, err := ResolveSyncedTaskWorktree(ctx, ResolveSyncedTaskWorktreeOptions{
+		RepoDir:      repo,
+		IsBareMirror: false,
+		SourceNodeID: "host-a",
+		TaskID:       "tsk_race",
+		Branch:       "pebble/feat-race",
+	})
+	if err != nil || snap == nil || !snap.Found {
+		t.Fatalf("ResolveSyncedTaskWorktree failed: snap=%+v err=%v", snap, err)
+	}
+	if snap.SnapshotSHA != commit1SHA {
+		t.Fatalf("expected ResolveSyncedTaskWorktree to ignore stale WIP %s and pick HeadSHA %s, got %s", staleWIPSHA, commit1SHA, snap.SnapshotSHA)
+	}
+	if snap.HasUncommittedWIP {
+		t.Fatalf("expected HasUncommittedWIP=false when WIP parent is behind HeadSHA")
+	}
+}
+
+func TestCaptureSingleWorktreeWIPIncludesStagedNewFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	wtTestInitRepo(t, repo)
+
+	if err := os.WriteFile(filepath.Join(repo, "staged_new.go"), []byte("package p\n// staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testRunGit(t, repo, "add", "staged_new.go")
+
+	res, err := captureSingleWorktreeWIP(ctx, repo, "host-a", "main", shadowWIPOptions{IncludeUntracked: true}, true)
+	if err != nil || !res.Created {
+		t.Fatalf("captureSingleWorktreeWIP failed: res=%+v err=%v", res, err)
+	}
+	got := testRunGit(t, repo, "show", res.WIPRef+":staged_new.go")
+	if !strings.Contains(got, "// staged") {
+		t.Fatalf("expected staged_new.go in WIP snapshot, got %q", got)
+	}
+}

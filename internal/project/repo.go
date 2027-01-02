@@ -546,7 +546,8 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string, opts shadowWIPOpt
 		if maxFiles <= 0 {
 			maxFiles = DefaultMaxWIPUntrackedFiles
 		}
-		untrackedOut, untrackedTrunc, uErr := runGitRaw(ctx, repoRoot, []string{"GIT_OPTIONAL_LOCKS=0"}, 4<<20, "ls-files", "--others", "--exclude-standard", "-z")
+		lsEnv := append(append([]string(nil), gitEnv...), "GIT_OPTIONAL_LOCKS=0")
+		untrackedOut, untrackedTrunc, uErr := runGitRaw(ctx, repoRoot, lsEnv, 4<<20, "ls-files", "--others", "--exclude-standard", "-z")
 		if uErr != nil {
 			return res, uErr
 		}
@@ -620,6 +621,9 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string, opts shadowWIPOpt
 	if err != nil {
 		return res, err
 	}
+	if curHead, curErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); curErr != nil || strings.TrimSpace(curHead) != headSHA {
+		return res, nil
+	}
 	if len(bytes.TrimSpace(remOut)) == 0 {
 		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", res.WIPRef)
 		return res, nil
@@ -632,6 +636,9 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string, opts shadowWIPOpt
 	commitSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "commit-tree", treeSHA, "-p", headSHA, "-m", commitMsg)
 	if err != nil {
 		return res, err
+	}
+	if curHead, curErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); curErr != nil || strings.TrimSpace(curHead) != headSHA {
+		return res, nil
 	}
 	if _, err := runGit(ctx, repoRoot, nil, nil, "update-ref", res.WIPRef, commitSHA); err != nil {
 		return res, err
