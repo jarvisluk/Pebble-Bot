@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.279] - 2027-01-02
+
+### Features
+- **update**: enable idle auto-apply by default across backend and clients (`612ea05ab`)
+- **alerts**: unify 6 system alerts across desktop/mobile and surface push errors (`a059159eb`)
+
+### Bug Fixes
+- **project**: avoid stale worktree WIP snapshots racing concurrent commits (`235aa2978`)
+- **channel**: preserve UTF-8 boundaries in channel and mcp truncation (`90d6a1a04`)
+- **scheduler**: use rune-boundary UTF-8 truncation and add vault unit tests (`b20af4dbd`)
+- **hub**: guard main-bot failure wakeup turns in fenced-orphan tests (`340e8f559`)
+- **test**: assert rune count for truncated MCP errorBrief (`a5e8aa209`)
+- **web**: extract dependency-free sharedSecondTickCore for standalone node test (`405e5c3b2`)
+- **channel**: zero popped v1 frame slot, deflake v2 test, reuse sync VC, validate mcp telemetry (`80bf9aa4a`)
+- **hub**: harden MCP tool telemetry and embed mirror trackers on Hub (`6ef6e6477`)
+- **hub**: ignore main-bot failure wakeup turn in TestTaskFailurePreservesLastProgressAndAction (`bff740dcd`)
+- **alerts**: suppress spurious initial empty system_alerts SSE and align cross-slice tests (`7b639f35b`)
+- **composer**: restore visible vertical scrollbar, viewport height cap, and caret scroll-to-bottom on long input across Web and Apple (`5e4925b39`)
+- **windows**: replace HiDPI-shrunk WebView2 non-client drag with full-width titlebar drag, 8-way resize, and sysmenu bridge (`5ff8d1870`)
+- **hub**: harden background tasks, cards, ripples, wakeups, and push reliability (`7298c61d2`)
+- **scheduler**: unify tiered failure governance for routines, dream, webhooks, and election vetoes (`e0f67d877`)
+- **resilience**: eliminate silent background failures, false-online states, and thin-node takeover gaps (`0163a5318`)
+- **mesh**: forward harness-backed composer predictions and background model tasks to capable peers (`1a0597ffa`)
+- **quota**: extract agy/claude/codex account identities and align cross-client dedup (`42f8594d2`)
+
+### Performance
+- **state**: add partial indexes for non-empty messages.media_json lookups (`a49e359b1`)
+- **native**: reuse regex/JSON codecs and stop expired countdown loops (`3e2c40686`)
+- **web**: stop expired join approval countdown, gate hidden maintenance polling, add lifecycle and alert tests (`3556ac73b`)
+- **native**: reuse Apple formatters and stop expired Android timers (`c384ee18c`)
+- **web**: discover web/tests in test runner and optimize ApprovalCard expiry timer (`8380ad665`)
+- **syncer**: rune-safe MCP error brief truncation and bounded lazy local read (`a07b70d48`)
+- **durable**: split dbMu/cacheMu, use O(1) LRU, reuse tx helper, track busy retries (`3e2f54242`)
+- **state**: add cross-bot partial index for pending cards (`06c63200b`)
+- **android**: reuse HubJson in ComposerAttachmentActions (`b95199145`)
+- **web**: share 1s tick across live turn and queue timers and dedupe resync_required loads (`9ffe85397`)
+- **memlog**: skip unchanged reindex reads and batch !idxReady dedup (`ba1eac97a`)
+- **state**: index media fallback lookups and bound daily run query by date window (`d2a81db74`)
+
+### Maintenance
+- fix wall-clock and escalation-window assumptions in quota and dream governance tests (`6c069076b`)
+- **deps**: sync pebble-kit to 1f9dedf (`fd478f025`)
+- **durable**: annotate intentional SQLITE_BUSY contention sleep for archcheck (`b3a3446f3`)
+- **deps**: sync pebble-kit to ed3c45c (`71a54cd8c`)
+- **deps**: sync pebble-kit to bac49d1 (`181cb8489`)
+- bump version to 0.3.279 (build 672) (`4b4772eb5`)
+- bump version to 0.3.278 (build 671) (`54637cc47`)
+
 ## [v0.3.277] - 2027-01-01
 
 ### Features
