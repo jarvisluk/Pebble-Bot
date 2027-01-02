@@ -286,6 +286,10 @@ enum AttachmentPickerTests {
             }
         }
         expectEqual(dragMismatches, 0, "concurrent HubComposerImageDragPayload encode/decode is thread-safe")
+        expectEqual(HubComposerAttachmentTransferPlanner.removeImageToken(from: "", removedIndex: 1), "", "removeImageToken handles empty draft")
+        expectEqual(HubComposerAttachmentTransferPlanner.removeImageToken(from: "no tokens here", removedIndex: 1), "no tokens here", "removeImageToken leaves plain text untouched")
+        expectEqual(HubComposerAttachmentTransferPlanner.removeImageToken(from: "[Image #1] [Image #2] [Image #3]", removedIndex: 2), "[Image #1] [Image #2]", "removeImageToken removes middle token and renumbers tail")
+        expectEqual(HubComposerAttachmentTransferPlanner.removeImageToken(from: "  [Image #1]  ", removedIndex: 1), "", "removeImageToken returns empty string when only token removed")
 
         if failed > 0 { fputs("AttachmentPickerTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("AttachmentPickerTests: all \(passed) assertions passed")
     }

@@ -1,5 +1,15 @@
 import SwiftUI
 
+private let sharedXlsxDecoderLock = NSLock()
+private let sharedXlsxDecoder = JSONDecoder()
+
+private func decodeSharedXlsxWorkbook(from source: String) -> XlsxWorkbook? {
+    guard let data = source.data(using: .utf8) else { return nil }
+    sharedXlsxDecoderLock.lock()
+    defer { sharedXlsxDecoderLock.unlock() }
+    return try? sharedXlsxDecoder.decode(XlsxWorkbook.self, from: data)
+}
+
 struct RichFilePreviewContent: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
@@ -262,14 +272,11 @@ struct RichFilePreviewContent: View {
             let decoded: XlsxWorkbook?
             if isLarge {
                 decoded = await Task.detached(priority: .userInitiated) {
-                    guard let data = source.data(using: .utf8) else { return nil }
-                    return try? JSONDecoder().decode(XlsxWorkbook.self, from: data)
+                    decodeSharedXlsxWorkbook(from: source)
                 }.value
                 guard !Task.isCancelled else { return }
-            } else if let data = source.data(using: .utf8) {
-                decoded = try? JSONDecoder().decode(XlsxWorkbook.self, from: data)
             } else {
-                decoded = nil
+                decoded = decodeSharedXlsxWorkbook(from: source)
             }
             cachedXlsxWorkbook = decoded
             if let sheets = decoded?.sheets, xlsxSheetIndex >= sheets.count {
