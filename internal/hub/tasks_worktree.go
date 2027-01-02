@@ -234,6 +234,7 @@ func buildGitArgs(dir string, args ...string) []string {
 }
 func newGitCmd(ctx context.Context, dir string, extraEnv []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", buildGitArgs(dir, args...)...)
+	procutil.HideWindowNoConsole(cmd)
 	cmd.Env = cleanGitEnv(extraEnv)
 	return cmd
 }

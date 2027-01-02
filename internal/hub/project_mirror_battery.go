@@ -10,6 +10,8 @@ import (
 	"time"
 	"unsafe"
 	"weak"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const (
@@ -94,7 +96,9 @@ func probeDarwinBatteryPower() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "pmset", "-g", "batt").Output()
+	cmd := exec.CommandContext(ctx, "pmset", "-g", "batt")
+	procutil.HideWindowNoConsole(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return false
 	}
