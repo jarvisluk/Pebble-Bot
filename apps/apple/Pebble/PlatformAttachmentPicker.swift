@@ -669,8 +669,8 @@ private struct HubIOSAttachmentSheet: View {
             }
             actionGridRow
         }
-        .padding(.top, 36)
-        .padding(.bottom, 24)
+        .padding(.top, 40)
+        .padding(.bottom, compact ? 6 : 24)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             guard height.isFinite, height > 0 else { return }
             if let prev = measuredContentHeight, abs(prev - height) < 1 { return }

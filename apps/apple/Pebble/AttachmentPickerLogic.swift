@@ -53,7 +53,7 @@ enum HubAttachmentGridActionKind: Equatable, Sendable {
 
 enum HubAttachmentSheetPolicy {
     static let defaultMaxPhotoSelection = 5
-    static let minCompactSheetHeight: CGFloat = 168
+    static let minCompactSheetHeight: CGFloat = 144
     static let maxCompactSheetHeight: CGFloat = 540
     static let largeDetentThresholdHeight: CGFloat = 420
     static let recentPhotoTileSize: CGFloat = 108
@@ -61,9 +61,9 @@ enum HubAttachmentSheetPolicy {
     static let recentPhotoSpacing: CGFloat = 10
     static let recentPhotoFetchLimit: Int = 20
     static let recentPhotoPrefetchCount: Int = 6
-    static let sectionSpacing: CGFloat = 20
+    static let sectionSpacing: CGFloat = 22
     static let actionGridSpacing: CGFloat = 12
-    static let actionTileMinHeight: CGFloat = 92
+    static let actionTileMinHeight: CGFloat = 96
     static let actionTileCornerRadius: CGFloat = 20
 
     static func shouldAutoRequestPhotoPermissionOnOpen() -> Bool { false }
@@ -88,13 +88,14 @@ enum HubAttachmentSheetPolicy {
         hasPhotoSelection: Bool,
         showLimitHint: Bool
     ) -> CGFloat {
-        // 168pt base fits top 36 + action row 92 + bottom 24 with relaxed breathing room
-        // and avoids iOS 26/27 narrow capsule pinch on the outer action tiles.
-        var height: CGFloat = 168
+        // 144pt base fits top 40 + action row 96 + compact bottom 6 cleanly alongside
+        // iOS's built-in floating sheet bottom safe area without capsule pinch or dead void.
+        var height: CGFloat = 144
         if hasRecentPhotos {
-            // 296pt detent (~318-321pt visual floating sheet, ~35%-38% of phone height) fits
-            // top 36 + photo strip 108 + section gap 20 + action row 92 + bottom 24 cleanly.
-            height += 128
+            // 274pt detent (~296pt visual floating sheet, ~35% of phone height) fits
+            // top 40 + photo strip 108 + section gap 22 + action row 96 + bottom 6 with
+            // symmetric top/bottom breathing room (~38pt top vs ~40pt bottom).
+            height += 130
             if hasPhotoSelection {
                 height += 60
                 if showLimitHint {
