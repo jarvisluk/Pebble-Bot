@@ -186,4 +186,9 @@ test('ComposerAttachmentSheet and ChatComposer preserve mobile sheet / desktop p
 
   assert.match(cssSrc, /env\(safe-area-inset-bottom\)/);
   assert.match(cssSrc, /prefers-reduced-motion:\s*reduce/);
+  assert.match(cssSrc, /border-radius:\s*32px 32px 0 0;/);
+  assert.match(cssSrc, /width:\s*108px;\s*height:\s*108px;/);
+  assert.match(cssSrc, /min-height:\s*92px;/);
+  assert.match(cssSrc, /border-radius:\s*24px;/);
+  assert.match(cssSrc, /border-radius:\s*20px;/);
 });
