@@ -174,20 +174,20 @@ private struct BoundedExpiryTimelineSchedule: TimelineSchedule {
     let interval: TimeInterval
 
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
-        Entries(next: startDate, expiresDate: expiresDate, interval: interval)
+        Entries(nextDate: startDate, expiresDate: expiresDate, interval: interval)
     }
 
     struct Entries: Sequence, IteratorProtocol {
-        var next: Date
+        var nextDate: Date
         let expiresDate: Date
         let interval: TimeInterval
         private var finished = false
 
         mutating func next() -> Date? {
             if finished { return nil }
-            let current = next
+            let current = nextDate
             if let upcoming = ApprovalExpiryLogic.nextScheduleDate(after: current, expiresDate: expiresDate, interval: interval) {
-                next = upcoming
+                nextDate = upcoming
             } else {
                 finished = true
             }
