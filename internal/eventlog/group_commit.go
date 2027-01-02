@@ -3,8 +3,8 @@ package eventlog
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -208,25 +208,19 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 		batchIDs[i] = it.ev.ID
 	}
 	idxReady := l.idIdx.containsBatchInto(batchIDs, existsBuf)
+	if !idxReady {
+		if qErr := markExistingEventIDsTx(ctx, tx, batchIDs, existsBuf); qErr != nil {
+			bp.Close()
+			_ = insStmt.Close()
+			_ = tx.Rollback()
+			g.commitBatchFallback(ctx, batch)
+			return
+		}
+	}
 
 	for i, it := range batch {
-		if idxReady {
-			if existsBuf[i] {
-				continue
-			}
-		} else {
-			var exists int
-			qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`, it.ev.ID[:]).Scan(&exists)
-			if qErr == nil {
-				continue
-			}
-			if !errors.Is(qErr, sql.ErrNoRows) {
-				bp.Close()
-				_ = insStmt.Close()
-				_ = tx.Rollback()
-				g.commitBatchFallback(ctx, batch)
-				return
-			}
+		if existsBuf[i] {
+			continue
 		}
 		if it.observeClock {
 			if err := l.clock.ValidateDrift(it.ev.HLC); err != nil {
@@ -314,6 +308,67 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 			l.notifySubscribers(it.ev)
 		}
 	}
+}
+
+func markExistingEventIDsTx(ctx context.Context, tx *sql.Tx, batchIDs [][32]byte, existsBuf []bool) error {
+	clear(existsBuf)
+	if len(batchIDs) == 0 {
+		return nil
+	}
+	const maxInVars = 500
+	var stackArgs [defaultAppendGCMaxBatch]any
+	found := make(map[[32]byte]struct{}, len(batchIDs))
+	for start := 0; start < len(batchIDs); start += maxInVars {
+		end := min(start+maxInVars, len(batchIDs))
+		n := end - start
+		var q strings.Builder
+		q.Grow(42 + n*2)
+		q.WriteString(`SELECT event_id FROM events WHERE event_id IN (`)
+		var args []any
+		if n <= len(stackArgs) {
+			args = stackArgs[:n]
+		} else {
+			args = make([]any, n)
+		}
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				q.WriteByte(',')
+			}
+			q.WriteByte('?')
+			args[i] = batchIDs[start+i][:]
+		}
+		q.WriteByte(')')
+		rows, err := tx.QueryContext(ctx, q.String(), args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var raw []byte
+			if scanErr := rows.Scan(&raw); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			if len(raw) == 32 {
+				var id [32]byte
+				copy(id[:], raw)
+				found[id] = struct{}{}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	for i, id := range batchIDs {
+		if _, ok := found[id]; ok {
+			existsBuf[i] = true
+		}
+	}
+	return nil
 }
 
 func (g *appendGroupCommitter) commitBatchFallback(ctx context.Context, batch []*appendGCItem) {

@@ -1157,3 +1157,63 @@ test('ModelsTab, CreateBotModal, ChatSettingsPopover, and ChatComposer handle gl
   assert.deepEqual(patches[0], { botId: 'bot-1', patch: { permissionMode: 'auto' } });
   assert.equal(closed, 1);
 });
+
+test('HostMaintenanceSection defaults autoApply to true and preserves explicit false', async () => {
+  const { HostMaintenanceSection } = await loadComponentModule('components/settings/HostMaintenanceSection.tsx');
+  const baseHostSettings = {
+    hostId: 'host-local',
+    name: 'Local Host',
+    node: { id: 'host-local', name: 'Local Host', permissions: ['files', 'exec', 'desktop'] },
+    desktop: { allowPeerView: true, allowPeerControl: false },
+    intranet: { allowPeerAccess: false },
+    localAsr: { enabled: false, baseUrl: '', model: '', idleTimeoutSec: 300, mirrorUrl: '', running: false, status: 'stopped' },
+    localEmbed: { enabled: false, baseUrl: '', model: '', idleTimeoutSec: 300, mirrorUrl: '', running: false, status: 'stopped' },
+  };
+  const baseProps = {
+    lang: 'en',
+    hostId: 'host-local',
+    hostLabel: 'Local Host',
+    isSelf: true,
+    readOnly: false,
+    hostSettings: baseHostSettings,
+    settings: null,
+    canCheckUpdate: true,
+    canApplyUpdate: true,
+    onToast: () => {},
+    onHostSettingsUpdated: () => {},
+    onSettingsUpdated: () => {},
+  };
+
+  // Legacy/omitted autoApply defaults switch to checked (true).
+  const legacyHtml = renderToStaticMarkup(
+    React.createElement(HostMaintenanceSection, {
+      ...baseProps,
+      selfUpdateStatus: {
+        currentVersion: '0.3.274',
+        state: 'up_to_date',
+        hasUpdate: false,
+        config: { autoCheck: true, interval: '6h', channel: 'stable' },
+        selfUpdateSupported: true,
+      },
+    }),
+  );
+  assert.match(legacyHtml, /id="sUpdateAutoApply"[^>]*aria-checked="true"/);
+  assert.match(legacyHtml, /id="sUpdateAutoFollowPeers"[^>]*aria-checked="true"/);
+
+  // Explicit false preserves unchecked state.
+  const explicitOffHtml = renderToStaticMarkup(
+    React.createElement(HostMaintenanceSection, {
+      ...baseProps,
+      selfUpdateStatus: {
+        currentVersion: '0.3.274',
+        state: 'up_to_date',
+        hasUpdate: false,
+        config: { autoCheck: false, autoApply: false, autoFollowPeers: false, interval: '6h', channel: 'stable' },
+        selfUpdateSupported: true,
+      },
+    }),
+  );
+  assert.match(explicitOffHtml, /id="sUpdateAuto"[^>]*aria-checked="false"/);
+  assert.match(explicitOffHtml, /id="sUpdateAutoApply"[^>]*aria-checked="false"/);
+  assert.match(explicitOffHtml, /id="sUpdateAutoFollowPeers"[^>]*aria-checked="false"/);
+});

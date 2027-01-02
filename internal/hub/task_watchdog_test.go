@@ -514,13 +514,17 @@ func TestTaskFailurePreservesLastProgressAndAction(t *testing.T) {
 	t.Parallel()
 	failCh := make(chan struct{})
 	toolSentCh := make(chan struct{})
+	var toolSentOnce sync.Once
 	rh := &recoveryTestHarness{
 		kind: "failprogressfake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				return &harness.TurnResult{Text: "acknowledged"}, nil
+			}
 			if opts.OnToolUse != nil {
 				opts.OnToolUse("xcodebuild test")
 			}
-			close(toolSentCh)
+			toolSentOnce.Do(func() { close(toolSentCh) })
 			<-failCh
 			return nil, errors.New("read mesh turn frame: timeout: no recent network activity")
 		},

@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
 	"log"
@@ -336,6 +337,7 @@ type Hub struct {
 	remoteWorkspaceGrantOnceHook                                 func(ctx context.Context, deviceID string, req TempWorkspaceGrantRequest) error
 	projectUpstreamState                                         map[string]*projectUpstreamSyncState
 	projectDivergenceFingerprints                                map[string]string
+	projectDivergenceStates                                      map[string]ProjectDivergedEvent
 	projectStandbyLastSync                                       time.Time
 	projectStandbyInFlight                                       bool
 	projectTmpCleanLastAt                                        time.Time
@@ -345,6 +347,9 @@ type Hub struct {
 	peerMirrorPushFn                                             func(ctx context.Context, projectID, refNamespace, sourceNodeID string)
 	projectPeerPushInFlight                                      map[string]bool
 	projectPeerPushPending                                       map[string]peerMirrorPushReq
+	staleMirrorSyncs                                             staleMirrorSyncTracker
+	push413Backoffs                                              push413BackoffTracker
+	mirrorDigestCaches                                           mirrorDigestCache
 	bgCtx                                                        context.Context
 	bgCancel                                                     context.CancelCauseFunc
 	bgWG                                                         sync.WaitGroup
@@ -449,6 +454,12 @@ type Hub struct {
 	primaryHostMonitorMu                                         sync.Mutex
 	primaryHostMonitor                                           map[string]*primaryHostMonitorEntry
 	primaryHostOfflineDelay                                      time.Duration
+	systemAlertsMu                                               sync.Mutex
+	systemAlertsDispatched                                       map[string]systemAlertDispatchMark
+	systemAlertsLastDigest                                       string
+	systemAlertsDismissed                                        map[string]string
+	updateRollbackProvider                                       func() *update.RollbackEvent
+	vaultConflictsTestProvider                                   func() []vault.SyncConflict
 	apnsVaultMu                                                  sync.Mutex
 	apnsVaultActiveFP                                            string
 	diagLogs                                                     *diaglog.Store
@@ -656,6 +667,7 @@ type Hub struct {
 	meshDiagLogCache                                             map[meshDiagLogCacheKey]*meshDiagLogCacheEntry
 	meshDiagLogCacheGen                                          uint64
 	meshRelay                                                    mesh.RelayTransport
+	meshRetryCancel                                              context.CancelFunc
 	meshDevicePeers                                              map[string]mesh.PeerID
 	meshReadyHooks                                               []func(*mesh.Node)
 	meshErr                                                      string
@@ -767,7 +779,13 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 			diagPath = filepath.Join(sd, "debug-logs.jsonl")
 		}
 	}
-	if h.diagLogs = diaglog.NewStore(diagPath, diaglog.DefaultCapacity); h.push != nil {
+	h.diagLogs = diaglog.NewStore(diagPath, diaglog.DefaultCapacity)
+	h.cfgPersist.setOnError(func(err error) {
+		h.LogDiag("error", "config", fmt.Sprintf("async config persist failed: %v", err), map[string]string{
+			"err": err.Error(),
+		})
+	})
+	if h.push != nil {
 		h.push.SetBotLookup(func(botID string) (push.BotProfile, bool) {
 			h.lanesMu.RLock()
 			defer h.lanesMu.RUnlock()
@@ -953,7 +971,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.recomputeAllCacheWindowProfiles()
 		if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 			if err := h.StartMesh(); err != nil {
-				log.Printf("[mesh] startup failed: %v", err)
+				log.Printf("[mesh] startup failed: %v; scheduling background retry", err)
+				h.scheduleMeshStartRetry()
 			}
 		}
 		if !h.skipStartupSettlement {
@@ -1840,6 +1859,7 @@ const (
 	pushModeNormal broadcastPushMode = iota
 	pushModeSkip
 	pushModeForceAlert
+	pushModeNoPush
 )
 
 func (h *Hub) broadcast(evt Event) { h.broadcastInternalWithMode(evt, pushModeNormal) }
@@ -1927,7 +1947,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 	if pushMode != pushModeSkip {
 		h.publishLedgerFromLocalEvent(evt)
 		h.notifyLocalLiveEvent(evt)
-		if h.push != nil {
+		if h.push != nil && pushMode != pushModeNoPush && !strings.HasPrefix(strings.TrimSpace(evt.BotID), "_") {
 			if pushMode == pushModeForceAlert && evt.Type == "message" {
 				h.push.EnqueueMessage(evt.BotID, evt.Payload, true)
 			} else {

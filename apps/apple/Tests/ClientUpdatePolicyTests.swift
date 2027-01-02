@@ -57,7 +57,7 @@ enum ClientUpdatePolicyTests {
             checkedAt: nil,
             error: nil,
             errorCode: nil,
-            config: UpdateConfig(autoCheck: true, autoApply: false, autoFollowPeers: true, interval: "6h", channel: "stable", proxy: nil),
+            config: UpdateConfig(autoCheck: true, autoApply: true, autoFollowPeers: true, interval: "6h", channel: "stable", proxy: nil),
             selfUpdateSupported: false,
             selfUpdateReason: nil,
             installKind: nil,
@@ -454,10 +454,37 @@ enum ClientUpdatePolicyTests {
         expect(!macDismissed.showCompatBanner, "Dismissed macOS regular update banner stays dismissed")
     }
 
+    private static func testUpdateConfigDefaultsAndExplicitFalsePreservation() {
+        let decoder = JSONDecoder()
+
+        // Legacy payload without autoApply/autoFollowPeers defaults both to true.
+        let legacyJSON = Data(#"{"autoCheck":true,"interval":"6h","channel":"stable"}"#.utf8)
+        let legacy = try? decoder.decode(UpdateConfig.self, from: legacyJSON)
+        expect(legacy != nil, "Decode legacy UpdateConfig without autoApply/autoFollowPeers")
+        expectEq(legacy?.effectiveAutoApply, true, "Legacy UpdateConfig defaults effectiveAutoApply to true")
+        expectEq(legacy?.effectiveAutoFollowPeers, true, "Legacy UpdateConfig defaults effectiveAutoFollowPeers to true")
+
+        // Explicit false values are preserved.
+        let explicitOffJSON = Data(#"{"autoCheck":false,"autoApply":false,"autoFollowPeers":false,"interval":"6h","channel":"stable"}"#.utf8)
+        let explicitOff = try? decoder.decode(UpdateConfig.self, from: explicitOffJSON)
+        expect(explicitOff != nil, "Decode UpdateConfig with explicit false")
+        expectEq(explicitOff?.autoCheck, false, "Explicit autoCheck=false preserved")
+        expectEq(explicitOff?.effectiveAutoApply, false, "Explicit autoApply=false preserved")
+        expectEq(explicitOff?.effectiveAutoFollowPeers, false, "Explicit autoFollowPeers=false preserved")
+
+        // Explicit true values remain true.
+        let explicitOnJSON = Data(#"{"autoCheck":true,"autoApply":true,"autoFollowPeers":true,"interval":"1h","channel":"prerelease"}"#.utf8)
+        let explicitOn = try? decoder.decode(UpdateConfig.self, from: explicitOnJSON)
+        expect(explicitOn != nil, "Decode UpdateConfig with explicit true")
+        expectEq(explicitOn?.effectiveAutoApply, true, "Explicit autoApply=true preserved")
+        expectEq(explicitOn?.effectiveAutoFollowPeers, true, "Explicit autoFollowPeers=true preserved")
+    }
+
     static func main() async {
         testDistributionChannelDetection()
         await testAppStoreLookupAndCache()
         testPolicyEvaluation()
+        testUpdateConfigDefaultsAndExplicitFalsePreservation()
         if failures > 0 {
             fputs("FAILED \(failures) checks\n", stderr)
             exit(1)

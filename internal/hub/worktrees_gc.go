@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -80,8 +81,9 @@ func (h *Hub) startWorktreeGC() {
 		h.WaitClusterSyncReady(h.bgCtx)
 		if h.bgCtx.Err() == nil && !h.isClosed() {
 			startupCtx, cancel := context.WithTimeout(h.bgCtx, 30*time.Second)
-			_, _ = h.runWorktreeGCPassAt(startupCtx, h.now().UTC(), true)
+			res, err := h.runWorktreeGCPassAt(startupCtx, h.now().UTC(), true)
 			cancel()
+			h.logWorktreeGCOutcome("startup", res, err)
 		}
 		if h.startupGCDone != nil {
 			close(h.startupGCDone)
@@ -97,13 +99,31 @@ func (h *Hub) startWorktreeGC() {
 					continue
 				}
 				gcCtx, gcCancel := context.WithTimeout(h.bgCtx, 60*time.Second)
-				_, _ = h.runWorktreeGCPassAt(gcCtx, h.now().UTC(), false)
+				res, err := h.runWorktreeGCPassAt(gcCtx, h.now().UTC(), false)
 				gcCancel()
+				h.logWorktreeGCOutcome("periodic", res, err)
 			}
 		}
 	})
 	if !started && h.startupGCDone != nil {
 		close(h.startupGCDone)
+	}
+}
+func (h *Hub) logWorktreeGCOutcome(phase string, res *WorktreePruneResult, err error) {
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("[worktree-gc] %s pass failed: %v", phase, err)
+		h.LogDiag("warn", "worktree", fmt.Sprintf("worktree GC %s pass failed: %v", phase, err), map[string]string{
+			"phase": phase,
+			"err":   err.Error(),
+		})
+	}
+	if res != nil && len(res.Errors) > 0 {
+		joined := strings.Join(res.Errors, "; ")
+		log.Printf("[worktree-gc] %s pass reported %d error(s): %s", phase, len(res.Errors), joined)
+		h.LogDiag("warn", "worktree", fmt.Sprintf("worktree GC %s pass had %d error(s)", phase, len(res.Errors)), map[string]string{
+			"phase":  phase,
+			"errors": joined,
+		})
 	}
 }
 func (h *Hub) waitStartupGC() {

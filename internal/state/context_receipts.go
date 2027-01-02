@@ -369,9 +369,6 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 	nowStr := formatFixedUTC(now)
 	leaseUntilStr := formatFixedUTC(now.Add(leaseDuration))
 
-	var w DeferredWakeup
-	var waitJSON string
-	var passSummary, attemptCount int
 	var row *sql.Row
 	if ps := s.getLazyStmt(lazyStmtClaimWakeupDelivery); ps != nil {
 		row = ps.QueryRow(WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr)
@@ -386,27 +383,20 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 		WHERE id = ?
 		  AND status = ?
 		  AND (next_retry_at = '' OR next_retry_at <= ?)
-		RETURNING `+deferredWakeupSelectCols+`, attempt_count
+		RETURNING `+deferredWakeupSelectCols+`
 	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr)
 	}
-	err := row.Scan(
-		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
-		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
-		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt, &w.OriginHost,
-		&attemptCount,
-	)
+	w, err := scanDeferredWakeupRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return DeferredWakeup{}, false, 0, nil
 		}
 		return DeferredWakeup{}, false, 0, err
 	}
-	w.WaitTargets = decodeWakeupWaitTargetsJSON(waitJSON)
-	w.PassSummary = passSummary != 0
 	s.wakeupIdx.mu.Lock()
 	s.wakeupIdx.removePendingLocked(id)
 	s.wakeupIdx.mu.Unlock()
-	return w, true, attemptCount, nil
+	return w, true, w.AttemptCount, nil
 }
 
 // MarkWakeupDeliverySucceeded transitions a 'delivering' wakeup to its terminal status ('fired' or 'expired').

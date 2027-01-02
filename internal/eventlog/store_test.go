@@ -184,3 +184,47 @@ func TestQueryStreamStrictHLCOrderNeverInsertionOrder(t *testing.T) {
 	}
 	tbLazyF(t, !logA.Clock().Last().Equal(clockBefore), "failed AppendBatch must not mutate clock: got %v want %v", func() []any { return []any{logA.Clock().Last(), clockBefore} })
 }
+
+func TestCommitBatchNotIdxReadyDedupAndIntraBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	priv := newTestKey(t)
+	l := openTestLog(t, priv)
+
+	// Seed 2 existing events.
+	dup1 := makeBenchEvent(l, "unit-dup-1", 1700000000000, 1)
+	dup2 := makeBenchEvent(l, "unit-dup-2", 1700000000000, 2)
+	for _, ev := range []Event{dup1, dup2} {
+		ins, err := l.insertEventDirect(ctx, ev, false)
+		tbFailIf(t, err != nil || !ins, "seed insertEventDirect failed: ins=%v err=%v", ins, err)
+	}
+
+	// Fresh events + an intra-batch duplicate.
+	fresh1 := makeBenchEvent(l, "unit-fresh-1", 1700000000100, 3)
+	fresh2 := makeBenchEvent(l, "unit-fresh-2", 1700000000100, 4)
+
+	batch := []*appendGCItem{
+		{ev: dup1, done: make(chan struct{})},
+		{ev: fresh1, done: make(chan struct{})},
+		{ev: fresh1, done: make(chan struct{})}, // intra-batch duplicate
+		{ev: dup2, done: make(chan struct{})},
+		{ev: fresh2, done: make(chan struct{})},
+	}
+
+	// Force !idxReady fallback path.
+	l.idIdx.mu.Lock()
+	l.idIdx.initialized = false
+	l.idIdx.mu.Unlock()
+
+	l.appendGC.commitBatch(batch)
+
+	wantInserted := []bool{false, true, false, false, true}
+	for i, want := range wantInserted {
+		tbFailIf(t, batch[i].err != nil, "batch[%d] unexpected err: %v", i, batch[i].err)
+		tbFailIf(t, batch[i].inserted != want, "batch[%d].inserted = %v, want %v", i, batch[i].inserted, want)
+	}
+
+	var total int
+	tbMust(t, l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events`).Scan(&total))
+	tbFailIf(t, total != 4, "events count = %d, want 4", total)
+}

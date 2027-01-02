@@ -1347,7 +1347,8 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		}
 		sha = actualSHA
 	}
-	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(queryParamFast(rawQ, "vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	rawVC := queryParamFast(rawQ, "vc")
+	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(rawVC), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	svc := s.syncService()
 	applied, conflict, err := svc.ApplyRemoteFileEntryVerified(
 		s.hub.Config().ProjectRoot,
@@ -1369,13 +1370,19 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		patched := false
 		if conflict == "" && s.hub.Store() != nil {
 			if rec, ok, gErr := s.hub.Store().GetSyncFile(rel); gErr == nil && ok {
+				var patchedVC syncer.VectorClock
+				if rawVC != "" && rec.VCJSON == rawVC {
+					patchedVC = entry.VC
+				} else if rec.VCJSON != "" && rec.VCJSON != "{}" {
+					patchedVC = syncer.ParseVectorClock(rec.VCJSON)
+				}
 				patchedEntry := syncer.FileEntry{
 					Path:        rec.Path,
 					Size:        rec.Size,
 					ModTimeUnix: rec.MTimeUnix,
 					SHA256:      rec.SHA256,
 					Deleted:     rec.Deleted,
-					VC:          syncer.ParseVectorClock(rec.VCJSON),
+					VC:          patchedVC,
 					UpdatedBy:   rec.UpdatedBy,
 					UpdatedAt:   rec.UpdatedAt,
 				}

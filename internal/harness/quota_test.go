@@ -2,12 +2,14 @@ package harness
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -815,4 +817,294 @@ func TestExpiredResetAtBypassesStaleSWRAndCachedSnapshotSanitizesDirtyHistory(t 
 	if len(hist) != 1 || hist[0].RemainingPercent != 100 {
 		t.Fatalf("expected sanitizeQuotaSnapshotForRead to drop pre-reset 0%% point, got %+v", hist)
 	}
+}
+
+func TestAgyLoginStatusAccountExtractionAndCrossHostDedup(t *testing.T) {
+	// Pure parser cases (including real `agy login --status` output, JSON, logged-out, and API key rejection).
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"Signed in as aoiinore@gmail.com (Google OAuth).\n", "aoiinore@gmail.com"},
+		{"Signed in as Alice.Smith@Company.IO (Google Workspace).", "alice.smith@company.io"},
+		{"Logged in as <dev@example.com>", "dev@example.com"},
+		{`{"signedIn":true,"email":"JsonUser@Example.COM"}`, "jsonuser@example.com"},
+		{`{"signedIn":false,"email":"stale@example.com"}`, ""},
+		{"Not signed in. Run `agy login` to authenticate.", ""},
+		{"Using API key AIzaSySecretKey123", ""},
+		{"sk-secret@example.com", ""},
+	}
+	for _, tc := range cases {
+		if got := parseAgyLoginStatusAccount(tc.raw); got != tc.want {
+			t.Fatalf("parseAgyLoginStatusAccount(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	origAgyLogin := quotaAgyLoginStatusFn
+	origNow := quotaNowFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		quotaAgyLoginStatusFn = origAgyLogin
+		quotaNowFunc = origNow
+		InvalidateQuotaCache()
+	}()
+
+	now := time.Date(2027, 1, 2, 1, 30, 0, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		// Real `agy usage --json` omits account/email fields.
+		payload := `{
+			"status":"SUCCESS",
+			"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[
+				{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.96,"reset_time":"2027-01-08T16:15:41Z"}
+			]}]}}
+		}`
+		return 0, []byte(payload), nil, nil
+	}
+	quotaAgyLoginStatusFn = func(ctx context.Context, binPath string) string {
+		return parseAgyLoginStatusAccount("Signed in as aoiinore@gmail.com (Google OAuth).")
+	}
+
+	qHostA := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if qHostA.Status != "ok" || qHostA.Account != "aoiinore@gmail.com" {
+		t.Fatalf("expected agy account extracted from login --status, got %+v", qHostA)
+	}
+	qHostA.PeerID = "junrongs-mac-mini"
+	qHostA.PeerName = "Junrongs-Mac-mini"
+
+	// Simulate second host signed into the SAME account and third host signed into a DIFFERENT account.
+	qHostB := cloneHarnessQuota(qHostA)
+	qHostB.PeerID = "luks-macbook-pro"
+	qHostB.PeerName = "Luks-MacBook-Pro.local"
+	qHostB.FetchedAt = now.Add(2 * time.Minute).Format(time.RFC3339)
+	*qHostB.Groups[0].Buckets[0].RemainingPercent = 94.0
+
+	qHostOther := cloneHarnessQuota(qHostA)
+	qHostOther.PeerID = "work-linux"
+	qHostOther.PeerName = "Work Linux"
+	qHostOther.Account = "work@company.com"
+
+	qHostNoAcct := cloneHarnessQuota(qHostA)
+	qHostNoAcct.PeerID = "legacy-node"
+	qHostNoAcct.PeerName = "Legacy Node"
+	qHostNoAcct.Account = ""
+
+	merged := MergeClusterQuotas([]HarnessQuota{qHostA, qHostB, qHostOther, qHostNoAcct}, nil, nil, now.Add(3*time.Minute))
+	if len(merged.Accounts) != 3 {
+		t.Fatalf("expected 3 accounts (1 merged aoiinore@gmail.com, 1 work@company.com, 1 unattributed fallback), got %d: %+v", len(merged.Accounts), merged.Accounts)
+	}
+	var shared *MergedQuotaAccount
+	for i := range merged.Accounts {
+		if merged.Accounts[i].DisplayLabel == "aoiinore@gmail.com" {
+			shared = &merged.Accounts[i]
+			break
+		}
+	}
+	if shared == nil || shared.SharedHostCount != 2 || len(shared.SourceNames) != 2 {
+		t.Fatalf("expected merged card for aoiinore@gmail.com across 2 hosts, got %+v", shared)
+	}
+	if *shared.Quota.Groups[0].Buckets[0].RemainingPercent != 94.0 {
+		t.Fatalf("expected fresher snapshot (94%%) to win, got %.1f", *shared.Quota.Groups[0].Buckets[0].RemainingPercent)
+	}
+
+	// Single-host agy error (e.g. rate_limited) should also attach the signed-in account.
+	InvalidateQuotaCache()
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		return 1, nil, []byte("HTTP 429 rate limit exceeded"), errors.New("exit status 1")
+	}
+	qErr := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if qErr.Status != "error" || qErr.ErrorCode != "rate_limited" || qErr.Account != "aoiinore@gmail.com" {
+		t.Fatalf("expected agy error snapshot to retain account for partial issue attachment, got %+v", qErr)
+	}
+}
+
+func TestCodexAppServerOutOfOrderAccountAndAuthFileExtraction(t *testing.T) {
+	// id=3 (rateLimits) arrives BEFORE id=2 (account/read): must wait for id=2 and retain email.
+	outOfOrder := strings.Join([]string{
+		`{"id":1,"result":{"userAgent":"codex"}}`,
+		`{"id":3,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":1798309742}}}}`,
+		`{"id":2,"result":{"account":{"email":"CodexUser@Example.com","type":"chatgpt"}}}`,
+	}, "\n") + "\n"
+	res, err := parseCodexAppServerStream(strings.NewReader(outOfOrder))
+	if err != nil || res == nil {
+		t.Fatalf("parseCodexAppServerStream out-of-order failed: res=%+v err=%v", res, err)
+	}
+	if res.Account != "CodexUser@Example.com" {
+		t.Fatalf("expected account preserved on out-of-order RPC, got %q", res.Account)
+	}
+
+	// id=2 returns JSON-RPC error, id=3 succeeds: must not hang or fail.
+	errAcct := strings.Join([]string{
+		`{"id":2,"error":{"code":-32601,"message":"method not found"}}`,
+		`{"id":3,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1798309742}}}}`,
+	}, "\n") + "\n"
+	res2, err2 := parseCodexAppServerStream(strings.NewReader(errAcct))
+	if err2 != nil || res2 == nil || res2.Account != "" {
+		t.Fatalf("expected graceful fallback when account/read errors, got res=%+v err=%v", res2, err2)
+	}
+
+	// Nested OpenAI profile email in JWT id_token with padding.
+	tmpHome := t.TempDir()
+	t.Setenv("CODEX_HOME", tmpHome)
+	payloadJSON := `{"https://api.openai.com/profile":{"email":"nested@openai.example"}}`
+	jwtPayload := base64.URLEncoding.EncodeToString([]byte(payloadJSON)) // includes '=' padding
+	authDoc := `{"tokens":{"id_token":"eyJhbGciOiJSUzI1NiJ9.` + jwtPayload + `.sig"}}`
+	if err := os.WriteFile(filepath.Join(tmpHome, "auth.json"), []byte(authDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectCodexAccountFromAuthFile(); got != "nested@openai.example" {
+		t.Fatalf("detectCodexAccountFromAuthFile() = %q, want nested@openai.example", got)
+	}
+}
+
+func TestClaudeAuthStatusAccountExtractionAndAutoDedup(t *testing.T) {
+	if email, plan := parseClaudeAuthStatusAccount(`{"loggedIn":true,"email":"Claude@Example.COM","subscriptionType":"max"}`); email != "claude@example.com" || plan != "max" {
+		t.Fatalf("unexpected parsed claude auth status: email=%q plan=%q", email, plan)
+	}
+	if email, _ := parseClaudeAuthStatusAccount(`{"loggedIn":false,"email":"stale@example.com"}`); email != "" {
+		t.Fatalf("expected empty email when loggedIn=false, got %q", email)
+	}
+	if email, _ := parseClaudeAuthStatusAccount(`{"loggedIn":true,"email":"sk-ant-secret"}`); email != "" {
+		t.Fatalf("expected secret token rejected, got %q", email)
+	}
+
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origAuth := runAuthCheckFunc
+	defer func() {
+		lookPathFunc = origLook
+		runAuthCheckFunc = origAuth
+		InvalidateQuotaCache()
+	}()
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "claude" {
+			return "/usr/local/bin/claude", nil
+		}
+		return "", os.ErrNotExist
+	}
+	runAuthCheckFunc = func(ctx context.Context, bin string, args ...string) (int, string, error) {
+		return 0, `{"loggedIn":true,"email":"shared-claude@example.com","subscriptionType":"max"}`, nil
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	recordClaudeRateLimitEvent(json.RawMessage(`{
+		"unifiedWindows": {
+			"five_hour": {"utilization": 0.25, "resetsAt": "2027-01-02T22:00:00Z"}
+		}
+	}`))
+	q := QueryHarnessQuota(context.Background(), "claude", "Claude Code", true)
+	if q.Status != "ok" || q.Account != "shared-claude@example.com" || q.Plan != "max" {
+		t.Fatalf("expected claude quota populated with email and plan from claude auth status, got %+v", q)
+	}
+
+	// Verify two hosts with same claude email auto-merge without manual aliases.
+	qA := cloneHarnessQuota(q)
+	qA.PeerID = "mac-mini"
+	qA.PeerName = "Mac mini"
+	qB := cloneHarnessQuota(q)
+	qB.PeerID = "mbp"
+	qB.PeerName = "MacBook Pro"
+	merged := MergeClusterQuotas([]HarnessQuota{qA, qB}, nil, nil, time.Date(2027, 1, 2, 18, 0, 0, 0, time.UTC))
+	if len(merged.Accounts) != 1 || merged.Accounts[0].SharedHostCount != 2 || merged.Accounts[0].DisplayLabel != "shared-claude@example.com" {
+		t.Fatalf("expected claude email to auto-merge across 2 hosts, got %+v", merged.Accounts)
+	}
+}
+
+func TestLegacyV1DiskCacheMissingAgyAccountTriggersSWR(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	origAgyLogin := quotaAgyLoginStatusFn
+	origNow := quotaNowFunc
+	origCachePath := quotaCacheDiskPathFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		quotaAgyLoginStatusFn = origAgyLogin
+		quotaNowFunc = origNow
+		quotaCacheDiskPathFunc = origCachePath
+		InvalidateQuotaCache()
+	}()
+
+	cacheFile := filepath.Join(t.TempDir(), "quota-cache.json")
+	quotaCacheDiskPathFunc = func() string { return cacheFile }
+	now := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+
+	rem := 90.0
+	v1Disk := quotaDiskFile{
+		Version: 1,
+		Entries: map[string]quotaDiskEntry{
+			"agy": {
+				FetchedUnix: now.Add(-60 * time.Second).Unix(),
+				TTLSeconds:  180,
+				Quota: HarnessQuota{
+					HarnessID: "agy",
+					Label:     "Antigravity CLI",
+					Installed: true,
+					Status:    "ok",
+					Source:    "agy_cli",
+					Account:   "",
+					FetchedAt: now.Add(-60 * time.Second).UTC().Format(time.RFC3339),
+					Groups: []QuotaGroup{{
+						Name:    "Gemini Models",
+						Buckets: []QuotaBucket{{ID: "gemini-5h", Label: "5-Hour", Window: "5h", RemainingPercent: &rem}},
+					}},
+				},
+			},
+		},
+	}
+	raw, _ := json.Marshal(v1Disk)
+	if err := os.WriteFile(cacheFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bgDone := make(chan struct{}, 1)
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		select {
+		case bgDone <- struct{}{}:
+		default:
+		}
+		payload := `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"5-Hour","window":"5h","remaining_fraction":0.88}]}]}}}`
+		return 0, []byte(payload), nil, nil
+	}
+	quotaAgyLoginStatusFn = func(ctx context.Context, binPath string) string {
+		return "upgraded@example.com"
+	}
+
+	// Non-forced call serves stale v1 snapshot immediately and triggers background refresh to backfill account.
+	q1 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+	if !q1.Cached {
+		t.Fatalf("expected immediate stale cached response, got %+v", q1)
+	}
+	select {
+	case <-bgDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected background SWR refresh for v1 disk entry missing account")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		q2 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+		if q2.Account == "upgraded@example.com" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond) // archcheck:allow bounded polling for background SWR cache swap
+	}
+	t.Fatalf("expected upgraded@example.com backfilled after background SWR")
 }

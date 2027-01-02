@@ -99,7 +99,8 @@ private fun ElapsedTimerLabel(startedAt: Long, color: Color) {
     }
     val elapsed = (nowMs - startedAt).coerceAtLeast(0L)
     if (elapsed >= 1000L) {
-        val elapsedText = formatDurationMs(elapsed.toDouble())
+        val elapsedSec = elapsed / 1000L
+        val elapsedText = remember(elapsedSec) { formatDurationMs((elapsedSec * 1000L).toDouble()) }
         if (elapsedText.isNotEmpty()) {
             Text(
                 text = "\u00b7 $elapsedText",

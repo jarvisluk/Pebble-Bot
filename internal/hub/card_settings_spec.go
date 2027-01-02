@@ -295,6 +295,8 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "textarea", labelKey: "cardSettingSharedUserMd", allowEmpty: true}, nil
 	case "update.autoCheck":
 		return cardSettingSpec{control: "bool", labelKey: "updateAutoCheck", isNodeScoped: true}, nil
+	case "update.autoApply":
+		return cardSettingSpec{control: "bool", labelKey: "updateAutoApply", isNodeScoped: true}, nil
 	case "update.autoFollowPeers":
 		return cardSettingSpec{control: "bool", labelKey: "updateAutoFollowPeers", isNodeScoped: true}, nil
 	case "update.interval":

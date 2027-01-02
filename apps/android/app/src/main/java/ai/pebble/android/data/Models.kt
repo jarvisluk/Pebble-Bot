@@ -916,6 +916,7 @@ private fun stripTaskDisplayWrappers(raw: String): String {
     val tailscale: HostTailscaleStatus? = null,
     val update: UpdateStatus? = null,
     val lanJoinRequests: List<LANJoinRequestView>? = null,
+    val systemAlerts: List<SystemAlert>? = null,
     val activeBotId: String? = null,
     val activeMessages: List<ChatMessage>? = null,
     val activeMessagesEtag: String? = null,
@@ -1077,6 +1078,41 @@ object DesktopTargetHelpers {
 @Immutable @Serializable data class MeshPeerItem(val id: String, val name: String, val isSelf: Boolean = false, val isClientDevice: Boolean? = null, val online: Boolean = false, val os: String? = null, val arch: String? = null, val version: String? = null, val commit: String? = null, val installKind: String? = null, val minPeerVersion: String? = null, val updateState: String? = null, val selfBundleSupported: Boolean? = null, val compatStatus: String? = null, val compatReason: String? = null, val requiredVersion: String? = null, val scheduleMode: String = "auto", val scheduleRank: Int = 0, val priorityTier: String? = null, val priorityWeight: Int? = null, val onBattery: Boolean? = null, val activeTaskCount: Int? = null, val rttMs: Int? = null, val allowPeerView: Boolean = true, val allowPeerControl: Boolean = true, val allowPeerIntranet: Boolean = true, val desktopTarget: String? = null, val sourceKind: String? = null, val canRemove: Boolean = false, val workspaces: List<NodeWorkspace>? = null, val restrictWorkspaces: Boolean = false, val harnesses: List<String>? = null, val embeddingModels: List<String>? = null, val embeddingWarm: Boolean? = null, val asrModels: List<String>? = null, val asrWarm: Boolean? = null, val cpuCores: Int? = null, val memoryGb: Int? = null, val hasDiscreteGpu: Boolean? = null, val gpuName: String? = null, val gpuMemoryGb: Int? = null, val computeScore: Int? = null, val recommendedModelHost: Boolean? = null, val permissions: List<String>? = null, val maxPermissionMode: String? = null, val activeBots: List<ClusterBotBadge>? = null, val lastSyncAt: String? = null)
 @Serializable data class MeshDeviceScheduleResp(val deviceOrder: List<String> = emptyList(), val onDemandDevices: List<String> = emptyList(), val updatedAt: String? = null, val peers: List<MeshPeerItem>? = null)
 @Immutable @Serializable data class PrimaryHostOfflineAlert(val hostId: String = "", val hostName: String = "", val offlineSince: String = "", val alertedAt: String = "", val durationSec: Long = 0L, val priorityTier: String? = null)
+@Immutable @Serializable data class SystemAlertActionTarget(val kind: String = "settings", val tab: String = "devices", val subTab: String? = null, val deepLink: String? = null)
+@Immutable @Serializable data class SystemAlertMeta(
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val branches: List<String>? = null,
+    val failures: Int? = null,
+    val accountKey: String? = null,
+    val harnessId: String? = null,
+    val bucketId: String? = null,
+    val level: String? = null,
+    val remainingPercent: Int? = null,
+    val pausedTasks: Int? = null,
+    val count: Int? = null,
+    val paths: List<String>? = null,
+    val titles: List<String>? = null,
+    val fromVersion: String? = null,
+    val toVersion: String? = null,
+    val reason: String? = null,
+)
+@Immutable @Serializable data class SystemAlert(
+    val id: String = "",
+    val code: String = "",
+    val severity: String = "warning",
+    val title: String? = null,
+    val message: String? = null,
+    val occurredAt: String? = null,
+    val count: Int? = null,
+    val fingerprint: String? = null,
+    val dismissible: Boolean = false,
+    val meta: SystemAlertMeta? = null,
+    val actionTarget: SystemAlertActionTarget? = null,
+)
+@Serializable data class SystemAlertsResp(val alerts: List<SystemAlert>? = null)
+@Immutable @Serializable data class PushErrorInfo(val code: String? = null, val message: String? = null, val provider: String? = null, val occurredAt: String? = null)
+@Immutable @Serializable data class PushStatusInfo(val configured: Boolean = false, val mode: String = "disabled", val deviceCount: Int = 0, val lastPushError: PushErrorInfo? = null)
 @Immutable @Serializable data class ClusterStatus(val selfHostId: String = "", val activeHostId: String = "", val roleState: String = "standalone", val recommendedModelHostId: String? = null, val version: String? = null, val minPeerVersion: String? = null, val minNodeVersion: String? = null, val minClientVersion: String? = null, val offline: Boolean? = null, val hosts: List<ClusterHostView> = emptyList(), val nodes: List<ClusterNodeView> = emptyList(), val peers: List<MeshPeerItem>? = null, val deviceOrder: List<String>? = null, val onDemandDevices: List<String>? = null, val deviceOrderUpdatedAt: String? = null, val mobileClients: List<ClusterMobileView> = emptyList(), val conflicts: List<SyncConflictDetail>? = null, val offlinePrimaryHosts: List<PrimaryHostOfflineAlert>? = null, val lastMergeSummary: String? = null, val lastMergedAt: String? = null, val mesh: MeshStatus? = null)
 @Immutable @Serializable data class ClusterManifestHost(val hostId: String = "", val name: String = "", val os: String? = null, val arch: String? = null, val priority: Int = 10, val url: String? = null, val addresses: List<String>? = null, val pubKey: String? = null)
 @Immutable @Serializable data class ClusterManifest(val clusterId: String = "", val epoch: Long = 0L, val prevHash: String? = null, val rootPubKey: String? = null, val updatedAt: String? = null, val hosts: List<ClusterManifestHost> = emptyList(), val revokedHostIds: List<String>? = null, val signature: String? = null)
@@ -1192,7 +1228,7 @@ enum class StageKind(val raw: String) {
 @Serializable data class WorkspaceFileTicketResp(val ticket: String = "", val expiresIn: Int? = null)
 @Serializable data class StageOpenEvent(val id: String? = null, val kind: String = "files", val title: String? = null, val subtitle: String? = null, val botId: String? = null, val path: String? = null, val url: String? = null, val resourceUri: String? = null, val target: String? = null, val taskId: String? = null, val rippleId: String? = null, val closable: Boolean? = null, val autoOpen: Boolean? = null, val createdAt: String? = null)
 @Immutable data class PendingChatInsert(val seq: Int, val text: String, val botId: String? = null)
-@Immutable @Serializable data class UpdateConfig(val autoCheck: Boolean = true, val autoApply: Boolean = false, val autoFollowPeers: Boolean = true, val interval: String = "6h", val channel: String = "stable", val proxy: String? = null)
+@Immutable @Serializable data class UpdateConfig(val autoCheck: Boolean = true, val autoApply: Boolean = true, val autoFollowPeers: Boolean = true, val interval: String = "6h", val channel: String = "stable", val proxy: String? = null)
 @Immutable @Serializable data class UpdateCompatInfo(val minClientVersion: String? = null, val hardGate: Boolean? = null)
 @Immutable @Serializable data class UpdateReleaseInfo(val version: String = "", val build: Long? = null, val tag: String = "", val name: String? = null, val url: String = "", val notes: String? = null, val publishedAt: String? = null, val prerelease: Boolean? = null, val minClientVersion: String? = null, val compat: UpdateCompatInfo? = null, val rolloutPercent: Int? = null, val yanked: Boolean? = null, val fallbackUrls: List<String>? = null)
 @Immutable @Serializable data class UpdateDrainStatus(val activeTurns: Int = 0, val queuedTurns: Int = 0, val activeTasks: Int = 0, val pendingInputs: Int = 0, val startedAt: String? = null, val idleSeconds: Int = 0) { val total: Int get() = activeTurns + queuedTurns + activeTasks }

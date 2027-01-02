@@ -20,6 +20,14 @@ func isProcessAlive(pid int) bool {
 	p, err := os.FindProcess(pid)
 	return err == nil && p != nil
 }
+func terminateProcessGraceful(pid int) {
+	if pid <= 0 {
+		return
+	}
+	if p, err := os.FindProcess(pid); err == nil && p != nil {
+		_ = p.Kill()
+	}
+}
 func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 	logPath := filepath.Join(stateDir, "runner-daemon.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)

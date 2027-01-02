@@ -342,6 +342,30 @@ enum QuotaAccountMergeTests {
             expectEqual(cleared.cards.count, 2, "explicit empty aliases overrides resp.accountAliases immediately")
         }
 
+        // 8. Claude email auto-dedup, host: alias prefix normalization, and AIza API key rejection
+        do {
+            let macClaude = makeQuota(harnessId: "claude", label: "Claude Code", account: "Dev@Example.COM", fetchedAt: "2027-01-02T10:00:00Z", groups: [QuotaGroup(id: "claude", name: "Claude", buckets: [makeBucket(remainingPercent: 80)])])
+            let predClaude = makeQuota(harnessId: "claude", label: "Claude Code", account: "dev@example.com", fetchedAt: "2027-01-02T10:05:00Z", groups: [QuotaGroup(id: "claude", name: "Claude", buckets: [makeBucket(remainingPercent: 74)])])
+            let otherClaude = makeQuota(harnessId: "claude", label: "Claude Code", account: "other@example.com", fetchedAt: "2027-01-02T10:06:00Z", groups: [QuotaGroup(id: "claude", name: "Claude", buckets: [makeBucket(remainingPercent: 95)])])
+            let byNode: [String: HarnessQuotasResp] = [
+                mac.peerId: HarnessQuotasResp(peerId: mac.peerId, peerName: mac.name, fetchedAt: "2027-01-02T10:00:00Z", quotas: [macClaude]),
+                predator.peerId: HarnessQuotasResp(peerId: predator.peerId, peerName: predator.name, fetchedAt: "2027-01-02T10:05:00Z", quotas: [predClaude]),
+                laptop.peerId: HarnessQuotasResp(peerId: laptop.peerId, peerName: laptop.name, fetchedAt: "2027-01-02T10:06:00Z", quotas: [otherClaude]),
+            ]
+            let agg = aggregateQuotaAccounts(machines: [mac, predator, laptop], byNode: byNode, nodeErrors: [:], accountAliases: [:])
+            expectEqual(agg.cards.count, 2, "claude same email merges while different email stays separate")
+            expectEqual(agg.aliasTargets.count, 0, "claude with email needs no manual alias target")
+
+            let hostPrefixedAlias = lookupQuotaAccountAlias(peerId: "host:mac-mini", harnessId: "dsh", aliases: ["mac-mini:dsh": "Shared DS"])
+            expectEqual(hostPrefixedAlias, "Shared DS", "host:-prefixed peerId matches bare alias key")
+            let barePeerAlias = lookupQuotaAccountAlias(peerId: "mac-mini", harnessId: "dsh", aliases: ["host:mac-mini:dsh": "Shared DS"])
+            expectEqual(barePeerAlias, "Shared DS", "bare peerId matches host:-prefixed alias key")
+
+            let aizaId = resolveQuotaAccountIdentity(harnessId: "agy", peerId: "a", peerName: "A", rawAccount: "AIzaSyFakeSecret123", aliases: [:])
+            expectEqual(aizaId.kind, .hostFallback, "Google AIza API key falls back to host identity")
+            expectEqual(aizaId.displayAccount, nil, "Google AIza API key is never displayed")
+        }
+
         print("QuotaAccountMergeTests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

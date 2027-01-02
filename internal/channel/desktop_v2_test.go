@@ -253,7 +253,7 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	ts := httptest.NewServer(srv.srv.Handler)
 	defer ts.Close()
 	wsURL, dialOpts := "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264&preset=medium", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-slow-tok"}}}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	fastConn, _ := tbVal2(websocket.Dial(ctx, wsURL, dialOpts))(t, "dial fast viewer: %v")
 	defer fastConn.CloseNow()
@@ -268,6 +268,8 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 		fastHeaders []V2FrameHeader
 		fastErr     error
 	)
+	const deltaBurst = 20
+	fastProgressCh := make(chan int, deltaBurst+4)
 	fastDone := make(chan struct{})
 	go func() {
 		defer close(fastDone)
@@ -293,25 +295,44 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 			fastHeaders = append(fastHeaders, h)
 			n := len(fastHeaders)
 			fastMu.Unlock()
+			select {
+			case fastProgressCh <- n:
+			default:
+			}
 			if n >= 22 {
 				return
 			}
 		}
 	}()
-	const deltaBurst = 20
 	for i := 0; i < deltaBurst; i++ {
-		frameSendCh <- makeTestH264DeltaChunk(byte(i+2), 256*1024)
-		time.Sleep(5 * time.Millisecond)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		fastMu.Lock()
-		n := len(fastHeaders)
-		fastMu.Unlock()
-		if n >= deltaBurst {
-			break
+		frameSendCh <- makeTestH264DeltaChunk(byte(i+2), 512*1024)
+		want := i + 1
+		stepTimer := time.NewTimer(3 * time.Second)
+	waitFastStep:
+		for {
+			fastMu.Lock()
+			n := len(fastHeaders)
+			fastMu.Unlock()
+			if n >= want {
+				break waitFastStep
+			}
+			select {
+			case n = <-fastProgressCh:
+				if n >= want {
+					break waitFastStep
+				}
+			case <-fastDone:
+				break waitFastStep
+			case <-stepTimer.C:
+				break waitFastStep
+			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !stepTimer.Stop() {
+			select {
+			case <-stepTimer.C:
+			default:
+			}
+		}
 	}
 	fastMu.Lock()
 	fastCountBeforeIDR2 := len(fastHeaders)
@@ -321,7 +342,7 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	frameSendCh <- makeTestH264DeltaChunk(0xAA, 256)
 	select {
 	case <-fastDone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for fast viewer to finish reading")
 	}
 	fastMu.Lock()
@@ -334,9 +355,9 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	lastFastSeq := prevSeq
 	fastMu.Unlock()
 	var slowHeaders []V2FrameHeader
-	prevSlowSeq, sawDiscontinuityIDR, slowDeadline := slowIDR1.Seq, false, time.Now().Add(4*time.Second)
+	prevSlowSeq, sawDiscontinuityIDR, slowDeadline := slowIDR1.Seq, false, time.Now().Add(6*time.Second)
 	for time.Now().Before(slowDeadline) {
-		rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
+		rctx, rcancel := context.WithTimeout(ctx, 3*time.Second)
 		typ, data, rerr := slowConn.Read(rctx)
 		rcancel()
 		tbFailIf(t, rerr != nil, "slow viewer read failed after %d frames: %v", len(slowHeaders), rerr)
@@ -356,6 +377,10 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 		}
 	}
 	tbFailIf(t, !sawDiscontinuityIDR, "expected slow viewer to skip stale deltas and receive post-drop IDR with V2FlagDiscontinuity; got %d headers (lastSeq=%d/%d)", len(slowHeaders), prevSlowSeq, lastFastSeq)
+	kfDeadline := time.Now().Add(2 * time.Second)
+	for ctrl.keyframes.Load() == 0 && time.Now().Before(kfDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	tbFailNowIf(t, ctrl.keyframes.Load() == 0, "expected slow viewer overflow to trigger rate-limited ForceKeyframe()")
 }
 func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {

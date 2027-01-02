@@ -207,6 +207,46 @@ func (s *Store) GetQuotaAlertState(accountKey, bucketID string) (*QuotaAlertStat
 	return &st, nil
 }
 
+// ListActiveQuotaAlertStates returns all persisted quota alert states currently
+// at warn or critical level, ordered deterministically by accountKey and bucketID.
+func (s *Store) ListActiveQuotaAlertStates() ([]QuotaAlertState, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`
+		SELECT account_key, harness_id, bucket_id, last_reset_at, cycle_key,
+		       last_level, last_remaining_pct, warn_sent_at, critical_sent_at,
+		       reset_soon_sent_at, burn_fast_sent_at, reset_sent_at, reset_sent_cycle,
+		       last_observed_at, last_synthetic_reset, updated_at
+		FROM quota_alert_state
+		WHERE last_level IN ('warn', 'critical')
+		ORDER BY account_key ASC, bucket_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []QuotaAlertState
+	for rows.Next() {
+		var st QuotaAlertState
+		var synth int
+		if err := rows.Scan(
+			&st.AccountKey, &st.HarnessID, &st.BucketID, &st.LastResetAt, &st.CycleKey,
+			&st.LastLevel, &st.LastRemainingPct, &st.WarnSentAt, &st.CriticalSentAt,
+			&st.ResetSoonSentAt, &st.BurnFastSentAt, &st.ResetSentAt, &st.ResetSentCycle,
+			&st.LastObservedAt, &synth, &st.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		st.LastSyntheticReset = synth != 0
+		out = append(out, st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // QuotaAlertDispatch records a single actual quota alert push dispatch.
 type QuotaAlertDispatch struct {
 	DispatchKey string `json:"dispatchKey"`

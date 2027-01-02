@@ -4,7 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilterChip; import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.COMMON_IANA_TIMEZONES; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.computeRoutineTimezoneImpact; import ai.pebble.android.data.errText; import ai.pebble.android.ui.settings.HarnessModelInputWithMenu; import ai.pebble.android.ui.settings.harnessDisplayLabel; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.COMMON_IANA_TIMEZONES; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.SystemAlert; import ai.pebble.android.data.computeRoutineTimezoneImpact; import ai.pebble.android.data.errText; import ai.pebble.android.ui.settings.HarnessModelInputWithMenu; import ai.pebble.android.ui.settings.harnessDisplayLabel; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -206,6 +206,223 @@ internal fun PrimaryHostOfflineBanner(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+    }
+    if (embeddedInCard) {
+        content()
+    } else {
+        SectionCard { content() }
+    }
+}
+
+private fun formatAndroidSystemAlertMessage(store: PebbleStore, alert: SystemAlert): String {
+    val meta = alert.meta
+    return when (alert.code) {
+        "project_diverged" -> {
+            val proj = meta?.projectName?.trim()?.ifEmpty { null }
+                ?: meta?.projectId?.trim()?.ifEmpty { null }
+                ?: alert.title.orEmpty()
+            val branches = meta?.branches.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+            store.t(
+                "systemAlertProjectDiverged",
+                mapOf("project" to proj, "branches" to (branches.take(3).joinToString(", ").ifEmpty { "main" })),
+            )
+        }
+        "project_sync_failed" -> {
+            val proj = meta?.projectName?.trim()?.ifEmpty { null }
+                ?: meta?.projectId?.trim()?.ifEmpty { null }
+                ?: alert.title.orEmpty()
+            val n = meta?.failures ?: alert.count ?: 3
+            store.t("systemAlertProjectSyncFailed", mapOf("project" to proj, "n" to n))
+        }
+        "model_quota_warning" -> {
+            val paused = meta?.pausedTasks ?: 0
+            if (paused > 0) {
+                store.t("systemAlertModelQuotaPaused", mapOf("n" to paused))
+            } else {
+                val parts = listOfNotNull(
+                    meta?.harnessId?.trim()?.ifEmpty { null },
+                    meta?.bucketId?.trim()?.ifEmpty { null },
+                )
+                val label = parts.joinToString(" · ").ifEmpty {
+                    meta?.accountKey?.trim()?.ifEmpty { null } ?: "Model"
+                }
+                val pct = meta?.remainingPercent ?: alert.count ?: 0
+                store.t("systemAlertModelQuotaWarn", mapOf("label" to label, "pct" to pct))
+            }
+        }
+        "file_conflict" -> {
+            val n = meta?.count ?: alert.count ?: 1
+            store.t("systemAlertFileConflict", mapOf("n" to n))
+        }
+        "vault_conflict" -> {
+            val n = meta?.count ?: alert.count ?: 1
+            store.t("systemAlertVaultConflict", mapOf("n" to n))
+        }
+        "update_rollback" -> {
+            val fromVer = meta?.fromVersion?.trim()?.ifEmpty { null } ?: "?"
+            val toVer = meta?.toVersion?.trim()?.ifEmpty { null } ?: "?"
+            store.t("systemAlertUpdateRollback", mapOf("from" to fromVer, "to" to toVer))
+        }
+        else -> alert.title?.ifBlank { null } ?: alert.message?.ifBlank { null } ?: alert.code
+    }
+}
+
+private fun formatAndroidSystemAlertActionLabel(store: PebbleStore, alert: SystemAlert): String = when (alert.code) {
+    "project_diverged", "project_sync_failed" -> store.t("systemAlertActionProjects")
+    "model_quota_warning" -> store.t("systemAlertActionQuota")
+    "file_conflict" -> store.t("systemAlertActionConflicts")
+    "vault_conflict" -> store.t("systemAlertActionVault")
+    "update_rollback" -> store.t("systemAlertActionUpdates")
+    else -> store.t("systemAlertActionResolve")
+}
+
+@Composable
+internal fun SystemAlertsBanner(
+    store: PebbleStore,
+    embeddedInCard: Boolean = false,
+    onOpenAlert: ((SystemAlert) -> Unit)? = null,
+) {
+    val alerts = store.systemAlerts
+    if (alerts.isEmpty()) return
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var expanded by remember { mutableStateOf(false) }
+    val primary = alerts.first()
+    val hasCritical = alerts.any { it.severity == "critical" }
+    val primaryTint = if (hasCritical) p.danger else p.busyInk
+
+    val content: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (embeddedInCard) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 10.dp)),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.Warning),
+                    contentDescription = null,
+                    tint = primaryTint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (expanded && alerts.size > 1) {
+                        store.t("systemAlertBannerTitleMulti", mapOf("n" to alerts.size))
+                    } else {
+                        formatAndroidSystemAlertMessage(store, primary)
+                    },
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (alerts.size > 1) {
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            text = if (expanded) store.t("systemAlertBannerCollapse") else "+${alerts.size - 1}",
+                            color = primaryTint,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                if (onOpenAlert != null && (!expanded || alerts.size == 1)) {
+                    TextButton(
+                        onClick = { onOpenAlert(primary) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            text = formatAndroidSystemAlertActionLabel(store, primary),
+                            color = p.accent,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (alerts.size == 1 && primary.dismissible) {
+                    TextButton(
+                        onClick = { scope.launch { store.dismissSystemAlert(primary.id) } },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            text = store.t("systemAlertDismiss"),
+                            color = p.text2,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            if (expanded && alerts.size > 1) {
+                CardDivider()
+                alerts.forEach { alert ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Warning),
+                            contentDescription = null,
+                            tint = if (alert.severity == "critical") p.danger else p.busyInk,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = formatAndroidSystemAlertMessage(store, alert),
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onOpenAlert != null) {
+                            TextButton(
+                                onClick = { onOpenAlert(alert) },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text(
+                                    text = formatAndroidSystemAlertActionLabel(store, alert),
+                                    color = p.accent,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (alert.dismissible) {
+                            TextButton(
+                                onClick = { scope.launch { store.dismissSystemAlert(alert.id) } },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                            ) {
+                                Text(
+                                    text = store.t("systemAlertDismiss"),
+                                    color = p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

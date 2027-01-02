@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,7 +25,14 @@ import (
 
 const EmbedProviderCustom, EmbedProviderLocal, DefaultLocalEmbedModelID, DefaultLocalEmbedIdleSec, LlamaCppReleaseTag, llamaServerStartupTimeout, llamaServerStopGraceTimeout, minLocalEmbedColdStartBudget, localEmbedProgressThrottle, maxLocalEmbedArchiveFileBytes, maxLocalEmbedDownloadBytes, defaultLocalEmbedDownloadCap, localEmbedDownloadTimeout = "custom", "local", "embeddinggemma-300m", 300, "b12859", 45 * time.Second, 3 * time.Second, 2 * time.Second, 250 * time.Millisecond, 256 << 20, 2 << 30, 1 << 30, 30 * time.Minute
 
-var ErrLocalEmbedBusy, ErrLocalEmbedUnsupported, ErrLocalEmbedUnknown, ErrLocalEmbedNotReady, ErrLocalEmbedColdStartBudget, ErrLocalEmbedWarming = errors.New("local embedding install already in progress"), errors.New("managed local llama-server is not supported on this platform"), errors.New("unknown local embedding model preset"), errors.New("local embedding model or runtime is not installed"), errors.New("local embedding cold start exceeds remaining deadline"), errors.New("local embedding server warming up")
+const (
+	defaultLocalEmbedCircuitThreshold    = 3
+	defaultLocalEmbedCircuitBaseCooldown = 60 * time.Second
+	defaultLocalEmbedCircuitMaxCooldown  = 10 * time.Minute
+	localEmbedQuickCrashWindow           = 10 * time.Second
+)
+
+var ErrLocalEmbedBusy, ErrLocalEmbedUnsupported, ErrLocalEmbedUnknown, ErrLocalEmbedNotReady, ErrLocalEmbedColdStartBudget, ErrLocalEmbedWarming, ErrLocalEmbedCircuitOpen = errors.New("local embedding install already in progress"), errors.New("managed local llama-server is not supported on this platform"), errors.New("unknown local embedding model preset"), errors.New("local embedding model or runtime is not installed"), errors.New("local embedding cold start exceeds remaining deadline"), errors.New("local embedding server warming up"), errors.New("local embedding server temporarily paused after repeated startup crashes")
 
 type LocalEmbedPreset struct {
 	ID, Name, Repo, Filename    string
@@ -78,6 +86,15 @@ type LocalLlamaManager struct {
 	idleTimer                    *time.Timer
 	idleTimerGen                 uint64
 	lastUsedAt                   time.Time
+	startedAt                    time.Time
+	consecFailures               int
+	circuitTrips                 int
+	circuitOpenUntil             time.Time
+	lastStartErr                 string
+	circuitThreshold             int
+	circuitBaseCooldown          time.Duration
+	circuitMaxCooldown           time.Duration
+	nowFn                        func() time.Time
 	installCancel                context.CancelFunc
 	installWG                    sync.WaitGroup
 	installState                 *LocalEmbedInstallState
@@ -117,6 +134,9 @@ func (m *LocalLlamaManager) SetConfig(activeModelID string, idleTimeoutSec int) 
 		d = time.Duration(idleTimeoutSec) * time.Second
 	}
 	m.mu.Lock()
+	if nextModel := strings.ToLower(strings.TrimSpace(activeModelID)); nextModel != m.activeModelID {
+		m.resetCircuitLocked()
+	}
 	m.activeModelID, m.idleTimeout = strings.ToLower(strings.TrimSpace(activeModelID)), d
 	if m.cmd != nil && m.procDone != nil && m.activeReqs == 0 {
 		m.lastUsedAt = time.Now()
@@ -228,6 +248,20 @@ func (m *LocalLlamaManager) Status(activeModelID string) LocalEmbedStatus {
 		activeModelID = strings.ToLower(strings.TrimSpace(activeModelID))
 	}
 	running, runningModel, idleSec := m.cmd != nil && m.procDone != nil, m.runningModel, int(m.idleTimeout/time.Second)
+	if running {
+		select {
+		case <-m.procDone:
+			running = false
+			runningModel = ""
+		default:
+		}
+	}
+	lastErr := m.lastStartErr
+	consecFails := m.consecFailures
+	circuitUntil := ""
+	if !m.circuitOpenUntil.IsZero() && m.now().Before(m.circuitOpenUntil) {
+		circuitUntil = m.circuitOpenUntil.UTC().Format(time.RFC3339)
+	}
 	var instCopy *LocalEmbedInstallState
 	if m.installState != nil {
 		cp := *m.installState
@@ -246,7 +280,7 @@ func (m *LocalLlamaManager) Status(activeModelID string) LocalEmbedStatus {
 		installed := modelsDirExists && m.isModelFilePresent(p)
 		models = append(models, LocalEmbedModelInfo{ID: p.ID, Name: p.Name, Filename: p.Filename, SizeBytes: p.SizeBytes, Dims: p.Dims, ContextLen: p.ContextLen, Recommended: p.Recommended, Installed: installed, Active: installed && rtInstalled && activeModelID == p.ID})
 	}
-	return LocalEmbedStatus{Supported: supported || strings.TrimSpace(os.Getenv("PEBBLE_LLAMA_SERVER_BIN")) != "", Platform: asset.Platform, RuntimeTag: LlamaCppReleaseTag, RuntimeInstalled: rtInstalled, RuntimeBytes: asset.Size, Running: running, RunningModel: runningModel, IdleTimeoutSec: idleSec, Install: instCopy, Models: models}
+	return LocalEmbedStatus{Supported: supported || strings.TrimSpace(os.Getenv("PEBBLE_LLAMA_SERVER_BIN")) != "", Platform: asset.Platform, RuntimeTag: LlamaCppReleaseTag, RuntimeInstalled: rtInstalled, RuntimeBytes: asset.Size, Running: running, RunningModel: runningModel, IdleTimeoutSec: idleSec, LastError: lastErr, CircuitOpenUntil: circuitUntil, ConsecutiveFailures: consecFails, Install: instCopy, Models: models}
 }
 func (m *LocalLlamaManager) emitStatus(force bool) {
 	if m == nil {
@@ -327,6 +361,7 @@ func (m *LocalLlamaManager) StartInstall(baseCtx context.Context, modelID, mirro
 			}
 		} else {
 			m.installState = nil
+			m.resetCircuitLocked()
 		}
 		m.mu.Unlock()
 		m.emitStatus(true)
@@ -520,6 +555,7 @@ func (m *LocalLlamaManager) Uninstall(modelID string, removeRuntime bool) (Local
 		return m.Status(""), ErrLocalEmbedBusy
 	}
 	m.uninstalling = true
+	m.resetCircuitLocked()
 	shouldStop, beforeRemove := removeRuntime || (modelID != "" && m.runningModel == targetPreset.ID), m.beforeRemoveHook
 	m.mu.Unlock()
 	func() {
@@ -589,6 +625,82 @@ func (m *LocalLlamaManager) IsModelRunning(modelID string) bool {
 	}
 }
 
+func (m *LocalLlamaManager) now() time.Time {
+	if m != nil && m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *LocalLlamaManager) resetCircuitLocked() {
+	m.consecFailures = 0
+	m.circuitTrips = 0
+	m.circuitOpenUntil = time.Time{}
+	m.lastStartErr = ""
+}
+
+func (m *LocalLlamaManager) checkCircuitLocked(now time.Time) error {
+	if m.circuitOpenUntil.IsZero() || !now.Before(m.circuitOpenUntil) {
+		return nil
+	}
+	rem := m.circuitOpenUntil.Sub(now).Round(time.Second)
+	if rem < time.Second {
+		rem = time.Second
+	}
+	if m.lastStartErr != "" {
+		return fmt.Errorf("%w (retry in %s; last error: %s)", ErrLocalEmbedCircuitOpen, rem, m.lastStartErr)
+	}
+	return fmt.Errorf("%w (retry in %s)", ErrLocalEmbedCircuitOpen, rem)
+}
+
+func (m *LocalLlamaManager) recordColdStartFailureLocked(modelID string, err error) bool {
+	if err == nil {
+		return false
+	}
+	now := m.now()
+	m.consecFailures++
+	m.lastStartErr = err.Error()
+	threshold := m.circuitThreshold
+	if threshold <= 0 {
+		threshold = defaultLocalEmbedCircuitThreshold
+	}
+	if m.consecFailures < threshold {
+		return false
+	}
+	m.circuitTrips++
+	base := m.circuitBaseCooldown
+	if base <= 0 {
+		base = defaultLocalEmbedCircuitBaseCooldown
+	}
+	maxCooldown := m.circuitMaxCooldown
+	if maxCooldown <= 0 {
+		maxCooldown = defaultLocalEmbedCircuitMaxCooldown
+	}
+	shift := m.circuitTrips - 1
+	if shift > 6 {
+		shift = 6
+	}
+	cooldown := base << shift
+	if cooldown <= 0 || cooldown > maxCooldown {
+		cooldown = maxCooldown
+	}
+	m.circuitOpenUntil = now.Add(cooldown)
+	log.Printf("[local-embed] circuit breaker opened after %d consecutive startup failures (model=%s, cooldown=%s): %v", m.consecFailures, modelID, cooldown, err)
+	return true
+}
+
+func (m *LocalLlamaManager) recordColdStartFailure(modelID string, err error) {
+	if err == nil {
+		return
+	}
+	m.mu.Lock()
+	opened := m.recordColdStartFailureLocked(modelID, err)
+	m.mu.Unlock()
+	if opened {
+		m.emitStatus(true)
+	}
+}
+
 // WarmAsync starts the managed llama-server for modelID in the background if it
 // is not already running or warming, collapsing concurrent callers into one boot.
 func (m *LocalLlamaManager) WarmAsync(modelID string) {
@@ -600,7 +712,7 @@ func (m *LocalLlamaManager) WarmAsync(modelID string) {
 		return
 	}
 	m.mu.Lock()
-	if m.closed || m.warming {
+	if m.closed || m.warming || m.checkCircuitLocked(m.now()) != nil {
 		m.mu.Unlock()
 		return
 	}
@@ -656,12 +768,17 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 		default:
 			gen, ep := m.procGen, m.endpoint
 			m.activeReqs++
-			m.lastUsedAt = time.Now()
+			m.lastUsedAt = m.now()
 			m.cancelIdleTimerLocked()
 			m.mu.Unlock()
 			m.procMu.Unlock()
 			return ep, m.makeReleaseFunc(gen), nil
 		}
+	}
+	if cbErr := m.checkCircuitLocked(m.now()); cbErr != nil {
+		m.mu.Unlock()
+		m.procMu.Unlock()
+		return "", nil, cbErr
 	}
 	afterHealth := m.afterHealthHook
 	m.mu.Unlock()
@@ -690,8 +807,10 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	env = appendEnvPath(env, "LD_LIBRARY_PATH", rtDir)
 	cmd.Env = env
 	if err := cmd.Start(); err != nil {
+		startErr := fmt.Errorf("start llama-server: %w", err)
+		m.recordColdStartFailure(preset.ID, startErr)
 		m.procMu.Unlock()
-		return "", nil, fmt.Errorf("start llama-server: %w", err)
+		return "", nil, startErr
 	}
 	doneProc := runtimeenv.RegisterManagedProcess("llama_server", preset.ID, cmd.Process.Pid)
 	done := make(chan struct{})
@@ -700,7 +819,16 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 		m.mu.Lock()
 		intentional := m.closed || m.cmd != cmd
 		if m.cmd == cmd {
+			startedAt := m.startedAt
+			runningModel := m.runningModel
 			m.clearProcStateLocked()
+			if !intentional && !startedAt.IsZero() && m.now().Sub(startedAt) < localEmbedQuickCrashWindow {
+				crashErr := waitErr
+				if crashErr == nil {
+					crashErr = errors.New("llama-server exited unexpectedly shortly after startup")
+				}
+				m.recordColdStartFailureLocked(runningModel, crashErr)
+			}
 			m.mu.Unlock()
 			if intentional {
 				doneProc(nil)
@@ -722,12 +850,24 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	ep, timeout := fmt.Sprintf("http://127.0.0.1:%d", port), m.startupTimeout
 	zzSet(timeout <= 0, &timeout, llamaServerStartupTimeout)
 	if err := m.waitForHealth(ctx, ep, done, timeout); err != nil {
-		killProcess(cmd, done)
-		m.procMu.Unlock()
-		if tail := strings.TrimSpace(stderrBuf.String()); tail != "" {
-			return "", nil, fmt.Errorf("llama-server failed to become ready: %w (%s)", err, tail)
+		procExited := false
+		select {
+		case <-done:
+			procExited = true
+		default:
 		}
-		return "", nil, fmt.Errorf("llama-server failed to become ready: %w", err)
+		killProcess(cmd, done)
+		var readyErr error
+		if tail := strings.TrimSpace(stderrBuf.String()); tail != "" {
+			readyErr = fmt.Errorf("llama-server failed to become ready: %w (%s)", err, tail)
+		} else {
+			readyErr = fmt.Errorf("llama-server failed to become ready: %w", err)
+		}
+		if procExited || (!errors.Is(err, context.Canceled) && !m.isClosed()) {
+			m.recordColdStartFailure(preset.ID, readyErr)
+		}
+		m.procMu.Unlock()
+		return "", nil, readyErr
 	}
 	if afterHealth != nil {
 		afterHealth(done)
@@ -736,11 +876,15 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	select {
 	case <-done:
 		m.mu.Unlock()
-		m.procMu.Unlock()
+		var exitErr error
 		if tail := strings.TrimSpace(stderrBuf.String()); tail != "" {
-			return "", nil, fmt.Errorf("llama-server exited during startup (%s)", tail)
+			exitErr = fmt.Errorf("llama-server exited during startup (%s)", tail)
+		} else {
+			exitErr = errors.New("llama-server exited during startup")
 		}
-		return "", nil, errors.New("llama-server exited during startup")
+		m.recordColdStartFailure(preset.ID, exitErr)
+		m.procMu.Unlock()
+		return "", nil, exitErr
 	default:
 	}
 	if m.closed {
@@ -751,7 +895,9 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	}
 	m.procGen++
 	gen := m.procGen
-	m.cmd, m.procDone, m.runningModel, m.endpoint, m.activeReqs, m.lastUsedAt = cmd, done, preset.ID, ep, 1, time.Now()
+	now := m.now()
+	m.cmd, m.procDone, m.runningModel, m.endpoint, m.activeReqs, m.lastUsedAt, m.startedAt = cmd, done, preset.ID, ep, 1, now, now
+	m.resetCircuitLocked()
 	m.cancelIdleTimerLocked()
 	m.mu.Unlock()
 	m.procMu.Unlock()

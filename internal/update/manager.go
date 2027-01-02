@@ -78,7 +78,7 @@ type Options struct {
 	RestartGrace                                                  time.Duration
 }
 type persistedConfig struct {
-	AutoCheck       bool   `json:"autoCheck"`
+	AutoCheck       *bool  `json:"autoCheck,omitempty"`
 	AutoApply       *bool  `json:"autoApply,omitempty"`
 	AutoFollowPeers *bool  `json:"autoFollowPeers,omitempty"`
 	Interval        string `json:"interval"`
@@ -96,7 +96,7 @@ type persistedState struct {
 }
 
 func DefaultConfig() Config {
-	return Config{AutoCheck: true, AutoFollowPeers: true, Interval: DefaultInterval, Channel: ChannelStable}
+	return Config{AutoCheck: true, AutoApply: true, AutoFollowPeers: true, Interval: DefaultInterval, Channel: ChannelStable}
 }
 func IntervalDuration(interval string) (time.Duration, bool) {
 	switch strings.ToLower(strings.TrimSpace(interval)) {
@@ -169,6 +169,8 @@ type Manager struct {
 	applyCancel                               context.CancelFunc
 	applyDone                                 chan struct{}
 	applyErr                                  error
+	lastAutoApplyVer                          string
+	autoApplyIdleWait                         time.Duration
 	peerFailures                              map[string]peerFailureRecord
 	bundleMu                                  sync.RWMutex
 	bundleCache                               map[string]cachedSelfBundle
@@ -223,13 +225,23 @@ func (m *Manager) load() {
 	if json.Unmarshal(raw, &ps) != nil {
 		return
 	}
-	loadedCfg := Config{AutoCheck: ps.Config.AutoCheck, AutoFollowPeers: true, Interval: ps.Config.Interval, Channel: ps.Config.Channel, Proxy: ps.Config.Proxy}
+	loadedCfg := DefaultConfig()
+	if ps.Config.AutoCheck != nil {
+		loadedCfg.AutoCheck = *ps.Config.AutoCheck
+	}
 	if ps.Config.AutoApply != nil {
 		loadedCfg.AutoApply = *ps.Config.AutoApply
 	}
 	if ps.Config.AutoFollowPeers != nil {
 		loadedCfg.AutoFollowPeers = *ps.Config.AutoFollowPeers
 	}
+	if strings.TrimSpace(ps.Config.Interval) != "" {
+		loadedCfg.Interval = ps.Config.Interval
+	}
+	if strings.TrimSpace(ps.Config.Channel) != "" {
+		loadedCfg.Channel = ps.Config.Channel
+	}
+	loadedCfg.Proxy = ps.Config.Proxy
 	if m.installID == "" {
 		m.installID = strings.TrimSpace(ps.InstallID)
 	}
@@ -263,9 +275,10 @@ func (m *Manager) saveLocked() error {
 		cp := *m.latest
 		latestCopy = &cp
 	}
+	autoCheck := m.cfg.AutoCheck
 	autoApply := m.cfg.AutoApply
 	autoFollow := m.cfg.AutoFollowPeers
-	ps := persistedState{Config: persistedConfig{AutoCheck: m.cfg.AutoCheck, AutoApply: &autoApply, AutoFollowPeers: &autoFollow, Interval: m.cfg.Interval, Channel: m.cfg.Channel, Proxy: m.cfg.Proxy}, InstallID: m.installID, ETag: m.etag, ETagChannel: m.etagCh, Latest: latestCopy, LatestChannel: m.latestCh, CheckedAt: m.checked}
+	ps := persistedState{Config: persistedConfig{AutoCheck: &autoCheck, AutoApply: &autoApply, AutoFollowPeers: &autoFollow, Interval: m.cfg.Interval, Channel: m.cfg.Channel, Proxy: m.cfg.Proxy}, InstallID: m.installID, ETag: m.etag, ETagChannel: m.etagCh, Latest: latestCopy, LatestChannel: m.latestCh, CheckedAt: m.checked}
 	raw, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err
@@ -407,9 +420,13 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 		return Status{}, err
 	}
 	channelChanged, autoFollowChanged := validated.Channel != m.cfg.Channel, validated.AutoFollowPeers != m.cfg.AutoFollowPeers
-	scheduleChanged := validated.AutoCheck != m.cfg.AutoCheck || validated.Interval != m.cfg.Interval || channelChanged
+	autoApplyEnabled := !m.cfg.AutoApply && validated.AutoApply
+	scheduleChanged := validated.AutoCheck != m.cfg.AutoCheck || validated.Interval != m.cfg.Interval || channelChanged || autoApplyEnabled
 	if m.cfg = validated; channelChanged || autoFollowChanged {
 		m.peerFailures = nil
+	}
+	if channelChanged || autoApplyEnabled {
+		m.lastAutoApplyVer = ""
 	}
 	if channelChanged {
 		m.etag, m.etagCh, m.latest, m.latestCh, m.checked, m.errMsg, m.errCode, m.state = "", "", nil, "", "", "", "", StateIdle
@@ -606,19 +623,11 @@ func (m *Manager) runLoop(ctx context.Context) {
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			st := m.CheckNow(cctx, "", "")
 			cancel()
-			if st.HasUpdate && st.Config.AutoApply && !IsApplyingState(st.State) && st.SelfUpdateSupported {
-				m.mu.Lock()
-				canAutoApply := m.onRestart != nil && m.drainHooks != nil && m.drainHooks.WaitIdle != nil
-				m.mu.Unlock()
-				if canAutoApply {
-					_, _ = m.StartApply(ctx, ApplyOptions{
-						IdleSeconds:     DefaultPeerIdleSeconds,
-						DrainTimeoutSec: 300,
-					})
-				}
-			}
+			m.maybeStartAutoApply(ctx, st, true)
 			waitFor = m.nextWaitDuration()
 			zzSet(waitFor == 0, &waitFor, 6*time.Hour)
+		} else {
+			m.maybeStartAutoApply(ctx, m.Status(), false)
 		}
 		timer := time.NewTimer(waitFor)
 		select {
@@ -630,6 +639,36 @@ func (m *Manager) runLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+func (m *Manager) maybeStartAutoApply(ctx context.Context, st Status, fromFreshCheck bool) {
+	if !st.HasUpdate || !st.Config.AutoApply || IsApplyingState(st.State) || !st.SelfUpdateSupported || st.Latest == nil {
+		return
+	}
+	ver := strings.TrimSpace(st.Latest.Version)
+	if ver == "" {
+		return
+	}
+	if !fromFreshCheck && st.State != StateAvailable {
+		return
+	}
+	m.mu.Lock()
+	canAutoApply := m.onRestart != nil && m.drainHooks != nil && m.drainHooks.WaitIdle != nil
+	if !canAutoApply || (!fromFreshCheck && m.lastAutoApplyVer == ver) {
+		m.mu.Unlock()
+		return
+	}
+	m.lastAutoApplyVer = ver
+	idleWait := m.autoApplyIdleWait
+	m.mu.Unlock()
+	opts := ApplyOptions{
+		IdleSeconds:     DefaultPeerIdleSeconds,
+		DrainTimeoutSec: 300,
+	}
+	if idleWait > 0 {
+		opts.IdleSeconds = 0
+		opts.IdleWait = idleWait
+	}
+	_, _ = m.StartApply(ctx, opts)
 }
 func (m *Manager) nextWaitDuration() time.Duration {
 	m.mu.Lock()

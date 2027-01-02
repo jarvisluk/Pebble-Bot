@@ -211,6 +211,170 @@ struct PrimaryHostOfflineBanner: View {
     }
 }
 
+struct SystemAlertsBanner: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    var embeddedInCard: Bool = false
+    @State private var expanded = false
+
+    private func formatAlertMessage(_ alert: SystemAlert) -> String {
+        let meta = alert.meta
+        switch alert.code {
+        case "project_diverged":
+            let proj = (meta?.projectName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (meta?.projectId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? alert.title ?? ""
+            let branches = (meta?.branches ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return hub.t("systemAlertProjectDiverged", [
+                "project": proj,
+                "branches": branches.isEmpty ? "main" : branches.prefix(3).joined(separator: ", "),
+            ])
+        case "project_sync_failed":
+            let proj = (meta?.projectName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (meta?.projectId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? alert.title ?? ""
+            let n = meta?.failures ?? alert.count ?? 3
+            return hub.t("systemAlertProjectSyncFailed", ["project": proj, "n": n])
+        case "model_quota_warning":
+            if let paused = meta?.pausedTasks, paused > 0 {
+                return hub.t("systemAlertModelQuotaPaused", ["n": paused])
+            }
+            let parts = [meta?.harnessId, meta?.bucketId]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let label = parts.isEmpty
+                ? ((meta?.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Model")
+                : parts.joined(separator: " · ")
+            let pct = meta?.remainingPercent ?? alert.count ?? 0
+            return hub.t("systemAlertModelQuotaWarn", ["label": label, "pct": pct])
+        case "file_conflict":
+            let n = meta?.count ?? alert.count ?? 1
+            return hub.t("systemAlertFileConflict", ["n": n])
+        case "vault_conflict":
+            let n = meta?.count ?? alert.count ?? 1
+            return hub.t("systemAlertVaultConflict", ["n": n])
+        case "update_rollback":
+            let fromVer = (meta?.fromVersion?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "?"
+            let toVer = (meta?.toVersion?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "?"
+            return hub.t("systemAlertUpdateRollback", ["from": fromVer, "to": toVer])
+        default:
+            return alert.title ?? alert.message ?? alert.code
+        }
+    }
+
+    private func formatActionLabel(_ alert: SystemAlert) -> String {
+        switch alert.code {
+        case "project_diverged", "project_sync_failed":
+            return hub.t("systemAlertActionProjects")
+        case "model_quota_warning":
+            return hub.t("systemAlertActionQuota")
+        case "file_conflict":
+            return hub.t("systemAlertActionConflicts")
+        case "vault_conflict":
+            return hub.t("systemAlertActionVault")
+        case "update_rollback":
+            return hub.t("systemAlertActionUpdates")
+        default:
+            return hub.t("systemAlertActionResolve")
+        }
+    }
+
+    private func dismissAlert(_ alert: SystemAlert) {
+        hub.systemAlerts.removeAll { $0.id == alert.id }
+        Task {
+            let encoded = alert.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? alert.id
+            if let resp: SystemAlertsResp = try? await hub.callAPI("/api/system/alerts/\(encoded)/dismiss", method: "POST", body: [:]) {
+                if let list = resp.alerts {
+                    hub.systemAlerts = list
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let alerts = hub.systemAlerts
+        if !alerts.isEmpty, let primary = alerts.first {
+            let hasCritical = alerts.contains { $0.severity == "critical" }
+            let iconColor = hasCritical ? p.danger : p.busyInk
+            let content = VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(iconColor)
+                        .accessibilityHidden(true)
+                    Text(expanded && alerts.count > 1 ? hub.t("systemAlertBannerTitleMulti", ["n": alerts.count]) : formatAlertMessage(primary))
+                        .font(AppFont.font(.secondary, weight: .medium))
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if alerts.count > 1 {
+                        Button(expanded ? hub.t("systemAlertBannerCollapse") : "+\(alerts.count - 1)") {
+                            expanded.toggle()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(hub.t(expanded ? "systemAlertBannerCollapse" : "systemAlertBannerExpand"))
+                    }
+                    if !expanded || alerts.count == 1 {
+                        Button(formatActionLabel(primary)) {
+                            router.openSystemAlert(primary, compact: compact)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                    if alerts.count == 1 && primary.dismissible == true {
+                        Button(hub.t("systemAlertDismiss")) {
+                            dismissAlert(primary)
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(platformControlSize)
+                    }
+                }
+                if expanded && alerts.count > 1 {
+                    Divider()
+                    ForEach(alerts) { alert in
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(alert.severity == "critical" ? p.danger : p.busyInk)
+                                .accessibilityHidden(true)
+                            Text(formatAlertMessage(alert))
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.text)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button(formatActionLabel(alert)) {
+                                router.openSystemAlert(alert, compact: compact)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            if alert.dismissible == true {
+                                Button(hub.t("systemAlertDismiss")) {
+                                    dismissAlert(alert)
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(platformControlSize)
+                            }
+                        }
+                    }
+                }
+            }
+            if embeddedInCard {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                content
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.card)
+            }
+        }
+    }
+}
+
 private struct RoutineTemplateCardButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
     var selected: Bool

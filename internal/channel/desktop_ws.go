@@ -77,6 +77,7 @@ func (q *v1FrameQueue) Pop() (desktop.H264Chunk, bool) {
 	if len(q.deltas) > 0 {
 		c := q.deltas[0]
 		copy(q.deltas, q.deltas[1:])
+		q.deltas[len(q.deltas)-1] = desktop.H264Chunk{}
 		q.deltas = q.deltas[:len(q.deltas)-1]
 		return c, true
 	}

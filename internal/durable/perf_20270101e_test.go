@@ -142,10 +142,10 @@ func BenchmarkPerf20270101e_ListTaskIDs_ColdCache(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.mu.Lock()
+		store.cacheMu.Lock()
 		store.taskIDsValid = false
 		store.taskIDsCache = nil
-		store.mu.Unlock()
+		store.cacheMu.Unlock()
 		ids, err := store.ListTaskIDs(ctx)
 		if err != nil || len(ids) != 64 {
 			b.Fatalf("ListTaskIDs: len=%d err=%v", len(ids), err)
@@ -164,9 +164,9 @@ func BenchmarkPerf20270101e_LoadSteps_ColdCache(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.mu.Lock()
+		store.cacheMu.Lock()
 		delete(store.stepsCache, taskID)
-		store.mu.Unlock()
+		store.cacheMu.Unlock()
 		steps, err := store.LoadSteps(ctx, taskID)
 		if err != nil || len(steps) != 32 {
 			b.Fatalf("LoadSteps: len=%d err=%v", len(steps), err)
@@ -186,9 +186,9 @@ func BenchmarkPerf20270101e_LoadCompletedStep_ColdCache(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		seq := uint64(i%32 + 1)
-		store.mu.Lock()
+		store.cacheMu.Lock()
 		delete(store.completedCache, taskID)
-		store.mu.Unlock()
+		store.cacheMu.Unlock()
 		_, ok, err := store.LoadCompletedStep(ctx, taskID, seq)
 		if err != nil || !ok {
 			b.Fatalf("LoadCompletedStep: ok=%v err=%v", ok, err)

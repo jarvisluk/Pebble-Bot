@@ -517,7 +517,7 @@ func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
 		tkTool, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "with-tool", Delivery: state.TaskDeliverySilent})
 		tbMust(t, err)
 		doneTool, err := h.WaitTask(ctx, tkTool.ID)
-		tbFailIf(t, err != nil || doneTool.Status != state.TaskStatusFailed, "expected failed task after tool+429, got %+v err=%v", doneTool, err)
+		tbFailIf(t, err != nil || doneTool.Status != state.TaskStatusPausedQuota, "expected paused_quota task after tool+429, got %+v err=%v", doneTool, err)
 		tbGotEq(t, toolAttempts.Load(), 1, "tool task must not retry after tool invocation; attempts = %d, want 1")
 		tkTO, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "will-timeout", Delivery: state.TaskDeliverySilent})
 		tbMust(t, err)
@@ -761,9 +761,12 @@ func TestDeliverTaskResultHopLimitDegradesToCleanReceipt(t *testing.T) {
 	msgs, err = h.Messages("ops", 50)
 	tbMust(t, err)
 	assertNoLeakedPrompts(msgs)
-	foundRoutineFail, foundRoutineCancel := false, false
+	foundWorkerFail, foundRoutineFail, foundRoutineCancel := false, false, false
 	for _, m := range msgs {
-		tbFailIf(t, m.Stage != nil && (m.Stage.TaskID == "tsk_hop_fail" || m.Stage.TaskID == "tsk_hop_cancel"), "worker with stage card must skip duplicate failed/cancelled receipt bubble: %+v", m)
+		tbFailIf(t, m.Stage != nil && m.Stage.TaskID == "tsk_hop_cancel", "cancelled worker with stage card must skip duplicate cancelled receipt bubble: %+v", m)
+		if m.Role == "system" && m.From == "error" && m.Text == "Task failed: upstream returned 503" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_fail" {
+			foundWorkerFail = true
+		}
 		if m.Role == "system" && m.From == "error" && m.Text == "Task failed: upstream returned 503" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_routine_fail" {
 			foundRoutineFail = true
 		}
@@ -771,6 +774,7 @@ func TestDeliverTaskResultHopLimitDegradesToCleanReceipt(t *testing.T) {
 			foundRoutineCancel = true
 		}
 	}
+	tbFailIf(t, !foundWorkerFail, "missing fallback system error card for failed worker at hop limit: %+v", msgs)
 	tbFailIf(t, !foundRoutineFail, "missing fallback system error card for routine failure at hop limit: %+v", msgs)
 	tbFailIf(t, !foundRoutineCancel, "missing fallback system error card for routine cancel at hop limit: %+v", msgs)
 

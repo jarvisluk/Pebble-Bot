@@ -66,6 +66,10 @@ type Scheduler struct {
 	active                             map[string]bool
 	watchFailState                     map[string]watchFailBackoff
 	failureState                       map[string]state.RoutineFailureState
+	wakeFoldState                      map[string]routineWakeFoldState
+	triageInFlight                     map[string]bool
+	lastVetoBlockByJob                 map[string]string
+	electionVetoFailState              map[string]electionVetoFailState
 	lastChatErrByJob                   map[string]string
 	lastFallbackNoticeByJob            map[string]string
 	lastOfflineSkipByJob               map[string]string
@@ -86,7 +90,23 @@ type Scheduler struct {
 }
 
 func New(h *hub.Hub) *Scheduler {
-	s := &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), failureState: make(map[string]state.RoutineFailureState), lastChatErrByJob: make(map[string]string), lastFallbackNoticeByJob: make(map[string]string), lastOfflineSkipByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
+	s := &Scheduler{
+		hub:                   h,
+		jobs:                  make(map[string]*scheduledJob),
+		active:                make(map[string]bool),
+		watchFailState:        make(map[string]watchFailBackoff),
+		failureState:          make(map[string]state.RoutineFailureState),
+		wakeFoldState:         make(map[string]routineWakeFoldState),
+		triageInFlight:        make(map[string]bool),
+		lastVetoBlockByJob:    make(map[string]string),
+		electionVetoFailState: make(map[string]electionVetoFailState),
+		lastChatErrByJob:      make(map[string]string),
+		lastFallbackNoticeByJob: make(map[string]string),
+		lastOfflineSkipByJob:  make(map[string]string),
+		triageState:           make(map[string]routineTriageState),
+		firstUnreachableAt:    make(map[string]time.Time),
+		nowFn:                 time.Now,
+	}
 	if h != nil {
 		h.SetRoutineRunNowHook(func(ctx context.Context, botID, routineID string) error {
 			return s.StartRunNowAsync(ctx, botID, routineID)
@@ -126,13 +146,32 @@ func (s *Scheduler) setElectionVeto(reason string) {
 	prev := s.electionVetoReason
 	s.electionVetoReason = reason
 	s.probeMu.Unlock()
+	if reason == "" && prev != "" {
+		s.mu.Lock()
+		clear(s.lastVetoBlockByJob)
+		clear(s.electionVetoFailState)
+		delete(s.wakeFoldState, electionVetoWakeKey)
+		s.mu.Unlock()
+	}
 	if s.hub != nil {
 		s.hub.SetElectionVetoReason(reason)
 	}
 	if reason != "" && reason != prev {
 		log.Printf("[scheduler] ALERT: local node vetoed from leader election and scheduled routines (%s)", reason)
+		if s.hub != nil {
+			code, _ := classifyElectionVetoCode(reason)
+			s.hub.LogDiag("error", "scheduler", "Local node vetoed from routine leader election", map[string]string{
+				"code":   code,
+				"reason": stripInternalIDsForSummary(reason),
+			})
+		}
 	} else if reason == "" && prev != "" {
 		log.Printf("[scheduler] recovered: local node election veto cleared (was: %s)", prev)
+		if s.hub != nil {
+			s.hub.LogDiag("info", "scheduler", "Local node routine leader election veto cleared", map[string]string{
+				"previousReason": stripInternalIDsForSummary(prev),
+			})
+		}
 	}
 }
 func (s *Scheduler) currentTime() time.Time {
@@ -148,10 +187,13 @@ func (s *Scheduler) rootCtx() context.Context {
 	s.mu.Lock()
 	ctx := s.ctx
 	s.mu.Unlock()
-	if ctx == nil {
-		return context.Background()
+	if ctx != nil {
+		return ctx
 	}
-	return ctx
+	if s.hub != nil {
+		return s.hub.TurnContext()
+	}
+	return context.Background()
 }
 func (s *Scheduler) effectiveWebhookBackoffs() []time.Duration {
 	s.probeMu.Lock()
@@ -267,6 +309,8 @@ func (s *Scheduler) Sync() {
 			job.cancel()
 			delete(s.jobs, key)
 			delete(s.watchFailState, key)
+			delete(s.wakeFoldState, key)
+			delete(s.lastVetoBlockByJob, key)
 			delete(s.lastChatErrByJob, key)
 			delete(s.lastFallbackNoticeByJob, key)
 			delete(s.lastOfflineSkipByJob, key)
@@ -1003,47 +1047,53 @@ func (s *Scheduler) recordRoutineFailureAndBuildContext(botID, rid string, sched
 }
 
 func (s *Scheduler) notifyRoutineFailure(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string) {
-	s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, false)
+	s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, routineFailureOptions{})
 }
 func (s *Scheduler) notifyRoutineFailureWithOptions(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string, skipTriage bool) {
+	s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, routineFailureOptions{SkipTriage: skipTriage})
+}
+func (s *Scheduler) notifyRoutineFailureWithOpts(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string, opts routineFailureOptions) {
 	if s.hub == nil {
 		return
 	}
 	sig := strings.TrimSpace(run.Error)
 	sig = cmp.Or(sig, "execution failed")
 	failCtx, shouldEscalate := s.recordRoutineFailureAndBuildContext(botID, rid, sched, run, sig)
-	if !skipTriage && s.maybeStartRoutineTriageWithContext(botID, rid, sched, run, trigger, failCtx) {
-		if shouldEscalate {
-			taskID := ""
-			zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &taskID, strings.TrimSpace(run.ID))
-			s.hub.AppendRoutineErrorWithContext(botID, sched.Name, sig, taskID, failCtx)
-		}
+	cls := classifyRoutineFailure(sig, opts)
+
+	// Tier 1: Single / transient failure stays completely silent (history + diag only).
+	if !shouldEscalate && !cls.HardFailure {
+		s.hub.LogDiag("info", "routine", "Suppressed transient routine failure pending retry/threshold", map[string]string{
+			"botId":               botID,
+			"routineId":           rid,
+			"code":                cls.Code,
+			"consecutiveFailures": strconv.Itoa(failCtx.ConsecutiveFailures),
+		})
 		return
 	}
-	key, shouldPost := jobKey(botID, rid), trigger == "manual" || shouldEscalate
-	s.mu.Lock()
-	if s.lastChatErrByJob == nil {
-		s.lastChatErrByJob = make(map[string]string)
-	}
-	zzSet(s.lastChatErrByJob[key] != sig, &shouldPost, true)
-	s.lastChatErrByJob[key] = sig
-	s.mu.Unlock()
-	if shouldPost {
-		taskID := ""
-		zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &taskID, strings.TrimSpace(run.ID))
-		s.hub.AppendRoutineErrorWithContext(botID, sched.Name, sig, taskID, failCtx)
-		if shouldEscalate && sched.EffectiveMainDelivery() == config.RoutineDeliveryNotify && !s.hub.IsDraining() && !s.hub.IsClosed() {
-			wakeMsg := fmt.Sprintf("[Routine Failure Escalation: %s (id=%s)]\nError: %s\n%s\n\n[Coordinator note: this routine hit a consecutive failure escalation milestone. Investigate root cause, check whether other routines on the same host are affected, or pause/adjust the routine and update the user.]",
-				cmp.Or(strings.TrimSpace(sched.Name), rid), rid, sig, hub.FormatRoutineFailureContext(failCtx))
-			_, _ = s.hub.SendAsync(botID, wakeMsg, hub.SendOptions{Source: "routine:" + sched.Name})
+
+	// Tier 2: Persistent failure (>= threshold) or hard failure triggers silent investigation / safe auto-heal.
+	if !cls.SkipTriage && trigger != routineTriageTriggerMarker {
+		triageMode := config.RoutineOnErrorTriage
+		if sched.EffectiveOnError() == config.RoutineOnErrorAutoHeal {
+			triageMode = config.RoutineOnErrorAutoHeal
+		}
+		started, inFlight := s.startRoutineTriageAndEscalate(botID, rid, sched, run, trigger, triageMode, cls, failCtx)
+		if started || inFlight {
+			return
 		}
 	}
+
+	// Tier 3: Fallback wake main Bot to send one plain-language summary + phone push (strongly folded).
+	s.wakeMainBotForRoutineFailure(botID, rid, sched, run, cls, failCtx, "", "")
 }
 func (s *Scheduler) clearRoutineFailureState(botID, rid string) {
 	key := jobKey(botID, rid)
 	s.mu.Lock()
 	delete(s.watchFailState, key)
 	delete(s.failureState, key)
+	delete(s.wakeFoldState, key)
+	delete(s.lastVetoBlockByJob, key)
 	delete(s.lastChatErrByJob, key)
 	delete(s.lastOfflineSkipByJob, key)
 	s.mu.Unlock()
@@ -1328,7 +1378,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: bErr.Error(), DurationMs: finished.Sub(bootStart).Milliseconds(), StartedAt: bootStart.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat)}
 			saved, recErr := s.hub.RecordRoutineRun(run)
 			zzSet(recErr == nil, &run, saved)
-			s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+			s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, classifySetupFailureOptions(bErr))
 			s.hub.BroadcastRoutineRun(run)
 			return &run, bErr
 		}
@@ -1339,7 +1389,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: pfErr.Error(), StartedAt: now.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: now.UTC().Format(state.FixedWidthUTCFormat)}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
-		s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+		s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, routineFailureOptions{HardFailure: true, FailureCode: RoutineFailureCodeConfigInvalid})
 		s.hub.BroadcastRoutineRun(run)
 		return &run, pfErr
 	}
@@ -1348,7 +1398,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: hErr.Error(), StartedAt: now.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: now.UTC().Format(state.FixedWidthUTCFormat)}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
-		s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+		s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, routineFailureOptions{HardFailure: true, SkipTriage: true, FailureCode: RoutineFailureCodeConfigInvalid})
 		s.hub.BroadcastRoutineRun(run)
 		return &run, hErr
 	}
@@ -1395,7 +1445,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			if trigger == "schedule" && watchOut.probeHash != "" {
 				s.recordWatchFailure(botID, rid, watchOut.probeHash)
 			}
-			s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, true)
+			s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, routineFailureOptions{HardFailure: true, SkipTriage: true, FailureCode: RoutineFailureCodeModelUnavailable})
 		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
@@ -1415,7 +1465,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 				if trigger == "schedule" && watchOut.probeHash != "" {
 					s.recordWatchFailure(botID, rid, watchOut.probeHash)
 				}
-				s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, outcome.ModelExhausted)
+				failOpts := routineFailureOptions{HardFailure: outcome.ModelExhausted, SkipTriage: outcome.ModelExhausted}
+				if outcome.ModelExhausted {
+					failOpts.FailureCode = RoutineFailureCodeModelUnavailable
+				}
+				s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, failOpts)
 			}
 		}
 		s.hub.BroadcastRoutineRun(run)
@@ -1446,7 +1500,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 				if trigger == "schedule" && watchOut.probeHash != "" {
 					s.recordWatchFailure(botID, rid, watchOut.probeHash)
 				}
-				s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, outcome.ModelExhausted)
+				failOpts := routineFailureOptions{HardFailure: outcome.ModelExhausted, SkipTriage: outcome.ModelExhausted}
+				if outcome.ModelExhausted {
+					failOpts.FailureCode = RoutineFailureCodeModelUnavailable
+				}
+				s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, failOpts)
 			}
 		}
 		s.hub.BroadcastRoutineRun(run)
@@ -1476,7 +1534,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			if trigger == "schedule" && watchOut.probeHash != "" {
 				s.recordWatchFailure(botID, rid, watchOut.probeHash)
 			}
-			s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, outcome.ModelExhausted)
+			failOpts := routineFailureOptions{HardFailure: outcome.ModelExhausted, SkipTriage: outcome.ModelExhausted}
+			if outcome.ModelExhausted {
+				failOpts.FailureCode = RoutineFailureCodeModelUnavailable
+			}
+			s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, failOpts)
 		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
@@ -1532,26 +1594,37 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		} else {
 			run.Status = "silent"
 		}
+		var webhookErr error
+		if outboundSent > 0 && strings.TrimSpace(sched.WebhookURL) != "" {
+			if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
+				webhookErr = fmt.Errorf("webhook delivery failed: %w", werr)
+				log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
+				run.Status = "error"
+				run.Error = webhookErr.Error()
+				if effectiveSlotKind == "once" {
+					run.SlotKey = ""
+				}
+			}
+		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
 		if fallbackInfo != nil && delivery != config.RoutineDeliveryNone {
 			s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackInfo, trigger)
 		}
 		s.commitWatchState(watchOut.pendingState)
+		if webhookErr != nil {
+			s.clearWatchFailureBackoff(botID, rid)
+			s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, classifyWebhookFailureOptions(webhookErr))
+			s.hub.BroadcastRoutineRun(run)
+			s.hub.TriggerPostExecutionSync(botID)
+			return &run, webhookErr
+		}
 		s.clearRoutineFailureState(botID, rid)
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
 		}
 		s.hub.BroadcastRoutineRun(run)
 		s.hub.TriggerPostExecutionSync(botID)
-		if outboundSent > 0 && strings.TrimSpace(sched.WebhookURL) != "" {
-			if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
-				log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
-				webhookRun := run
-				webhookRun.Error = fmt.Sprintf("webhook delivery failed: %v", werr)
-				s.notifyRoutineFailure(botID, rid, sched, webhookRun, trigger)
-			}
-		}
 		log.Printf("[scheduler] %s %s/%s in %dms (outboundSent=%d)", run.Status, botID, rid, run.DurationMs, outboundSent)
 		return &run, nil
 	}
@@ -1570,6 +1643,18 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			run.InjectedAt = s.currentTime().UTC().Format(time.RFC3339)
 		}
 	}
+	var webhookErr error
+	if strings.TrimSpace(sched.WebhookURL) != "" {
+		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
+			webhookErr = fmt.Errorf("webhook delivery failed: %w", werr)
+			log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
+			run.Status = "error"
+			run.Error = webhookErr.Error()
+			if effectiveSlotKind == "once" {
+				run.SlotKey = ""
+			}
+		}
+	}
 	saved, recErr := s.hub.RecordRoutineRun(run)
 	zzSet(recErr == nil, &run, saved)
 	if outboundSent == 0 && effectiveDelivery == config.RoutineDeliveryReceipt {
@@ -1578,6 +1663,13 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackInfo, trigger)
 	}
 	s.commitWatchState(watchOut.pendingState)
+	if webhookErr != nil {
+		s.clearWatchFailureBackoff(botID, rid)
+		s.notifyRoutineFailureWithOpts(botID, rid, sched, run, trigger, classifyWebhookFailureOptions(webhookErr))
+		s.hub.BroadcastRoutineRun(run)
+		s.hub.TriggerPostExecutionSync(botID)
+		return &run, webhookErr
+	}
 	if trigger == "schedule" && effectiveSlotKind == "once" {
 		s.disableOneShotRoutine(botID, rid, sched)
 	}
@@ -1588,20 +1680,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	} else {
 		log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
 	}
-	webhookFailed := false
-	if strings.TrimSpace(sched.WebhookURL) != "" {
-		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
-			webhookFailed = true
-			log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
-			s.clearWatchFailureBackoff(botID, rid)
-			webhookRun := run
-			webhookRun.Error = fmt.Sprintf("webhook delivery failed: %v", werr)
-			s.notifyRoutineFailure(botID, rid, sched, webhookRun, trigger)
-		}
-	}
-	if !webhookFailed {
-		s.clearRoutineFailureState(botID, rid)
-	}
+	s.clearRoutineFailureState(botID, rid)
 	return &run, nil
 }
 func (s *Scheduler) resolveRoutineTarget(bot config.BotConfig, sched config.ScheduleConfig) (string, string) {
@@ -1983,15 +2062,17 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 	useMeshLeader := len(targets) == 0 || (s.hub.MeshNode() != nil && hasOnlyMeshTargets(targets))
 	if veto := checkHigherPeerConfigVeto(cfg); veto != "" {
 		s.setElectionVeto(veto)
+		s.recordElectionVetoBlocked(bot, sched, veto)
 		log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
 		return false
 	}
 	if veto := s.ElectionVetoReason(); veto != "" {
-		if useMeshLeader && (strings.HasPrefix(veto, "config_error:") || strings.HasPrefix(veto, "schema_version_too_new:") || strings.HasPrefix(veto, "unknown_schedule_field:") || strings.HasPrefix(veto, "upgrade_required:")) {
-			s.setElectionVeto("")
+		if useMeshLeader && isReevaluatableMeshVeto(veto) {
+			// Re-evaluate via live mesh leader / island check below before clearing or re-recording.
 		} else if !useMeshLeader {
 			anyHigherAlive, minUnreachable, hasTargets := s.probeHigherPeersOnce(ctx)
 			if v2 := s.ElectionVetoReason(); v2 != "" {
+				s.recordElectionVetoBlocked(bot, sched, v2)
 				log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), v2)
 				return false
 			}
@@ -2002,6 +2083,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 				return false
 			}
 		} else {
+			s.recordElectionVetoBlocked(bot, sched, veto)
 			log.Printf("[scheduler] blocked %s (local node vetoed: %s)", sched.EffectiveID(), veto)
 			return false
 		}
@@ -2015,7 +2097,16 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		reqBins := combinedRoutineRequiresBins(bot, sched)
 		isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins})
 		if !isLeader {
-			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+			if isMeshElectionAnomalyReason(reason) {
+				s.setElectionVeto(reason)
+				s.recordElectionVetoBlocked(bot, sched, reason)
+				log.Printf("[scheduler] blocked %s (mesh election anomaly: %s)", sched.EffectiveID(), reason)
+			} else {
+				if curVeto := s.ElectionVetoReason(); curVeto != "" && isReevaluatableMeshVeto(curVeto) {
+					s.setElectionVeto("")
+				}
+				log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+			}
 			return false
 		}
 		higherCount := s.hub.MeshScheduleHigherDeviceCount()
@@ -2046,17 +2137,32 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 				}
 				isLeader, leaderID, reason = s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins})
 				if !isLeader {
-					log.Printf("[scheduler] yielded %s after standby grace to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+					if isMeshElectionAnomalyReason(reason) {
+						s.setElectionVeto(reason)
+						s.recordElectionVetoBlocked(bot, sched, reason)
+						log.Printf("[scheduler] blocked %s after standby grace (mesh election anomaly: %s)", sched.EffectiveID(), reason)
+					} else {
+						if curVeto := s.ElectionVetoReason(); curVeto != "" && isReevaluatableMeshVeto(curVeto) {
+							s.setElectionVeto("")
+						}
+						log.Printf("[scheduler] yielded %s after standby grace to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+					}
 					return false
 				}
 				if reason == hub.MeshLeaderReasonIsolatedStandby || (pinnedFallback && reason == "standalone") {
 					if isolated, islandReason := s.checkStandbyIsolatedIsland(ctx, cfg); isolated {
+						veto := "isolated_island: " + strings.TrimSpace(islandReason)
+						s.setElectionVeto(veto)
+						s.recordElectionVetoBlocked(bot, sched, veto)
 						log.Printf("[scheduler] standby skipped takeover for %s (isolated island: %s)", sched.EffectiveID(), islandReason)
 						return false
 					}
 				}
 				log.Printf("[scheduler] standby taking over %s after %s grace (higherPeers=%d)", sched.EffectiveID(), grace, higherCount)
 			}
+		}
+		if curVeto := s.ElectionVetoReason(); curVeto != "" && isReevaluatableMeshVeto(curVeto) {
+			s.setElectionVeto("")
 		}
 		return true
 	}
@@ -2069,6 +2175,9 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		return true
 	}
 	if anyHigherAlive {
+		if veto := s.ElectionVetoReason(); veto != "" {
+			s.recordElectionVetoBlocked(bot, sched, veto)
+		}
 		return false
 	}
 	if minUnreachable < cfg.Sync.EffectiveFailoverTimeout() {
@@ -2076,6 +2185,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		return false
 	}
 	if veto := s.ElectionVetoReason(); veto != "" {
+		s.recordElectionVetoBlocked(bot, sched, veto)
 		log.Printf("[scheduler] blocked takeover for %s (%s)", sched.EffectiveID(), veto)
 		return false
 	}
@@ -2489,7 +2599,7 @@ func postWebhookWithBackoffs(ctx context.Context, bot config.BotConfig, sched co
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if resp, err := webhookHTTPClient.Do(req); err != nil {
-			lastErr = fmt.Errorf("post to %s: %w", host, err)
+			lastErr = &webhookDeliveryError{Host: host, Err: fmt.Errorf("post to %s: %w", host, err)}
 			if ctx != nil && ctx.Err() != nil {
 				return lastErr
 			}
@@ -2499,8 +2609,9 @@ func postWebhookWithBackoffs(ctx context.Context, bot config.BotConfig, sched co
 			if resp.StatusCode < 300 {
 				return nil
 			}
-			lastErr = fmt.Errorf("host %s returned HTTP %d", host, resp.StatusCode)
-			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout {
+			permanent := resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout
+			lastErr = &webhookDeliveryError{Host: host, StatusCode: resp.StatusCode, Permanent: permanent}
+			if permanent {
 				return lastErr
 			}
 		}

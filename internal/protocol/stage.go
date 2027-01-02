@@ -41,7 +41,7 @@ var cardSettingKeys = []string{
 	"host.localAsr.enabled", "host.localAsr.baseUrl", "host.localAsr.model", "host.localAsr.idleTimeoutSec", "host.localAsr.mirrorUrl",
 	"host.localEmbed.enabled", "host.localEmbed.baseUrl", "host.localEmbed.model", "host.localEmbed.idleTimeoutSec", "host.localEmbed.mirrorUrl",
 	"general.sharedUserMd",
-	"update.autoCheck", "update.autoFollowPeers", "update.interval", "update.channel", "update.proxy",
+	"update.autoCheck", "update.autoApply", "update.autoFollowPeers", "update.interval", "update.channel", "update.proxy",
 }
 
 var (

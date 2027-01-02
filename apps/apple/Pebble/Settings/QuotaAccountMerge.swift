@@ -137,18 +137,27 @@ func parseGrokTeamID(_ raw: String) -> String? {
 func looksLikeQuotaSecretToken(_ raw: String) -> Bool {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     let low = s.lowercased()
-    if low.hasPrefix("sk-") || low.hasPrefix("xai-") || low.hasPrefix("ghp_") || low.hasPrefix("gho_") || low.hasPrefix("gsk_") || low.hasPrefix("bearer ") {
+    if low.hasPrefix("sk-") || low.hasPrefix("xai-") || low.hasPrefix("pk-") || low.hasPrefix("rk-") || low.hasPrefix("ghp_") || low.hasPrefix("gho_") || low.hasPrefix("gsk_") || low.hasPrefix("aiza") || low.hasPrefix("bearer ") {
         return true
     }
     return false
 }
 
+private func stripQuotaHostPrefix(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.lowercased().hasPrefix("host:") {
+        return String(s.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return s
+}
+
 func lookupQuotaAccountAlias(peerId: String, harnessId: String, aliases: [String: String]) -> String {
     guard !aliases.isEmpty else { return "" }
     let pID = peerId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let barePeer = stripQuotaHostPrefix(pID)
     let rawHID = harnessId.trimmingCharacters(in: .whitespacesAndNewlines)
     let hID = rawHID.lowercased()
-    guard !pID.isEmpty, !hID.isEmpty else { return "" }
+    guard !barePeer.isEmpty, !hID.isEmpty else { return "" }
 
     if let v = aliases["\(pID):\(hID)"]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
         return v
@@ -156,9 +165,13 @@ func lookupQuotaAccountAlias(peerId: String, harnessId: String, aliases: [String
     if let v = aliases["\(pID):\(rawHID)"]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
         return v
     }
-    let targetLower = "\(pID.lowercased()):\(hID)"
+    if barePeer != pID, let v = aliases["\(barePeer):\(hID)"]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+        return v
+    }
+    let targetLower = "\(barePeer.lowercased()):\(hID)"
     for (k, v) in aliases {
-        if k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetLower {
+        let ck = stripQuotaHostPrefix(k).lowercased()
+        if ck == targetLower {
             let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 return trimmed

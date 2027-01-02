@@ -287,14 +287,30 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 			}
 			if p.ActiveRuns == 0 && p.BufferedRuns == 0 {
 				deadline := time.Now().Add(2 * time.Second)
+				exited := false
 				for time.Now().Before(deadline) {
 					if _, _, stillAlive := c.tryExisting(ctx); !stillAlive {
+						exited = true
 						break
 					}
 					select {
 					case <-ctx.Done():
 						return Meta{}, ctx.Err()
 					case <-time.After(60 * time.Millisecond):
+					}
+				}
+				if !exited && m.PID > 0 && isProcessAlive(m.PID) {
+					terminateProcessGraceful(m.PID)
+					termDeadline := time.Now().Add(1 * time.Second)
+					for time.Now().Before(termDeadline) {
+						if !isProcessAlive(m.PID) {
+							break
+						}
+						select {
+						case <-ctx.Done():
+							return Meta{}, ctx.Err()
+						case <-time.After(40 * time.Millisecond):
+						}
 					}
 				}
 			} else {

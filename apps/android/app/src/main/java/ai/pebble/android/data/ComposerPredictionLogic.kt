@@ -198,7 +198,8 @@ internal fun isTransientComposerPredictionSkip(resp: ComposerPredictionTriggerRe
         reason == "compacting" ||
         reason == "queued" ||
         reason == "generating" ||
-        reason == "turn_active"
+        reason == "turn_active" ||
+        reason == "peer_unreachable"
 }
 
 internal class ComposerPredictionTriggerController(

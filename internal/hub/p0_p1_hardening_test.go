@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -148,10 +149,14 @@ func TestEnsureVaultEnforcesRuntimeLock(t *testing.T) {
 func TestFencedOutTaskCrossStoreCacheInvalidationSettlesCleanly(t *testing.T) {
 	t.Parallel()
 	turnEntered, releaseTurn := make(chan struct{}), make(chan struct{})
+	var enterOnce sync.Once
 	th := &recoveryTestHarness{
 		kind: "crossstorefencedfake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			close(turnEntered)
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-main", Text: "NO_REPLY"}, nil
+			}
+			enterOnce.Do(func() { close(turnEntered) })
 			<-releaseTurn
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-stale", Text: "stale output"}, nil
 		},
@@ -220,11 +225,12 @@ func TestFencedOrphanWatchdogIgnoresCompletedRunnerdRunAndKeepsWatchingLiveRun(t
 	runnerStateDir := t.TempDir()
 	liveEntered := make(chan struct{})
 	releaseLive := make(chan struct{})
+	var liveEnterOnce sync.Once
 	rh := &recoveryTestHarness{
 		kind: "runnerdfencefake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			if strings.Contains(opts.Prompt, "hold-live") {
-				close(liveEntered)
+			if strings.TrimSpace(opts.Prompt) == "hold-live" {
+				liveEnterOnce.Do(func() { close(liveEntered) })
 				select {
 				case <-releaseLive:
 					return &harness.TurnResult{BotID: opts.Bot.ID, Text: "live done"}, nil

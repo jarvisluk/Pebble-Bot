@@ -796,6 +796,9 @@ func isMCPRoute(method, reqPath string) bool {
 	if p == "/api/bots" || p == "/api/devices" || p == "/api/intranet/services" {
 		return method == http.MethodGet
 	}
+	if p == "/api/mcp/tool-event" {
+		return method == http.MethodPost
+	}
 	if botID, rest, ok := splitBotRoute(p); ok {
 		if strings.EqualFold(botID, "trash") {
 			return false

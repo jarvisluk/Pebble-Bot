@@ -888,6 +888,10 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	return res, receiptMeta, err
 }
 func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
+	nodeID = strings.TrimSpace(nodeID)
+	if h == nil || h.isClosed() || nodeID == "" {
+		return
+	}
 	seen := make(map[string]bool, len(activeTaskIDs))
 	for _, tid := range activeTaskIDs {
 		if tid != "" {
@@ -914,48 +918,92 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 		remoteExec.PushExternalEvent(b.taskID, execplane.RemoteTurnEvent{TaskID: b.taskID, Type: execplane.RemoteEventError, Error: "remote device offline"})
 		remoteExec.EvictTask(b.taskID)
 	}
-	var settledTaskIDs []string
-	for tid := range seen {
-		settledTaskIDs = append(settledTaskIDs, tid)
-		h.CancelApprovalsByTask(tid)
-		h.CancelQuestionsByTask(tid)
-		h.CancelSecretsByTask(tid)
-		if h.desktop != nil {
-			h.desktop.CancelTakeoversByTask(tid)
+	hostName := h.resolveDeviceDisplayName(nodeID)
+	h.notePrimaryHostOfflineFromFailover(nodeID, hostName)
+
+	var (
+		settledTaskIDs []string
+		affected       []state.BotTask
+		pausedDeps     []state.BotTask
+	)
+	seenSettled := make(map[string]bool, len(seen))
+	seenAffected := make(map[string]bool, len(seen))
+	seenDeps := make(map[string]bool)
+
+	processTask := func(tk state.BotTask) {
+		if tk.ID == "" || seenSettled[tk.ID] {
+			return
 		}
-		h.tasksMu.Lock()
-		hasRun := h.activeTaskRunLocked(tid) != nil
-		h.tasksMu.Unlock()
-		if !hasRun {
-			h.settleOrphanedRemoteTask(tid, "remote device offline")
+		seenSettled[tk.ID] = true
+		settledTaskIDs = append(settledTaskIDs, tk.ID)
+		h.CancelApprovalsByTask(tk.ID)
+		h.CancelQuestionsByTask(tk.ID)
+		h.CancelSecretsByTask(tk.ID)
+		if h.desktop != nil {
+			h.desktop.CancelTakeoversByTask(tk.ID)
+		}
+		pausedTask, deps, changed := h.pauseTaskForOfflineHostFenced(tk, nodeID, hostName, tk.DispatchSeq, false)
+		if changed && !seenAffected[pausedTask.ID] {
+			seenAffected[pausedTask.ID] = true
+			if pausedTask.Kind == state.TaskKindRoutine && strings.TrimSpace(pausedTask.RoutineID) != "" {
+				h.handleInterruptedRoutineForOfflineHost(pausedTask, nodeID, hostName)
+			} else {
+				affected = append(affected, pausedTask)
+			}
+		}
+		for _, d := range deps {
+			if !seenDeps[d.ID] {
+				seenDeps[d.ID] = true
+				pausedDeps = append(pausedDeps, d)
+			}
 		}
 	}
+
 	if h.store != nil {
+		for tid := range seen {
+			if tk, ok, err := h.store.GetBotTaskFresh(tid); err == nil && ok {
+				processTask(tk)
+			} else {
+				settledTaskIDs = append(settledTaskIDs, tid)
+				h.CancelApprovalsByTask(tid)
+				h.CancelQuestionsByTask(tid)
+				h.CancelSecretsByTask(tid)
+				if h.desktop != nil {
+					h.desktop.CancelTakeoversByTask(tid)
+				}
+			}
+		}
+		if hostTasks, err := h.store.ListActiveTasksForHost(nodeID, 200); err == nil {
+			for _, tk := range hostTasks {
+				processTask(tk)
+			}
+		}
 		for _, status := range []string{state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover} {
 			tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
 			if err != nil {
 				continue
 			}
-			for _, t := range tasks {
-				if t.DeviceID != nodeID || !isRemoteAgentTask(t.Kind, t.DeviceID) {
+			for _, tk := range tasks {
+				if tk.DeviceID != nodeID || !isRemoteAgentTask(tk.Kind, tk.DeviceID) {
 					continue
 				}
-				h.tasksMu.Lock()
-				hasRun := h.activeTaskRunLocked(t.ID) != nil
-				h.tasksMu.Unlock()
-				if hasRun {
-					continue
-				}
-				settledTaskIDs = append(settledTaskIDs, t.ID)
-				h.CancelApprovalsByTask(t.ID)
-				h.CancelQuestionsByTask(t.ID)
-				h.CancelSecretsByTask(t.ID)
-				if h.desktop != nil {
-					h.desktop.CancelTakeoversByTask(t.ID)
-				}
-				h.settleOrphanedRemoteTask(t.ID, "remote device offline")
+				processTask(tk)
 			}
 		}
+	} else {
+		for tid := range seen {
+			settledTaskIDs = append(settledTaskIDs, tid)
+			h.CancelApprovalsByTask(tid)
+			h.CancelQuestionsByTask(tid)
+			h.CancelSecretsByTask(tid)
+			if h.desktop != nil {
+				h.desktop.CancelTakeoversByTask(tid)
+			}
+		}
+	}
+
+	if len(affected) > 0 || len(pausedDeps) > 0 {
+		h.wakeMainBotsForOfflineHost(nodeID, hostName, affected, pausedDeps)
 	}
 	h.CancelApprovalsByHost(nodeID)
 	h.CancelQuestionsByHost(nodeID)
@@ -963,9 +1011,11 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 	h.CleanupHungDesktopLocksForOfflineHost(nodeID)
 	h.CleanupTerminalsForOfflineHost(nodeID)
 	h.DismissGhostChatCardsForOfflineHost(nodeID, settledTaskIDs)
+	h.SweepDueWakeupsForOfflineHost(nodeID)
 }
 func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, activeTaskIDs []string) {
 	log.Printf("[tasks] remote node %s (%s) reconnected (activeTaskIds=%v)", nodeID, info.Name, activeTaskIDs)
+	h.NotePeerHostOnline(nodeID)
 	h.registerRemoteNodeMeshFromInfo(nodeID, info.MeshPeerID, info.MeshListenAddrs)
 	h.onNodeReconnectedProjects(nodeID, info)
 	activeSet := make(map[string]bool, len(activeTaskIDs))

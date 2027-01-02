@@ -3377,7 +3377,9 @@ private struct HubMacComposerText: NSViewRepresentable {
                 tv.scrollRangeToVisible(NSRange(location: desired, length: 0))
             } else if let req = pendingCursorOffset {
                 let len = (tv.string as NSString).length; let clamped = max(0, min(req, len))
-                tv.setSelectedRange(NSRange(location: clamped, length: 0))
+                let range = NSRange(location: clamped, length: 0)
+                tv.setSelectedRange(range)
+                tv.scrollRangeToVisible(range)
                 DispatchQueue.main.async {
                     if pendingCursorOffset == req { pendingCursorOffset = nil }
                 }
@@ -3433,7 +3435,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         }
         let sameGeometry = abs(curWidth - lastMeasuredWidth) <= 0.5 && curFont == lastMeasuredFont
         if lastHeight > 0 && sameGeometry {
-            if lastHeight >= maxHeight - 0.5 && (strLen >= lastMeasuredLen || strLen > 600) {
+            if scrollView.hasVerticalScroller && lastHeight >= maxHeight - 0.5 && (strLen >= lastMeasuredLen || strLen > 600) {
                 lastMeasuredLen = strLen
                 return
             }
@@ -3449,7 +3451,13 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
             let used = ceil(lm.usedRect(for: container).height)
             if used > 0 { textHeight = max(textHeight, used) }
         }
-        let total = textHeight + textView.textContainerInset.height * 2; let capped = total > maxHeight + 1; lastMeasuredText = capped ? "" : textView.string; let h = min(max(total, minHeight), maxHeight); scrollView.hasVerticalScroller = capped
+        let total = textHeight + textView.textContainerInset.height * 2; let capped = total > maxHeight; let wasCapped = scrollView.hasVerticalScroller; lastMeasuredText = capped ? "" : textView.string; let h = min(max(total, minHeight), maxHeight); scrollView.hasVerticalScroller = capped
+        if capped && !wasCapped {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scrollView.hasVerticalScroller else { return }
+                self.textView.scrollRangeToVisible(self.textView.selectedRange())
+            }
+        }
         if abs(h - lastHeight) > 0.5 {
             lastHeight = h
             if async {
@@ -3592,9 +3600,11 @@ private struct HubIOSComposerText: UIViewRepresentable {
                         if pendingCursorOffset == req { pendingCursorOffset = nil }
                     }
                 } else { desired = len }
-                tv.selectedRange = NSRange(location: desired, length: 0)
+                let range = NSRange(location: desired, length: 0)
+                tv.selectedRange = range
+                tv.scrollRangeToVisible(range)
             } else if let req = pendingCursorOffset {
-                let len = (tv.text as NSString).length; let clamped = max(0, min(req, len)); tv.selectedRange = NSRange(location: clamped, length: 0)
+                let len = (tv.text as NSString).length; let clamped = max(0, min(req, len)); let range = NSRange(location: clamped, length: 0); tv.selectedRange = range; tv.scrollRangeToVisible(range)
                 DispatchQueue.main.async {
                     if pendingCursorOffset == req { pendingCursorOffset = nil }
                 }
@@ -3683,9 +3693,16 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
             if strLen == lastMeasuredLen && !lastMeasuredText.isEmpty && (textView.text ?? "") == lastMeasuredText { return }
         }
         lastMeasuredWidth = width; lastMeasuredLen = strLen; lastMeasuredFont = curFont
-        let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight + 1
+        let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight
         lastMeasuredText = capped ? "" : (textView.text ?? "")
+        let wasCapped = textView.isScrollEnabled
         if textView.isScrollEnabled != capped { textView.isScrollEnabled = capped }
+        if capped && !wasCapped {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.textView.isScrollEnabled else { return }
+                self.textView.scrollRangeToVisible(self.textView.selectedRange)
+            }
+        }
         let h = min(max(needed, minHeight), maxHeight)
         if abs(h - lastHeight) > 0.5 {
             lastHeight = h

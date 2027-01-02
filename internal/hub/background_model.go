@@ -79,6 +79,98 @@ type resolvedBackgroundTarget struct {
 	configured, legacy                        bool
 }
 
+// ResolvedBackgroundTargetInfo describes the effective provider/harness/model
+// target resolved for a background or voice-polish model call.
+type ResolvedBackgroundTargetInfo struct {
+	Provider   string
+	Harness    string
+	Model      string
+	Configured bool
+	Legacy     bool
+}
+
+func (h *Hub) resolveEffectiveHarnessTargetLocked(target resolvedBackgroundTarget, botID string) ResolvedBackgroundTargetInfo {
+	info := ResolvedBackgroundTargetInfo{
+		Provider:   target.provider,
+		Harness:    strings.TrimSpace(target.harness),
+		Model:      strings.TrimSpace(target.model),
+		Configured: target.configured,
+		Legacy:     target.legacy,
+	}
+	if !target.configured || target.provider != config.BackgroundModelProviderHarness {
+		return info
+	}
+	targetHarness, targetModel := info.Harness, info.Model
+	if targetHarness == "" && target.legacy && botID != "" {
+		if lane := h.lanes[botID]; lane != nil {
+			targetHarness = strings.TrimSpace(lane.bot.Harness)
+		}
+	}
+	resolved := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+		RequestedHarness: targetHarness,
+		RequestedModel:   targetModel,
+		FallbackHarness:  h.defaultHarnessLocked(),
+	})
+	info.Harness, info.Model = resolved.Harness, resolved.Model
+	return info
+}
+
+// ResolveBackgroundModelTarget resolves the effective background model target
+// (optionally overlaid with an unsaved draft patch) without running a turn.
+func (h *Hub) ResolveBackgroundModelTarget(botID string, override *BackgroundModelConfigPatch) (ResolvedBackgroundTargetInfo, error) {
+	if h == nil {
+		return ResolvedBackgroundTargetInfo{}, nil
+	}
+	if override != nil {
+		if err := rejectBackgroundModelPatchEnvRefs(*override); err != nil {
+			return ResolvedBackgroundTargetInfo{}, err
+		}
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	var merged *config.BackgroundModelConfig
+	if override != nil {
+		merged = mergeBackgroundModelExpanded(h.cfg.BackgroundModel, *override)
+		if err := config.ValidateBackgroundModelConfig(merged); err != nil {
+			return ResolvedBackgroundTargetInfo{}, err
+		}
+	}
+	target := h.resolveBackgroundTargetLocked(merged)
+	return h.resolveEffectiveHarnessTargetLocked(target, strings.TrimSpace(botID)), nil
+}
+
+// LocalBackgroundHarnessReady reports whether kind is installed on this host
+// and does not require interactive login before executing a background turn.
+func (h *Hub) LocalBackgroundHarnessReady(ctx context.Context, kind string) (installed bool, ready bool) {
+	if h == nil || h.registry == nil {
+		return false, false
+	}
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return false, false
+	}
+	r, err := h.registry.Get(kind)
+	if err != nil {
+		return false, false
+	}
+	if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+		inst, _ := bd.DetectBinary()
+		return inst, inst
+	}
+	inst, _ := currentDetectHarnessFunc()(kind)
+	if !inst {
+		return false, false
+	}
+	if !harness.HarnessInstallMeta(kind).RequiresLogin {
+		return true, true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	status, _ := currentDetectHarnessAuthFunc()(ctx, kind)
+	return true, status != "needs_login"
+}
+
 func (h *Hub) resolveBackgroundTargetLocked(override *config.BackgroundModelConfig) resolvedBackgroundTarget {
 	bg := override
 	zzIf(bg == nil && h.cfg != nil, func() { bg = h.cfg.BackgroundModel })

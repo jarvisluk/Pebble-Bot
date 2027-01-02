@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,12 +185,22 @@ func (h *Hub) EnsureAttachmentBlobs(ctx context.Context, atts []harness.Attachme
 		cp := a
 		zzIf(cp.OriginPeerID == "" && originPeer != "", func() { cp.OriginPeerID = originPeer })
 		if cp.BlobHash == "" && evLog != nil && strings.TrimSpace(cp.Path) != "" {
-			if f, err := os.Open(cp.Path); err == nil {
-				if ref, perr := evLog.PutBlob(ctx, cp.MimeType, f); perr == nil {
-					cp.BlobHash = ref.Hex()
-					zzIf(h.store != nil && cp.ID != "", func() { _ = h.store.UpdateAttachmentBlobHash(cp.ID, cp.BlobHash, cp.OriginPeerID) })
-				}
+			f, err := os.Open(cp.Path)
+			if err != nil {
+				log.Printf("[attachments] open file for eventlog blob failed id=%s path=%s: %v", cp.ID, cp.Path, err)
+			} else {
+				ref, perr := evLog.PutBlob(ctx, cp.MimeType, f)
 				_ = f.Close()
+				if perr != nil {
+					log.Printf("[attachments] put eventlog blob failed id=%s path=%s: %v", cp.ID, cp.Path, perr)
+				} else {
+					cp.BlobHash = ref.Hex()
+					if h.store != nil && cp.ID != "" {
+						if uerr := h.store.UpdateAttachmentBlobHash(cp.ID, cp.BlobHash, cp.OriginPeerID); uerr != nil {
+							log.Printf("[attachments] update attachment blob hash failed id=%s: %v", cp.ID, uerr)
+						}
+					}
+				}
 			}
 		}
 		out[i] = cp

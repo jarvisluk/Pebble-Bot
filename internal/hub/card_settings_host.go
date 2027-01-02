@@ -365,6 +365,11 @@ func readHostSnapshotSettingValue(key string, snap *RemoteHostSettingsSnapshot) 
 			return snap.Update.Config.AutoCheck, true
 		}
 		return nil, false
+	case "update.autoApply":
+		if snap.Update != nil {
+			return snap.Update.Config.AutoApply, true
+		}
+		return nil, false
 	case "update.autoFollowPeers":
 		if snap.Update != nil {
 			return snap.Update.Config.AutoFollowPeers, true

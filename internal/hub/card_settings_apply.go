@@ -1019,6 +1019,9 @@ func applyUpdateSettingField(up *update.ConfigPatch, key string, val any) {
 	case "update.autoCheck":
 		b := val.(bool)
 		up.AutoCheck = &b
+	case "update.autoApply":
+		b := val.(bool)
+		up.AutoApply = &b
 	case "update.autoFollowPeers":
 		b := val.(bool)
 		up.AutoFollowPeers = &b

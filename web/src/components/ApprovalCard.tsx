@@ -1,9 +1,10 @@
 import '../styles/features/unbox.css';
 import '../styles/features/tasks.css';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PendingApproval, ResolvedLang } from '../types';
 import { translate } from '../lib/i18n';
 import { formatCloneAttributionLabel } from '../lib/tasks';
+import { startApprovalExpiryClock } from '../lib/approvalExpiryCore';
 import {
   extractUpdateApprovalDetails,
   extractWorkspaceAuthDetails,
@@ -28,7 +29,7 @@ interface ApprovalCardProps {
 }
 
 const ApprovalCardInner: React.FC<ApprovalCardProps> = ({ approval, lang, onReply }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [reason, setReason] = useState('');
   const [showNote, setShowNote] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -44,10 +45,27 @@ const ApprovalCardInner: React.FC<ApprovalCardProps> = ({ approval, lang, onRepl
   }, [approval.id]);
 
   useEffect(() => {
-    if (!approval.expiresAt) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
+    if (!approval.expiresAt || typeof window === 'undefined') return;
+    return startApprovalExpiryClock({
+      expiresAt: approval.expiresAt,
+      env: {
+        now: () => Date.now(),
+        isHidden: () => (typeof document !== 'undefined' ? Boolean(document.hidden) : false),
+        setInterval: (cb, ms) => window.setInterval(cb, ms),
+        clearInterval: (id) => window.clearInterval(id as number),
+        addVisibilityListener: (cb) => {
+          if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', cb);
+          }
+        },
+        removeVisibilityListener: (cb) => {
+          if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', cb);
+          }
+        },
+      },
+      onTick: (ts) => setNowMs(ts),
+    });
   }, [approval.expiresAt]);
 
   const isUpdate = isUpdateApproval(approval);
@@ -60,13 +78,16 @@ const ApprovalCardInner: React.FC<ApprovalCardProps> = ({ approval, lang, onRepl
       ? approval.kind || 'tool'
       : translate(lang, kindKey);
 
-  const actions = resolveApprovalActions(approval, t);
-  const wsDetails = extractWorkspaceAuthDetails(approval);
-  const updateDetails = extractUpdateApprovalDetails(approval);
+  const actions = useMemo(() => resolveApprovalActions(approval, t), [approval, t]);
+  const wsDetails = useMemo(() => extractWorkspaceAuthDetails(approval), [approval]);
+  const updateDetails = useMemo(() => extractUpdateApprovalDetails(approval), [approval]);
   const expiry = formatApprovalExpiry(approval.expiresAt, nowMs, t);
   const isExpired = Boolean(expiry?.expired);
-  const hasRawInput = hasApprovalRawInput(approval.rawInput);
-  const rawPretty = hasRawInput ? formatApprovalRawInput(approval.rawInput) : '';
+  const hasRawInput = useMemo(() => hasApprovalRawInput(approval.rawInput), [approval.rawInput]);
+  const rawPretty = useMemo(
+    () => (hasRawInput ? formatApprovalRawInput(approval.rawInput) : ''),
+    [hasRawInput, approval.rawInput],
+  );
   const showGenericSummary = Boolean(
     !isUpdate &&
       approval.summary &&

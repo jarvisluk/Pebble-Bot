@@ -608,4 +608,60 @@ class QuotaDeduplicatorTest {
         assertEquals(2, view.cards.size)
         assertTrue(view.cards.all { it.displayAccount.isEmpty() && !it.unaliasedHostName.isNullOrBlank() })
     }
+
+    @Test
+    fun autoDeduplicatesClaudeByEmailNormalizesHostPrefixAliasesAndRejectsAizaKey() {
+        val nodes = listOf(
+            QuotaNodeInput(
+                machine = QuotaMachineTarget(peerId = "host:peer-macbook", name = "MacBook Pro"),
+                resp = HarnessQuotasResp(
+                    peerId = "host:peer-macbook",
+                    fetchedAt = "2027-01-02T12:00:00Z",
+                    quotas = listOf(
+                        quota(harnessId = "claude", label = "Claude Code", account = "Dev@Example.COM", fetchedAt = "2027-01-02T12:00:00Z"),
+                        quota(harnessId = "dsh", label = "DeepSeek", account = "", groups = emptyList(), credits = QuotaCreditBalance(currency = "CNY", balance = 50.0)),
+                        quota(harnessId = "agy", label = "Antigravity CLI", account = "AIzaSyFakeKey123"),
+                    ),
+                ),
+            ),
+            QuotaNodeInput(
+                machine = hostB,
+                resp = HarnessQuotasResp(
+                    peerId = hostB.peerId,
+                    fetchedAt = "2027-01-02T12:05:00Z",
+                    quotas = listOf(
+                        quota(harnessId = "claude", label = "Claude Code", account = "dev@example.com", fetchedAt = "2027-01-02T12:05:00Z"),
+                        quota(harnessId = "dsh", label = "DeepSeek", account = "", groups = emptyList(), credits = QuotaCreditBalance(currency = "CNY", balance = 48.0)),
+                    ),
+                ),
+            ),
+            QuotaNodeInput(
+                machine = hostC,
+                resp = HarnessQuotasResp(
+                    peerId = hostC.peerId,
+                    fetchedAt = "2027-01-02T12:06:00Z",
+                    quotas = listOf(
+                        quota(harnessId = "claude", label = "Claude Code", account = "other@example.com", fetchedAt = "2027-01-02T12:06:00Z"),
+                    ),
+                ),
+            ),
+        )
+
+        val view = deduplicateQuotas(
+            nodes,
+            accountAliases = mapOf(
+                "peer-macbook:dsh" to "Org DeepSeek",
+                "host:${hostB.peerId}:dsh" to "org deepseek",
+            ),
+        )
+        // 2 claude cards (dev@example.com merged + other@example.com separate), 1 merged dsh card, 1 unattributed agy fallback
+        assertEquals(4, view.cards.size)
+        val devClaude = view.cards.first { it.harnessId == "claude" && it.displayAccount.equals("dev@example.com", ignoreCase = true) }
+        assertEquals(2, devClaude.sourceHosts.size)
+        val dshCard = view.cards.first { it.harnessId == "dsh" }
+        assertEquals(2, dshCard.sourceHosts.size)
+        val agyCard = view.cards.first { it.harnessId == "agy" }
+        assertTrue(agyCard.displayAccount.isEmpty())
+        assertEquals("MacBook Pro", agyCard.unaliasedHostName)
+    }
 }

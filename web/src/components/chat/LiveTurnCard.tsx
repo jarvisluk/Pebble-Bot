@@ -25,6 +25,7 @@ import { prefersReducedMotion } from '../../lib/reducedMotion';
 import { useStreamDrip } from '../../lib/streamDrip';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
 import { aggregateToolChips, formatToolChipLabel, formatToolSummary } from '../../lib/toolSummary';
+import { useSharedSecondTick } from '../../hooks/useSharedSecondTick';
 import { BotAvatar } from '../BotAvatar';
 
 interface LiveTurnCardProps {
@@ -88,21 +89,8 @@ const ToolIcon: React.FC = () => (
   </svg>
 );
 
-const ElapsedTimer: React.FC<{ turnId: string; startedAt: number }> = React.memo(({ turnId, startedAt }) => {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (startedAt <= 0) return;
-    setNowMs(Date.now());
-    const tick = () => {
-      if (!document.hidden) setNowMs(Date.now());
-    };
-    const id = window.setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [turnId, startedAt]);
+const ElapsedTimer: React.FC<{ turnId: string; startedAt: number }> = React.memo(({ startedAt }) => {
+  const nowMs = useSharedSecondTick(startedAt > 0);
   const elapsedMs = startedAt > 0 ? Math.max(0, nowMs - startedAt) : 0;
   const elapsedText = elapsedMs >= 1000 ? formatDurationMs(elapsedMs) : '';
   if (!elapsedText) return null;

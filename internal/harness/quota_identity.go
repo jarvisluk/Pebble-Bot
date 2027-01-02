@@ -22,7 +22,7 @@ func IsPercentageQuotaHarness(harnessID string) bool {
 // (non-empty local part, single '@', domain containing a dot, no whitespace).
 func LooksLikeEmail(raw string) bool {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+	if s == "" || strings.ContainsAny(s, " \t\r\n") || LooksLikeQuotaSecretToken(s) {
 		return false
 	}
 	at := strings.IndexByte(s, '@')
@@ -32,6 +32,24 @@ func LooksLikeEmail(raw string) bool {
 	domain := s[at+1:]
 	dot := strings.IndexByte(domain, '.')
 	return dot > 0 && dot < len(domain)-1
+}
+
+// LooksLikeQuotaSecretToken reports whether raw resembles an API key or bearer token
+// and must never be stored, displayed, or hashed as an account identifier.
+func LooksLikeQuotaSecretToken(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" {
+		return false
+	}
+	return strings.HasPrefix(low, "sk-") ||
+		strings.HasPrefix(low, "xai-") ||
+		strings.HasPrefix(low, "pk-") ||
+		strings.HasPrefix(low, "rk-") ||
+		strings.HasPrefix(low, "ghp_") ||
+		strings.HasPrefix(low, "gho_") ||
+		strings.HasPrefix(low, "gsk_") ||
+		strings.HasPrefix(low, "aiza") ||
+		strings.HasPrefix(low, "bearer ")
 }
 
 // LooksLikeGrokTeamAccount returns the canonical "team:<lower-id>" identifier when raw

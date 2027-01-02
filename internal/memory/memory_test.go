@@ -421,3 +421,53 @@ func TestFrontmatterScopeBotIDPoisoningAndCrossOwnerDocIDHijack(t *testing.T) {
 	tbMustf(t, tbDrop1(ms.Reindex(ctx)), "Reindex failed: %v")
 	assertClean("after Reindex")
 }
+
+func TestReindexSkipsUnchangedAndRereadsChanged(t *testing.T) {
+	t.Parallel()
+	ms, st, wsDir := newTestStore(t, Config{})
+	ctx := context.Background()
+
+	s1 := tbVal(ms.Save(ctx, SaveReq{Scope: ScopeGlobal, Kind: KindFact, Title: "Keep Same", Text: "Alpha unchanged fact content."}))(t).Item
+	s2 := tbVal(ms.Save(ctx, SaveReq{Scope: ScopeGlobal, Kind: KindFact, Title: "Will Change", Text: "Beta original text."}))(t).Item
+	s3 := tbVal(ms.Save(ctx, SaveReq{Scope: ScopeGlobal, Kind: KindFact, Title: "Meta Upgrade", Text: "Gamma meta version text."}))(t).Item
+	s4 := tbVal(ms.Save(ctx, SaveReq{Scope: ScopeGlobal, Kind: KindFact, Title: "Will Delete", Text: "Delta delete me."}))(t).Item
+
+	// 1. All unchanged: Reindex skips re-read for all 4 docs and preserves chunk count.
+	re1, err := ms.Reindex(ctx)
+	tbFailIf(t, err != nil, "unchanged Reindex failed: %v", err)
+	tbFailIf(t, re1.Indexed != 4 || re1.Unchanged != 4 || re1.Chunks < 4, "unchanged Reindex stats = %+v, want Indexed=4 Unchanged=4 Chunks>=4", re1)
+
+	// 2. Modify s2 on disk (content + size + mtime), downgrade s3 meta_v, delete s4.
+	p2 := filepath.Join(wsDir, filepath.FromSlash(s2.Path))
+	raw2, err := os.ReadFile(p2)
+	tbMust(t, err)
+	updated2 := strings.Replace(string(raw2), "Beta original text.", "Beta updated searchable token ZXQ991.", 1)
+	tbMust(t, os.WriteFile(p2, []byte(updated2), 0o644))
+	tbMust(t, os.Chtimes(p2, time.Now().Add(2*time.Second), time.Now().Add(2*time.Second)))
+
+	_, err = st.DB().ExecContext(ctx, `UPDATE memory_docs SET meta_v = 0 WHERE doc_id = ?`, s3.ID)
+	tbMust(t, err)
+
+	p4 := filepath.Join(wsDir, filepath.FromSlash(s4.Path))
+	tbMust(t, os.Remove(p4))
+
+	re2, err := ms.Reindex(ctx)
+	tbFailIf(t, err != nil, "mixed Reindex failed: %v", err)
+	tbFailIf(t, re2.Scanned != 3 || re2.Indexed != 3 || re2.Unchanged != 1 || re2.Chunks < 3, "mixed Reindex stats = %+v, want Scanned=3 Indexed=3 Unchanged=1 Chunks>=3", re2)
+
+	// Verify s2 new content is searchable.
+	res2, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "ZXQ991"})
+	tbFailIf(t, err != nil || len(res2.Items) == 0 || res2.Items[0].ID != s2.ID, "expected updated s2 to match ZXQ991, got %+v err=%v", res2, err)
+
+	// Verify s3 meta_v was bumped back to memoryDocMetaVersion.
+	var gotMetaV int
+	tbMust(t, st.DB().QueryRowContext(ctx, `SELECT meta_v FROM memory_docs WHERE doc_id = ?`, s3.ID).Scan(&gotMetaV))
+	tbFailIf(t, gotMetaV != memoryDocMetaVersion, "s3 meta_v = %d, want %d", gotMetaV, memoryDocMetaVersion)
+
+	// Verify s1 still intact and s4 removed.
+	tbGotEq(t, fmtDocCountQuery(st.DB(), ctx, "memory_docs"), 3, "memory_docs count after delete+reindex: got %d want 3")
+	_, err = ms.Get(ctx, GetOpts{ID: s4.ID})
+	tbFailIf(t, !errors.Is(err, ErrNotFound), "expected deleted s4 ErrNotFound, got %v", err)
+	got1, err := ms.Get(ctx, GetOpts{ID: s1.ID})
+	tbFailIf(t, err != nil || got1.Item == nil || !strings.Contains(got1.Content, "Alpha unchanged fact content."), "unchanged s1 corrupted: %+v err=%v", got1, err)
+}

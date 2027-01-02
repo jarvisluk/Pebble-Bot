@@ -334,7 +334,7 @@ func TestRoutineModelFallbackExhaustedAndFatalErrorTriggerImmediateAlert(t *test
 			return nil, fmt.Errorf("The model `%s` does not exist or you do not have access to it", opts.Bot.Model)
 		},
 	}
-	h, store, s := newModelFallbackTestEnv(t, &config.HubConfig{
+	h, _, s := newModelFallbackTestEnv(t, &config.HubConfig{
 		DefaultModels: map[string]string{"rtmod": "global-dead"},
 		Bots: []config.BotConfig{{
 			ID:             "ops",
@@ -362,12 +362,7 @@ func TestRoutineModelFallbackExhaustedAndFatalErrorTriggerImmediateAlert(t *test
 	tbFailIf(t, !strings.Contains(run.Error, "routine-dead") || !strings.Contains(run.Error, "global-dead"),
 		"expected clear fallback exhaustion error, got %q", run.Error)
 
-	// Immediate visible error alert in main chat.
-	msgs, _ := store.ListMessages("ops", 20)
-	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "system" || msgs[0].From != "error" || !strings.Contains(msgs[0].Text, `Routine "All Dead Patrol" failed:`),
-		"expected immediate visible chat error alert, got %+v", msgs)
-
-	// Verify routine_run error event was broadcast for push notification delivery.
+	// Verify routine_run error event was broadcast for UI/history subscribers (no raw system error bar in chat).
 	sawRoutineErrBroadcast := false
 	for {
 		select {
@@ -382,9 +377,25 @@ func TestRoutineModelFallbackExhaustedAndFatalErrorTriggerImmediateAlert(t *test
 		}
 	}
 checkedBroadcast:
-	tbFailIf(t, !sawRoutineErrBroadcast, "expected routine_run error event broadcast for immediate push alert")
+	tbFailIf(t, !sawRoutineErrBroadcast, "expected routine_run error event broadcast for history/UI updates")
 
-	// Also verify preflight exhaustion (all models absent from non-empty catalog) alerts immediately with 0 LLM calls.
+	// Verify main Bot was woken (non-ephemeral turn received background failure alert, no raw AppendRoutineError bar).
+	waitForMainWake := func(routineTitle string) {
+		t.Helper()
+		waitForCondition(t, 10*time.Second, "main bot wake for "+routineTitle, func() bool {
+			rh.mu.Lock()
+			defer rh.mu.Unlock()
+			for _, c := range rh.calls {
+				if !c.Ephemeral && strings.Contains(c.Prompt, "[Background Failure Alert: "+routineTitle+"]") {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	waitForMainWake("All Dead Patrol")
+
+	// Also verify preflight exhaustion (all models absent from non-empty catalog) wakes main Bot with 0 routine LLM calls.
 	rh.mu.Lock()
 	rh.models = []string{"some-other-model"}
 	rh.calls = nil
@@ -395,10 +406,16 @@ checkedBroadcast:
 	tbMust(t, err)
 	pfRun, pfErr := s.execute(context.Background(), "ops", schedPreflight, "schedule", "")
 	tbFailIf(t, pfErr == nil || pfRun == nil || pfRun.Status != "error", "expected preflight exhaustion error run, got run=%+v err=%v", pfRun, pfErr)
-	tbFailIf(t, len(rh.callModels()) != 0, "expected 0 LLM calls on preflight exhaustion, got %v", rh.callModels())
-	msgs, _ = store.ListMessages("ops", 20)
-	tbFailIf(t, len(msgs) != 2 || msgs[1].Role != "system" || msgs[1].From != "error" || !strings.Contains(msgs[1].Text, `Routine "Preflight Dead" failed:`),
-		"expected immediate chat alert on preflight exhaustion, got %+v", msgs)
+	ephemeralCalls := 0
+	rh.mu.Lock()
+	for _, c := range rh.calls {
+		if c.Ephemeral {
+			ephemeralCalls++
+		}
+	}
+	rh.mu.Unlock()
+	tbFailIf(t, ephemeralCalls != 0, "expected 0 routine LLM calls on preflight exhaustion, got %d", ephemeralCalls)
+	waitForMainWake("Preflight Dead")
 }
 
 func TestRoutineModelFallbackDoesNotTriggerOnNonModelFatalErrors(t *testing.T) {
@@ -410,7 +427,7 @@ func TestRoutineModelFallbackDoesNotTriggerOnNonModelFatalErrors(t *testing.T) {
 			return nil, errors.New("HTTP 401 Unauthorized: API key expired")
 		},
 	}
-	h, store, s := newModelFallbackTestEnv(t, &config.HubConfig{
+	h, _, s := newModelFallbackTestEnv(t, &config.HubConfig{
 		DefaultModels: map[string]string{"rtmod": "model-global"},
 		Bots: []config.BotConfig{{
 			ID:             "ops",
@@ -428,11 +445,26 @@ func TestRoutineModelFallbackDoesNotTriggerOnNonModelFatalErrors(t *testing.T) {
 
 	run, runErr := s.execute(context.Background(), "ops", sched, "schedule", "")
 	tbFailIf(t, runErr == nil || run == nil || run.Status != "error", "expected auth error run, got run=%+v err=%v", run, runErr)
-	tbFailIf(t, strings.Join(rh.callModels(), ",") != "model-configured", "non-model auth error must not trigger model fallback chain, got %v", rh.callModels())
+	var ephModels []string
+	rh.mu.Lock()
+	for _, c := range rh.calls {
+		if c.Ephemeral {
+			ephModels = append(ephModels, c.Bot.Model)
+		}
+	}
+	rh.mu.Unlock()
+	tbFailIf(t, strings.Join(ephModels, ",") != "model-configured", "non-model auth error must not trigger model fallback chain, got %v", ephModels)
 
-	msgs, _ := store.ListMessages("ops", 10)
-	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "system" || msgs[0].From != "error" || !strings.Contains(msgs[0].Text, "HTTP 401 Unauthorized"),
-		"expected immediate auth failure alert in chat, got %+v", msgs)
+	waitForCondition(t, 10*time.Second, "immediate auth failure wake for main bot", func() bool {
+		rh.mu.Lock()
+		defer rh.mu.Unlock()
+		for _, c := range rh.calls {
+			if !c.Ephemeral && strings.Contains(c.Prompt, "[Background Failure Alert: Auth Fail]") && strings.Contains(c.Prompt, "auth_required") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestRoutineModelFallbackCrossHarnessAndInheritedBotModel(t *testing.T) {
@@ -505,11 +537,28 @@ func TestRoutineModelFallbackNoFallbackConfiguredFailsFastWithAlert(t *testing.T
 	run, runErr := s.execute(context.Background(), "ops", sched, "schedule", "")
 	tbFailIf(t, runErr == nil || run == nil || run.Status != "error", "expected error run when no fallback is configured, got run=%+v err=%v", run, runErr)
 	tbFailIf(t, !strings.Contains(run.Error, "no fallback model configured"), "expected no fallback error detail, got %q", run.Error)
-	tbFailIf(t, len(rh.callModels()) != 0, "expected 0 LLM calls when preflight fails with no fallback, got %v", rh.callModels())
+	ephemeralCalls := 0
+	rh.mu.Lock()
+	for _, c := range rh.calls {
+		if c.Ephemeral {
+			ephemeralCalls++
+		}
+	}
+	rh.mu.Unlock()
+	tbFailIf(t, ephemeralCalls != 0, "expected 0 routine LLM calls when preflight fails with no fallback, got %d", ephemeralCalls)
 
-	msgs, _ := store.ListMessages("ops", 10)
-	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "system" || msgs[0].From != "error" || !strings.Contains(msgs[0].Text, `Routine "No Fallback" failed:`),
-		"expected immediate chat alert when no fallback is available, got %+v", msgs)
+	waitForCondition(t, 10*time.Second, "main bot wake and assistant summary when no fallback is available", func() bool {
+		msgs, _ := store.ListMessages("ops", 20)
+		for _, m := range msgs {
+			if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, `Routine "No Fallback" failed:`) {
+				t.Fatalf("expected main bot summary instead of raw system error bar, got %+v", m)
+			}
+			if m.Role == "assistant" {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestRoutineModelFallbackPiThinkingSuffixNoSpuriousFallback(t *testing.T) {

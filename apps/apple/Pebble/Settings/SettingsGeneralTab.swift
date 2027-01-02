@@ -13,6 +13,10 @@ extension HubStore {
         try await callAPI("/api/push/categories")
     }
 
+    func loadPushStatus() async throws -> PushStatusInfo {
+        try await callAPI("/api/push/status")
+    }
+
     func savePushCategories(_ cats: PushCategoriesDTO) async throws -> PushCategoriesDTO {
         let data = try SharedJSONCodec.encode(cats)
         let raw = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
@@ -27,6 +31,7 @@ struct SettingsGeneralTab: View {
     @State private var pushCats = PushCategoriesDTO()
     @State private var pushCatsLoaded = false
     @State private var pushCatsSaving = false
+    @State private var pushStatus: PushStatusInfo? = nil
 
     var body: some View {
         if hub.isConnected {
@@ -52,13 +57,18 @@ struct SettingsGeneralTab: View {
 
     @ViewBuilder
     private var pushCategoriesSection: some View {
-        if pushCatsLoaded {
+        if pushCatsLoaded || pushStatus != nil {
             Section {
-                pushCategoryToggle("pushCatBot", keyPath: \.bot)
-                pushCategoryToggle("pushCatApprovals", keyPath: \.approvalsAndTakeover)
-                pushCategoryToggle("pushCatProjectSync", keyPath: \.projectSync)
-                pushCategoryToggle("pushCatQuota", keyPath: \.quota)
-                pushCategoryToggle("pushCatSystem", keyPath: \.systemAndMesh)
+                if let st = pushStatus {
+                    pushStatusRow(st)
+                }
+                if pushCatsLoaded {
+                    pushCategoryToggle("pushCatBot", keyPath: \.bot)
+                    pushCategoryToggle("pushCatApprovals", keyPath: \.approvalsAndTakeover)
+                    pushCategoryToggle("pushCatProjectSync", keyPath: \.projectSync)
+                    pushCategoryToggle("pushCatQuota", keyPath: \.quota)
+                    pushCategoryToggle("pushCatSystem", keyPath: \.systemAndMesh)
+                }
             } header: {
                 Text(hub.t("pushCategoriesTitle"))
             } footer: {
@@ -67,6 +77,94 @@ struct SettingsGeneralTab: View {
                     .foregroundStyle(p.mute)
             }
         }
+    }
+
+    @ViewBuilder
+    private func pushStatusRow(_ st: PushStatusInfo) -> some View {
+        if let err = st.lastPushError,
+           !((err.code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+             (err.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            let errTitle = formatPushErrorTitle(err)
+            let providerLabel = formatPushProvider(err.provider)
+            let timeLabel = formatPushTime(err.occurredAt)
+            let metaLine = [providerLabel, timeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.pinkInk)
+                        .accessibilityHidden(true)
+                    Text("\(hub.t("pushStatusErrorTitle")): \(errTitle)")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.pinkInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !metaLine.isEmpty {
+                    Text(metaLine)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.pinkInk)
+                }
+                if let detail = err.message?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !detail.isEmpty, detail != errTitle {
+                    Text(detail)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.pinkInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.pink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityIdentifier("settings.general.pushLastError")
+        } else {
+            Text(st.configured ? hub.t("pushStatusHealthy") : hub.t("pushStatusNotConfigured"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .accessibilityIdentifier("settings.general.pushStatusHealthy")
+        }
+    }
+
+    private func formatPushErrorTitle(_ err: PushErrorInfo) -> String {
+        let code = (err.code ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !code.isEmpty {
+            let key = "pushErr_\(code)"
+            let localized = hub.t(key)
+            if !localized.isEmpty && localized != key {
+                return localized
+            }
+        }
+        let msg = (err.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return msg.isEmpty ? hub.t("pushErr_push_delivery_failed") : msg
+    }
+
+    private func formatPushProvider(_ provider: String?) -> String {
+        let clean = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if clean == "apns" { return hub.t("pushProviderApns") }
+        if clean == "relay" { return hub.t("pushProviderRelay") }
+        return clean.isEmpty ? "" : clean.uppercased()
+    }
+
+    private static let pushIsoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let pushIsoBasicFormatter = ISO8601DateFormatter()
+
+    private static let pushTimeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt
+    }()
+
+    private func formatPushTime(_ iso: String?) -> String {
+        let raw = (iso ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        let date = Self.pushIsoFractionalFormatter.date(from: raw)
+            ?? Self.pushIsoBasicFormatter.date(from: raw)
+        guard let date else { return raw }
+        return Self.pushTimeFormatter.string(from: date)
     }
 
     private func pushCategoryToggle(_ titleKey: String, keyPath: WritableKeyPath<PushCategoriesDTO, Bool>) -> some View {
@@ -88,14 +186,19 @@ struct SettingsGeneralTab: View {
     private func loadPushCategoriesIfNeeded() async {
         guard hub.isConnected else {
             pushCatsLoaded = false
+            pushStatus = nil
             return
         }
-        if let remote = try? await hub.loadPushCategories() {
-            pushCats = remote
+        async let catsTask: PushCategoriesDTO? = try? await hub.loadPushCategories()
+        async let statusTask: PushStatusInfo? = try? await hub.loadPushStatus()
+        let (remoteCats, remoteStatus) = await (catsTask, statusTask)
+        if let remoteCats {
+            pushCats = remoteCats
             pushCatsLoaded = true
         } else {
             pushCatsLoaded = false
         }
+        pushStatus = remoteStatus
     }
 
     private func savePushCategories(_ next: PushCategoriesDTO) async {

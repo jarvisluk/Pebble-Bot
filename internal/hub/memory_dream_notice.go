@@ -144,6 +144,34 @@ func (h *Hub) removePendingDreamGlobalNotice(memoryID string) {
 	}
 }
 
+func (h *Hub) ResolveSystemAlertTargetBot() string {
+	if h == nil {
+		return ""
+	}
+	bots := h.Bots()
+	if len(bots) == 0 {
+		return ""
+	}
+	isPublicBot := func(id string) bool {
+		if strings.TrimSpace(id) == "" {
+			return false
+		}
+		b, ok := h.GetBot(id)
+		return ok && !b.PrivateSessions
+	}
+	for _, preferred := range []string{"coordinator", "assistant"} {
+		if isPublicBot(preferred) {
+			return preferred
+		}
+	}
+	for _, b := range bots {
+		if !b.PrivateSessions {
+			return b.ID
+		}
+	}
+	return ""
+}
+
 func (h *Hub) resolveDreamNoticeTargetBot(items []PendingDreamGlobalNotice) string {
 	bots := h.Bots()
 	if len(bots) == 0 {
@@ -175,18 +203,7 @@ func (h *Hub) resolveDreamNoticeTargetBot(items []PendingDreamGlobalNotice) stri
 	if allSame && isPublicBot(sharedBot) {
 		return sharedBot
 	}
-	// Otherwise prefer coordinator/assistant if public, else the first public bot.
-	for _, preferred := range []string{"coordinator", "assistant"} {
-		if isPublicBot(preferred) {
-			return preferred
-		}
-	}
-	for _, b := range bots {
-		if !b.PrivateSessions {
-			return b.ID
-		}
-	}
-	return ""
+	return h.ResolveSystemAlertTargetBot()
 }
 
 func (h *Hub) resolveNoticeProjectID(item PendingDreamGlobalNotice) string {

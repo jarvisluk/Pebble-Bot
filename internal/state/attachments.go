@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 )
 
 const AttachmentStatusStaged, AttachmentStatusCommitted, AttachmentStatusDeleted = "staged", "committed", "deleted"
@@ -416,6 +418,125 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	return count, nil
 }
 
+const maxMediaBlobIndexEntries = 8192
+
+type mediaBlobCacheEntry struct {
+	blobHash   string
+	originHost string
+}
+
+type mediaBlobFallbackIndex struct {
+	mu              sync.Mutex
+	indexedMaxRowID int64
+	overflowed      bool
+	entries         map[string]mediaBlobCacheEntry
+}
+
+var (
+	mediaBlobFallbackRegistryMu sync.Mutex
+	mediaBlobFallbackRegistry   = make(map[weak.Pointer[Store]]*mediaBlobFallbackIndex)
+)
+
+func getMediaBlobFallbackIndex(s *Store) *mediaBlobFallbackIndex {
+	wp := weak.Make(s)
+	mediaBlobFallbackRegistryMu.Lock()
+	defer mediaBlobFallbackRegistryMu.Unlock()
+	if idx, ok := mediaBlobFallbackRegistry[wp]; ok {
+		return idx
+	}
+	for k := range mediaBlobFallbackRegistry {
+		if k.Value() == nil {
+			delete(mediaBlobFallbackRegistry, k)
+		}
+	}
+	idx := &mediaBlobFallbackIndex{
+		entries: make(map[string]mediaBlobCacheEntry),
+	}
+	mediaBlobFallbackRegistry[wp] = idx
+	return idx
+}
+
+func (idx *mediaBlobFallbackIndex) record(key string, entry mediaBlobCacheEntry) {
+	if key == "" {
+		return
+	}
+	if _, exists := idx.entries[key]; !exists && len(idx.entries) >= maxMediaBlobIndexEntries {
+		idx.overflowed = true
+		return
+	}
+	idx.entries[key] = entry
+}
+
+func (idx *mediaBlobFallbackIndex) syncFromDB(s *Store) (overflowed bool, ok bool) {
+	var curMaxRowID int64
+	if err := s.reader().QueryRow(`SELECT COALESCE(MAX(rowid), 0) FROM messages`).Scan(&curMaxRowID); err != nil {
+		return false, false
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if curMaxRowID < idx.indexedMaxRowID {
+		// Messages table shrank (e.g. compaction/reset); rebuild from scratch.
+		idx.entries = make(map[string]mediaBlobCacheEntry)
+		idx.indexedMaxRowID = 0
+		idx.overflowed = false
+	}
+	if curMaxRowID > idx.indexedMaxRowID {
+		rows, err := s.reader().Query(
+			`SELECT rowid, media_json, origin_host FROM messages WHERE rowid > ? AND media_json != '[]' AND media_json != '' ORDER BY rowid ASC`,
+			idx.indexedMaxRowID,
+		)
+		if err != nil {
+			return false, false
+		}
+		defer rows.Close()
+		var maxSeen int64 = idx.indexedMaxRowID
+		for rows.Next() {
+			var rowID int64
+			var mediaJSON, host string
+			if rows.Scan(&rowID, &mediaJSON, &host) != nil {
+				continue
+			}
+			if rowID > maxSeen {
+				maxSeen = rowID
+			}
+			trimmedHost := strings.TrimSpace(host)
+			for _, m := range decodeMediaJSON(mediaJSON) {
+				hash := strings.TrimSpace(m.BlobHash)
+				if hash == "" {
+					continue
+				}
+				entry := mediaBlobCacheEntry{blobHash: hash, originHost: trimmedHost}
+				mid := strings.TrimSpace(m.ID)
+				if mid != "" {
+					idx.record(mid, entry)
+				}
+				if u := strings.TrimSpace(m.URL); u != "" {
+					if pos := strings.LastIndex(u, "/api/media/"); pos >= 0 {
+						if urlID := u[pos+len("/api/media/"):]; urlID != "" && urlID != mid {
+							idx.record(urlID, entry)
+						}
+					}
+				}
+			}
+		}
+		if rows.Err() != nil {
+			return false, false
+		}
+		if curMaxRowID > maxSeen {
+			maxSeen = curMaxRowID
+		}
+		idx.indexedMaxRowID = maxSeen
+	}
+	return idx.overflowed, true
+}
+
+func (idx *mediaBlobFallbackIndex) lookup(id string) (mediaBlobCacheEntry, bool, bool) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	ent, hit := idx.entries[id]
+	return ent, hit, idx.overflowed
+}
+
 // FindMediaBlobHash looks up a content-addressed BLAKE2b blob hash for mediaID
 // across local attachment records and synced chat messages so a surviving host
 // can materialize deduplicated media from local EventLog CAS even when the
@@ -430,6 +551,14 @@ func (s *Store) FindMediaBlobHash(mediaID string) (blobHash string, originHost s
 	}
 	if rec, ok, err := s.GetAttachment(id); err == nil && ok && strings.TrimSpace(rec.BlobHash) != "" {
 		return strings.TrimSpace(rec.BlobHash), strings.TrimSpace(rec.OriginHost)
+	}
+	idx := getMediaBlobFallbackIndex(s)
+	if _, ok := idx.syncFromDB(s); ok {
+		if ent, hit, overflowed := idx.lookup(id); hit {
+			return ent.blobHash, ent.originHost
+		} else if !overflowed {
+			return "", ""
+		}
 	}
 	urlPattern := `%/api/media/` + id + `%`
 	idPattern := `%"id":"` + id + `"%`

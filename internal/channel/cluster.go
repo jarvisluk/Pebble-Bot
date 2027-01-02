@@ -2192,6 +2192,7 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 	s.syncService().InvalidateManifestCache()
 	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("sync_conflict_resolved", "", resolved)
+	s.hub.SyncSystemAlerts()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conflict": resolved})
 }
 
@@ -3076,6 +3077,9 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 	totalFiles := pullSum.FilesSynced + pushSum.FilesSynced
 	if totalConflicts := len(pullSum.Conflicts) + len(pushSum.Conflicts); totalMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
 		s.hub.BroadcastEvent("sync_merged", "", map[string]any{"messagesSynced": totalMsgs, "filesSynced": totalFiles, "conflicts": totalConflicts})
+		if totalConflicts > 0 {
+			s.hub.SyncSystemAlerts()
+		}
 	}
 	peerResp := peerCfg
 	peerResp.Token = ""
@@ -3245,6 +3249,9 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 	}
 	if broadcastMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
 		s.hub.BroadcastLocalSSE("sync_merged", "", map[string]any{"messagesSynced": broadcastMsgs, "filesSynced": totalFiles, "conflicts": totalConflicts})
+		if totalConflicts > 0 {
+			s.hub.SyncSystemAlerts()
+		}
 	}
 	return summaries, syncedPeers, totalMsgs, totalFiles, totalConflicts
 }

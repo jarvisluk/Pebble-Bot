@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.chat
 
+import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.PendingAttachment
 import ai.pebble.android.data.botDraftKey
@@ -32,7 +33,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -40,7 +40,6 @@ import java.util.UUID
 internal const val COMPOSER_IMAGE_DRAG_MIME = "application/x-pebble-composer-attachment"
 internal const val MAX_COMPOSER_CLIPBOARD_IMAGE_BYTES = 25 * 1024 * 1024
 private const val MAX_COMPOSER_CLIP_CACHE_FILES = 8
-private val composerDragJson = Json { ignoreUnknownKeys = true }
 
 @Serializable
 internal data class ComposerImageDragPayload(
@@ -50,7 +49,7 @@ internal data class ComposerImageDragPayload(
     val name: String = "image.png",
     val mimeType: String = "image/png",
 ) {
-    fun encode(): String = composerDragJson.encodeToString(this)
+    fun encode(): String = HubJson.encodeToString(this)
 
     fun canDropOnBot(targetBotId: String): Boolean {
         val trimmed = targetBotId.trim()
@@ -64,7 +63,7 @@ internal data class ComposerImageDragPayload(
     companion object {
         fun decode(raw: String?): ComposerImageDragPayload? {
             if (raw.isNullOrBlank()) return null
-            return runCatching { composerDragJson.decodeFromString<ComposerImageDragPayload>(raw) }
+            return runCatching { HubJson.decodeFromString<ComposerImageDragPayload>(raw) }
                 .getOrNull()
                 ?.takeIf { it.attachmentId.isNotBlank() && it.sourceDraftKey.isNotBlank() }
         }
