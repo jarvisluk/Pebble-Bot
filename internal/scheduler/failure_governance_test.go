@@ -522,11 +522,16 @@ func TestDreamProjectErrorNotMaskedAndNoSystemGhostPush(t *testing.T) {
 	})
 
 	reqs := sender.snapshot()
-	tbGotEq(t, len(reqs), 1, "expected 1 push on 3rd consecutive dream failure, got %d")
-	pl, ok := reqs[0].Payload.(push.APNSPayload)
-	tbFailIf(t, !ok, "unexpected push payload type: %T", reqs[0].Payload)
-	tbFailIf(t, pl.BotID == "_system" || strings.Contains(pl.DeepLink, "_system"), "must NEVER send _system ghost push, got %+v", pl)
-	tbFailIf(t, pl.BotID != "coordinator" || pl.DeepLink != "pebble://bot/coordinator", "expected real coordinator deep link, got %+v", pl)
+	// Day 2 already crosses routineEscalateDuration (2h) and Day 3 crosses routineEscalateCountFirst (3)
+	// and routineEscalateRepeatGap (4h), so 1 or 2 wakes may have been delivered by this point.
+	tbFailIf(t, len(reqs) < 1 || len(reqs) > 2, "expected 1-2 pushes by 3rd consecutive dream failure, got %d", len(reqs))
+	for _, req := range reqs {
+		pl, ok := req.Payload.(push.APNSPayload)
+		tbFailIf(t, !ok, "unexpected push payload type: %T", req.Payload)
+		tbFailIf(t, pl.BotID == "_system" || strings.Contains(pl.DeepLink, "_system"), "must NEVER send _system ghost push, got %+v", pl)
+		tbFailIf(t, pl.BotID != "coordinator" || pl.DeepLink != "pebble://bot/coordinator", "expected real coordinator deep link, got %+v", pl)
+	}
+	beforeNotice := len(reqs)
 
 	// Verify private bot received nothing.
 	privMsgs, _ := store.ListMessages("secret", 20)
@@ -541,7 +546,7 @@ func TestDreamProjectErrorNotMaskedAndNoSystemGhostPush(t *testing.T) {
 		Error:       "HTTP 401 Unauthorized: storage access denied",
 	}, RoutineFailureCodeDreamNoticeError, "HTTP 401 Unauthorized: storage access denied")
 	waitForCondition(t, 3*time.Second, "coordinator wake push for hard dream notice failure", func() bool {
-		return len(sender.snapshot()) >= 2
+		return len(sender.snapshot()) >= beforeNotice+1
 	})
 	for _, req := range sender.snapshot() {
 		if apl, ok := req.Payload.(push.APNSPayload); ok {

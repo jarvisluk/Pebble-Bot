@@ -881,6 +881,7 @@ func TestAgyLoginStatusAccountExtractionAndCrossHostDedup(t *testing.T) {
 	}
 	qHostA.PeerID = "junrongs-mac-mini"
 	qHostA.PeerName = "Junrongs-Mac-mini"
+	qHostA.FetchedAt = now.Format(time.RFC3339)
 
 	// Simulate second host signed into the SAME account and third host signed into a DIFFERENT account.
 	qHostB := cloneHarnessQuota(qHostA)
