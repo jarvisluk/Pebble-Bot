@@ -386,15 +386,16 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	var count int
 	var row *sql.Row
 	if st := s.getLazyStmt(lazyStmtCountStorageMediaRefs); st != nil {
-		row = st.QueryRow(AttachmentStatusDeleted, storageID, pattern)
+		row = st.QueryRow(storageID, storageID, pattern)
 	} else {
 		row = s.reader().QueryRow(
 			`
-		SELECT COUNT(*)
-		FROM attachments
-		WHERE status != ? AND (id = ? OR metadata_json LIKE ?)
+		SELECT
+			(SELECT COUNT(*) FROM attachments WHERE id = ? AND status != 'deleted')
+			+
+			(SELECT COUNT(*) FROM attachments WHERE status != 'deleted' AND id != ? AND instr(metadata_json, '"mediaFileId":"') > 0 AND metadata_json LIKE ?)
 	`,
-			AttachmentStatusDeleted, storageID, pattern,
+			storageID, storageID, pattern,
 		)
 	}
 	if err := row.Scan(&count); err != nil {

@@ -880,6 +880,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs ON bot_tasks(bot_id, 
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs_asc ON bot_tasks(created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs_asc ON bot_tasks(bot_id, created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_origin_status ON bot_tasks(origin_host, status);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_dependent_active ON bot_tasks(created_at ASC) WHERE status NOT IN ('completed', 'failed', 'cancelled') AND depends_on_json != '[]';
 
 -- bot_task_events
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq ON bot_task_events(task_id, seq);
@@ -920,6 +921,8 @@ CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_created ON context_rotation
 CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session ON context_rotations(new_session_id);
 CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session_created ON context_rotations(new_session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_context_rotations_created ON context_rotations(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_harness_lower ON context_rotations(bot_id, LOWER(harness), created_at DESC) WHERE actual_first_turn_context_tokens > 0;
+CREATE INDEX IF NOT EXISTS idx_context_rotations_harness_lower ON context_rotations(LOWER(harness), created_at DESC) WHERE actual_first_turn_context_tokens > 0;
 
 -- harness_bindings
 CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != '';
@@ -944,6 +947,7 @@ CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
 CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
 CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_attachments_media_file_ref ON attachments(status, id) WHERE status != 'deleted' AND instr(metadata_json, '"mediaFileId":"') > 0;
 
 -- trashed_bots
 CREATE INDEX IF NOT EXISTS idx_trashed_bots_expires ON trashed_bots(expires_at ASC);
@@ -984,9 +988,11 @@ CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0;
 -- bot_read_state
 CREATE INDEX IF NOT EXISTS idx_bot_read_state_updated ON bot_read_state(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_read_state_sync_cursor ON bot_read_state(MAX(updated_at, manual_unread_at, last_read_at) ASC, bot_id ASC) WHERE bot_id != '';
 
 -- composer_predictions
 CREATE INDEX IF NOT EXISTS idx_composer_predictions_updated ON composer_predictions(updated_at ASC, bot_id ASC);
+CREATE INDEX IF NOT EXISTS idx_composer_predictions_updated_nonempty ON composer_predictions(updated_at ASC, bot_id ASC) WHERE updated_at != '';
 
 -- bot_pinned_artifacts
 CREATE INDEX IF NOT EXISTS idx_bot_pinned_artifacts_sync ON bot_pinned_artifacts(updated_at ASC, bot_id ASC, path ASC);

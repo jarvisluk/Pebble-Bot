@@ -375,10 +375,10 @@ func (s *Store) ExportBotReadStatesSinceExcludingOrigin(afterCursor string, limi
 
 	var maxTS, maxBotID string
 	if err := tx.QueryRow(`
-		SELECT MAX(updated_at, manual_unread_at, last_read_at) AS eff_ts, bot_id
+		SELECT MAX(updated_at, manual_unread_at, last_read_at), bot_id
 		FROM bot_read_state
 		WHERE bot_id != ''
-		ORDER BY eff_ts DESC, bot_id DESC
+		ORDER BY MAX(updated_at, manual_unread_at, last_read_at) DESC, bot_id DESC
 		LIMIT 1
 	`).Scan(&maxTS, &maxBotID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -416,7 +416,7 @@ func (s *Store) ExportBotReadStatesSinceExcludingOrigin(afterCursor string, limi
 		       MAX(updated_at, manual_unread_at, last_read_at) AS eff_ts
 		FROM bot_read_state
 		WHERE `+strings.Join(conds, " AND ")+`
-		ORDER BY eff_ts ASC, bot_id ASC
+		ORDER BY MAX(updated_at, manual_unread_at, last_read_at) ASC, bot_id ASC
 		LIMIT ?
 	`, args...)
 	if err != nil {

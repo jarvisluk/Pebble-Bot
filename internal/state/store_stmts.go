@@ -538,9 +538,10 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	`, isRead: false},
 	lazyStmtDeleteAttachment: {query: `DELETE FROM attachments WHERE id = ?`, isRead: false},
 	lazyStmtCountStorageMediaRefs: {query: `
-		SELECT COUNT(*)
-		FROM attachments
-		WHERE status != ? AND (id = ? OR metadata_json LIKE ?)
+		SELECT
+			(SELECT COUNT(*) FROM attachments WHERE id = ? AND status != 'deleted')
+			+
+			(SELECT COUNT(*) FROM attachments WHERE status != 'deleted' AND id != ? AND instr(metadata_json, '"mediaFileId":"') > 0 AND metadata_json LIKE ?)
 	`, isRead: true},
 	lazyStmtCountBlobHashRefs: {query: `
 		SELECT COUNT(*)
