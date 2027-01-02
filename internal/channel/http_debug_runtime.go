@@ -260,6 +260,16 @@ func (s *HTTPServer) collectRuntimeHealthSummary(principal authPrincipal) (*Heal
 			Detail:   detail,
 		})
 	}
+	if hr.SyncUnresolvedConflicts > 0 {
+		issues = append(issues, HealthIssue{
+			Severity: healthSeverityWarn,
+			Kind:     "sync",
+			Code:     "sync_unresolved_conflicts",
+			TargetID: "sync",
+			Message:  fmt.Sprintf("%d unresolved file sync conflict(s)", hr.SyncUnresolvedConflicts),
+			Detail:   fmt.Sprintf("unresolvedConflicts=%d", hr.SyncUnresolvedConflicts),
+		})
+	}
 	if storageSnap.State.Maintenance.WALBusy > 0 {
 		issues = append(issues, HealthIssue{
 			Severity: healthSeverityWarn,

@@ -995,6 +995,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		}
 		h.startAttachmentGCLoop()
 		if store != nil {
+			if cfg != nil && strings.TrimSpace(cfg.ProjectRoot) != "" {
+				store.SetProjectRoot(cfg.ProjectRoot)
+			}
 			store.StartMaintenanceLoop(h.bgCtx, time.Hour)
 		}
 		h.startBotTrashGCLoop()

@@ -2,10 +2,14 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,18 +50,20 @@ type StorageMaintenanceOptions struct {
 	IncrementalVacuumPages    int
 	SkipWALCheckpoint         bool
 	SkipOptimize              bool
+	ProjectRoot               string
 	Now                       time.Time
 }
 
 // StorageMaintenanceReport summarizes work performed by a single maintenance pass.
 type StorageMaintenanceReport struct {
-	TurnOutboxPruned       int64
-	RoutineRunsPruned      int64
-	TaskEventsPruned       int64
-	TurnTelemetryPruned    int64
-	SyncConflictsPruned    int64
-	ContextRotationsPruned int64
-	AgentDeliveriesPruned  int64
+	TurnOutboxPruned             int64
+	RoutineRunsPruned            int64
+	TaskEventsPruned             int64
+	TurnTelemetryPruned          int64
+	SyncConflictsMissingArchived int64
+	SyncConflictsPruned          int64
+	ContextRotationsPruned       int64
+	AgentDeliveriesPruned        int64
 	WALBytesBefore         int64
 	WALBytesAfter          int64
 	WALCheckpointMode      string
@@ -235,6 +241,19 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 		rep.TurnTelemetryPruned += n
 	}
 
+	// 3c-pre. Reconcile unresolved sync_conflicts whose conflict_path file is missing on disk.
+	projectRoot := strings.TrimSpace(opts.ProjectRoot)
+	if projectRoot == "" {
+		projectRoot = s.ProjectRoot()
+	}
+	if projectRoot != "" {
+		archived, rErr := reconcileMissingSyncConflictsTx(ctx, tx, projectRoot, opts.Now)
+		if rErr != nil {
+			return rep, fmt.Errorf("reconcile missing sync_conflicts: %w", rErr)
+		}
+		rep.SyncConflictsMissingArchived = archived
+	}
+
 	// 3c. Prune resolved/superseded sync_conflicts older than SyncConflictsMaxAge (default 30 days).
 	syncConflictsCutoff := formatFixedUTC(opts.Now.Add(-opts.SyncConflictsMaxAge))
 	if res, err := tx.ExecContext(ctx, `
@@ -283,6 +302,9 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 
 	if err := tx.Commit(); err != nil {
 		return rep, fmt.Errorf("commit storage maintenance tx: %w", err)
+	}
+	if rep.SyncConflictsMissingArchived > 0 || rep.SyncConflictsPruned > 0 {
+		s.syncConflictsCache.bump()
 	}
 	if rep.RoutineRunsPruned > 0 {
 		s.routineErrCache.bump()
@@ -344,6 +366,84 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 
 	rep.Duration = time.Since(start)
 	return rep, nil
+}
+
+func isConflictCopyMissingOnDisk(projectRoot, relPath string) bool {
+	root := strings.TrimSpace(projectRoot)
+	if root == "" {
+		return false
+	}
+	rel := strings.TrimSpace(relPath)
+	if rel == "" {
+		return true
+	}
+	clean := path.Clean(strings.ReplaceAll(rel, "\\", "/"))
+	if clean == "" || clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") {
+		return true
+	}
+	abs := filepath.Join(root, filepath.FromSlash(clean))
+	relCheck, err := filepath.Rel(root, abs)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+		return true
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return true
+	}
+	return false
+}
+
+func reconcileMissingSyncConflictsTx(ctx context.Context, tx *sql.Tx, projectRoot string, now time.Time) (int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT conflict_id, conflict_path
+		FROM sync_conflicts
+		WHERE status = 'unresolved'
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		id           string
+		conflictPath string
+	}
+	var missingIDs []string
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.conflictPath); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if isConflictCopyMissingOnDisk(projectRoot, c.conflictPath) {
+			missingIDs = append(missingIDs, c.id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+	if len(missingIDs) == 0 {
+		return 0, nil
+	}
+	resolvedAt := formatFixedUTC(now)
+	var archived int64
+	for _, id := range missingIDs {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE sync_conflicts
+			SET status = 'resolved', resolution = 'missing_copy', resolved_at = ?
+			WHERE conflict_id = ? AND status = 'unresolved'
+		`, resolvedAt, id)
+		if err != nil {
+			return archived, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			archived += n
+		}
+	}
+	return archived, nil
 }
 
 // ShrinkMemory asks SQLite to release as much cached page memory as possible

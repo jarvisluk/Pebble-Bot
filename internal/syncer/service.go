@@ -215,9 +215,10 @@ type Syncer struct {
 	syncConfigFn                   func() *config.SyncConfig
 	onCacheWindowProfilesUpdatedFn func()
 	onBotReadStatesUpdatedFn       func(botIDs []string)
-	onComposerPredictionsSync      func([]state.ComposerPredictionRecord)
-	onPinnedArtifactsUpdatedFn     func(botIDs []string)
-	onFilesSyncedFn                func(paths []string)
+	onComposerPredictionsSync       func([]state.ComposerPredictionRecord)
+	onPinnedArtifactsUpdatedFn      func(botIDs []string)
+	onConflictResolutionsSyncedFn   func([]state.SyncConflict)
+	onFilesSyncedFn                 func(paths []string)
 	onMessagesSyncedFn             func(count int)
 	lastSync                       *SyncSummary
 	lastCheckpoint                 string
@@ -309,6 +310,22 @@ func (s *Syncer) notifyPinnedArtifactsUpdated(botIDs []string) {
 	s.mu.Unlock()
 	if fn != nil {
 		fn(botIDs)
+	}
+}
+func (s *Syncer) SetOnConflictResolutionsSyncedFunc(fn func([]state.SyncConflict)) {
+	s.mu.Lock()
+	s.onConflictResolutionsSyncedFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) notifyConflictResolutionsSynced(resolved []state.SyncConflict) {
+	if len(resolved) == 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onConflictResolutionsSyncedFn
+	s.mu.Unlock()
+	if fn != nil {
+		fn(resolved)
 	}
 }
 func (s *Syncer) SetOnFilesSyncedFunc(fn func(paths []string)) {
@@ -1870,6 +1887,9 @@ func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client,
 				if !lf.Deleted {
 					var rErr error
 					if data, lf, rErr = readSyncedFileForPush(s.cfg.ProjectRoot, lf); rErr != nil {
+						if errors.Is(rErr, ErrSyncFileChangedDuringPush) {
+							s.InvalidateManifestCache()
+						}
 						continue
 					}
 				}
@@ -2275,6 +2295,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	pinnedKey := "sync_cursor:pull_pinned_artifact:" + peerKey
 	compBlockKey := "sync_cursor:pull_compaction_block:" + peerKey
 	watchStateKey := "sync_cursor:pull_watch_state:" + peerKey
+	conflictResKey := "sync_cursor:pull_conflict_res:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2292,7 +2313,9 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterPinnedAt := store.GetMeta(pinnedKey)
 	afterCompBlockAt := store.GetMeta(compBlockKey)
 	afterWatchStateAt := store.GetMeta(watchStateKey)
+	afterConflictResAt := store.GetMeta(conflictResKey)
 	totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles := 0, 0, 0, 0, 0
+	var appliedConflictRes []state.SyncConflict
 	changedReadBotsSet := make(map[string]struct{})
 	var changedReadBots []string
 	recordChangedReadBots := func(ids []string) {
@@ -2343,6 +2366,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		q.Set("afterPinnedArtifactAt", afterPinnedAt)
 		q.Set("afterCompactionBlockAt", afterCompBlockAt)
 		q.Set("afterWatchStateAt", afterWatchStateAt)
+		q.Set("afterConflictResAt", afterConflictResAt)
 		if strings.TrimSpace(hostID) != "" {
 			q.Set("excludeOrigin", hostID)
 		}
@@ -2357,6 +2381,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			}
 			s.notifyBotReadStatesUpdated(changedReadBots)
 			s.notifyPinnedArtifactsUpdated(changedPinnedBots)
+			s.notifyConflictResolutionsSynced(appliedConflictRes)
 			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
 		}
 		importDelta := delta
@@ -2370,7 +2395,18 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			}
 			s.notifyBotReadStatesUpdated(changedReadBots)
 			s.notifyPinnedArtifactsUpdated(changedPinnedBots)
+			s.notifyConflictResolutionsSynced(appliedConflictRes)
 			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
+		}
+		if len(impRes.AppliedConflictResolutions) > 0 {
+			projectRoot := ""
+			if s.cfg != nil {
+				projectRoot = s.cfg.ProjectRoot
+			}
+			if CleanupResolvedConflictCopies(projectRoot, store, impRes.AppliedConflictResolutions) > 0 {
+				s.InvalidateManifestCache()
+			}
+			appliedConflictRes = append(appliedConflictRes, impRes.AppliedConflictResolutions...)
 		}
 		if len(impRes.AppliedComposerPredictions) > 0 {
 			s.mu.Lock()
@@ -2431,6 +2467,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterWatchStateAt = delta.NextWatchStateCursor
 			metaUpdates[watchStateKey] = afterWatchStateAt
 		}
+		if delta.NextConflictResCursor != "" && state.CompareSyncConflictResolutionCursor(delta.NextConflictResCursor, afterConflictResAt) > 0 {
+			afterConflictResAt = delta.NextConflictResCursor
+			metaUpdates[conflictResKey] = afterConflictResAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
@@ -2438,10 +2478,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if skipMessages {
 			msgCount = 0
 		}
-		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 && len(delta.CompactionBlocks) == 0 {
+		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 && len(delta.CompactionBlocks) == 0 && len(delta.ConflictResolutions) == 0 {
 			break
 		}
-		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.RoutineWatchStates) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit && len(delta.CompactionBlocks) < batchLimit {
+		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.RoutineWatchStates) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit && len(delta.CompactionBlocks) < batchLimit && len(delta.ConflictResolutions) < batchLimit {
 			break
 		}
 	}
@@ -2453,6 +2493,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	}
 	s.notifyBotReadStatesUpdated(changedReadBots)
 	s.notifyPinnedArtifactsUpdated(changedPinnedBots)
+	s.notifyConflictResolutionsSynced(appliedConflictRes)
 	return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, nil
 }
 func mergeReferencedSessions(store *state.Store, exported []state.SyncSessionRow, msgs []state.SyncMessageRow) []state.SyncSessionRow {
@@ -2501,6 +2542,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	pinnedKey := "sync_cursor:push_pinned_artifact:" + peerKey
 	compBlockKey := "sync_cursor:push_compaction_block:" + peerKey
 	watchStateKey := "sync_cursor:push_watch_state:" + peerKey
+	conflictResKey := "sync_cursor:push_conflict_res:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2518,6 +2560,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterPinnedAt := store.GetMeta(pinnedKey)
 	afterCompBlockAt := store.GetMeta(compBlockKey)
 	afterWatchStateAt := store.GetMeta(watchStateKey)
+	afterConflictResAt := store.GetMeta(conflictResKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
 	const pushBatchLimit = 1000
 	for round := 0; round < 50; round++ {
@@ -2568,9 +2611,13 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		conflictResRows, nextConflictRes, err := store.ExportSyncConflictResolutionsSinceExcludingOrigin(afterConflictResAt, pushBatchLimit, peerHost)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(watchStateRows) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 && len(compRows) == 0 {
-			emptyMeta := make(map[string]string, 6)
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(watchStateRows) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 && len(compRows) == 0 && len(conflictResRows) == 0 {
+			emptyMeta := make(map[string]string, 7)
 			if !skipMessages && nextMsg > afterMsgID {
 				afterMsgID = nextMsg
 				emptyMeta[msgKey] = strconv.FormatInt(afterMsgID, 10)
@@ -2594,6 +2641,10 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			if nextComp != "" && state.CompareCompactionBlockCursor(nextComp, afterCompBlockAt) > 0 {
 				afterCompBlockAt = nextComp
 				emptyMeta[compBlockKey] = afterCompBlockAt
+			}
+			if nextConflictRes != "" && state.CompareSyncConflictResolutionCursor(nextConflictRes, afterConflictResAt) > 0 {
+				afterConflictResAt = nextConflictRes
+				emptyMeta[conflictResKey] = afterConflictResAt
 			}
 			if len(emptyMeta) > 0 {
 				_ = store.SetMetaBatch(emptyMeta)
@@ -2621,6 +2672,8 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			NextPinnedArtifactCursor:  nextPinned,
 			CompactionBlocks:          compRows,
 			NextCompactionBlockCursor: nextComp,
+			ConflictResolutions:       conflictResRows,
+			NextConflictResCursor:     nextConflictRes,
 		}
 		var resp struct {
 			MessagesInserted    int `json:"messagesInserted"`
@@ -2674,10 +2727,14 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterWatchStateAt = nextWatchState
 			metaUpdates[watchStateKey] = afterWatchStateAt
 		}
+		if nextConflictRes != "" && state.CompareSyncConflictResolutionCursor(nextConflictRes, afterConflictResAt) > 0 {
+			afterConflictResAt = nextConflictRes
+			metaUpdates[conflictResKey] = afterConflictResAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
-		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(watchStateRows) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit && len(pinnedRows) < pushBatchLimit && len(compRows) < pushBatchLimit {
+		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(watchStateRows) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit && len(pinnedRows) < pushBatchLimit && len(compRows) < pushBatchLimit && len(conflictResRows) < pushBatchLimit {
 			break
 		}
 	}

@@ -842,3 +842,69 @@ func TestHealthEndpointMultiStatusListTasksAggregation(t *testing.T) {
 		tbFailIf(t, tk.Status == state.TaskStatusCompleted, "completed task should not be returned: %+v", tk)
 	}
 }
+
+func TestHealthEndpointReportsUnresolvedSyncConflicts(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+
+	cf1, err := store.RecordSyncConflict(state.SyncConflict{
+		Path:         "workspaces/ops/a.md",
+		LocalHost:    "host-a",
+		RemoteHost:   "host-b",
+		WinnerHost:   "host-b",
+		ConflictHost: "host-a",
+		WinnerSHA:    "w1",
+		ConflictSHA:  "c1",
+		ConflictPath: "workspaces/ops/a.conflict-host-a.md",
+	})
+	tbMust(t, err)
+	cf2, err := store.RecordSyncConflict(state.SyncConflict{
+		Path:         "workspaces/ops/b.md",
+		LocalHost:    "host-a",
+		RemoteHost:   "host-b",
+		WinnerHost:   "host-a",
+		ConflictHost: "host-b",
+		WinnerSHA:    "w2",
+		ConflictSHA:  "c2",
+		ConflictPath: "workspaces/ops/b.conflict-host-b.md",
+	})
+	tbMust(t, err)
+
+	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0&fresh=1", "")
+	tbFailIf(t, rec.Code != http.StatusOK, "GET /api/health status=%d body=%s", rec.Code, rec.Body.String())
+	tbFailIf(t, report.Healthy, "expected Healthy=false when unresolved sync conflicts exist")
+	tbFailIf(t, report.Runtime == nil || report.Runtime.SyncUnresolvedConflicts != 2, "expected runtime.syncUnresolvedConflicts=2, got %+v", report.Runtime)
+	found := false
+	for _, iss := range report.Issues {
+		if iss.Code == "sync_unresolved_conflicts" && iss.Severity == healthSeverityWarn && iss.Kind == "sync" {
+			found = true
+			break
+		}
+	}
+	tbFailIf(t, !found, "expected warn issue sync_unresolved_conflicts, got %+v", report.Issues)
+
+	// Resolving both clears the warning and restores Healthy=true.
+	_, err = store.ResolveSyncConflictBy(cf1.ConflictID, "keep_local", "host-a")
+	tbMust(t, err)
+	_, err = store.ResolveSyncConflictBy(cf2.ConflictID, "keep_local", "host-a")
+	tbMust(t, err)
+
+	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0&fresh=1", "")
+	tbFailIf(t, rec.Code != http.StatusOK, "GET /api/health after resolve status=%d body=%s", rec.Code, rec.Body.String())
+	tbFailIf(t, !report.Healthy || len(report.Issues) != 0, "expected healthy with 0 issues after resolving conflicts, got %+v", report)
+	tbFailIf(t, report.Runtime == nil || report.Runtime.SyncUnresolvedConflicts != 0, "expected runtime.syncUnresolvedConflicts=0, got %+v", report.Runtime)
+}

@@ -142,6 +142,7 @@ type Store struct {
 	hostIDMu                                      sync.Mutex
 	hostID, msgVerEpoch                           string
 	hostIDCache                                   atomic.Value
+	projectRootCache                              atomic.Value
 	msgVerMu                                      sync.RWMutex
 	msgVers                                       map[string]*atomic.Uint64
 	msgGlobalVer                                  atomic.Uint64
@@ -243,6 +244,26 @@ func resolveStoreDBPath(filePath string) (dbPath, legacySessions, legacyMsgs str
 		dbPath = ":memory:"
 	}
 	return dbPath, legacySessions, legacyMsgs
+}
+
+// SetProjectRoot associates the store with the Pebble project root so periodic
+// storage maintenance can reconcile missing sync conflict copies on disk.
+func (s *Store) SetProjectRoot(root string) {
+	if s == nil {
+		return
+	}
+	s.projectRootCache.Store(strings.TrimSpace(root))
+}
+
+// ProjectRoot returns the configured project root path, if set.
+func (s *Store) ProjectRoot() string {
+	if s == nil {
+		return ""
+	}
+	if v, ok := s.projectRootCache.Load().(string); ok {
+		return v
+	}
+	return ""
 }
 
 func NewStore(filePath string) (*Store, error) {

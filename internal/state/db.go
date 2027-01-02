@@ -433,11 +433,14 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
   path          TEXT NOT NULL,
   local_host    TEXT NOT NULL DEFAULT '',
   remote_host   TEXT NOT NULL DEFAULT '',
+  winner_host   TEXT NOT NULL DEFAULT '',
+  conflict_host TEXT NOT NULL DEFAULT '',
   winner_sha    TEXT NOT NULL DEFAULT '',
   conflict_sha  TEXT NOT NULL DEFAULT '',
   conflict_path TEXT NOT NULL DEFAULT '',
   status        TEXT NOT NULL DEFAULT 'unresolved',
   resolution    TEXT NOT NULL DEFAULT '',
+  resolved_by   TEXT NOT NULL DEFAULT '',
   created_at    TEXT NOT NULL,
   resolved_at   TEXT NOT NULL DEFAULT ''
 );
@@ -898,6 +901,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ripple_posts_uid ON ripple_posts(post_uid)
 
 -- sync_conflicts
 CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_conflicts_resolved ON sync_conflicts(resolved_at ASC, conflict_id ASC) WHERE status = 'resolved' AND resolved_at != '';
 
 -- cache_window_observations
 CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created ON cache_window_observations(profile_key, created_at DESC);
@@ -2069,6 +2073,11 @@ var schemaMigrations = []struct {
 		{"updated_at", "TEXT NOT NULL DEFAULT ''"},
 		{"deleted", "INTEGER NOT NULL DEFAULT 0"},
 		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
+	}},
+	{table: "sync_conflicts", cols: []schemaColSpec{
+		{"winner_host", "TEXT NOT NULL DEFAULT ''"},
+		{"conflict_host", "TEXT NOT NULL DEFAULT ''"},
+		{"resolved_by", "TEXT NOT NULL DEFAULT ''"},
 	}},
 }
 

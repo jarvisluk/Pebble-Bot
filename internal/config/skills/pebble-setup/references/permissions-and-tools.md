@@ -27,4 +27,4 @@ Schemas are served via `tools/list`. By default (`PEBBLE_MCP_TOOLSET=slim`), 13 
 - Core & UI: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble settings`, `pebble session`, `pebble cache`
 - Secrets & Memory: `pebble secret`, `pebble vault`, `pebble memory`
 - Automation & Work: `pebble routine`, `pebble workload`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble project`
-- Devices, Desktop & Mesh: `pebble node`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble update`, `pebble mesh`, `pebble ssh`
+- Devices, Desktop & Mesh: `pebble node`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble sync`, `pebble update`, `pebble mesh`, `pebble ssh`

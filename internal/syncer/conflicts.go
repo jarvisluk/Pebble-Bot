@@ -23,36 +23,38 @@ type ConflictDetail struct {
 	ConflictSize    int64  `json:"conflictSize,omitempty"`
 	LocalMTime      string `json:"localMtime,omitempty"`
 	ConflictMTime   string `json:"conflictMtime,omitempty"`
+	LocalMissing    bool   `json:"localMissing,omitempty"`
+	ConflictMissing bool   `json:"conflictMissing,omitempty"`
 }
 
 const maxConflictPreviewBytes = 4096
 
 func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview bool) ConflictDetail {
 	d := ConflictDetail{SyncConflict: c}
-	readOne := func(rel string) (preview string, size int64, mtime string) {
+	readOne := func(rel string) (preview string, size int64, mtime string, missing bool) {
 		if strings.TrimSpace(rel) == "" {
-			return "", 0, ""
+			return "", 0, "", true
 		}
 		abs, err := safeJoin(projectRoot, rel)
 		if err != nil {
-			return "", 0, ""
+			return "", 0, "", true
 		}
 		fi, err := os.Lstat(abs)
 		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			return "", 0, ""
+			return "", 0, "", true
 		}
 		size = fi.Size()
 		if mtime = fi.ModTime().UTC().Format(time.RFC3339); !includePreview {
-			return "", size, mtime
+			return "", size, mtime, false
 		}
 		f, err := os.Open(abs)
 		if err != nil {
-			return "", size, mtime
+			return "", size, mtime, false
 		}
 		var previewBuf [maxConflictPreviewBytes]byte
 		n, err := io.ReadFull(f, previewBuf[:])
 		if _ = f.Close(); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return "", size, mtime
+			return "", size, mtime, false
 		}
 		raw := previewBuf[:n]
 		if size > int64(len(raw)) {
@@ -64,10 +66,10 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 			}
 		}
 		zzIf(utf8.Valid(raw), func() { preview = string(raw) })
-		return preview, size, mtime
+		return preview, size, mtime, false
 	}
-	d.LocalPreview, d.LocalSize, d.LocalMTime = readOne(c.Path)
-	d.ConflictPreview, d.ConflictSize, d.ConflictMTime = readOne(c.ConflictPath)
+	d.LocalPreview, d.LocalSize, d.LocalMTime, d.LocalMissing = readOne(c.Path)
+	d.ConflictPreview, d.ConflictSize, d.ConflictMTime, d.ConflictMissing = readOne(c.ConflictPath)
 	return d
 }
 func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID, action string) (state.SyncConflict, error) {
@@ -120,6 +122,9 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 		}
 		data, err := os.ReadFile(conflictAbs)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return state.SyncConflict{}, fmt.Errorf("conflict copy missing on disk (%s): %w", c.ConflictPath, err)
+			}
 			return state.SyncConflict{}, fmt.Errorf("read conflict copy: %w", err)
 		}
 		now := time.Now().UTC()
@@ -138,5 +143,43 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 		_ = store.UpsertSyncFile(state.SyncFileRecord{Path: c.Path, SHA256: sha, Size: int64(len(data)), MTimeUnix: now.Unix(), Deleted: false, VCJSON: vc.MarshalJSONString(), UpdatedBy: hostID, UpdatedAt: now.Format(time.RFC3339)})
 	case "keep_both":
 	}
-	return store.ResolveSyncConflict(conflictID, act)
+	return store.ResolveSyncConflictBy(conflictID, act, hostID)
+}
+
+// CleanupResolvedConflictCopies safely removes local .conflict-* files for
+// resolutions synced from peers. It preserves files when resolution == "keep_both"
+// and never removes a conflict_path still referenced by another unresolved conflict.
+func CleanupResolvedConflictCopies(projectRoot string, store *state.Store, resolved []state.SyncConflict) int {
+	if strings.TrimSpace(projectRoot) == "" || len(resolved) == 0 {
+		return 0
+	}
+	conflictResolveMu.Lock()
+	defer conflictResolveMu.Unlock()
+	removed := 0
+	for _, c := range resolved {
+		if strings.EqualFold(strings.TrimSpace(c.Resolution), "keep_both") {
+			continue
+		}
+		conflictRel := strings.TrimSpace(c.ConflictPath)
+		if conflictRel == "" {
+			continue
+		}
+		if store != nil {
+			if stillUsed, err := store.HasUnresolvedConflictForCopyPath(conflictRel); err != nil || stillUsed {
+				continue
+			}
+		}
+		abs, err := safeJoin(projectRoot, conflictRel)
+		if err != nil {
+			continue
+		}
+		fi, statErr := os.Lstat(abs)
+		if statErr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(abs); err == nil {
+			removed++
+		}
+	}
+	return removed
 }

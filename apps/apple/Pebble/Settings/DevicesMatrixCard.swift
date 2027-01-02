@@ -58,7 +58,9 @@ struct DevicesMatrixCard: View {
         .onChange(of: hub.clusterStatus) { _, next in
             guard let next else { return }
             status = next
-            conflicts = next.conflicts ?? conflicts
+            if let incoming = next.conflicts {
+                conflicts = mergeConflictPreviews(existing: conflicts, incoming: incoming)
+            }
             onPeersUpdated?(resolvedPeers(from: next))
             consumePendingDeviceDetailIfNeeded()
         }
@@ -190,7 +192,10 @@ struct DevicesMatrixCard: View {
                             Text(hub.t("devicesConflictBanner", ["n": "\(unresolvedCount)"])).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(3)
                         }
                     } actions: {
-                        Button(hub.t("devicesViewConflict")) { activeSheet = .conflicts }.buttonStyle(.bordered)
+                        Button(hub.t("devicesViewConflict")) {
+                            activeSheet = .conflicts
+                            Task { await refreshConflictsWithDiff() }
+                        }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                     }
                 }
@@ -261,31 +266,62 @@ struct DevicesMatrixCard: View {
         HubSheetScaffold(title: hub.t("devicesConflictTitle"), onClose: { activeSheet = nil }) {
             Form {
                 ForEach(conflicts.filter { $0.status != "resolved" }) { c in
+                    let winnerHost = (c.winnerHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let winnerTitle = winnerHost.isEmpty ? hub.t("devicesConflictLocal") : hub.t("devicesConflictWinner", ["host": winnerHost])
+                    let copyHost = [c.conflictHost, c.remoteHost]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first(where: { !$0.isEmpty }) ?? "peer"
+                    let copyMissing = c.conflictMissing == true
                     Section {
                         Text(c.path).font(AppFont.font(.secondary, weight: .semibold, design: .monospaced)).foregroundStyle(p.text)
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(hub.t("devicesConflictLocal")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2); Spacer()
+                                Text(winnerTitle).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2); Spacer()
                                 Button(hub.t("devicesKeepLocal")) { feedbackSeq += 1; Task { await resolveConflict(c.conflictId, action: "keep_local") } }.buttonStyle(.bordered)
                                 .controlSize(platformControlSize)
+                                .disabled(busy)
                             }
                             Text(c.localPreview ?? "—").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled).lineLimit(6)
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(hub.t("devicesConflictRemote", ["host": c.remoteHost ?? "peer"])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2); Spacer()
+                                Text(hub.t("devicesConflictRemote", ["host": copyHost])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2); Spacer()
                                 Button(hub.t("devicesKeepConflict")) { feedbackSeq += 1; Task { await resolveConflict(c.conflictId, action: "keep_conflict") } }.buttonStyle(.bordered)
                                 .controlSize(platformControlSize)
+                                .disabled(busy || copyMissing)
                             }
-                            Text(c.conflictPreview ?? "—").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled).lineLimit(6)
+                            if copyMissing {
+                                Text(hub.t("devicesConflictCopyMissing")).font(AppFont.font(.caption)).foregroundStyle(p.danger)
+                            } else {
+                                Text(c.conflictPreview ?? "—").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled).lineLimit(6)
+                            }
                         }
                         Button(hub.t("devicesKeepBoth")) { feedbackSeq += 1; Task { await resolveConflict(c.conflictId, action: "keep_both") } }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
+                        .disabled(busy)
                     }
                 }
             }.hubForm()
         }
+        .task { await refreshConflictsWithDiff() }
         .hubSheetFrame(width: 480, height: 520)
+    }
+    private func mergeConflictPreviews(existing: [SyncConflictDetail], incoming: [SyncConflictDetail]) -> [SyncConflictDetail] {
+        guard !incoming.isEmpty else { return [] }
+        let byId = Dictionary(uniqueKeysWithValues: existing.map { ($0.conflictId, $0) })
+        return incoming.map { item in
+            guard let prev = byId[item.conflictId] else { return item }
+            var merged = item
+            if merged.localPreview == nil { merged.localPreview = prev.localPreview }
+            if merged.conflictPreview == nil { merged.conflictPreview = prev.conflictPreview }
+            return merged
+        }
+    }
+    private func refreshConflictsWithDiff() async {
+        guard hub.isConnected else { return }
+        if let list = try? await hub.fetchSyncConflicts(diff: true) {
+            conflicts = list
+        }
     }
     private func resolvedPeers(from st: ClusterStatus) -> [MeshPeerItem] {
         if let peers = st.peers, !peers.isEmpty { return peers }; var out: [MeshPeerItem] = []; var seen: Set<String> = []; var rank = 1; for h in st.hosts { seen.insert(h.hostId.lowercased()); let tier = (h.priorityTier ?? "").lowercased(); let mode = tier == "on_demand" ? "on_demand" : tier == "client_only" ? "client_only" : "auto"; out.append(MeshPeerItem(id: h.hostId, name: h.name, isSelf: h.isSelf, online: h.online, os: h.os, arch: h.arch, version: h.version, commit: h.commit, installKind: h.installKind, minPeerVersion: h.minPeerVersion, updateState: h.updateState, selfBundleSupported: h.selfBundleSupported, compatStatus: h.compatStatus, compatReason: h.compatReason, requiredVersion: h.requiredVersion, scheduleMode: mode, scheduleRank: mode == "auto" ? rank : 0, priorityTier: h.priorityTier, priorityWeight: h.priorityWeight, allowPeerView: h.allowPeerView, allowPeerControl: h.allowPeerControl, allowPeerIntranet: h.allowPeerIntranet, desktopTarget: "host:\(h.hostId)", sourceKind: "host", canRemove: !h.isSelf, restrictWorkspaces: h.restrictWorkspaces, permissions: h.permissions, maxPermissionMode: h.maxPermissionMode, activeBots: h.activeBots, lastSyncAt: h.lastSyncAt)); if mode == "auto" { rank += 1 } }

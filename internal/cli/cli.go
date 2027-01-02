@@ -122,7 +122,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return 0
 	}
 	switch sub {
-	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "workload", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
+	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "workload", "task", "ripple", "memory", "node", "project", "desktop", "health", "sync", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "status":
 	default:
@@ -211,6 +211,7 @@ func usageText() string {
   pebble gui      <apps|windows|launch|close-app|snapshot|click|dblclick|set-value|type|press|scroll|screenshot> [flags] Native OS accessibility & GUI automation
   pebble desktop  <task|takeover|setup|power|targets|focus|window> [flags] Delegate desktop GUI tasks, borrow virtual display windows, setup, or power
   pebble health   [--only-issues] [--json] [--stuck-sec N] [--no-harnesses] Check fleet health (harnesses, stuck lanes/tasks, routine/watch errors)
+  pebble sync     conflicts <list|resolve> [flags]               Inspect or resolve cross-node file sync conflicts
   pebble update   [check|apply|cancel|status|auto|peer|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
   pebble version  [--json]                                       Print Pebble version and build metadata`
 }

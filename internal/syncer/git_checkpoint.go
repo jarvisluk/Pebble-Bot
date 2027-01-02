@@ -274,17 +274,23 @@ func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 			theirs, errTheirs := runGitBytes(ctx, root, "show", ":3:"+rel)
 			if errOurs == nil {
 				if abs, sErr := safeJoinAllowConfig(root, rel); sErr == nil {
-					_ = atomicWriteFile(abs, ours, 0o644, time.Time{})
+					if wErr := atomicWriteFile(abs, ours, 0o644, time.Time{}); wErr != nil {
+						return resolvedAny, wErr
+					}
 				}
 			} else if errTheirs == nil {
 				if abs, sErr := safeJoinAllowConfig(root, rel); sErr == nil {
-					_ = atomicWriteFile(abs, theirs, 0o644, time.Time{})
+					if wErr := atomicWriteFile(abs, theirs, 0o644, time.Time{}); wErr != nil {
+						return resolvedAny, wErr
+					}
 				}
 			}
 			if errOurs == nil && errTheirs == nil && !bytes.Equal(ours, theirs) {
 				conflictRel := conflictRelPath(rel, "checkpoint")
 				if cAbs, sErr := safeJoinAllowConfig(root, conflictRel); sErr == nil {
-					_ = atomicWriteFile(cAbs, theirs, 0o644, time.Time{})
+					if wErr := atomicWriteFile(cAbs, theirs, 0o644, time.Time{}); wErr != nil {
+						return resolvedAny, wErr
+					}
 				}
 			}
 			if _, addErr := runGit(ctx, root, "add", rel); addErr != nil {

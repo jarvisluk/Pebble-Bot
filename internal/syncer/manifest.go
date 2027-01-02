@@ -37,6 +37,11 @@ const (
 // instead of overwritten or hashed during sync.
 var ErrLocalFileExceedsMaxSyncSize = errors.New("local file exceeds max sync size")
 
+// ErrSyncFileChangedDuringPush indicates that a file's size or content changed
+// on disk after BuildManifest captured its VC/SHA256. Callers must skip pushing
+// the mutated content under the stale VC and let the next manifest pass advance VC.
+var ErrSyncFileChangedDuringPush = errors.New("sync file changed during push")
+
 var (
 	syncCopyBufPool = sync.Pool{
 		New: func() any {
@@ -1605,16 +1610,28 @@ func applyRemoteFileEntryWithBatch(
 		}
 		isCoreMemItem := IsCoreMemoryItemRelPath(remote.Path)
 		if remoteWinsConflict(rec, localVC, remote, remoteVC) {
-			if localData, rErr := loadLocalData(); rErr == nil {
-				conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(rec.UpdatedBy))
-				if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
-					conflictBytes := localData
-					if isCoreMemItem {
-						conflictBytes = TagCoreMemoryConflictCopy(localData, remote.Path, rec.UpdatedBy, time.Now().UTC())
-					}
-					_ = atomicWriteFile(conflictAbs, conflictBytes, 0o644, time.Unix(rec.MTimeUnix, 0))
-					conflictPath = conflictRel
+			conflictOriginHost := cmp.Or(strings.TrimSpace(rec.UpdatedBy), localHostID)
+			localData, rErr := loadLocalData()
+			if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				return false, "", rErr
+			}
+			if rErr == nil {
+				conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(conflictOriginHost))
+				conflictAbs, cErr := safeJoin(projectRoot, conflictRel)
+				if cErr != nil {
+					return false, "", cErr
 				}
+				conflictBytes := localData
+				if isCoreMemItem {
+					conflictBytes = TagCoreMemoryConflictCopy(localData, remote.Path, conflictOriginHost, time.Now().UTC())
+				}
+				if err := ensureParentDir(filepath.Dir(conflictAbs)); err != nil {
+					return false, "", err
+				}
+				if err := atomicWriteFile(conflictAbs, conflictBytes, 0o644, time.Unix(rec.MTimeUnix, 0)); err != nil {
+					return false, "", err
+				}
+				conflictPath = conflictRel
 			}
 			if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 				return false, "", err
@@ -1624,25 +1641,49 @@ func applyRemoteFileEntryWithBatch(
 			}
 			upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
 			if conflictPath != "" {
-				recordConflict(state.SyncConflict{Path: remote.Path, LocalHost: localHostID, RemoteHost: remote.UpdatedBy, WinnerSHA: actualSHA, ConflictSHA: rec.SHA256, ConflictPath: conflictPath})
+				recordConflict(state.SyncConflict{
+					Path:         remote.Path,
+					LocalHost:    localHostID,
+					RemoteHost:   remote.UpdatedBy,
+					WinnerHost:   remote.UpdatedBy,
+					ConflictHost: conflictOriginHost,
+					WinnerSHA:    actualSHA,
+					ConflictSHA:  rec.SHA256,
+					ConflictPath: conflictPath,
+				})
 			}
 			return true, conflictPath, nil
 		}
 		conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(remote.UpdatedBy))
-		if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
-			conflictBytes := data
-			if isCoreMemItem {
-				conflictBytes = TagCoreMemoryConflictCopy(data, remote.Path, remote.UpdatedBy, time.Now().UTC())
-			}
-			if err := atomicWriteFile(conflictAbs, conflictBytes, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
-				return false, "", err
-			}
-			conflictPath = conflictRel
+		conflictAbs, cErr := safeJoin(projectRoot, conflictRel)
+		if cErr != nil {
+			return false, "", cErr
 		}
+		conflictBytes := data
+		if isCoreMemItem {
+			conflictBytes = TagCoreMemoryConflictCopy(data, remote.Path, remote.UpdatedBy, time.Now().UTC())
+		}
+		if err := ensureParentDir(filepath.Dir(conflictAbs)); err != nil {
+			return false, "", err
+		}
+		if err := atomicWriteFile(conflictAbs, conflictBytes, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
+			return false, "", err
+		}
+		conflictPath = conflictRel
 		rec.VCJSON = mergedVC.MarshalJSONString()
 		upsertRec(rec)
 		if conflictPath != "" {
-			recordConflict(state.SyncConflict{Path: remote.Path, LocalHost: localHostID, RemoteHost: remote.UpdatedBy, WinnerSHA: rec.SHA256, ConflictSHA: actualSHA, ConflictPath: conflictPath})
+			winnerHost := cmp.Or(strings.TrimSpace(rec.UpdatedBy), localHostID)
+			recordConflict(state.SyncConflict{
+				Path:         remote.Path,
+				LocalHost:    localHostID,
+				RemoteHost:   remote.UpdatedBy,
+				WinnerHost:   winnerHost,
+				ConflictHost: remote.UpdatedBy,
+				WinnerSHA:    rec.SHA256,
+				ConflictSHA:  actualSHA,
+				ConflictPath: conflictPath,
+			})
 		}
 		return false, conflictPath, nil
 	}
@@ -1893,6 +1934,18 @@ func readSyncedFileForPush(projectRoot string, entry FileEntry) ([]byte, FileEnt
 	}
 	entry.Executable = fi.Mode()&0o111 != 0 && strings.HasPrefix(cleanSyncRelPath(entry.Path), "workspaces/")
 	mtimeUnix := fi.ModTime().Unix()
+	if len(entry.VC) > 0 && entry.SHA256 != "" {
+		if int64(len(data)) != entry.Size {
+			return nil, entry, ErrSyncFileChangedDuringPush
+		}
+		if mtimeUnix != entry.ModTimeUnix || mtimeUnix >= time.Now().Unix()-1 {
+			sum := sha256.Sum256(data)
+			if !strings.EqualFold(encodeSHA256Hex(sum), entry.SHA256) {
+				return nil, entry, ErrSyncFileChangedDuringPush
+			}
+		}
+		return data, entry, nil
+	}
 	if entry.SHA256 == "" || int64(len(data)) != entry.Size || mtimeUnix != entry.ModTimeUnix || mtimeUnix >= time.Now().Unix()-1 {
 		sum := sha256.Sum256(data)
 		entry.SHA256 = encodeSHA256Hex(sum)
@@ -1974,21 +2027,29 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 			return conflictRel, nil
 		}
 		if !haveLocalData {
-			if rawLocal, rErr := os.ReadFile(abs); rErr == nil {
+			rawLocal, rErr := os.ReadFile(abs)
+			if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				return "", rErr
+			}
+			if rErr == nil {
 				localData = rawLocal
 				haveLocalData = true
 			}
 		}
 		if haveLocalData {
 			conflictRel := conflictRelPath(relPath, "local")
-			if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
-				conflictBytes := localData
-				if isCoreMemItem {
-					conflictBytes = TagCoreMemoryConflictCopy(localData, relPath, "local", time.Now().UTC())
-				}
-				_ = atomicWriteFile(conflictAbs, conflictBytes, 0o644, fi.ModTime())
-				conflictPath = conflictRel
+			conflictAbs, cErr := safeJoin(projectRoot, conflictRel)
+			if cErr != nil {
+				return "", cErr
 			}
+			conflictBytes := localData
+			if isCoreMemItem {
+				conflictBytes = TagCoreMemoryConflictCopy(localData, relPath, "local", time.Now().UTC())
+			}
+			if err := atomicWriteFile(conflictAbs, conflictBytes, 0o644, fi.ModTime()); err != nil {
+				return "", err
+			}
+			conflictPath = conflictRel
 		}
 	}
 	if err := atomicWriteFile(abs, data, syncedFilePerm(relPath, data, false), remoteModTime); err != nil {

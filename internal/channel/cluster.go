@@ -8,7 +8,6 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
-	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
@@ -1238,7 +1237,7 @@ type clusterSlowSnapshot struct {
 	localWorkspaces []cluster.PeerWorkspace
 	botsByDevice    map[string][]clusterBotBadge
 	mobiles         []clusterMobileView
-	conflicts       []state.SyncConflict
+	conflicts       []syncer.ConflictDetail
 	mesh            hub.MeshStatus
 	lastSync        *syncer.SyncSummary
 	lastSyncAt      string
@@ -1261,9 +1260,9 @@ type clusterStatusResponse struct {
 	DeviceOrder          []string             `json:"deviceOrder"`
 	OnDemandDevices      []string             `json:"onDemandDevices"`
 	DeviceOrderUpdatedAt string               `json:"deviceOrderUpdatedAt"`
-	MobileClients        []clusterMobileView  `json:"mobileClients"`
-	Conflicts            []state.SyncConflict `json:"conflicts"`
-	LastSync             *syncer.SyncSummary  `json:"lastSync"`
+	MobileClients        []clusterMobileView     `json:"mobileClients"`
+	Conflicts            []syncer.ConflictDetail `json:"conflicts"`
+	LastSync             *syncer.SyncSummary     `json:"lastSync"`
 	LastMergeSummary       string                       `json:"lastMergeSummary"`
 	LastMergedAt           string                       `json:"lastMergedAt"`
 	OfflinePrimaryHosts    []hub.PrimaryHostOfflineAlert `json:"offlinePrimaryHosts,omitempty"`
@@ -1465,9 +1464,9 @@ func (s *HTTPServer) collectClusterBotsByDevice(selfHostID string) map[string][]
 	return botsByDevice
 }
 
-func (s *HTTPServer) collectClusterStoreAndMesh(activeHostID string) ([]clusterMobileView, []state.SyncConflict, hub.MeshStatus, *syncer.SyncSummary, string) {
+func (s *HTTPServer) collectClusterStoreAndMesh(activeHostID string) ([]clusterMobileView, []syncer.ConflictDetail, hub.MeshStatus, *syncer.SyncSummary, string) {
 	mobiles := make([]clusterMobileView, 0)
-	var conflicts []state.SyncConflict
+	var conflicts []syncer.ConflictDetail
 	var lastSync *syncer.SyncSummary
 	lastSyncAt := ""
 	if s.hub != nil && s.hub.Store() != nil {
@@ -1485,7 +1484,16 @@ func (s *HTTPServer) collectClusterStoreAndMesh(activeHostID string) ([]clusterM
 				mobiles = append(mobiles, clusterMobileView{DeviceID: d.DeviceID, Name: name, Platform: d.Platform, ConnectedHost: activeHostID, LastSeenAt: d.UpdatedAt})
 			}
 		}
-		conflicts, _ = s.hub.Store().ListSyncConflicts(false)
+		if rawConflicts, err := s.hub.Store().ListSyncConflicts(false); err == nil && len(rawConflicts) > 0 {
+			projectRoot := ""
+			if cfg := s.hub.Config(); cfg != nil {
+				projectRoot = cfg.ProjectRoot
+			}
+			conflicts = make([]syncer.ConflictDetail, 0, len(rawConflicts))
+			for _, c := range rawConflicts {
+				conflicts = append(conflicts, syncer.ReadConflictDetail(projectRoot, c, false))
+			}
+		}
 	}
 	if s.hub != nil && s.hub.Config() != nil {
 		if st := s.syncService().Status(); st.LastSync != nil {
@@ -1494,7 +1502,7 @@ func (s *HTTPServer) collectClusterStoreAndMesh(activeHostID string) ([]clusterM
 		}
 	}
 	if conflicts == nil {
-		conflicts = []state.SyncConflict{}
+		conflicts = []syncer.ConflictDetail{}
 	}
 	return mobiles, conflicts, s.meshStatus(), lastSync, lastSyncAt
 }
@@ -1514,7 +1522,7 @@ func (s *HTTPServer) collectClusterSlowSnapshot(baseCtx context.Context, selfHos
 		localWS       []cluster.PeerWorkspace
 		botsByDevice  map[string][]clusterBotBadge
 		mobiles       []clusterMobileView
-		conflicts     []state.SyncConflict
+		conflicts     []syncer.ConflictDetail
 		meshSt        hub.MeshStatus
 		lastSync      *syncer.SyncSummary
 		lastSyncAt    string
@@ -1681,7 +1689,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			localWorkspaces: fastWS,
 			botsByDevice:    map[string][]clusterBotBadge{},
 			mobiles:         []clusterMobileView{},
-			conflicts:       []state.SyncConflict{},
+			conflicts:       []syncer.ConflictDetail{},
 			mesh:            s.meshStatus(),
 		}
 	}
@@ -1892,7 +1900,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 	}
 	conflicts := slow.conflicts
 	if conflicts == nil {
-		conflicts = []state.SyncConflict{}
+		conflicts = []syncer.ConflictDetail{}
 	}
 	meshPeers, schedSnap := s.buildMeshPeersViewWithSchedule(f.selfHostID, hosts, nodesOut, slow.localCap, slow.capsByPeerID, slow.extraMeshCaps, slow.botsByDevice, f.schedSnap)
 	deviceOrder := schedSnap.DeviceOrder

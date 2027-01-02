@@ -2834,7 +2834,7 @@ struct ClusterMobileView: Decodable, Identifiable, Hashable {
     var id: String { deviceId }
 }
 struct SyncConflictDetail: Decodable, Identifiable, Hashable {
-    var conflictId: String; var path: String; var localHost: String?; var remoteHost: String?; var conflictPath: String; var status: String; var resolution: String?; var createdAt: String; var localPreview: String?; var conflictPreview: String?
+    var conflictId: String; var path: String; var localHost: String?; var remoteHost: String?; var winnerHost: String? = nil; var conflictHost: String? = nil; var conflictPath: String; var status: String; var resolution: String?; var resolvedBy: String? = nil; var createdAt: String; var localPreview: String?; var conflictPreview: String?; var localMissing: Bool? = nil; var conflictMissing: Bool? = nil
     var id: String { conflictId }
 }
 struct SyncConflictsResp: Decodable { var items: [SyncConflictDetail]? }

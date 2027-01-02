@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -505,5 +506,79 @@ func TestStorageMaintenancePrunesConflictsRotationsDeliveries(t *testing.T) {
 	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM agent_deliveries`).Scan(&delivRemain)
 	if delivRemain != 3 {
 		t.Fatalf("agent_deliveries remaining = %d, want 3 (pending + in_flight + recent acked)", delivRemain)
+	}
+}
+
+func TestRunStorageMaintenanceArchivesMissingSyncConflictCopies(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st, err := NewStore(filepath.Join(root, "hub.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	intactRel := "workspaces/ops/intact.conflict-peer.md"
+	intactAbs := filepath.Join(root, filepath.FromSlash(intactRel))
+	if err := os.MkdirAll(filepath.Dir(intactAbs), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(intactAbs, []byte("still here"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cfIntact, err := st.RecordSyncConflict(SyncConflict{
+		Path:         "workspaces/ops/intact.md",
+		LocalHost:    "host-a",
+		RemoteHost:   "host-b",
+		WinnerHost:   "host-a",
+		ConflictHost: "host-b",
+		WinnerSHA:    "w1",
+		ConflictSHA:  "c1",
+		ConflictPath: intactRel,
+	})
+	if err != nil {
+		t.Fatalf("RecordSyncConflict intact: %v", err)
+	}
+	cfMissing, err := st.RecordSyncConflict(SyncConflict{
+		Path:         "workspaces/ops/gone.md",
+		LocalHost:    "host-a",
+		RemoteHost:   "host-b",
+		WinnerHost:   "host-a",
+		ConflictHost: "host-b",
+		WinnerSHA:    "w2",
+		ConflictSHA:  "c2",
+		ConflictPath: "workspaces/ops/gone.conflict-peer.md",
+	})
+	if err != nil {
+		t.Fatalf("RecordSyncConflict missing: %v", err)
+	}
+
+	if before, err := st.ListSyncConflicts(false); err != nil || len(before) != 2 {
+		t.Fatalf("ListSyncConflicts before = %d err=%v, want 2", len(before), err)
+	}
+
+	rep, err := st.RunStorageMaintenance(context.Background(), StorageMaintenanceOptions{
+		ProjectRoot:       root,
+		SkipWALCheckpoint: true,
+		SkipOptimize:      true,
+	})
+	if err != nil {
+		t.Fatalf("RunStorageMaintenance: %v", err)
+	}
+	if rep.SyncConflictsMissingArchived != 1 {
+		t.Fatalf("SyncConflictsMissingArchived = %d, want 1", rep.SyncConflictsMissingArchived)
+	}
+
+	after, err := st.ListSyncConflicts(false)
+	if err != nil || len(after) != 1 || after[0].ConflictID != cfIntact.ConflictID {
+		t.Fatalf("ListSyncConflicts after = %+v (err=%v), want only %s", after, err, cfIntact.ConflictID)
+	}
+	archived, ok, err := st.GetSyncConflict(cfMissing.ConflictID)
+	if err != nil || !ok {
+		t.Fatalf("GetSyncConflict missing: ok=%v err=%v", ok, err)
+	}
+	if archived.Status != "resolved" || archived.Resolution != "missing_copy" || archived.ResolvedAt == "" {
+		t.Fatalf("archived conflict = %+v, want resolved/missing_copy with resolved_at", archived)
 	}
 }

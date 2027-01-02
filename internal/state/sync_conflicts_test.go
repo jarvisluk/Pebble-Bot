@@ -72,3 +72,61 @@ func TestRecordSyncConflictSupersedesSameConflictPath(t *testing.T) {
 		t.Fatalf("expected first conflict to be resolved/superseded, got status=%q resolution=%q", superseded.Status, superseded.Resolution)
 	}
 }
+
+func TestSyncConflictsLegacySchemaMigrationAndResolutionSync(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Simulate an older DB whose sync_conflicts table lacks winner_host, conflict_host, resolved_by.
+	stInit, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore init: %v", err)
+	}
+	if _, err := stInit.DB().Exec(`DROP TABLE sync_conflicts`); err != nil {
+		t.Fatalf("drop table: %v", err)
+	}
+	if _, err := stInit.DB().Exec(`
+		CREATE TABLE sync_conflicts (
+			conflict_id   TEXT PRIMARY KEY,
+			path          TEXT NOT NULL,
+			local_host    TEXT NOT NULL DEFAULT '',
+			remote_host   TEXT NOT NULL DEFAULT '',
+			winner_sha    TEXT NOT NULL DEFAULT '',
+			conflict_sha  TEXT NOT NULL DEFAULT '',
+			conflict_path TEXT NOT NULL DEFAULT '',
+			status        TEXT NOT NULL DEFAULT 'unresolved',
+			resolution    TEXT NOT NULL DEFAULT '',
+			created_at    TEXT NOT NULL,
+			resolved_at   TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO sync_conflicts(conflict_id, path, local_host, remote_host, conflict_path, status, created_at)
+		VALUES ('cf_legacy_1', 'workspaces/ops/old.md', 'host-a', 'host-b', 'workspaces/ops/old.conflict-host-b.md', 'unresolved', '2026-12-01T00:00:00Z');
+	`); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	// Reset schema version marker so NewStore re-runs migrations on reopen.
+	_, _ = stInit.DB().Exec(`DELETE FROM meta WHERE key = 'schema_version'`)
+	_ = stInit.Close()
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen legacy store: %v", err)
+	}
+	defer st.Close()
+
+	got, ok, err := st.GetSyncConflict("cf_legacy_1")
+	if err != nil || !ok {
+		t.Fatalf("GetSyncConflict legacy: ok=%v err=%v", ok, err)
+	}
+	if got.RemoteHost != "host-b" || got.WinnerHost != "" || got.ConflictHost != "" {
+		t.Fatalf("unexpected legacy row after migration: %+v", got)
+	}
+
+	resolved, err := st.ResolveSyncConflictBy("cf_legacy_1", "keep_local", "host-a")
+	if err != nil {
+		t.Fatalf("ResolveSyncConflictBy: %v", err)
+	}
+	if resolved.ResolvedBy != "host-a" || resolved.Status != "resolved" || resolved.Resolution != "keep_local" {
+		t.Fatalf("unexpected resolved row: %+v", resolved)
+	}
+}

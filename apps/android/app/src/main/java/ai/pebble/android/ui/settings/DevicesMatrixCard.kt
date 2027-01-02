@@ -79,7 +79,7 @@ fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onErr
     }
     val onlineExecutableHostCount = remember(peers) { countOnlineExecutableHosts(peers) }
     val baseAutoPeers = remember(peers) { peers.filter { it.scheduleMode == "auto" } }; val autoPeers = remember(baseAutoPeers, autoOrderOverride) { val override = autoOrderOverride ?: return@remember baseAutoPeers; val byId = baseAutoPeers.associateBy { it.id }; val ordered = override.mapNotNull { byId[it.id] }; val seen = ordered.map { it.id }.toSet(); ordered + baseAutoPeers.filter { it.id !in seen } }
-    val onDemandPeers = remember(peers) { peers.filter { it.scheduleMode == "on_demand" } }; val clientOnlyPeers = remember(peers) { peers.filter { it.scheduleMode == "client_only" } }; val latestBaseAutoPeers by rememberUpdatedState(baseAutoPeers); val latestAutoPeers by rememberUpdatedState(autoPeers); val latestOnDemandPeers by rememberUpdatedState(onDemandPeers); val conflictCount = maxOf(cluster?.conflicts?.count { it.status == "unresolved" } ?: 0, store.syncConflicts.size); val incompatibleCount = peers.count { it.compatStatus == "incompatible" }; val offlineMode = cluster?.offline == true || cluster?.roleState == "offline_local"; val selfPeer = peers.firstOrNull { it.isSelf }; val selfVersion = cluster?.version?.takeIf { it.isNotBlank() } ?: selfPeer?.version.orEmpty(); val selfCanUpdate = selfPeer?.selfBundleSupported ?: (store.updateStatus?.selfUpdateSupported == true); fun submitAutoOrder(ids: List<String>, onDemandIds: List<String>) { if (busy) return; busy = true; onError(""); onSaved(""); scope.launch { try { store.reorderMeshDevices(ids, onDemandDevices = onDemandIds); autoOrderOverride = null; onSaved(store.t("meshOrderSaved")) } catch (e: Throwable) { autoOrderOverride = null; onError(errText(e, store.t("saveFailed"))) } finally { busy = false } } }
+    val onDemandPeers = remember(peers) { peers.filter { it.scheduleMode == "on_demand" } }; val clientOnlyPeers = remember(peers) { peers.filter { it.scheduleMode == "client_only" } }; val latestBaseAutoPeers by rememberUpdatedState(baseAutoPeers); val latestAutoPeers by rememberUpdatedState(autoPeers); val latestOnDemandPeers by rememberUpdatedState(onDemandPeers); val conflictCount = maxOf(cluster?.conflicts?.count { it.status != "resolved" } ?: 0, store.syncConflicts.count { it.status != "resolved" }); val incompatibleCount = peers.count { it.compatStatus == "incompatible" }; val offlineMode = cluster?.offline == true || cluster?.roleState == "offline_local"; val selfPeer = peers.firstOrNull { it.isSelf }; val selfVersion = cluster?.version?.takeIf { it.isNotBlank() } ?: selfPeer?.version.orEmpty(); val selfCanUpdate = selfPeer?.selfBundleSupported ?: (store.updateStatus?.selfUpdateSupported == true); fun submitAutoOrder(ids: List<String>, onDemandIds: List<String>) { if (busy) return; busy = true; onError(""); onSaved(""); scope.launch { try { store.reorderMeshDevices(ids, onDemandDevices = onDemandIds); autoOrderOverride = null; onSaved(store.t("meshOrderSaved")) } catch (e: Throwable) { autoOrderOverride = null; onError(errText(e, store.t("saveFailed"))) } finally { busy = false } } }
     fun moveAutoPeer(peerId: String, delta: Int) { val ids = autoPeers.map { it.id }.toMutableList(); val idx = ids.indexOf(peerId); val next = idx + delta; if (idx < 0 || next !in ids.indices) return; val moved = ids.removeAt(idx); ids.add(next, moved); submitAutoOrder(ids, onDemandPeers.map { it.id }) }; fun changeScheduleMode(peerId: String, mode: String) { if (busy) return; busy = true; onError(""); onSaved(""); scope.launch { try { store.setPeerScheduleMode(peerId, mode); autoOrderOverride = null; onSaved(store.t("settingsSaved")) } catch (e: Throwable) { onError(errText(e, store.t("saveFailed"))) } finally { busy = false } } }
     fun handleDragDelta(peerId: String, dy: Float) { dragOffsetY += dy; val list = (autoOrderOverride ?: latestAutoPeers).toMutableList(); while (true) { val curIdx = list.indexOfFirst { it.id == peerId }; if (curIdx < 0) break; if (dragOffsetY > 0f && curIdx < list.lastIndex) { val nextId = list[curIdx + 1].id; val step = ((rowHeights[nextId] ?: 160).coerceAtLeast(96) + rowGapPx).toFloat(); if (dragOffsetY > step * 0.55f) { val moved = list.removeAt(curIdx); list.add(curIdx + 1, moved); autoOrderOverride = list.toList(); dragOffsetY -= step; continue } }; if (dragOffsetY < 0f && curIdx > 0) { val prevId = list[curIdx - 1].id; val step = ((rowHeights[prevId] ?: 160).coerceAtLeast(96) + rowGapPx).toFloat(); if (dragOffsetY < -step * 0.55f) { val moved = list.removeAt(curIdx); list.add(curIdx - 1, moved); autoOrderOverride = list.toList(); dragOffsetY += step; continue } }; break } }
     SectionHeader(
@@ -329,11 +329,12 @@ fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onErr
         )
     }
     if (showConflicts) {
+        val visibleConflicts = store.syncConflicts.filter { it.status != "resolved" }.ifEmpty { cluster?.conflicts.orEmpty().filter { it.status != "resolved" } }
         ModalBottomSheet(onDismissRequest = { showConflicts = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.card) {
             Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
                 Text(text = store.t("devicesConflictTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold)
-                if (store.syncConflicts.isEmpty()) { Text(store.t("devicesNoConflicts"), color = p.text2, fontSize = PebbleFont.body) } else {
-                    store.syncConflicts.forEach { item -> ConflictItemCard(store = store, item = item, onResolve = { action -> scope.launch { runCatching { store.resolveSyncConflict(item.conflictId, action); store.refreshSyncConflicts(diff = true); store.refreshClusterStatus(); onSaved(store.t("devicesConflictResolved")) }.onFailure { onError(errText(it, store.t("opFailed"))) } } })
+                if (visibleConflicts.isEmpty()) { Text(store.t("devicesNoConflicts"), color = p.text2, fontSize = PebbleFont.body) } else {
+                    visibleConflicts.forEach { item -> ConflictItemCard(store = store, item = item, busy = busy, onResolve = { action -> scope.launch { runCatching { store.resolveSyncConflict(item.conflictId, action); store.refreshSyncConflicts(diff = true); store.refreshClusterStatus(); onSaved(store.t("devicesConflictResolved")) }.onFailure { onError(errText(it, store.t("opFailed"))) } } })
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -424,10 +425,30 @@ internal fun resolveMeshPeers(cluster: ClusterStatus?, store: PebbleStore): List
     return out
 }
 @OptIn(ExperimentalLayoutApi::class) @Composable
-private fun ConflictItemCard(store: PebbleStore, item: SyncConflictDetail, onResolve: (String) -> Unit) {
+private fun ConflictItemCard(store: PebbleStore, item: SyncConflictDetail, busy: Boolean, onResolve: (String) -> Unit) {
     val p = LocalPalette.current; val shape = RoundedCornerShape(12.dp)
-    Column(modifier = Modifier .fillMaxWidth() .clip(shape) .background(p.s1) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-        Text(text = item.path, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, fontFamily = MonoFont); if (!item.localPreview.isNullOrBlank()) { Text(text = item.localPreview.take(240), color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 4, overflow = TextOverflow.Ellipsis) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { OutlinedButton(onClick = { onResolve("keep_local") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("devicesKeepLocal"), fontSize = PebbleFont.caption, color = p.text) }; OutlinedButton(onClick = { onResolve("keep_conflict") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("devicesKeepConflict"), fontSize = PebbleFont.caption, color = p.text) }; OutlinedButton(onClick = { onResolve("keep_both") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("devicesKeepBoth"), fontSize = PebbleFont.caption, color = p.text) } }
+    val winnerHost = item.winnerHost?.trim().orEmpty()
+    val winnerLabel = if (winnerHost.isNotEmpty()) store.t("devicesConflictWinner", mapOf("host" to winnerHost)) else store.t("devicesConflictLocal")
+    val copyHost = item.conflictHost?.trim()?.takeIf { it.isNotEmpty() } ?: item.remoteHost?.trim()?.takeIf { it.isNotEmpty() } ?: "peer"
+    val copyMissing = item.conflictMissing == true
+    Column(modifier = Modifier .fillMaxWidth() .clip(shape) .background(p.s1) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = item.path, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, fontFamily = MonoFont)
+        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(p.page).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(text = winnerLabel, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+            Text(text = item.localPreview?.takeIf { it.isNotBlank() }?.take(240) ?: "—", color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        }
+        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(p.page).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(text = store.t("devicesConflictRemote", mapOf("host" to copyHost)), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+            if (copyMissing) {
+                Text(text = store.t("devicesConflictCopyMissing"), color = p.danger, fontSize = PebbleFont.caption)
+            } else {
+                Text(text = item.conflictPreview?.takeIf { it.isNotBlank() }?.take(240) ?: "—", color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(enabled = !busy, onClick = { onResolve("keep_local") }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("devicesKeepLocal"), fontSize = PebbleFont.caption, color = p.text) }
+            OutlinedButton(enabled = !busy && !copyMissing, onClick = { onResolve("keep_conflict") }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("devicesKeepConflict"), fontSize = PebbleFont.caption, color = if (copyMissing) p.mute else p.text) }
+            OutlinedButton(enabled = !busy, onClick = { onResolve("keep_both") }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("devicesKeepBoth"), fontSize = PebbleFont.caption, color = p.text) }
+        }
     }
 }

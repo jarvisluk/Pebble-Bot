@@ -118,6 +118,8 @@ type SyncDelta struct {
 	NextPinnedArtifactCursor  string                     `json:"nextPinnedArtifactCursor,omitempty"`
 	CompactionBlocks          []CompactionBlock          `json:"compactionBlocks,omitempty"`
 	NextCompactionBlockCursor string                     `json:"nextCompactionBlockCursor,omitempty"`
+	ConflictResolutions       []SyncConflictResolution   `json:"conflictResolutions,omitempty"`
+	NextConflictResCursor     string                     `json:"nextConflictResCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -1368,6 +1370,8 @@ type ImportSyncDeltaResult struct {
 	PinnedArtifactsSynced      int
 	PinnedArtifactsChangedBots []string
 	CompactionBlocksSynced     int
+	ConflictResolutionsSynced  int
+	AppliedConflictResolutions []SyncConflict
 }
 
 // ImportSyncDelta applies sessions, messages, turn telemetry, routine runs,
@@ -1380,7 +1384,7 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 && len(delta.CompactionBlocks) == 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 && len(delta.CompactionBlocks) == 0 && len(delta.ConflictResolutions) == 0 {
 		return out, nil
 	}
 	if len(delta.BotReadStates) > 0 {
@@ -1390,6 +1394,10 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	if len(delta.PinnedArtifacts) > 0 {
 		s.pinnedArtifactWriteMu.Lock()
 		defer s.pinnedArtifactWriteMu.Unlock()
+	}
+	if len(delta.ConflictResolutions) > 0 {
+		s.syncConflictsWriteMu.Lock()
+		defer s.syncConflictsWriteMu.Unlock()
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1472,8 +1480,18 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 		}
 		out.CompactionBlocksSynced = len(appliedCompactionBlocks)
 	}
+	if len(delta.ConflictResolutions) > 0 {
+		out.AppliedConflictResolutions, err = s.importSyncConflictResolutionsTx(tx, delta.ConflictResolutions)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+		out.ConflictResolutionsSynced = len(out.AppliedConflictResolutions)
+	}
 	if err := tx.Commit(); err != nil {
 		return ImportSyncDeltaResult{}, err
+	}
+	if out.ConflictResolutionsSynced > 0 {
+		s.syncConflictsCache.bump()
 	}
 	if len(delta.Sessions) > 0 {
 		s.activeSessionCache.bump()

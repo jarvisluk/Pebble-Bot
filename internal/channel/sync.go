@@ -107,6 +107,16 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 					s.hub.BroadcastPinnedArtifacts(bid)
 				}
 			})
+			s.syncSvc.SetOnConflictResolutionsSyncedFunc(func(resolved []state.SyncConflict) {
+				if len(resolved) == 0 {
+					return
+				}
+				s.fleetRuntime().InvalidateStatus()
+				for _, cf := range resolved {
+					s.hub.BroadcastEvent("sync_conflict_resolved", "", cf)
+				}
+				s.hub.SyncSystemAlerts()
+			})
 			s.syncSvc.SetOnFilesSyncedFunc(func(paths []string) {
 				hasMemory := false
 				for _, p := range paths {
@@ -1458,10 +1468,12 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		hasPinnedParam     bool
 		afterCompactionAt  string
 		hasCompactionParam bool
-		afterWatchStateAt  string
-		hasWatchStateParam bool
-		excludeOrigin      string
-		skipMessages      bool
+		afterWatchStateAt   string
+		hasWatchStateParam  bool
+		afterConflictResAt  string
+		hasConflictResParam bool
+		excludeOrigin       string
+		skipMessages        bool
 	)
 	limit := 1000
 	if rawQ != "" {
@@ -1498,6 +1510,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		var rawWatchStateAt string
 		rawWatchStateAt, hasWatchStateParam = queryParamFastOK(rawQ, "afterWatchStateAt")
 		afterWatchStateAt = strings.TrimSpace(rawWatchStateAt)
+		var rawConflictResAt string
+		rawConflictResAt, hasConflictResParam = queryParamFastOK(rawQ, "afterConflictResAt")
+		afterConflictResAt = strings.TrimSpace(rawConflictResAt)
 		excludeOrigin = strings.TrimSpace(queryParamFast(rawQ, "excludeOrigin"))
 		if rawLim := strings.TrimSpace(queryParamFast(rawQ, "limit")); rawLim != "" {
 			if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
@@ -1614,6 +1629,16 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	var (
+		conflictResolutions []state.SyncConflictResolution
+		nextConflictRes     string
+	)
+	if hasConflictResParam {
+		if conflictResolutions, nextConflictRes, err = store.ExportSyncConflictResolutionsSinceExcludingOrigin(afterConflictResAt, limit, excludeOrigin); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, state.SyncDelta{
 		Messages:                  msgs,
 		NextMsgCursor:             nextMsg,
@@ -1635,6 +1660,8 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		NextPinnedArtifactCursor:  nextPinned,
 		CompactionBlocks:          compactionBlocks,
 		NextCompactionBlockCursor: nextCompaction,
+		ConflictResolutions:       conflictResolutions,
+		NextConflictResCursor:     nextConflictRes,
 	})
 }
 func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request) {
@@ -1764,6 +1791,20 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	if len(deltaRes.AppliedConflictResolutions) > 0 {
+		projectRoot := ""
+		if cfg := s.hub.Config(); cfg != nil {
+			projectRoot = cfg.ProjectRoot
+		}
+		if syncer.CleanupResolvedConflictCopies(projectRoot, store, deltaRes.AppliedConflictResolutions) > 0 {
+			s.syncService().InvalidateManifestCache()
+		}
+		s.fleetRuntime().InvalidateStatus()
+		for _, cf := range deltaRes.AppliedConflictResolutions {
+			s.hub.BroadcastEvent("sync_conflict_resolved", "", cf)
+		}
+		s.hub.SyncSystemAlerts()
+	}
 	if sessIns > 0 {
 		seenSessionBots := make(map[string]struct{}, len(delta.Sessions))
 		for _, sr := range delta.Sessions {
@@ -1777,7 +1818,7 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced, "cacheWindowProfilesUpdated": deltaRes.CacheWindowProfilesUpdated, "botReadStatesSynced": deltaRes.BotReadStatesSynced, "composerPredictionsSynced": predIns, "pinnedArtifactsSynced": deltaRes.PinnedArtifactsSynced, "compactionBlocksSynced": deltaRes.CompactionBlocksSynced})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced, "cacheWindowProfilesUpdated": deltaRes.CacheWindowProfilesUpdated, "botReadStatesSynced": deltaRes.BotReadStatesSynced, "composerPredictionsSynced": predIns, "pinnedArtifactsSynced": deltaRes.PinnedArtifactsSynced, "compactionBlocksSynced": deltaRes.CompactionBlocksSynced, "conflictResolutionsSynced": deltaRes.ConflictResolutionsSynced})
 }
 func (s *HTTPServer) handleSyncPeerPull(w http.ResponseWriter, r *http.Request) {
 	s.handleSyncPeer(w, r, true)
