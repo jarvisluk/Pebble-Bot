@@ -456,7 +456,7 @@ func extractToolErrorSummary(text string) (code, brief string) {
 	}
 	t = strings.Join(strings.Fields(t), " ")
 	if len(t) > 200 {
-		t = t[:200]
+		t = utf8PrefixBytes(t, 200)
 	}
 	return code, t
 }
