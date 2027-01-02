@@ -2390,12 +2390,29 @@ func isTransientProbeError(err error) bool {
 		strings.Contains(msg, "http2: stream closed") ||
 		strings.Contains(msg, "connection reset by peer")
 }
+var directHealthProbeClient = &http.Client{
+	Timeout: 3 * time.Second,
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   3 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
+
 func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) probeResult {
 	target, err := classifyPeerTarget(peerURL)
 	if err != nil {
 		return probeResult{status: probeConfigError, detail: fmt.Sprintf("config_error: %s", err.Error())}
 	}
-	cli, healthURL := &http.Client{Timeout: 3 * time.Second}, strings.TrimRight(target.cleanLink, "/")+"/healthz"
+	cli, healthURL := directHealthProbeClient, strings.TrimRight(target.cleanLink, "/")+"/healthz"
 	switch target.scheme {
 	case "mesh":
 		if meshNode == nil {
@@ -2438,6 +2455,8 @@ func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func
 		}
 		return probeResult{status: probeUnreachable}
 	}
+	// Drain small response bodies so net/http returns keep-alive connections to the pool.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	if protoHdr := strings.TrimSpace(resp.Header.Get(protocol.HeaderProtocol)); protoHdr != "" {
 		if remoteProto, perr := strconv.Atoi(protoHdr); perr == nil && remoteProto > protocol.CurrentProtocol {

@@ -379,7 +379,7 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	tbFailIf(t, !sawDiscontinuityIDR, "expected slow viewer to skip stale deltas and receive post-drop IDR with V2FlagDiscontinuity; got %d headers (lastSeq=%d/%d)", len(slowHeaders), prevSlowSeq, lastFastSeq)
 	kfDeadline := time.Now().Add(2 * time.Second)
 	for ctrl.keyframes.Load() == 0 && time.Now().Before(kfDeadline) {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(1 * time.Millisecond)
 	}
 	tbFailNowIf(t, ctrl.keyframes.Load() == 0, "expected slow viewer overflow to trigger rate-limited ForceKeyframe()")
 }
@@ -430,7 +430,7 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 			}
 			evictDeadline := time.Now().Add(time.Second)
 			for time.Now().Before(evictDeadline) && fakeHub.ActiveStreamCount() != 0 {
-				time.Sleep(5 * time.Millisecond)
+				time.Sleep(1 * time.Millisecond)
 			}
 			if got := fakeHub.ActiveStreamCount(); got != 0 {
 				t.Fatalf("StreamHub.ActiveStreamCount() = %d after eviction, want 0", got)
@@ -550,7 +550,8 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	var (
 		inMu       sync.Mutex
 		recorded   []desktop.UnifiedInput
-		blockGate  chan struct{}
+		blockGate    chan struct{}
+		blockEntered chan struct{}
 		injectMode atomic.Int32
 		clipMu     sync.Mutex
 		clipText   = "initial-clip"
@@ -564,8 +565,12 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		},
 		sendInput: func(ctx context.Context, _ string, ev desktop.UnifiedInput) error {
 			inMu.Lock()
-			gate := blockGate
+			gate, entered := blockGate, blockEntered
+			blockEntered = nil
 			inMu.Unlock()
+			if entered != nil {
+				close(entered)
+			}
 			if gate != nil {
 				select {
 				case <-gate:
@@ -615,11 +620,16 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	tbMustf(t, json.Unmarshal(rawHello, &hello), "unmarshal hello: %v")
 	tbFailIf(t, hello.Type != "hello" || hello.Target != "local" || !strings.HasPrefix(hello.CanonicalTarget, "host:") || hello.TargetState != "live" || !hello.InputEnabled || hello.DisplayMetrics.LogicalX != -100 || hello.DisplayMetrics.LogicalWidth != 1000 || hello.Permissions.Accessibility != "granted" || hello.Screen.Owner != desktop.OwnerIdle, "unexpected hello: %+v", hello)
 	gate1 := make(chan struct{})
+	entered1 := make(chan struct{})
 	inMu.Lock()
-	blockGate = gate1
+	blockGate, blockEntered = gate1, entered1
 	inMu.Unlock()
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":0,"event":{"kind":"move","nx":0.01,"ny":0.01}}`)), "write seed move: %v")
-	time.Sleep(15 * time.Millisecond)
+	select {
+	case <-entered1:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for seed move to reach blockGate: %v", ctx.Err())
+	}
 	tFlood := time.Now()
 	for i := 1; i <= 500; i++ {
 		nx := float64(i) / 500.0
@@ -691,7 +701,7 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		if sawUpLeft && sawKeyupMeta {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(1 * time.Millisecond)
 	}
 	tbFailIf(t, !sawUpLeft || !sawKeyupMeta, "blur did not release held button/modifier: upLeft=%v keyupMeta=%v", sawUpLeft, sawKeyupMeta)
 	readAckByID := func(id uint64, label string) V2InputAckMsg {
@@ -782,7 +792,7 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		if sawKeyupShift {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(1 * time.Millisecond)
 	}
 	tbFailNowIf(t, !sawKeyupShift, "disconnect did not release held Shift modifier")
 }
@@ -1033,7 +1043,7 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			if n, ok := activeHub.Nodes().Get("exec-1"); ok && n.Connected {
 				break
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(1 * time.Millisecond)
 		}
 		nVid, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=node:exec-1", dialOpts))(t, "dial node video ws: %v")
 		defer nVid.CloseNow()

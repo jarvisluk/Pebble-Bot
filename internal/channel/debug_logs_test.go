@@ -71,7 +71,7 @@ func TestDebugLogsHTTPRoundTripAndNodeForwarding(t *testing.T) {
 		if foundNode && foundIOS {
 			break
 		}
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 	var hasIOS, hasNode bool
 	for _, e := range got.Entries {
